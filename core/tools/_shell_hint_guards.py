@@ -6,11 +6,18 @@ import os
 import re
 
 from . import _shell_hint_common as _common
+from ._shell_hint_code import _powershell_code
 from ._shell_hint_common import _Failure
 
 # PowerShell's strict-mode message, which the check before the run reports.
 _UNASSIGNED = re.compile(
     r"The variable '\$([\w:?]+)' cannot be retrieved because it has not been set"
+)
+# First quoted argument of a direct rg regex search after common flag-only switches.
+# A later argument such as "src\$folder" can be an intentional variable.
+_RG_PATTERN = re.compile(
+    r"(?:^|[;|&({\n])[ \t]*+(?i:rg(?:\.exe)?)(?:[ \t]++-(?:[ilnwsSHovUP]++|-hidden))*+"
+    r'(?:[ \t]++(?:-e|--regexp|--))?[ \t]++(?=")'
 )
 # vBot's own closing words of a refused Remove-Item or Move-Item.
 _PROTECTED = ": vBot protects this folder."
@@ -20,7 +27,7 @@ _HANDLES_ERRORS = re.compile(r"-(?:ErrorAction|ea)\b|\$ErrorActionPreference|\bc
 
 
 def _hint_unassigned_variable(failure: _Failure) -> str | None:
-    """Say how to give the variable a value; the command never assigned it.
+    """Distinguish a search for source text from a missing variable assignment.
 
     Agents reach this with bash's ``NAME=value``, with an environment variable
     written as ``$NAME``, and with a variable an earlier command assigned.
@@ -31,6 +38,17 @@ def _hint_unassigned_variable(failure: _Failure) -> str | None:
     if found is None:
         return None
     name = found[1]
+    if "\\$" in failure.command:
+        code = _powershell_code(failure.command)
+        patterns = {match.end() for match in _RG_PATTERN.finditer(code.flat)}
+        escaped = re.compile(rf"\\\${re.escape(name)}(?![\w:])")
+        for start, end in code.double_strings:
+            if start in patterns and escaped.search(failure.command, start + 1, end):
+                return (
+                    f"Nothing ran. PowerShell expands `${name}` even after a backslash. "
+                    "For a literal dollar sign in an rg regex, use single quotes as in "
+                    f"`'\\${name}'`. Double any single quote inside the pattern."
+                )
     if re.search(rf"(?<![$\w:.-]){re.escape(name)}=", failure.command):
         return (
             f"Nothing ran. `{name}=value` assigns nothing in PowerShell: write `${name} = 'value'`."

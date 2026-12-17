@@ -137,6 +137,7 @@ def _tail_hint(failure: _Failure) -> str:
 
 # PowerShell equivalents for bash commands Agents reach for on a Windows host.
 _POWERSHELL_EQUIVALENTS: dict[str, str | Callable[[_Failure], str]] = {
+    "read-content": "To read a file in PowerShell, use `Get-Content -LiteralPath 'file.txt'`.",
     "grep": _GREP_HINT,
     "egrep": _GREP_HINT,
     "fgrep": _GREP_HINT,
@@ -283,7 +284,7 @@ def _not_recognized_hint(failure: _Failure, missing: str) -> str | None:
     described = _description_as_command(failure, missing)
     if described is not None:
         return described
-    equivalent = _POWERSHELL_EQUIVALENTS.get(missing)
+    equivalent = _POWERSHELL_EQUIVALENTS.get(missing.lower())
     if equivalent is not None:
         return equivalent if isinstance(equivalent, str) else equivalent(failure)
     if "=" in missing and not missing.startswith("="):

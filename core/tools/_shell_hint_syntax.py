@@ -642,26 +642,32 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
         if not path_errors:
             return None
     code = _powershell_code(command)
-    starts = _run_starts(code.flat) if failed_programs else []
-    words: dict[str, None] = {}
+    starts = _run_starts(code.flat)
+    words: dict[str, str | None] = {}
     # Strings, here-strings and comments are blanked: no word comes from inside them.
     for match in _COMMAND_WORD.finditer(code.text):
         word = match[0]
         if "*" in word and not word.startswith("-") and any(mark in word for mark in "/\\."):
-            if (
-                failed_programs
-                and (_element_program(command, code.flat, starts, match.start()), word)
-                not in path_errors
-            ):
+            program = _element_program(command, code.flat, starts, match.start())
+            if failed_programs and (program, word) not in path_errors:
                 continue
-            words[word] = None
+            words[word] = program
             if len(words) == _NATIVE_GLOB_WORDS:
                 break
-    for word in words:
+    for word, program in words.items():
         if re.search(rf"(?:^|[\s'\"`]){re.escape(word)}(?=[\s'\"`:,]|$)", output, re.M):
+            # A nested (Get-ChildItem ...).FullName can be refused as a computed path.
+            # Searching the directory recursively would also widen a shallow glob.
+            example = (
+                "For files directly in one directory, use "
+                "`rg --max-depth 1 -g '*.py' pattern src`. "
+                if program == "rg"
+                else ""
+            )
             return (
                 f"PowerShell passes `{word}` to programs as written, without expanding the "
-                f"wildcard. Pass the matching files instead: `(Get-ChildItem {word}).FullName`."
+                f"wildcard. {example}For an exact list, run `Get-ChildItem` separately and pass "
+                "the matching paths explicitly."
             )
     return None
 
