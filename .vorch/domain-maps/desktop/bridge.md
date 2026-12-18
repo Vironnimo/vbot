@@ -25,7 +25,7 @@ Read when adding or changing a Desktop bridge method, a capability, the page pol
 
 ## Page policy
 
-`desktop/page_permissions.py`, `PagePermissions`: both windows can load server-supplied pages. Every bridge call checks the calling window's URL and document credential before and after native consent.
+`desktop/page_permissions.py`, `PagePermissions`: both windows can load server-supplied pages. When a bridge call needs native consent, `PagePermissions` checks the calling window's URL and document credential before and after the prompt.
 
 - The page of the installation's own server (`ServerAccess.is_installation_server`: the server that gets the local access token) is trusted like the Desktop itself: that server already runs with the user's rights on this computer.
 - Another selected server needs a native confirmation to add, select or remove a server, list remembered servers (once per origin per Desktop launch), read the clipboard (also once per origin), replace it, change native Voice/dictation, microphone or global shortcut settings, or install/delete a wake word model. A refusal or stale document aborts the protected action. WebView2 automatically allows microphone requests only from the active installation server; another selected origin uses the browser permission prompt.
