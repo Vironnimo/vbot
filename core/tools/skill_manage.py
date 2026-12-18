@@ -325,11 +325,16 @@ def make_skill_manage_handler(
                 if call.action != "create" and resolve_external_skill_scope is not None
                 else None
             )
+            repair = call.action in _SHARED_TARGET_ACTIONS and not writer.background
             if call.scope == "global" and call.action != "publish":
                 target_root, target = _global_target(call, writer, global_root), "global"
-            elif call.action in _SHARED_TARGET_ACTIONS and (
-                find_skill_package_dir(own_root, call.name) is None
-                or visible_scope not in (None, "own")
+            elif (
+                call.scope is None
+                and call.action in _SHARED_TARGET_ACTIONS
+                and (
+                    find_skill_package_dir(own_root, call.name, for_repair=repair) is None
+                    or visible_scope not in (None, "own")
+                )
             ):
                 scope = visible_scope if resolve_external_skill_scope is not None else "shared"
                 shared_root = (
@@ -339,13 +344,14 @@ def make_skill_manage_handler(
                 )
                 if shared_root is not None:
                     target_root, target = shared_root, "shared"
+                    repair = False
             # A missing target package on a mutate/delete action is not always an
             # unknown name: it may be a Skill the agent can see in another scope.
             # A global one an attended Agent changes; for the others report the
             # scope instead of a bare not-found. ``create`` checks for a visible
             # name collision under the authoring lock below.
             if call.action != "create" and (
-                find_skill_package_dir(target_root, call.name) is None
+                find_skill_package_dir(target_root, call.name, for_repair=repair) is None
                 or target == "own"
                 and visible_scope not in (None, "own")
             ):
@@ -401,7 +407,7 @@ def make_skill_manage_handler(
                     package = (
                         target_root / call.name
                         if call.action == "create"
-                        else find_skill_package_dir(target_root, call.name)
+                        else find_skill_package_dir(target_root, call.name, for_repair=repair)
                     )
                     if call.addressed_package != package:
                         raise _RefusalError("invalid_arguments", _outside_package(call.name))
@@ -691,7 +697,8 @@ def _unknown_skill_message(
         lead = f"You have no Skill named '{call.name}'; nothing changed."
         names = own_names
         if (
-            call.action in _SHARED_TARGET_ACTIONS
+            call.scope is None
+            and call.action in _SHARED_TARGET_ACTIONS
             and resolve_registry is not None
             and not context.permissions.limits_writes
         ):
@@ -701,7 +708,7 @@ def _unknown_skill_message(
                 pass  # The missing Project has no visible packages to suggest.
             else:
                 allowed = ["*"] if context.allowed_skills is None else list(context.allowed_skills)
-                include_global = call.scope != "own" and not skill_writer(context).background
+                include_global = not skill_writer(context).background
                 names |= {
                     skill.name
                     for skill in registry.filter_allowed(allowed)
@@ -734,6 +741,11 @@ def _scope_rejection_message(name: str, scope: str, action: str = "delete") -> s
             "Use that Skill instead of creating a private copy."
         )
     if scope == "shared":
+        if action in _SHARED_TARGET_ACTIONS:
+            return (
+                f"Nothing was changed. Skill '{name}' resolves outside your private Skills. "
+                "Choose one of your own Skills."
+            )
         if action == "publish":
             return (
                 f"Nothing was changed. Skill '{name}' is shared with you. "

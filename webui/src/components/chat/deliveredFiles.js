@@ -1,7 +1,7 @@
 import { t } from '$lib/i18n.js';
 import { writeClipboardText } from '$lib/clipboard.js';
 import {
-  isDesktopAccessor,
+  hasDesktopExternalBrowser,
   openDesktopExternalUrl,
 } from '$lib/desktopBridge.js';
 
@@ -22,7 +22,7 @@ export function openFile(file, onToast, download = false) {
     url.hash = '';
     url.searchParams.set('download', 'true');
   }
-  if (isDesktopAccessor()) {
+  if (hasDesktopExternalBrowser()) {
     void openDesktopExternalUrl(url.href).catch(() =>
       onToast?.({ title: t('preview.externalFailed'), variant: 'error' }),
     );

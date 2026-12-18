@@ -291,7 +291,7 @@ def memory_handler(
                     else "Personal Memory is unavailable."
                 )
                 + " "
-                + _scope_hint(context, personal, projects),
+                + _scope_hint(context, personal, projects, listing=action == "list"),
             )
         elif action == "add" and scope is None:
             result = tool_failure(
@@ -302,6 +302,10 @@ def memory_handler(
             result = _run_memory_operation(
                 context, arguments, memory_service, Path(context.workspace), scope, personal
             )
+            if scope is None and not result["ok"] and result["error"]["code"] == "memory_no_match":
+                enabled = _enabled_projects(context, projects)
+                if enabled:
+                    result["error"]["message"] += "\n" + _project_list_hint(context, enabled)
     except MemoryFileError as error:
         result = tool_failure("memory_error", error.tool_message(project=scope == "project"))
     except MemoryInputError as error:
@@ -329,25 +333,46 @@ def _active_projects(context: ToolContext) -> set[str]:
     return {p for p in (context.working_project_id, context.skill_project_id) if p}
 
 
+def _enabled_projects(context: ToolContext, projects: ProjectStore | None) -> list[str]:
+    if not context.project_memory_enabled or projects is None:
+        return []
+    available = []
+    for project_id in sorted(_active_projects(context)):
+        try:
+            with projects.memory_guard(project_id) as (_, enabled):
+                if enabled:
+                    available.append(project_id)
+        except ProjectError, OSError:
+            continue
+    return available
+
+
+def _project_list_hint(context: ToolContext, enabled: list[str]) -> str:
+    if len(_active_projects(context)) == 1:
+        return 'To check Project Memory, call memory with {"action":"list","scope":"project"}.'
+    return (
+        'To check Project Memory, use action "list" with scope "project" '
+        f"and set project_id to {' or '.join(map(_quote, enabled))}."
+    )
+
+
 def _scope_hint(
-    context: ToolContext, personal: tuple[MemoryScope, ...], projects: ProjectStore | None
+    context: ToolContext,
+    personal: tuple[MemoryScope, ...],
+    projects: ProjectStore | None,
+    *,
+    listing: bool = False,
 ) -> str:
+    enabled = _enabled_projects(context, projects)
+    if listing and not personal and enabled:
+        return _project_list_hint(context, enabled)
     choices = []
     if "user" in personal:
         choices.append('"user" for facts about the user and their standing preferences')
     if "agent" in personal:
         choices.append('"agent" for stable environment facts')
-    if context.project_memory_enabled and projects is not None:
-        for project_id in sorted(_active_projects(context)):
-            try:
-                with projects.memory_guard(project_id) as (_, enabled):
-                    if enabled:
-                        choices.append(
-                            '"project" for lasting decisions and preferences shared in that Project'
-                        )
-                        break
-            except ProjectError, OSError:
-                continue
+    if enabled:
+        choices.append('"project" for lasting decisions and preferences shared in that Project')
     if choices:
         return "Use " + " or ".join(choices) + "."
     if context.project_memory_enabled and not _active_projects(context):
@@ -708,9 +733,11 @@ def _scope_for(
     if len(hits) == 1:
         return hits[0]
     if not hits:
+        searched = " or ".join(_NAMES[scope] for scope in scopes)
         raise _MemoryRefusalError(
             "memory_no_match",
-            f"Nothing was changed. No Memory entry matches old_text {_quote(_preview(old_text))}. "
+            f"Nothing was changed. No entry in {searched} matches old_text "
+            f"{_quote(_preview(old_text))}. "
             + _current_entries(service, workspace, scopes, action),
         )
     listing = "\n".join(

@@ -529,6 +529,18 @@ class CommandChecker:
         for mention in plan.mentions:
             add(boundary.check_path(mention.path, "read", glob=mention.glob, deny_only=True))
         for element in plan.unresolved:
+            if (
+                element.kind == "path_read"
+                and element.hint is None
+                and element.source
+                and any(
+                    command.shell == "powershell"
+                    and command.name.lower() == "rg"
+                    and _rg_dynamic_fragment(command, element.source)
+                    for command in plan.commands
+                )
+            ):
+                element = replace(element, hint=_RG_QUOTE_HINT)
             add(_unresolved_refusal(boundary, element, text, workdir_parameter))
         return CommandDecision(tuple(found), tuple(identities))
 
@@ -748,12 +760,12 @@ class CommandChecker:
             for text in texts:
                 for match in _HOST_PORT.finditer(text):
                     if match.group(2) == wanted and boundary.is_server_host(match.group(1)):
-                        return _server_refusal(boundary, command)
+                        return _server_refusal(boundary, command, plan)
                 value = text.rpartition("=")[2]
                 hosts = hosts or boundary.is_server_host(value)
                 ports = ports or value.rpartition(":")[2].lstrip("0") == wanted
             if hosts and ports:
-                return _server_refusal(boundary, command)
+                return _server_refusal(boundary, command, plan)
         return None
 
     @staticmethod
@@ -771,6 +783,17 @@ def _rg_pattern_fragment(command: SimpleCommand, source: str, text: str) -> bool
     _, found, tail = text.partition(command.source)
     between, sep, _ = tail.partition(source)
     return bool(found and sep and re.fullmatch(r"""[ \t]*\|[^;"'\r\n&]*""", between))
+
+
+def _rg_dynamic_fragment(command: SimpleCommand, source: str) -> bool:
+    # PowerShell can split a pattern at \" and bind its tail as a computed path.
+    # A separate path after whitespace still needs the literal-path hint.
+    before, _, _ = command.source.rpartition(source)
+    return (
+        re.search(r'\\"[^\s"]*$', before) is not None
+        and any(word.literal_data and word.text.endswith("\\") for word in command.words)
+        and any(not word.static and word.text == source for word in command.words)
+    )
 
 
 def _vbot_module(command: SimpleCommand) -> bool:
@@ -822,13 +845,25 @@ def _work_tree_top(boundary: PermissionBoundary, folder: Path) -> tuple[Path, bo
         current = current.parent
 
 
-def _server_refusal(boundary: PermissionBoundary, command: SimpleCommand) -> PermissionRefusal:
+def _server_refusal(
+    boundary: PermissionBoundary, command: SimpleCommand, plan: CommandPlan
+) -> PermissionRefusal:
+    hint = None
+    if any(
+        item.kind == "inline_code" and item.source == command.source for item in plan.unresolved
+    ):
+        hint = (
+            "Inline code cannot be checked. If the address is only an example, use a "
+            "placeholder URL with a Tool or shell command whose access can be checked. "
+            "If the task needs access to the vBot server, tell the user."
+        )
     return boundary.refusal(
         "command",
         _shown(command.source),
         "protected_location",
         location="vbot_server",
         detail="the command contains the protected vBot server address",
+        hint=hint,
     )
 
 

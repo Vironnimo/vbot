@@ -64,10 +64,10 @@ async function settle(ms = 0) {
   flushSync();
 }
 
-async function render() {
+async function render(props = { App: GatedApp }) {
   component = mount(AccessGate, {
     target: document.body,
-    props: { App: GatedApp },
+    props,
   });
   await settle();
 }
@@ -97,6 +97,19 @@ describe('access gate', () => {
 
     expect(appShown()).toBeTruthy();
     expect(api.startPairing).not.toHaveBeenCalled();
+  });
+
+  it('loads the popup only after access and offers reload on import failure', async () => {
+    const status = Promise.withResolvers();
+    api.getAuthStatus.mockReturnValue(status.promise);
+    const loadApp = vi.fn().mockRejectedValue(new Error('missing chunk'));
+    await render({ loadApp });
+    expect(loadApp).not.toHaveBeenCalled();
+    status.resolve(SIGNED_IN);
+    await settle();
+    expect(
+      document.querySelector('[role="alert"] button')?.textContent.trim(),
+    ).toBe(t('common.reloadPage'));
   });
 
   it('pairs a signed-out browser, mounts the app once approved and returns on a lost sign-in', async () => {

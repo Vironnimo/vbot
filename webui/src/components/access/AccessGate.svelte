@@ -1,5 +1,5 @@
 <script>
-  // The boot gate, mounted in place of the app (main.js passes `App`). It asks
+  // The boot gate, mounted in place of the app. It asks
   // the server before the app mounts whether this page may use it, shows the
   // pairing screen or a refusal instead, and takes the app down again when a
   // transport reports an access loss (lib/accessGate.js owns the decisions).
@@ -7,6 +7,7 @@
   import brandMark from '../../assets/vbot-mark.webp?inline';
 
   import Button from '../ui/Button.svelte';
+  import LazyContent from '../ui/LazyContent.svelte';
   import PairingScreen from './PairingScreen.svelte';
   import { getAuthStatus, onAccessLoss } from '$lib/api.js';
   import {
@@ -22,7 +23,7 @@
   import { flushComposerMemory } from '$lib/composerMemory.js';
   import { t } from '$lib/i18n.js';
 
-  let { App } = $props();
+  let { App, loadApp } = $props();
 
   let gateState = $state({ screen: GATE_CHECKING, status: null, notice: null });
 
@@ -46,7 +47,13 @@
 </script>
 
 {#if gateState.screen === GATE_APP}
-  <App />
+  {#if loadApp}
+    <LazyContent load={loadApp}>
+      {#snippet children(LoadedApp)}<LoadedApp />{/snippet}
+    </LazyContent>
+  {:else}
+    <App />
+  {/if}
 {:else if gateState.screen === GATE_CHECKING}
   <div class="access-gate access-gate--checking" aria-busy="true">
     <p class="access-gate__checking" role="status">

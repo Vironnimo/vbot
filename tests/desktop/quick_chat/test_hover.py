@@ -4,6 +4,7 @@ import threading
 from ctypes import wintypes as w
 from itertools import count
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -88,6 +89,8 @@ def test_click_requires_the_same_foreground_target_and_hides_before_capture(
 
     trigger = hover.HoverButton(request)
     try:
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError):
+            trigger.set_enabled(True)
         trigger.set_enabled(True)
         assert closed.wait(1)
         assert clicks == [second.target]

@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -289,6 +290,35 @@ def test_a_waiting_session_request_is_replaced_by_the_newest(dispatchers: Any) -
     assert "vbot-desktop-voice" in window.scripts[-1]
 
 
+@pytest.mark.parametrize("close", [False, True], ids=["deliver", "discard"])
+def test_popup_delivers_only_the_latest_waiting_snapshot_until_closed(
+    dispatchers: Any, close: bool
+) -> None:
+    release = threading.Event()
+    window = FakeWindow(block=release)
+    dispatcher = dispatchers()
+    dispatcher.attach_window(window)
+    with patch.object(threading.Thread, "start", side_effect=RuntimeError):
+        dispatcher.publish_quick_chat({"version": 0}, "https://test.example")
+    dispatcher.publish_quick_chat({"version": 1}, "https://test.example")
+    assert window.started.wait(1)
+    dispatcher.publish_quick_chat({"version": 2}, "https://test.example")
+    dispatcher.publish_quick_chat({"version": 3}, "https://next.example")
+    if close:
+        dispatcher.close(wait=False)
+    release.set()
+    if close:
+        window.threads[0].join(1)
+        assert not window.threads[0].is_alive()
+        assert len(window.direct_scripts) == 1
+    else:
+        _wait_until(lambda: len(window.scripts) == 2)
+        assert window.direct_scripts == window.scripts
+        assert window.scripts[-1].startswith('window.location.origin === "https://next.example"')
+        assert '"vbot-quick-chat"' in window.scripts[-1]
+        assert [_voice_detail(script)["version"] for script in window.scripts] == [1, 3]
+
+
 # -- Voice pushes ------------------------------------------------------------------
 
 
@@ -472,6 +502,11 @@ def test_a_restart_request_reports_whether_the_page_took_it(
         dispatcher.attach_window(window)
     answers: list[bool] = []
 
+    if attached and handled:
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError):
+            dispatcher.request_restart(answers.append)
+        assert answers == [False]
+        answers.clear()
     dispatcher.request_restart(answers.append)
 
     _wait_until(lambda: answers != [])

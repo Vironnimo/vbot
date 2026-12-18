@@ -34,7 +34,7 @@ _GIT_WORK_TREE = frozenset(
         "revert", "sparse-checkout", "submodule", "switch",
     }
 )  # fmt: skip
-# Options that take a separate value, per subcommand whose operands are files.
+# Options that take a separate value, before classifying operands as files or index paths.
 _GIT_VALUES: Mapping[str, frozenset[str]] = {
     "add": frozenset({"--chmod", "--pathspec-from-file"}),
     "apply": frozenset(
@@ -55,6 +55,7 @@ _GIT_VALUES: Mapping[str, frozenset[str]] = {
         {"-e", "-f", "-m", "--max-count", "-A", "-B", "-C", "--after-context",
          "--before-context", "--context", "--max-depth", "--threads", "-O"}
     ),
+    "log": frozenset({"-L"}),
     "ls-files": frozenset({"-x", "--exclude", "-X", "--exclude-from", "--format"}),
     "rebase": frozenset({"-x", "--exec", "--onto", "-s", "--strategy", "-X"}),
     "reset": frozenset({"--pathspec-from-file"}),

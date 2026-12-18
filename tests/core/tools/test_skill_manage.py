@@ -1695,6 +1695,21 @@ def test_own_home_wins_over_a_shared_skill_of_the_same_name(tmp_path: Path) -> N
     before = shared.read_bytes()
     own = harness.document("deploy")
     own.parent.mkdir(parents=True)
+    damaged = b"---\nname: deploy\nmetadata: {vbot: {requirements: {bogus: true}}}\n---\nBody\n"
+    own.write_bytes(damaged)
+    refused = harness.run(
+        {
+            "action": "write_file",
+            "scope": "private",
+            "name": "deploy",
+            "file_path": "references/notes.md",
+            "content": "private notes",
+        }
+    )
+    assert refused["error"]["code"] == "skill_write_rejected"
+    assert own.read_bytes() == damaged
+    assert not any((p.parent / "references/notes.md").exists() for p in (own, shared))
+
     own.write_text(_skill_md("deploy", "My own copy.", "# Own\n"), encoding="utf-8")
 
     patched = harness.run(
@@ -2060,15 +2075,16 @@ _ROLLBACK = "Rollback with make rollback.\n"
 
 
 @pytest.mark.parametrize(
-    ("files", "file_path", "patched"),
+    ("files", "file_path", "patched", "damaged"),
     [
         # file_path omitted: the one support file that holds the text is patched.
-        ({"references/notes.md": _ROLLBACK}, None, "references/notes.md"),
+        ({"references/notes.md": _ROLLBACK}, None, "references/notes.md", False),
+        ({"references/notes.md": _ROLLBACK}, None, "references/notes.md", True),
         # A file_path the call names is never exchanged for another file.
-        ({"references/notes.md": _ROLLBACK}, "SKILL.md", None),
+        ({"references/notes.md": _ROLLBACK}, "SKILL.md", None, False),
         # Twice in one file, or in two files: no single place, so nothing changes.
-        ({"references/notes.md": _ROLLBACK * 2}, None, None),
-        ({"references/notes.md": _ROLLBACK, "scripts/notes.sh": _ROLLBACK}, None, None),
+        ({"references/notes.md": _ROLLBACK * 2}, None, None, False),
+        ({"references/notes.md": _ROLLBACK, "scripts/notes.sh": _ROLLBACK}, None, None, False),
     ],
 )
 @pytest.mark.parametrize("unchanged", [False, True])
@@ -2077,11 +2093,19 @@ def test_patch_text_missing_from_skill_md_reaches_only_the_one_support_file_hold
     files: dict[str, str],
     file_path: str | None,
     patched: str | None,
+    damaged: bool,
     unchanged: bool,
 ) -> None:
     harness, skill_file = _patch_harness(tmp_path)
+    if damaged:
+        skill_file.write_bytes(
+            b"---\nname: demo\nmetadata: {vbot: {requirements: {bogus: true}}}\n---\nBody\n"
+        )
     for path, content in files.items():
-        harness.run({"action": "write_file", "name": "demo", "file_path": path, "content": content})
+        written = harness.run(
+            {"action": "write_file", "name": "demo", "file_path": path, "content": content}
+        )
+        assert written["ok"]
     paths = ["SKILL.md", *files]
     before = {path: (skill_file.parent / path).read_bytes() for path in paths}
 

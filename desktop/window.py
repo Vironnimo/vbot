@@ -65,12 +65,12 @@ class DesktopWindowLayout:
     screen: Any = None
 
 
-def current_page_url(window_holder: list[Any]) -> str | None:
+def current_page_url(window: Any) -> str | None:
     """The window's top-level URL; ``None`` before the window exists or for inline HTML."""
-    if not window_holder:
+    if window is None:
         return None
     try:
-        url = window_holder[0].get_current_url()
+        url = window.get_current_url()
     except Exception:
         return None
     return url if isinstance(url, str) else None

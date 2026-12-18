@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buttonLabelled,
   composerInput,
@@ -15,10 +15,14 @@ import {
 } from './ChatComposer.support.js';
 import { createQuickChatCaptures } from '../../lib/quickChatCaptures.svelte.js';
 import { t } from '../../lib/i18n.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 describe('Quick Chat composer', () => {
   const composer = setupChatComposerSuite();
   const draftKey = 'agent::quick';
+  afterEach(() => {
+    delete window.pywebview;
+  });
 
   function open(props = {}) {
     const api = {
@@ -26,16 +30,34 @@ describe('Quick Chat composer', () => {
       quickChatImage: vi.fn().mockResolvedValue(btoa('image')),
       quickChatSent: vi.fn().mockResolvedValue(true),
     };
-    const captures = createQuickChatCaptures(() => api);
+    window.pywebview = { api };
+    const captures = createQuickChatCaptures();
     const onSendMessage = vi.fn().mockResolvedValue(true);
-    composer.mount(
-      { draftKey, onSendMessage, ...props },
-      { context: new Map([['quickChatCaptures', captures]]) },
-    );
+    const options = reactiveProps({ draftKey, onSendMessage, ...props });
+    composer.mount(options, {
+      context: new Map([['quickChatCaptures', captures]]),
+    });
     captures.update(['one']);
     captures.focus();
-    return { api, captures, onSendMessage };
+    return { api, captures, onSendMessage, options };
   }
+
+  it('honors focus from either ChatView or a capture even with equal request numbers', async () => {
+    const { captures, options } = open({ focusRequest: 0 });
+    await settle(2);
+    const input = composerInput();
+    input.blur();
+    options.focusRequest = 1;
+    await settle(2);
+    expect(document.activeElement).toBe(input);
+    input.blur();
+    options.focusRequest = 0;
+    await settle(2);
+    expect(document.activeElement).not.toBe(input);
+    captures.focus();
+    await settle(2);
+    expect(document.activeElement).toBe(input);
+  });
 
   it('only uploads on Send and consumes just the admitted snapshot across retries', async () => {
     const { api, captures, onSendMessage } = open();
@@ -101,7 +123,7 @@ describe('Quick Chat composer', () => {
     );
     typeInComposer('explain @folder/file.txt please');
     submitComposer();
-    await settle(2);
+    await vi.waitFor(() => expect(onListFilesForSubmit).toHaveBeenCalledOnce());
     expect(api.quickChatApprove).toHaveBeenCalledBefore(onListFilesForSubmit);
     expect(api.quickChatImage).not.toHaveBeenCalled();
     listing.resolve({ files: ['folder/file.txt'] });
@@ -115,11 +137,14 @@ describe('Quick Chat composer', () => {
     api.quickChatImage.mockReturnValueOnce(read.promise);
     typeInComposer('explain this');
     submitComposer();
-    await settle(2);
-    expect(api.quickChatImage).toHaveBeenCalledWith('one');
+    await vi.waitFor(() =>
+      expect(api.quickChatImage).toHaveBeenCalledWith('one'),
+    );
     captures.update([]);
     read.resolve(btoa('image'));
-    await settle(4);
+    await vi.waitFor(() =>
+      expect(buttonLabelled('chat.sendMessage').disabled).toBe(false),
+    );
     expect(uploadAttachment).not.toHaveBeenCalled();
     expect(onSendMessage).not.toHaveBeenCalled();
     expect(getDraft(draftKey)).toBe('explain this');

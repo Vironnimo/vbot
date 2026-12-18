@@ -235,7 +235,16 @@ async def test_rendered_static_app_path_expires_and_honors_access_checks(
 
 
 @pytest.mark.asyncio
-async def test_browser_counts_only_main_document_downloads_and_stops_at_a_delayed_redirect():
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (302, "rate_limited"),
+        (403, "access_denied"),
+        (404, "page_not_found"),
+        (406, "request_rejected"),
+    ],
+)
+async def test_browser_counts_only_main_document_downloads_and_stops_at_a_long_wait(status, code):
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     main = {"frameId": "main", "type": "Document", "requestId": "page"}
     events.put_nowait(
@@ -251,20 +260,21 @@ async def test_browser_counts_only_main_document_downloads_and_stops_at_a_delaye
                 "params": {"requestId": request, "dataLength": 100},
             }
         )
+    redirect = status == 302
+    response = {"status": status, "url": URL, "headers": {"Retry-After": "1000"}}
     events.put_nowait(
         {
-            "method": "Network.requestWillBeSent",
-            "params": {
-                **main,
-                "redirectResponse": {"status": 302, "url": URL, "headers": {"Retry-After": "1000"}},
-            },
+            "method": "Network.requestWillBeSent" if redirect else "Network.responseReceived",
+            "params": {**main, "redirectResponse" if redirect else "response": response},
         }
     )
     events.put_nowait({"method": "Inspector.detached"})
     progress = Mock()
     with pytest.raises(browser_module.BrowserAccessError) as limited:
         await browser_module._settle(AsyncMock(), "session", events, "main", float("inf"), progress)
-    assert limited.value.code == "rate_limited" and "1000" in str(limited.value)
+    assert limited.value.code == code
+    if redirect:
+        assert "1000" in str(limited.value)
     progress.assert_called_once_with()
 
 

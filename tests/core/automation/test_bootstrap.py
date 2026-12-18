@@ -73,7 +73,8 @@ def make_service(trigger: StubTriggerService, data_root: Path, startup_id: str) 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restart", [False, True])
-async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path, restart):
+@pytest.mark.parametrize("rename", [False, True])
+async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path, restart, rename):
     trigger = StubTriggerService()
     waiting, finished = asyncio.Event(), asyncio.Event()
 
@@ -81,7 +82,7 @@ async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path
         assert job.system_owned
         waiting.set()
         await finished.wait()
-        return "settled-result"
+        return f"settled-result:{job.agent_id}"
 
     service = make_service(trigger, tmp_path, "original")
     service.startup.bind_system_continuation(resolve)
@@ -108,16 +109,20 @@ async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path
         service.startup.activate()
         await waiting.wait()
         assert not trigger.calls
+    if rename:
+        await service.retarget_agent_async(created.id, "renamed")
     finished.set()
     await service.startup.wait_until_idle()
+    [call] = trigger.calls
+    target = "renamed" if rename else "main"
+    assert call["internal"] and call["session_id"] == "pinned"
+    assert call["agent_id"] == target and call["prompt"] == f"settled-result:{target}"
     await service.aclose()
     later = make_service(trigger, tmp_path, "later")
     later.startup.activate()
     await later.startup.wait_until_idle()
     await later.aclose()
-    [call] = trigger.calls
-    assert call["internal"] and call["session_id"] == "pinned"
-    assert call["prompt"] == "settled-result"
+    assert len(trigger.calls) == 1
 
 
 @pytest.mark.asyncio

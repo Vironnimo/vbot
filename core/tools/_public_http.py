@@ -871,13 +871,7 @@ async def _request_with_retry(
                 if budget is not None and wait is not None:
                     if hosts is not None and _global_rate_limit(result):
                         hosts.pause(host, wait)
-                    raise PublicFetchError(
-                        "server_error" if result.status_code >= 500 else "rate_limited",
-                        retry_message(host, result.status_code, wait),
-                        retryable=True,
-                        attempts_made=attempt + 1,
-                        retry_after=wait,
-                    )
+                    return replace(result, attempts=attempt + 1, retry_after=wait)
                 can_switch = False
                 if hosts is not None and _global_rate_limit(result):
                     hint = parse_retry_after(result.headers)
@@ -1002,7 +996,7 @@ async def _fetch_with_retry(
             hosts=hosts,
             budget=budget,
         )
-        if result.status_code not in _REDIRECT_STATUS_CODES:
+        if result.retry_after is not None or result.status_code not in _REDIRECT_STATUS_CODES:
             return result
 
         location = result.headers.get("location")
@@ -1078,10 +1072,28 @@ def _shows_bot_check(url: str, result: PublicResponse) -> bool:
     )
 
 
-def _status_error(url: str, result: PublicResponse, what: str) -> PublicFetchError:
+def _delayed_retry(result: PublicResponse) -> PublicFetchError:
+    """Report the wait only when it actually prevented a retry or redirect."""
+    assert result.retry_after is not None
+    return PublicFetchError(
+        "server_error" if result.status_code >= 500 else "rate_limited",
+        retry_message(
+            urlparse(result.url).hostname or result.url, result.status_code, result.retry_after
+        ),
+        retryable=True,
+        attempts_made=result.attempts,
+        retry_after=result.retry_after,
+    )
+
+
+def status_error(url: str, result: PublicResponse, what: str) -> PublicFetchError:
     """Describe an HTTP error status and whether another fetcher may still help."""
     host = urlparse(url).hostname or url
     status = result.status_code
+    if result.retry_after is not None and (
+        status in _REDIRECT_STATUS_CODES or status == 429 or status >= 500
+    ):
+        return _delayed_retry(result)
     retryable = is_retryable_status(status, idempotent=True)
     attempts = result.attempts if retryable else None
     if status in {404, 410}:
@@ -1136,7 +1148,7 @@ def _status_error(url: str, result: PublicResponse, what: str) -> PublicFetchErr
         message,
         retryable=retryable,
         attempts_made=attempts,
-        recoverable=not _global_rate_limit(result),
+        recoverable=result.retry_after is None and not _global_rate_limit(result),
         retry_after=parse_retry_after(result.headers) if retryable else None,
     )
 
@@ -1282,6 +1294,8 @@ async def fetch_public(
         if result.status_code == 406:
             # The site serves none of the formats asked for; a browser's own
             # request is what sites answer most (a page refused text/markdown).
+            if result.retry_after is not None:
+                raise _delayed_retry(result)
             async with _make_session(None) as session:
                 result = await _fetch_with_retry(
                     session,
@@ -1314,7 +1328,7 @@ async def fetch_public(
         raise _transport_error(url, error, 1) from error
 
     if not 200 <= result.status_code < 300:
-        raise _status_error(url, result, what)
+        raise status_error(url, result, what)
     return result
 
 
@@ -1329,4 +1343,5 @@ __all__ = [
     "fetch_public",
     "hop_refusal",
     "resolve_public_address",
+    "status_error",
 ]

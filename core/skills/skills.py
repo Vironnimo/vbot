@@ -1054,6 +1054,8 @@ def find_skill_package_dir(
     skills_dir: Path,
     name: str,
     environment: Mapping[str, str] | None = None,
+    *,
+    for_repair: bool = False,
 ) -> Path | None:
     """Return the package directory in one skill home whose loaded skill name matches.
 
@@ -1061,11 +1063,19 @@ def find_skill_package_dir(
     registry uses — so a policy entry naming a skill resolves to the exact
     package the owner's registry serves. ``None`` means no package carries that
     name (a stale policy entry). Only ``skills_dir`` is read, never its parents.
+
+    File edits can also locate a rejected package by exact folder. This only
+    selects a candidate. Authoring checks the declaration and paths before use.
     """
     registry = SkillRegistry.load(skills_dir, environment=environment)
     try:
         return registry.get(name).path.parent
     except KeyError:
+        if for_repair:
+            document = skills_dir.resolve() / name / SKILL_FILENAME
+            for item in registry.invalid_diagnostics():
+                if item.name == name and item.path == document:
+                    return document.parent
         return None
 
 

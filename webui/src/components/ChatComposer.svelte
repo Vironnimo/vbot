@@ -147,7 +147,6 @@
   let historyCursor = -1;
   let navWorkingCopies = {};
   let lastDraftKey = null;
-  let handledFocusRequest = 0;
   let inputElement = $state(null);
 
   let inputOrigin = $state('');
@@ -338,22 +337,23 @@
     untrack(() => picker.resetFileCandidates());
   });
 
-  // ChatView issues focus requests only for deliberate user navigation. Keep
-  // the DOM detail here so a request made while history is loading waits until
-  // the textarea is enabled, and never lets focus scroll the timeline.
-  const requestedFocus = $derived(captures?.focusRequest || focusRequest);
-  $effect(() => {
-    const request = requestedFocus;
-    if (!request || request === handledFocusRequest || disabled) {
-      return;
-    }
-    tick().then(() => {
-      if (requestedFocus === request && !disabled && inputElement) {
-        inputElement.focus({ preventScroll: true });
-        handledFocusRequest = request;
-      }
+  // ChatView and Quick Chat issue independent requests. Each waits for the
+  // textarea to become enabled and can be retired before the next DOM tick.
+  function followFocusRequests(current) {
+    let handled = 0;
+    $effect(() => {
+      const request = current();
+      if (!request || request === handled || disabled) return;
+      tick().then(() => {
+        if (current() === request && !disabled && inputElement) {
+          inputElement.focus({ preventScroll: true });
+          handled = request;
+        }
+      });
     });
-  });
+  }
+  followFocusRequests(() => focusRequest);
+  if (captures) followFocusRequests(() => captures.focusRequest);
 
   // A reload fires `beforeunload` while this component is still mounted; flush so
   // an in-progress draft survives it. The listener is removed on unmount.

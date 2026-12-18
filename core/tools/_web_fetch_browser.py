@@ -38,8 +38,9 @@ from core.tools._public_http import (
     PublicFetchError,
     PublicResponse,
     resolve_public_address,
+    status_error,
 )
-from core.tools._web_fetch_budget import long_retry, retry_message
+from core.tools._web_fetch_budget import long_retry
 from core.utils.http_status import parse_retry_after
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
@@ -736,23 +737,27 @@ async def _settle(
             headers = {
                 key.lower(): str(value) for key, value in response.get("headers", {}).items()
             }
-            host = urlsplit(response.get("url", "")).hostname
+            url = response.get("url", "")
+            host = urlsplit(url).hostname
             delay = parse_retry_after(headers)
             pause = None
             if status == 429 and host and headers.get("x-ratelimit-global", "").lower() == "true":
                 pause = normalize_host(host) or host, 30.0 if delay is None else delay
             if host and (wait := long_retry(status, headers)) is not None:
-                raise BrowserAccessError(
-                    retry_message(host, status, wait),
-                    code="server_error" if status >= 500 else "rate_limited",
-                    pause=pause,
-                )
-            if status in {401, 403, 407, 429}:
-                raise BrowserAccessError(
-                    f"the site answered HTTP {status} in the browser. Try another source.",
-                    code="rate_limited" if status == 429 else "access_denied",
-                    pause=pause,
-                )
+                result = PublicResponse(status, headers, "", url, retry_after=wait)
+                error = status_error(url, result, "page")
+                if error.retryable:
+                    raise BrowserAccessError(str(error), code=error.code, pause=pause)
+                code = error.code
+            elif status in {401, 403, 407, 429}:
+                code = "rate_limited" if status == 429 else "access_denied"
+            else:
+                continue
+            raise BrowserAccessError(
+                f"the site answered HTTP {status} in the browser. Try another source.",
+                code=code,
+                pause=pause,
+            )
         if method == "Page.lifecycleEvent" and params.get("frameId") == frame:
             if params.get("name") == "init":
                 idle, stable = False, 0

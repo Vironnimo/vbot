@@ -117,6 +117,8 @@ describe('Desktop Quick Chat', () => {
         }),
       ]);
       push({ mode, version: 2, visible: false, captures: [] });
+      push({ mode, version: 9, captures: 'invalid' });
+      push({ mode, version: 9, captures: ['duplicate', 'duplicate'] });
       push({ mode, version: 3, captures: ['second'] });
       push({ mode, version: 1, captures: ['stale'] });
       await waitForCondition(
@@ -298,10 +300,12 @@ describe('Desktop Quick Chat', () => {
       error: true,
       captures: [],
     });
-    api.quickChatReady.mockRejectedValueOnce(new Error('temporary'));
+    api.quickChatReady
+      .mockRejectedValueOnce(new Error('temporary'))
+      .mockResolvedValueOnce({ ...initial, captures: [null] });
     window.dispatchEvent(new Event('pywebviewready'));
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(api.quickChatReady).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.quickChatReady).toHaveBeenCalledTimes(3);
     vi.useRealTimers();
     await waitForText('Hello');
     expect(document.querySelector('[role=alert]')).toBeTruthy();

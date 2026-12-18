@@ -167,28 +167,31 @@ class StartupTriggers:
         self._owner._notify_changed()
 
     async def _run_job(self, job_id: str, *, newly_armed: bool = False) -> None:
-        job = self._owner._jobs.get(job_id)
-        if job is None or not self._eligible(job, newly_armed=newly_armed):
-            return
-        # A shutdown during preparation leaves the durable job unclaimed for
-        # the next startup. Neither the edit lock nor a Run slot is held here.
-        prompt = job.prompt
-        if job.system_owned and self._system_continuation is not None:
-            prompt = await self._system_continuation(job)
-        async with self._owner._run_slots:
-            async with self._owner._edits:
-                if self._owner._jobs.get(job_id) is not job or not self._eligible(
-                    job, newly_armed=newly_armed
-                ):
+        while (job := self._owner._jobs.get(job_id)) is not None:
+            if not self._eligible(job, newly_armed=newly_armed):
+                return
+            # A shutdown during preparation leaves the durable job unclaimed for
+            # the next startup. Neither the edit lock nor a Run slot is held here.
+            prompt = job.prompt
+            if job.system_owned and self._system_continuation is not None:
+                prompt = await self._system_continuation(job)
+            async with self._owner._run_slots:
+                async with self._owner._edits:
+                    if self._owner._jobs.get(job_id) is not job:
+                        # An Agent rename preserves arming. Prepare the current
+                        # job again outside both guards if it is still eligible.
+                        continue
+                    if not self._eligible(job, newly_armed=newly_armed):
+                        return
+                    self._running_job_ids.add(job_id)
+                try:
+                    # A manual retry may have started while this group waited for a slot.
+                    await self._owner._scheduler.wait_for_resumes(job_id)
+                    await self._fire(job, prompt)
                     return
-                self._running_job_ids.add(job_id)
-            try:
-                # A manual retry may have started while this group waited for a slot.
-                await self._owner._scheduler.wait_for_resumes(job_id)
-                await self._fire(job, prompt)
-            finally:
-                self._active_runs.pop(job_id, None)
-                self._running_job_ids.discard(job_id)
+                finally:
+                    self._active_runs.pop(job_id, None)
+                    self._running_job_ids.discard(job_id)
 
     async def _fire(self, job: CronJob, prompt: str) -> None:
         job.last_started_startup_id = self.startup_id
