@@ -323,9 +323,13 @@ async def test_each_http_failure_is_named_with_its_next_step(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("second_status", [200, 406], ids=["served", "refused-again"])
+@pytest.mark.parametrize(
+    ("second_status", "delay"),
+    [(200, None), (406, None), (406, "600")],
+    ids=["served", "refused-again", "refused-again-with-delay"],
+)
 async def test_a_page_refusing_the_requested_formats_is_asked_once_more_like_a_browser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_status: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_status: int, delay: str | None
 ) -> None:
     # A site answered HTTP 406 to text/markdown and served HTML (Swarm run 2026-10-13).
     sessions: list[dict[str, Any]] = []
@@ -334,18 +338,20 @@ async def test_a_page_refusing_the_requested_formats_is_asked_once_more_like_a_b
         sessions.append(options)
         return StreamingSession()
 
-    statuses = [406, second_status]
-    monkeypatch.setattr(curl_cffi.requests, "AsyncSession", make_session)
-    install_http_get(
-        monkeypatch,
-        lambda url: make_result(
-            status_code=statuses.pop(0), headers={"Content-Type": "text/plain"}, text="Page"
+    responses = [
+        make_result(status_code=406),
+        make_result(
+            status_code=second_status,
+            headers={"Content-Type": "text/plain", **({"Retry-After": delay} if delay else {})},
+            text="Page",
         ),
-    )
+    ]
+    monkeypatch.setattr(curl_cffi.requests, "AsyncSession", make_session)
+    install_http_get(monkeypatch, lambda url: responses.pop(0))
 
     result = await fetch(tmp_path, {"url": "https://example.com/page"})
 
-    assert statuses == []
+    assert responses == []
     assert "text/markdown" in sessions[0]["headers"]["Accept"]
     # The second request carries the impersonated browser's own Accept header.
     assert sessions[1]["headers"] == {}

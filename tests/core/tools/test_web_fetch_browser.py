@@ -236,7 +236,13 @@ async def test_rendered_static_app_path_expires_and_honors_access_checks(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("status", "code"), [(302, "rate_limited"), (403, "access_denied"), (404, "page_not_found")]
+    ("status", "code"),
+    [
+        (302, "rate_limited"),
+        (403, "access_denied"),
+        (404, "page_not_found"),
+        (406, "request_rejected"),
+    ],
 )
 async def test_browser_counts_only_main_document_downloads_and_stops_at_a_long_wait(status, code):
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
