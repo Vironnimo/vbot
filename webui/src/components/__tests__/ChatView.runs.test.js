@@ -32,9 +32,15 @@ import {
 import { createChatViewParentHarness } from './ChatView.parent.support.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import { createRunEventFeed } from '../../lib/runEventFeed.svelte.js';
+import { loadHistory } from '../../lib/chatState.js';
 import { sessionActivityFromSnapshot } from '../../lib/sessionActivity.js';
 import { t } from '../../lib/i18n.js';
-import { assistantRun, outputItem, toolItem } from './timelineItems.support.js';
+import {
+  assistantRun,
+  messageItem,
+  outputItem,
+  toolItem,
+} from './timelineItems.support.js';
 
 const alphaProps = () => ({
   sharedAgents: [createAgent()],
@@ -238,6 +244,40 @@ describe('ChatView Runs', () => {
     ]);
     await waitForText(refusal);
     expect(document.querySelector('.msg-input').value).toBe(draft);
+    expect(subscribeRunEventsMock).not.toHaveBeenCalled();
+  });
+
+  it('closes an accepted edit without applying its Run to replacement History', async () => {
+    const pending = Promise.withResolvers();
+    const original = { ...message('first', 'Hello', 'user'), editable: true };
+    const fallback = createChatRpcMock({
+      sessionMessages: { 'session-1': [original] },
+    });
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'chat.edit') return pending.promise;
+      const result = await fallback(method, params);
+      return method === 'chat.timeline'
+        ? { ...result, history_generation: 'original' }
+        : result;
+    });
+    await chat.mountChat(alphaProps());
+    document.querySelector('.message-edit').click();
+    flushSync();
+    const editor = document.querySelector('.message-edit-form textarea');
+    setInputValue(editor, 'Edit');
+    document.querySelector('.message-edit-actions .btn-primary').click();
+    await waitForCondition(() => rpcCalls('chat.edit').length === 1);
+
+    const next = { ...original, content: 'Replacement' };
+    loadHistory(testChatStateRefs[0].sessions['alpha::session-1'], [next], {
+      generation: 'replacement',
+      items: [messageItem(next)],
+    });
+    flushSync();
+    expect(editor.isConnected).toBe(true);
+    pending.resolve(runningRun('old'));
+    await waitForText('Replacement');
+    expect(document.querySelector('.message-edit-form')).toBeNull();
     expect(subscribeRunEventsMock).not.toHaveBeenCalled();
   });
 

@@ -412,7 +412,7 @@ export function createChatViewActions(context) {
     if (isDisplayedSessionCurrent(presentation) && outcome.kind === 'started') {
       submittedTurnScrollKey += 1;
     }
-    return outcome.kind === 'started';
+    return outcome.kind === 'started' || outcome.kind === 'accepted';
   };
 
   const handleCancelRun = async () => {
