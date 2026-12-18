@@ -143,6 +143,7 @@ def write_build_history(source: Path, app: Path, revision: str) -> None:
         (app / "build-history.json").write_text(
             json.dumps(commits, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
+            newline="\n",
         )
 
 
