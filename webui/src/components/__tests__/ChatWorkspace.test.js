@@ -1436,47 +1436,50 @@ describe('ChatWorkspace', () => {
     expect(testChatStateRefs).toHaveLength(1);
   });
 
-  it('opens external and download actions through the Desktop browser bridge without splitting Chat', async () => {
-    await start(false);
-    window.history.replaceState({}, '', '/?accessor=desktop');
-    const openExternalUrl = vi.fn().mockResolvedValue(undefined);
-    window.pywebview = { api: { openExternalUrl } };
-    const menuButton = pane(0).querySelector('.file-menu');
-    menuButton.click();
-    await waitForCondition(() => document.querySelector('[role="menu"]'));
-    expect(menuButton.getAttribute('aria-expanded')).toBe('true');
-    const item = (label) =>
-      [...document.querySelectorAll('[role="menuitem"]')].find(
-        (item) => item.textContent.trim() === label,
+  it.each(['accessor=desktop', 'quick_chat=1'])(
+    'opens external and download actions through the Desktop browser bridge at %s without splitting Chat',
+    async (query) => {
+      await start(false);
+      window.history.replaceState({}, '', '/?' + query);
+      const openExternalUrl = vi.fn().mockResolvedValue(undefined);
+      window.pywebview = { api: { openExternalUrl } };
+      const menuButton = pane(0).querySelector('.file-menu');
+      menuButton.click();
+      await waitForCondition(() => document.querySelector('[role="menu"]'));
+      expect(menuButton.getAttribute('aria-expanded')).toBe('true');
+      const item = (label) =>
+        [...document.querySelectorAll('[role="menuitem"]')].find(
+          (item) => item.textContent.trim() === label,
+        );
+      item('Open in browser').click();
+      flushSync();
+      expect(openExternalUrl).toHaveBeenLastCalledWith(
+        new URL('/api/files/file.sig', window.location.href).href,
       );
-    item('Open in browser').click();
-    flushSync();
-    expect(openExternalUrl).toHaveBeenLastCalledWith(
-      new URL('/api/files/file.sig', window.location.href).href,
-    );
-    const trigger = pane(0).querySelector('a[data-delivered-file]');
-    trigger.dispatchEvent(
-      new MouseEvent('contextmenu', {
-        bubbles: true,
-        cancelable: true,
-        clientX: 90,
-        clientY: 120,
-      }),
-    );
-    await waitForCondition(() => document.querySelector('[role="menu"]'));
-    const download = item('Download');
-    download.click();
-    flushSync();
-    expect(openExternalUrl).toHaveBeenLastCalledWith(
-      new URL('/api/files/file.sig?download=true', window.location.href).href,
-    );
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-    expect(document.querySelector('[role="separator"]')).toBeNull();
-    expect(
-      rpcMock.mock.calls.some(([method]) => method === 'file.preview_open'),
-    ).toBe(false);
-  });
+      const trigger = pane(0).querySelector('a[data-delivered-file]');
+      trigger.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 90,
+          clientY: 120,
+        }),
+      );
+      await waitForCondition(() => document.querySelector('[role="menu"]'));
+      const download = item('Download');
+      download.click();
+      flushSync();
+      expect(openExternalUrl).toHaveBeenLastCalledWith(
+        new URL('/api/files/file.sig?download=true', window.location.href).href,
+      );
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(document.querySelector('[role="separator"]')).toBeNull();
+      expect(
+        rpcMock.mock.calls.some(([method]) => method === 'file.preview_open'),
+      ).toBe(false);
+    },
+  );
 
   it.each(['browser', 'desktop', 'failure'])(
     'copies a report path through the %s clipboard and restores focus',

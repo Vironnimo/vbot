@@ -3,7 +3,12 @@ import {
   createMediaTransfer,
   interruptedTransfer,
 } from './api/mediaTransfers.js';
-import { isDesktopDeclined } from './desktopBridge.js';
+import {
+  acknowledgeQuickChatCaptures,
+  approveQuickChatCaptures,
+  getQuickChatCapture,
+  isDesktopDeclined,
+} from './desktopBridge.js';
 import { t } from './i18n.js';
 import { containsPotentialApiKey } from './secretDetection.js';
 
@@ -22,7 +27,7 @@ function pngFile(encoded) {
 
 // The native popup owns screenshots and their previews. Keep only handles here
 // until the user sends, independently of the composer's shared draft storage.
-export function createQuickChatCaptures(getApi, windowId) {
+export function createQuickChatCaptures(windowId) {
   let entries = $state.raw([]);
   let focusRequest = $state(0);
   const pending = $derived(entries.filter((entry) => !entry.sent));
@@ -101,7 +106,7 @@ export function createQuickChatCaptures(getApi, windowId) {
       .map((entry) => entry.id);
     if (ids.length) {
       try {
-        await getApi().quickChatApprove(ids);
+        await approveQuickChatCaptures(ids);
       } catch (error) {
         throw new Error(
           isDesktopDeclined(error)
@@ -122,10 +127,7 @@ export function createQuickChatCaptures(getApi, windowId) {
       if (entry.attachment) continue;
       let file;
       try {
-        const api = getApi();
-        const capture = api.quickChatCapture
-          ? await api.quickChatCapture(entry.id)
-          : { base64: await api.quickChatImage(entry.id) };
+        const capture = await getQuickChatCapture(entry.id);
         file = pngFile(capture.base64);
         entry.source = capture.quick_chat;
       } catch (error) {
@@ -165,7 +167,7 @@ export function createQuickChatCaptures(getApi, windowId) {
     entries = [...entries];
     rememberUploads();
     try {
-      await getApi().quickChatSent(batch.map((entry) => entry.id));
+      await acknowledgeQuickChatCaptures(batch.map((entry) => entry.id));
     } catch {
       for (const entry of batch) entry.acknowledgementFailed = true;
       entries = [...entries];

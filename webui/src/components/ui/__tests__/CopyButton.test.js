@@ -38,7 +38,7 @@ describe('CopyButton', () => {
     return document.body.querySelector('button');
   }
 
-  it.each(['browser', 'desktop'])(
+  it.each(['browser', 'desktop', 'popup'])(
     'copies verbatim through the %s clipboard and shows feedback',
     async (accessor) => {
       const writeText = vi.fn().mockResolvedValue(undefined);
@@ -73,7 +73,7 @@ describe('CopyButton', () => {
     expect(button.disabled).toBe(true);
   });
 
-  it.each(['browser', 'desktop'])(
+  it.each(['browser', 'desktop', 'popup'])(
     'keeps the resting state when the %s clipboard refuses access',
     async (accessor) => {
       const writeText = vi.fn().mockRejectedValue(new Error('denied'));
@@ -83,15 +83,20 @@ describe('CopyButton', () => {
       button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await flushAsync();
 
-      expect(writeText).toHaveBeenCalled();
+      expect(writeText).toHaveBeenCalledOnce();
       expect(button.getAttribute('aria-label')).toBe('Copy');
     },
   );
 });
 
 function configureClipboard(accessor, writeText) {
-  const desktop = accessor === 'desktop';
-  window.history.replaceState({}, '', desktop ? '/?accessor=desktop' : '/');
+  const desktop = accessor !== 'browser';
+  const urls = {
+    browser: '/',
+    desktop: '/?accessor=desktop',
+    popup: '/?quick_chat=1',
+  };
+  window.history.replaceState({}, '', urls[accessor]);
   Object.defineProperty(navigator, 'clipboard', {
     value: desktop ? undefined : { writeText },
     configurable: true,

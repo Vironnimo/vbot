@@ -1,7 +1,7 @@
 /** Desktop capability detection and pywebview bridge client.
 
  * The Desktop accessor injects `window.pywebview.api` when the WebUI
- * loads inside pywebview with `?accessor=desktop` in the URL.
+ * loads with `?accessor=desktop` or a restricted API for `?quick_chat=1`.
  */
 
 import { isPlainObject } from './values.js';
@@ -16,6 +16,7 @@ const OPEN_SESSION_EVENT = 'vbot-desktop-open-session';
 const UPDATE_PUSH_EVENT = 'vbot-desktop-update';
 const RESTART_REQUEST_EVENT = 'vbot-desktop-restart';
 const DICTATION_PUSH_EVENT = 'vbot-desktop-dictation';
+const QUICK_CHAT_PUSH_EVENT = 'vbot-quick-chat';
 const COMPUTER_SHARING_PUSH_EVENT = 'vbot-desktop-computer-sharing';
 // The Voice UI works only against this Desktop Voice bridge version.
 const DESKTOP_VOICE_API_VERSION = 4;
@@ -74,13 +75,36 @@ const DESKTOP_DECLINED = 'declined';
 let cachedCapabilities = null;
 let cachedBridgeApi = null;
 
-/** True when the WebUI was loaded through the Desktop accessor URL. */
+/** The main Desktop window can discover the full set of capabilities. */
 export function isDesktopAccessor() {
   if (typeof window === 'undefined') {
     return false;
   }
   const params = new URLSearchParams(window.location.search);
   return params.get('accessor') === 'desktop';
+}
+
+export function isQuickChatWindow() {
+  const params = new URLSearchParams(globalThis.window?.location?.search);
+  return params.get('quick_chat') === '1';
+}
+
+// Older popup bridges offer neither action. Only fall back when the method
+// is absent, never after the Desktop declined or failed an operation.
+export function hasDesktopClipboardWrite() {
+  return (
+    isDesktopAccessor() ||
+    (isQuickChatWindow() &&
+      typeof window.pywebview?.api?.setClipboardText === 'function')
+  );
+}
+
+export function hasDesktopExternalBrowser() {
+  return (
+    isDesktopAccessor() ||
+    (isQuickChatWindow() &&
+      typeof window.pywebview?.api?.openExternalUrl === 'function')
+  );
 }
 
 /** Return whether the pywebview bridge is reachable. */
@@ -766,14 +790,17 @@ function normalizeShortcut(raw) {
 
 // -- Desktop Quick Chat (capability `quickChat`) -----------------------------
 
+function hasQuickChatTarget(raw) {
+  return (
+    isPlainObject(raw) &&
+    ['ephemeral', 'new', 'fixed'].includes(raw.mode) &&
+    typeof raw.agent === 'string' &&
+    typeof raw.session === 'string'
+  );
+}
+
 function normalizeQuickChat(raw) {
-  if (
-    !isPlainObject(raw) ||
-    !['ephemeral', 'new', 'fixed'].includes(raw.mode) ||
-    typeof raw.agent !== 'string' ||
-    typeof raw.session !== 'string' ||
-    !text(raw.key)
-  ) {
+  if (!hasQuickChatTarget(raw) || !text(raw.key)) {
     throw new Error('The Desktop returned invalid Quick Chat settings');
   }
   return {
@@ -799,6 +826,92 @@ export async function setDesktopQuickChat(changes) {
 export async function renameDesktopQuickChatAgent(previous, current) {
   const status = await callBridge('renameQuickChatAgent', previous, current);
   return status === null ? null : normalizeQuickChat(status);
+}
+
+// The popup has a restricted bridge. Subscribe before the initial read so a
+// newer push can establish the state even while that read is still pending.
+export function onQuickChatState(handler) {
+  if (typeof window === 'undefined') return () => {};
+  let version = -1;
+  let reading = false;
+  let disposed = false;
+  let retry;
+  const available = () =>
+    typeof window.pywebview?.api?.quickChatReady === 'function';
+  function receive(state) {
+    if (
+      disposed ||
+      !available() ||
+      !hasQuickChatTarget(state) ||
+      !text(state.agent) ||
+      (state.mode === 'fixed' && !text(state.session)) ||
+      sequenceNumber(state.version) === null ||
+      state.version <= version ||
+      typeof state.visible !== 'boolean' ||
+      typeof state.pinned !== 'boolean' ||
+      (state.error != null &&
+        !['string', 'boolean'].includes(typeof state.error)) ||
+      !Array.isArray(state.captures) ||
+      !state.captures.every(text) ||
+      new Set(state.captures).size !== state.captures.length
+    )
+      return;
+    version = state.version;
+    clearTimeout(retry);
+    handler(state);
+  }
+  const push = (event) => receive(event.detail);
+  async function ready() {
+    if (disposed || reading || version >= 0) return;
+    clearTimeout(retry);
+    if (available()) {
+      reading = true;
+      let state;
+      try {
+        state = await callBridge('quickChatReady');
+      } catch {
+        // The bridge can be injected before the popup is ready. Retry below.
+      }
+      reading = false;
+      receive(state);
+    }
+    if (!disposed && version < 0) retry = setTimeout(ready, 1000);
+  }
+  window.addEventListener(BRIDGE_READY_EVENT, ready);
+  window.addEventListener(QUICK_CHAT_PUSH_EVENT, push);
+  void ready();
+  return () => {
+    disposed = true;
+    clearTimeout(retry);
+    window.removeEventListener(BRIDGE_READY_EVENT, ready);
+    window.removeEventListener(QUICK_CHAT_PUSH_EVENT, push);
+  };
+}
+
+export async function setQuickChatPinned(pinned) {
+  const result = await callBridge('quickChatPin', pinned);
+  if (typeof result !== 'boolean')
+    throw new Error('Invalid Quick Chat pin state');
+  return result;
+}
+
+export async function openQuickChatSession(agent, session) {
+  return (await callBridge('quickChatOpen', agent, session)) === true;
+}
+
+export async function approveQuickChatCaptures(ids) {
+  return callBridge('quickChatApprove', ids);
+}
+
+export async function getQuickChatCapture(id) {
+  if (typeof window.pywebview?.api?.quickChatCapture === 'function')
+    return callBridge('quickChatCapture', id);
+  // Older Desktops supply just the PNG.
+  return { base64: await callBridge('quickChatImage', id) };
+}
+
+export async function acknowledgeQuickChatCaptures(ids) {
+  return callBridge('quickChatSent', ids);
 }
 
 // -- Desktop dictation (capability `dictation`) -------------------------------

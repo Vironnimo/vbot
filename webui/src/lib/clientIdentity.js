@@ -1,4 +1,4 @@
-import { isDesktopAccessor } from './desktopBridge.js';
+import { isDesktopAccessor, isQuickChatWindow } from './desktopBridge.js';
 
 export const ACCESSOR_BROWSER = 'browser';
 export const ACCESSOR_DESKTOP = 'desktop';
@@ -23,12 +23,6 @@ export function isAndroidAccessor() {
 
 // Desktop hosts a separate compact Chat with its own restricted bridge. On
 // the server's presence list it is still a window of the Desktop accessor.
-export function isQuickChatWindow() {
-  return (
-    new URLSearchParams(globalThis.location?.search).get('quick_chat') === '1'
-  );
-}
-
 export function resolveAccessorType() {
   if (isAndroidAccessor()) return ACCESSOR_ANDROID;
   return isDesktopAccessor() || isQuickChatWindow()

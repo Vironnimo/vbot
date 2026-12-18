@@ -19,6 +19,11 @@
   import { createChatSubmissions } from '$lib/chatState/submissions.js';
   import { renameComposerAgent } from '$lib/composerMemory.js';
   import { handleVisibilityChange } from '$lib/connectionState.js';
+  import {
+    onQuickChatState,
+    openQuickChatSession,
+    setQuickChatPinned,
+  } from '$lib/desktopBridge.js';
   import { t } from '$lib/i18n.js';
   import { createQuickChatCaptures } from '$lib/quickChatCaptures.svelte.js';
   import { createAppSetup } from '../../app/setup.svelte.js';
@@ -29,7 +34,6 @@
 
   // The native window owns one conversation and the removable previews. Its
   // private bridge publishes handles only. Reads happen during explicit Send.
-  let api;
   let native = $state.raw(null);
   let agentId = $state('');
   let sessionId = $state('');
@@ -55,7 +59,7 @@
   const windowId =
     new URLSearchParams(location.search).get('desktop_session') ||
     newLaunch().id;
-  const captures = createQuickChatCaptures(() => api, windowId);
+  const captures = createQuickChatCaptures(windowId);
   setContext('quickChatCaptures', captures);
   const draftKey = `~quick:${windowId}`;
   setContext('quickChatEphemeralDraft', () =>
@@ -150,7 +154,6 @@
   setContext('sessionViewEvents', () => events);
 
   function applyState(next) {
-    if (disposed || !api || !next || next.version <= native?.version) return;
     if (!native) {
       restoreTarget(next);
       app.connectServerEvents();
@@ -173,33 +176,16 @@
   }
 
   onMount(() => {
-    const receive = (event) => applyState(event.detail);
+    const unsubscribe = onQuickChatState(applyState);
     const visibility = () => handleVisibilityChange(state.connectionState);
-    let retry;
-    async function ready() {
-      if (disposed || api) return;
-      clearTimeout(retry);
-      if (window.pywebview?.api?.quickChatReady) {
-        api = window.pywebview.api;
-        applyState(await api.quickChatReady().catch(() => null));
-        // A push can establish the initial state before the read settles.
-        if (!native) api = null;
-      }
-      if (!disposed && !native) retry = setTimeout(ready, 1000);
-    }
     const timeout = setTimeout(() => {
       if (!native) missingBridge = true;
     }, 5000);
-    window.addEventListener('pywebviewready', ready);
-    window.addEventListener('vbot-quick-chat', receive);
     document.addEventListener('visibilitychange', visibility);
-    void ready();
     return () => {
       disposed = true;
       clearTimeout(timeout);
-      clearTimeout(retry);
-      window.removeEventListener('pywebviewready', ready);
-      window.removeEventListener('vbot-quick-chat', receive);
+      unsubscribe();
       document.removeEventListener('visibilitychange', visibility);
       captures.destroy();
       app.destroy();
@@ -212,7 +198,7 @@
     pinBusy = true;
     error = '';
     try {
-      pinned = await api.quickChatPin(!pinned);
+      pinned = await setQuickChatPinned(!pinned);
     } catch {
       error = t('quickChat.actionFailed');
     } finally {
@@ -226,7 +212,7 @@
     error = '';
     try {
       const id = qualifyAgentAddress(target.agent_id, target.project_id);
-      if (!(await api.quickChatOpen(id, target.session_id)))
+      if (!(await openQuickChatSession(id, target.session_id)))
         error = t('quickChat.actionFailed');
     } catch {
       error = t('quickChat.actionFailed');
