@@ -295,6 +295,21 @@ async def platform_payload(
     return payload
 
 
+class WebSocketClock:
+    """A controlled monotonic clock for socket ages and SSE windows."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+        self.waits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
 class FakeCodexWebSocket:
     """An in-memory Codex socket replaying one scripted event batch per ``response.create``.
 
