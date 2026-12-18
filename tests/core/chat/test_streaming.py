@@ -392,7 +392,8 @@ def test_tool_calls_are_taken_in_order_once_the_stream_moves_past_them(explicit_
     assert (
         accumulator.add_delta({"type": "tool_call_delta", "slot": 0, "rejection": rejection}) == []
     )
-    # The last call may still grow.
+    # A progress indicator cannot publish, complete or advance the last Call.
+    assert accumulator.add_delta({"type": "model_progress"}) == []
     assert accumulator.take_completed_tool_calls() == []
 
     accumulator.add_delta(_tool_delta('{"path":', name="write", slot=1))

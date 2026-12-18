@@ -697,6 +697,9 @@ class StreamingAccumulator:
                 visible_delta = self._add_reasoning_delta(delta)
             case "tool_call_delta":
                 visible_delta = self._add_tool_call_delta(delta)
+            case "model_progress":
+                # The stall guards already saw progress. Keep any open Call pending.
+                return []
             case "tool_call_done":
                 slot, _ = _tool_call_stream_slot(delta)
                 if slot == self._open_tool_slot:

@@ -146,6 +146,9 @@ async def test_model_deltas_including_tool_call_fragments_reset_the_progress_win
 ) -> None:
     clock = _fake_clock(monkeypatch)
     chunks: list[JsonObject] = [
+        {"type": "heartbeat"},
+        {"type": "model_progress"},
+        {"type": "model_progress"},
         {"type": "tool_call_delta", "id": "call-write", "arguments_delta": '{"content":"'},
         {"type": "tool_call_delta", "id": "call-write", "arguments_delta": 'large plan"}'},
         {"type": "content_delta", "text": "still working"},

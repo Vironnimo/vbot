@@ -13,6 +13,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     RateLimitEvent,
     RateLimitInfo,
+    SystemMessage,
     TextBlock,
     ThinkingBlock,
     ToolUseBlock,
@@ -111,6 +112,12 @@ async def test_tool_calls_wait_for_the_next_masked_request_and_keep_vbot_prompt(
         calls = [part for part in first if part["type"] == "tool_call_delta"]
         assert len(calls) == tool_count
         assert all(call["arguments_delta"] == '{"count": "2"}' for call in calls)
+        # The block start and each nonempty input fragment renew the stall windows without
+        # exposing any of the unfinished Call or duplicating its arguments.
+        progress = {"type": "model_progress"}
+        assert [
+            part for part in first if part["type"] in ("model_progress", "tool_call_delta")
+        ] == [part for call in calls for part in (progress, progress, progress, call)]
         assert [part for part in first if part["type"] == "usage"][-1]["output_tokens"] == 3
         assert not native.result_received.is_set()
         assert native.options.system_prompt == MESSAGES[0]["content"]
@@ -150,21 +157,25 @@ async def test_tool_calls_wait_for_the_next_masked_request_and_keep_vbot_prompt(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "stop_reason,message_stop,expected",
+    "stop_reason,missing,expected",
     [
-        ("max_tokens", True, "output_truncated"),
-        ("model_context_window_exceeded", True, "output_truncated"),
-        (None, True, "unknown"),
-        (None, False, None),
+        ("max_tokens", None, "output_truncated"),
+        ("model_context_window_exceeded", None, "output_truncated"),
+        (None, None, "unknown"),
+        (None, "message_stop", None),
+        ("tool_use", "content_block_stop", None),
+        (None, "content_block_stop", None),
+        ("max_tokens", "content_block_stop", "output_truncated"),
+        ("model_context_window_exceeded", "content_block_stop", "output_truncated"),
     ],
 )
 async def test_cut_tool_messages_close_native_state_instead_of_parking_a_successful_batch(
     native_registry: ClaudeAgentSessions,
     stop_reason: str | None,
-    message_stop: bool,
+    missing: str | None,
     expected: str | None,
 ) -> None:
-    cut_reason, has_message_stop = stop_reason, message_stop
+    cut_reason = stop_reason
 
     class CutNative(FakeNative):
         @override
@@ -176,11 +187,17 @@ async def test_cut_tool_messages_close_native_state_instead_of_parking_a_success
             stop_reason: str | None,
             *,
             message_stop: bool = True,
+            block_stop: bool = True,
         ) -> None:
             await super().response(
-                message_id, blocks, usage, cut_reason, message_stop=has_message_stop
+                message_id,
+                blocks,
+                usage,
+                cut_reason,
+                message_stop=missing != "message_stop",
+                block_stop=missing != "content_block_stop",
             )
-            if not has_message_stop:
+            if missing:
                 await self.events.put({"type": "result", "subtype": "success", "is_error": False})
 
     registry = ClaudeAgentSessions(native_factory=CutNative)  # type: ignore[arg-type]
@@ -188,17 +205,94 @@ async def test_cut_tool_messages_close_native_state_instead_of_parking_a_success
     context = client.request_context_kwargs(agent_id="a", session_id="s")
     try:
         if expected is None:
+            parts = []
             with pytest.raises(ProviderError) as failure:
-                await collect(client, MESSAGES, tools=TOOLS, **context)
+                async for part in client.stream(MESSAGES, model_id="opus", tools=TOOLS, **context):
+                    parts.append(part)
             assert not failure.value.retryable
         else:
             parts = await collect(client, MESSAGES, tools=TOOLS, **context)
             assert parts[-1] == {"type": "finish", "reason": expected}
             assert sum(part["type"] == "finish" for part in parts) == 1
+        if missing == "content_block_stop":
+            assert not any(part["type"] == "tool_call_delta" for part in parts)
         assert FakeNative.instances[-1].closed
         assert not FakeNative.instances[-1].result_received.is_set()
     finally:
         await registry.aclose()
+
+
+@pytest.mark.parametrize("case", ["mismatch", "new-message", "stop-first"])
+def test_streamed_tool_input_requires_the_same_call_and_message(case: str) -> None:
+    name = "mcp__vbot__echo"
+    state = StreamState({name: "echo"}, subscription=True)
+
+    def event(kind: str, **payload: Any) -> list[dict[str, Any]]:
+        return state.consume({"type": "stream_event", "event": {"type": kind, **payload}})
+
+    event("message_start", message={"id": "first"})
+    event(
+        "content_block_start", index=0, content_block={"type": "tool_use", "id": "a", "name": name}
+    )
+    if case != "new-message":
+        event("content_block_stop", index=0)
+    if case == "mismatch":
+        with pytest.raises(ProviderError, match="mismatched"):
+            state.consume(
+                record(AssistantMessage([ToolUseBlock("b", name, {})], "opus", message_id="first"))
+            )
+        assert not state.calls
+        return
+    # A similarly named user argument does not make this a native parse failure.
+    args = {"count": 2, "__unparsedToolInput": {"len": 1, "raw": "x"}}
+    parts = state.consume(
+        record(AssistantMessage([ToolUseBlock("a", name, args)], "opus", message_id="first"))
+    )
+    if case == "new-message":
+        assert not state.calls
+        with pytest.raises(ProviderError, match="cut off"):
+            event("message_start", message={"id": "second"})
+    else:
+        assert [part["id"] for part in parts if part["type"] == "tool_call_delta"] == ["a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["dropped", "invalid-json"])
+async def test_native_recovery_only_forwards_the_replacement_tool_call(
+    native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    original = FakeNative.send
+
+    async def interrupted(
+        native: FakeNative, blocks: list[dict], *, priority: bool = False
+    ) -> None:
+        name = "mcp__vbot__echo"
+        if failure == "invalid-json":
+            # Claude Code reports its own validation failure and corrects the input.
+            error = {"__unparsedToolInput": {"len": 9, "raw": '{"count":'}}
+            await native.response("cut", [ToolUseBlock("partial", name, error)], {}, "tool_use")
+        else:
+            # A synthetic message_stop can precede a new request without an api_retry notice.
+            await native.response(
+                "cut",
+                [TextBlock("Writing"), ToolUseBlock("partial", name, {})],
+                {},
+                None,
+                block_stop=False,
+            )
+        await original(native, blocks, priority=priority)
+
+    monkeypatch.setattr(FakeNative, "send", interrupted)
+    client = adapter(native_registry)
+    context = client.request_context_kwargs(agent_id="a", session_id="retry")
+    try:
+        parts = await collect(client, MESSAGES, tools=TOOLS, **context)
+        assert [part["id"] for part in parts if part["type"] == "tool_call_delta"] == ["tool-1"]
+        assert parts[-1] == {"type": "finish", "reason": "tool_calls"}
+        [native] = FakeNative.instances
+        assert set(native.pending.waiting) == {"tool-1"}
+    finally:
+        await native_registry.aclose()
 
 
 @pytest.mark.asyncio
@@ -380,13 +474,11 @@ async def test_new_process_resumes_canonical_history_as_native_turns(
                     {
                         "type": "tool_result",
                         "tool_use_id": "dup",
-                        "is_error": False,
                         "content": [{"type": "text", "text": "second"}],
                     },
                     {
                         "type": "tool_result",
                         "tool_use_id": "toolu_vbot_0",
-                        "is_error": False,
                         "content": [{"type": "text", "text": "first"}, native_png],
                     },
                 ],
@@ -409,7 +501,6 @@ async def test_new_process_resumes_canonical_history_as_native_turns(
                     {
                         "type": "tool_result",
                         "tool_use_id": "toolu_vbot_2",
-                        "is_error": False,
                         "content": [{"type": "text", "text": "again"}],
                     },
                 ],
@@ -428,8 +519,85 @@ async def test_new_process_resumes_canonical_history_as_native_turns(
         await native_registry.aclose()
 
 
+@pytest.mark.asyncio
+async def test_interleaved_reasoning_binds_the_live_process_and_recovers_in_order(
+    native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = adapter(native_registry)
+    context = client.request_context_kwargs(agent_id="a", session_id="interleaved")
+    original = FakeNative.response
+
+    async def interleaved(
+        native: FakeNative, message_id: str, blocks: list[Any], usage: dict, reason: str
+    ) -> None:
+        if reason == "tool_use":
+            blocks = [
+                TextBlock("Before"),
+                ThinkingBlock("", "c2ln"),
+                blocks[0],
+                TextBlock("After"),
+                ThinkingBlock("Next", "bmV4dA=="),
+                blocks[1],
+            ]
+        await original(native, message_id, blocks, usage, reason)
+
+    monkeypatch.setattr(FakeNative, "tool_count", 2)
+    monkeypatch.setattr(FakeNative, "response", interleaved)
+    try:
+        response = await client.send(MESSAGES, model_id="opus", tools=TOOLS, **context)
+        [first] = FakeNative.instances
+        history = [
+            *MESSAGES,
+            {"role": "assistant", **response},
+            *[
+                {"role": "tool", "tool_call_id": call["id"], "content": "masked result"}
+                for call in response["tool_calls"]
+            ],
+        ]
+        await collect(client, history, tools=TOOLS, **context)
+        assert first.result_received.is_set()
+        history.extend(
+            [{"role": "assistant", "content": "Done"}, {"role": "user", "content": "Go"}]
+        )
+        # Same visible history, different signed state. The old process must not be reused.
+        response["reasoning_meta"]["content_blocks"][1]["signature"] = "bmV3"
+        await collect(client, history, tools=TOOLS, **context)
+        assert first.closed
+        restored = FakeNative.instances[-1].restore
+        assert restored is not None
+        assert restored.transcript[1]["content"] == [
+            {"type": "text", "text": "Before"},
+            {"type": "thinking", "thinking": "", "signature": "c2ln"},
+            {
+                "type": "tool_use",
+                "name": "mcp__vbot__echo",
+                "id": "tool-1",
+                "input": {"count": "2"},
+            },
+            {"type": "text", "text": "After"},
+            {"type": "thinking", "thinking": "Next", "signature": "bmV3"},
+            {
+                "type": "tool_use",
+                "name": "mcp__vbot__echo",
+                "id": "tool-2",
+                "input": {"count": "2"},
+            },
+        ]
+    finally:
+        await native_registry.aclose()
+
+
 def test_signed_reasoning_streams_as_replayable_reasoning_meta() -> None:
     state = StreamState({}, subscription=True)
+    assert state.consume({"type": "stream_event", "event": {"type": "ping"}}) == [
+        {"type": "heartbeat"}
+    ]
+    for estimate in (None, True, 0, -1, 7):
+        frame = SystemMessage("thinking_tokens", {"estimated_tokens_delta": estimate})
+        assert state.consume(record(frame)) == (
+            [{"type": "model_progress"}] if estimate == 7 else []
+        )
+    assert state.usage == {} and not state.reasoning
 
     def event(value: dict[str, Any]) -> dict[str, Any]:
         return {"type": "stream_event", "event": value}
@@ -444,10 +612,16 @@ def test_signed_reasoning_streams_as_replayable_reasoning_meta() -> None:
     streamed: list[dict[str, Any]] = []
     values: list[dict[str, Any]] = [
         {"type": "message_start", "message": {"id": "m1"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": ""}},
         {
             "type": "content_block_start",
             "index": 0,
             "content_block": {"type": "thinking", "thinking": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 0},
         },
         {
             "type": "content_block_delta",
@@ -484,6 +658,7 @@ def test_signed_reasoning_streams_as_replayable_reasoning_meta() -> None:
     signed = {"type": "thinking", "thinking": "Plan", "signature": "c2ln"}
     redacted = {"type": "redacted_thinking", "data": "b3A="}
     assert metas(streamed) == [[signed], [signed, redacted]]
+    assert not any(part["type"] in {"content_delta", "model_progress"} for part in streamed)
     assert [part["text"] for part in streamed if part["type"] == "reasoning_delta"] == [
         "Pl",
         "an",
@@ -1593,6 +1768,7 @@ async def test_unoffered_calls_are_denied_natively_and_can_recover_without_vbot_
         parts = await collect(adapter(registry), MESSAGES)
         assert parts[-1] == {"type": "finish", "reason": "stop"}
         assert not any(part["type"] == "tool_call_delta" for part in parts)
+        assert any(part["type"] == "model_progress" for part in parts)
         assert [part["text"] for part in parts if part["type"] == "content_delta"] == ["Done"]
         usage = [part for part in parts if part["type"] == "usage"][-1]
         assert usage["input_tokens"] == 27 and usage["output_tokens"] == 1_000_000_002

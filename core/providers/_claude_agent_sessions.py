@@ -32,13 +32,14 @@ from core.providers._claude_agent_wire import (
     Restore,
     ResultCost,
     StreamState,
+    continuation_message,
     kind,
     prompt_content,
     record,
     restore,
     write_transcript,
 )
-from core.providers._native_agent_wire import Conversation, visible_message
+from core.providers._native_agent_wire import Conversation
 from core.providers._request_digest import json_digest
 from core.providers.errors import ClaudeAgentLoginRequiredError, ProviderAuthError, ProviderError
 from core.storage import TemporaryFileLease, TemporaryFileManager
@@ -631,7 +632,9 @@ class ClaudeAgentSessions:
                     signature, current = await SDK_POOL.run(
                         lambda: (
                             json_digest([model, system, tools, controls]),
-                            tuple(json_digest(visible_message(m)) for m in conversation_messages),
+                            tuple(
+                                json_digest(continuation_message(m)) for m in conversation_messages
+                            ),
                         )
                     )
                 self._require_active(conversation, entry)
@@ -728,7 +731,11 @@ class ClaudeAgentSessions:
                     ):
                         yield usage
                     deltas = state.consume(native_message)
-                    if state.calls and state.message_stopped:
+                    if (
+                        kind(native_message) == "stream_event"
+                        and deltas
+                        and deltas[-1]["type"] == "finish"
+                    ):
                         # AssistantMessages are content blocks, not API-message boundaries.
                         # Settle every sibling Call and final Usage before yielding finish.
                         if deltas[-1]["reason"] == "tool_calls":
