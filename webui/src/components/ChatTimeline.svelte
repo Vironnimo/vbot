@@ -484,6 +484,15 @@
       touchY = nextTouchY;
     };
     const handleKeyDown = (event) => {
+      const target = event.target;
+      if (
+        event.defaultPrevented ||
+        target?.isContentEditable ||
+        target?.closest?.('textarea, input, select, [role="textbox"]') ||
+        (event.key === ' ' &&
+          target?.closest?.('button, summary, [role="button"]'))
+      )
+        return;
       if (['ArrowUp', 'PageUp', 'Home'].includes(event.key))
         noteMotion(event, -1);
       else if (['ArrowDown', 'PageDown', 'End'].includes(event.key))

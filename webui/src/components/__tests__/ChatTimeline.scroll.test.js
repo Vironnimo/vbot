@@ -324,11 +324,16 @@ describe('ChatTimeline scrolling', () => {
       messageItem({
         id: 'message-older-boundary',
         role: 'user',
+        editable: true,
         content: 'Oldest loaded message',
         timestamp: '2026-05-10T09:00:00',
       }),
     ];
-    timeline.render(sessionState, { hasOlderHistory: true, onLoadOlder });
+    timeline.render(sessionState, {
+      hasOlderHistory: true,
+      onLoadOlder,
+      onEditMessage: vi.fn(),
+    });
 
     const messages = document.querySelector('.messages');
     Object.defineProperty(messages, 'scrollHeight', {
@@ -345,6 +350,19 @@ describe('ChatTimeline scrolling', () => {
       value: 0,
     });
     await tick();
+    document.querySelector('.message-edit').click();
+    flushSync();
+    const editor = document.querySelector('.message-edit-form textarea');
+    for (const key of ['Home', 'ArrowUp', 'PageUp', ' ']) {
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          shiftKey: key === ' ',
+        }),
+      );
+    }
+    expect(onLoadOlder).not.toHaveBeenCalled();
     messages.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
     messages.dispatchEvent(new Event('scroll'));
 
