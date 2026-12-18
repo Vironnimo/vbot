@@ -690,11 +690,16 @@ describe('ChatTimeline messages', () => {
             reasoningItem(sections.join('\n\n'), {
               reasoningSummary: sections,
               streaming: true,
+              durationEstimateMs: 1200,
             }),
           ]),
         ],
       });
       timeline.render(sessionState);
+      expect(
+        document.querySelector('.reasoning-header .reasoning-duration')
+          .textContent,
+      ).toBe('1.2s');
       openDisclosures('.reasoning-block');
       expect(
         document.querySelectorAll('.reasoning-summary__section'),
@@ -705,7 +710,6 @@ describe('ChatTimeline messages', () => {
       expect(
         document.querySelector('.reasoning-summary__count').textContent,
       ).toBe(t('chat.reasoning.sections', { count: 2 }));
-      expect(document.querySelector('.reasoning-duration')).toBeNull();
 
       applyTimelineEvent(sessionState, 'timeline_snapshot', {
         run_id: 'summary-run',
@@ -714,6 +718,7 @@ describe('ChatTimeline messages', () => {
           assistantRun('summary-run', [
             reasoningItem(sections.join('\n\n'), {
               reasoningSummary: sections,
+              durationMs: 3200,
             }),
             outputItem('I will check the relevant Tool next.'),
           ]),
@@ -722,6 +727,10 @@ describe('ChatTimeline messages', () => {
       // Remount as a reconnect would, using the stable Run projection.
       await timeline.unmount();
       timeline.render(sessionState);
+      expect(
+        document.querySelector('.reasoning-header .reasoning-duration')
+          .textContent,
+      ).toBe('3.2s');
       openDisclosures('.reasoning-block');
       expect(document.querySelectorAll('.reasoning-summary')).toHaveLength(1);
       expect(
@@ -761,6 +770,7 @@ describe('ChatTimeline messages', () => {
           document.querySelectorAll('.reasoning-summary__section'),
         ).toHaveLength(2);
         expect(document.querySelector('.reasoning-summary__title')).toBeNull();
+        expect(document.querySelector('.reasoning-duration')).toBeNull();
         expect(
           document.querySelector('summary').getAttribute('aria-label'),
         ).toBe(t('chat.reasoning.summary'));

@@ -14,6 +14,7 @@
     durationLabel = '',
     onOpenChange = () => {},
   } = $props();
+  const durationId = $props.id();
   const sections = $derived(
     Array.isArray(summary) ? summary.filter((text) => text.trim()) : [],
   );
@@ -46,6 +47,7 @@
   <summary
     class="reasoning-header"
     aria-label={title ? `${label}: ${title}` : label}
+    aria-describedby={durationLabel ? durationId : undefined}
   >
     <span class="reasoning-spacer" aria-hidden="true"></span>
     <span class="reasoning-summary__label">{label}</span>
@@ -56,8 +58,9 @@
           count: sections.length,
         })}</span
       >
-    {:else if !isSummary && durationLabel}
-      <span class="reasoning-duration">{durationLabel}</span>
+    {/if}
+    {#if durationLabel}
+      <span id={durationId} class="reasoning-duration">{durationLabel}</span>
     {/if}
     {#if working}<span class="streaming-caret" aria-hidden="true"></span>{/if}
     <svg
