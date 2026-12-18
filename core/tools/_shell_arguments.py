@@ -98,6 +98,7 @@ _FIELD_ALIASES = SpellingAliases(
         "command": ("cmd", "cmdline", "command_line", "script", "shell_command", "argv"),
         "commands": ("commands",),
         "workdir": ("cwd", "dir", "directory", "working_directory", "working_dir"),
+        "detached": ("detach",),
         "timeout_seconds": ("timeout_secs", "timeout_sec", "timeout_s"),
         "timeout_ms": ("timeout_millis", "timeout_milliseconds"),
     }
@@ -106,6 +107,8 @@ _MODE_VALUES = {
     **dict.fromkeys(
         ("foreground", "fg", "front", "fore", "auto", "sync", "blocking", "wait"), "foreground"
     ),
+    # These legacy mode spellings have always requested a managed command.
+    # Only the separate boolean opts out of vBot's process lifetime.
     **dict.fromkeys(("background", "bg", "back", "async", "detach", "detached"), "background"),
 }
 _BACKGROUND_FLAGS = frozenset({"background", "isbackground"})
@@ -170,11 +173,16 @@ argument_shell_name = ContextVar("argument_shell_name", default=SHELL_MODEL_NAME
 def normalize_shell_arguments(arguments: Any, *, windows: bool | None = None) -> Any:
     name = SHELL_MODEL_NAME if windows is None else ("powershell" if windows else "bash")
     with argument_shell_name.set(name):
-        return _normalize_shell_arguments(arguments, windows=windows)
+        normalized = _normalize_shell_arguments(arguments, windows=windows)
+        # A wrapper can split the lifetime request across both levels. Check
+        # it before dropping notify_on_complete or folding mode into a flag.
+        if isinstance(normalized, dict):
+            _translate_foreign_fields(normalized)
+        return normalized
 
 
 def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
-    """Map one shell call onto command, workdir, timeout, run_in_background, env_keys, and env.
+    """Normalize one shell call, including the requested process lifetime.
 
     Fields that cannot have an effect are collected under ``NO_EFFECT_FIELDS``.
     """
@@ -187,7 +195,14 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
             "commands": _single_command,
             "mode": _mode_value,
         },
-        empty_as_omitted=("command", "workdir", "description", "mode", "run_in_background"),
+        empty_as_omitted=(
+            "command",
+            "workdir",
+            "description",
+            "mode",
+            "run_in_background",
+            "detached",
+        ),
     )
     if not isinstance(normalized, dict):
         return normalized
@@ -210,7 +225,7 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
                         )
                     )
                 del inner[key]
-        for key, value in normalize_shell_arguments(inner, windows=windows).items():
+        for key, value in _normalize_shell_arguments(inner, windows=windows).items():
             if key in normalized and normalized[key] != value:
                 raise ValueError(_not_run(f"{key} is given twice with different values."))
             normalized[key] = value
@@ -220,7 +235,6 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
         del normalized["env_keys"]
     elif isinstance(normalized.get("env_keys"), str):
         normalized["env_keys"] = [normalized["env_keys"]]
-    _translate_foreign_fields(normalized)
     return normalized
 
 
@@ -316,6 +330,11 @@ def _flag(key: str, value: Any) -> bool:
 
 
 def _translate_foreign_fields(arguments: dict[str, Any]) -> None:
+    detached = _flag("detached", arguments.get("detached", False))
+    if detached and arguments.get("mode") == "foreground":
+        raise ValueError(
+            _not_run("Omit detached to wait or omit mode to start an independent process.")
+        )
     # Each field that asks for the background (True) or the foreground, as sent.
     requests: list[tuple[str, bool]] = []
     no_effect: dict[str, str] = {}
@@ -343,6 +362,10 @@ def _translate_foreign_fields(arguments: dict[str, Any]) -> None:
             text = arguments.pop(key)
             if isinstance(text, str) and text.strip() and not arguments.get("description"):
                 arguments["description"] = text
+        elif detached and word == "notifyoncomplete" and _flag(key, arguments[key]):
+            raise ValueError(
+                _not_run(f"Detached commands have no exit notification. Omit {key} or detached.")
+            )
         elif word in _SATISFIED_FIELDS:
             del arguments[key]
         elif word in _ELEVATION_FIELDS or word == "sandboxpermissions":
@@ -371,6 +394,13 @@ def _translate_foreign_fields(arguments: dict[str, Any]) -> None:
 
     if requests:
         arguments["run_in_background"] = _background_request(requests)
+        if detached and arguments["run_in_background"]:
+            raise ValueError(
+                _not_run(
+                    "Choose detached for an independent process or run_in_background "
+                    "for one vBot manages."
+                )
+            )
     if no_effect:
         # Nested calls can already carry these notes. Leave a malformed value
         # intact so the Tool contract can refuse it before the command starts.
@@ -710,6 +740,7 @@ class _ShellCall:
     wait_seconds: float
     timeout_given: bool
     background: bool
+    detached: bool
     variables: dict[str, str]
     credential_names: tuple[str, ...]
     notes: tuple[str, ...]
@@ -810,6 +841,12 @@ def _parse_call(
     command = unescape_references(command)
     description = optional_string(arguments.get("description"), field_name="description")
     background = arguments.get("run_in_background") is True
+    detached = arguments.get("detached") is True
+    if detached and context.ssh_directory is not None:
+        raise _call_error(
+            "vBot cannot detach a command on an SSH host. Use the remote host's service manager "
+            "for an independent process."
+        )
     timeout, note = resolve_timeout(
         optional_number(arguments.get("timeout"), field_name="timeout"),
         optional_number(arguments.get("timeout_ms"), field_name="timeout_ms"),
@@ -822,7 +859,7 @@ def _parse_call(
         raise _call_error("timeout must be 0 or more seconds.")
     wait_seconds, timeout_given = SHELL_DEFAULT_WAIT_SECONDS, False
     # A call in the background does not wait: its timeout has nothing to bound.
-    if timeout is not None and not background:
+    if timeout is not None and not background and not detached:
         if note is not None:
             notes.append(f"{note} Set timeout to {SHELL_MAX_WAIT_SECONDS:g} for the maximum wait.")
         if timeout == 0:
@@ -929,6 +966,7 @@ def _parse_call(
         wait_seconds=wait_seconds,
         timeout_given=timeout_given,
         background=background,
+        detached=detached,
         variables=variables,
         credential_names=tuple(granted_requests.values()),
         notes=tuple(notes),

@@ -136,6 +136,8 @@ async def test_himalaya_leases_only_enabled_owned_mailboxes_for_one_command(
         assert (await shell.returned(plain))["ok"]
 
         request = {"command": "himalaya", "env_keys": [CONFIG_KEY]}
+        refused = await shell.call({**request, "detached": True})
+        assert refused["error"]["code"] == "invalid_arguments"
         call = shell.call({**request, "run_in_background": True})
         process = await shell.started(2)
         assert (await shell.returned(call))["ok"]
@@ -223,6 +225,7 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     for remote in (context, windows):
         for malformed in (
             {"command": "build", "workdir": "project:local"},
+            {"command": "build", "detached": True},
             {"command": "build", "workdir": "ssh://other/directory"},
             {"command": "echo 'a\0b'"},
         ):
@@ -647,7 +650,9 @@ async def test_agent_secrets_reach_only_the_command_environment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["permissions", "workdir", "shell", "launch", "unicode", "nul"])
+@pytest.mark.parametrize(
+    "failure", ["permissions", "workdir", "shell", "launch", "unicode", "nul", "detached_closed"]
+)
 async def test_one_time_secrets_are_spent_only_after_shell_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -702,8 +707,17 @@ async def test_one_time_secrets_are_spent_only_after_shell_preparation(
     ) as shell:
         if failure == "launch":
             shell.launcher.error = OSError(errno.EAGAIN, "test launch unavailable")
+        if failure == "detached_closed":
+            await shell.manager.shutdown()
         keys = ["ONE_TIME", "API_TOKEN"] if failure == "nul" else ["ONE_TIME"]
-        result = await shell.call({"command": "login", "env_keys": keys, "workdir": str(directory)})
+        result = await shell.call(
+            {
+                "command": "login",
+                "env_keys": keys,
+                "workdir": str(directory),
+                "detached": failure == "detached_closed",
+            }
+        )
         assert resolved
         assert not shell.launcher.processes
         assert result["error"]["code"] == (
@@ -889,6 +903,13 @@ async def test_calls_refused_before_the_start_run_nothing(
     nul = await shell.call({"command": "ls", "env": {"DATA": "a\x00b"}})
     for malformed in (
         {"command": "ls", "is_background": 0.5},
+        {"command": "ls", "detached": "maybe"},
+        {"command": "ls", "detached": True, "run_in_background": True},
+        {"command": "ls", "detached": True, "mode": "foreground"},
+        {"command": "ls", "detached": True, "notify_on_complete": True},
+        {"detached": True, "action": {"command": "ls", "mode": "foreground"}},
+        {"detached": True, "action": {"command": "ls", "notifyOnComplete": True}},
+        {"command": "ls", "mode": "background", "detached": True},
         {"command": "echo '\ud800'"},
         {"command": ["program", "a\0b", "last"]},
         {"command": "ls", "env": {"DATA": "\udfff", "EMPTY": ""}},
@@ -1070,9 +1091,10 @@ async def test_a_closed_session_is_identified_when_its_command_cannot_start(tmp_
     with contextlib.closing(ChatSessionManager(data_dir)) as sessions:
         async with command_harness(tmp_path, checkpoint_store=sessions) as commands:
             shell = Shell(commands)
-            failure = (await shell.call({"command": "build"}))["error"]
-            assert (failure["code"], failure["retryable"]) == ("command_not_started", False)
-            assert "Session" in failure["message"]
+            for detached in (False, True):
+                failure = (await shell.call({"command": "build", "detached": detached}))["error"]
+                assert (failure["code"], failure["retryable"]) == ("command_not_started", False)
+                assert "Session" in failure["message"]
             assert shell.launcher.argv == []
 
 

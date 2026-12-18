@@ -107,8 +107,16 @@ _TIMEOUT_PARAMETER: JsonObject = {
 _RUN_IN_BACKGROUND_PARAMETER: JsonObject = {
     "type": "boolean",
     "description": (
-        "Use for servers, watchers and other commands whose result your next step does not "
-        f"need, instead of {_DETACHED_START}. Omit to wait for the command."
+        "Use for test servers, watchers and other commands whose result your next step "
+        "does not need, instead of "
+        f"{_DETACHED_START}. vBot stops it on shutdown and reports its exit."
+    ),
+}
+_DETACHED_PARAMETER: JsonObject = {
+    "type": "boolean",
+    "description": (
+        "Use for apps or servers you start for the user to run independently of vBot. "
+        "Run the program directly. Returns a PID without output or exit notification."
     ),
 }
 _ENV_KEYS_PARAMETER: JsonObject = {
@@ -130,6 +138,7 @@ SHELL_TOOL_PARAMETERS: JsonObject = {
         "workdir": _WORKDIR_PARAMETER,
         "timeout": _TIMEOUT_PARAMETER,
         "run_in_background": _RUN_IN_BACKGROUND_PARAMETER,
+        "detached": _DETACHED_PARAMETER,
         "env_keys": _ENV_KEYS_PARAMETER,
     },
     "required": ["command"],

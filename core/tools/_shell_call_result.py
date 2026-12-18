@@ -10,6 +10,7 @@ from core.tools._shell_arguments import _ShellCall
 from core.tools._shell_definition import SHELL_DEFAULT_WAIT_SECONDS
 from core.tools._shell_display import record_command_stop
 from core.tools._shell_results import (
+    CONSUMED_SECRETS_NOTE,
     SHELL_TOOL_NAME,
     ToolNames,
     duration,
@@ -17,13 +18,15 @@ from core.tools._shell_results import (
     holding_stage,
     not_run_problem,
     output_encoding_note,
+    powershell_start_problem,
+    process_text,
     programmatic_output,
     running_output_note,
     running_output_text,
     silence_note,
     stop_action,
 )
-from core.tools.command_manager import CommandManager, CommandReport
+from core.tools.command_manager import CommandManager, CommandReport, DetachedStart
 from core.tools.shell_hints import sleeps
 from core.tools.tools import JsonObject, ToolContext, tool_failure, tool_success
 from core.utils.logging import get_logger
@@ -112,6 +115,48 @@ async def background_result(
         idle=idle,
         recovery_failed=recovery_failed,
     )
+
+
+def detached_result(
+    call: _ShellCall, receipt: DetachedStart | None, spent: bool, shell_name: str
+) -> JsonObject:
+    """Report only what was observed at startup. A launcher may exit before its app."""
+    if receipt is None:
+        message = (
+            "vBot could not confirm the detached launch. The command may have run. "
+            "Check its effects before retrying."
+        )
+        if spent:
+            message += f" {CONSUMED_SECRETS_NOTE}"
+        return tool_failure("command_start_unknown", message, retryable=False)
+    if problem := powershell_start_problem(receipt.not_run, call.workdir, spent):
+        return tool_failure(
+            "command_not_started", f"{shell_name} was not run: {problem[0]}", retryable=problem[1]
+        )
+    # PowerShell normally waits for a console program but can exit as soon
+    # as a GUI opens. Prefer the actual app's PID in both cases.
+    data: JsonObject
+    if len(receipt.children) == 1 and not receipt.exit_code:
+        child = receipt.children[0]
+        data = {"status": "detached", "pid": child.pid, "process": child.name}
+    else:
+        if receipt.exit_code is None:
+            data = {"status": "detached", "pid": receipt.pid}
+        else:
+            data = {"status": "exited", "shell_pid": receipt.pid, "exit_code": receipt.exit_code}
+        if receipt.children:
+            data["still_running"] = [process_text(child) for child in receipt.children]
+    notes = list(call.notes)
+    if receipt.powershell_error:
+        data["powershell_error"] = True
+        notes.append(
+            "PowerShell reported an error during startup. Check what started before retrying."
+        )
+    if spent and (receipt.powershell_error or receipt.exit_code):
+        notes.append(CONSUMED_SECRETS_NOTE)
+    if notes:
+        data["notes"] = notes
+    return tool_success(data)
 
 
 async def shell_result(

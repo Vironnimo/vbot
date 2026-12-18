@@ -126,8 +126,9 @@ async def test_shell_review_waits_before_launch_and_hard_denials_skip_review(
         analyzer=FakeAnalyzer(plan("git push origin")),
         permissions=restricted(tmp_path, deny=["Shell(git push *)"]),
     ) as shell:
-        result = await shell.call({"command": "git push origin"})
-        assert result["error"]["code"] == "permission_denied"
+        for detached in (False, True):
+            result = await shell.call({"command": "git push origin", "detached": detached})
+            assert result["error"]["code"] == "permission_denied"
         assert reviewed == [] and shell.launcher.processes == []
 
 
@@ -327,6 +328,9 @@ async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_a
         analyzer=analyzer,
         permissions=restricted(tmp_path),
     ) as shell:
+        refused = await shell.call({"command": "vbot server status", "detached": True})
+        assert refused["error"]["code"] == "invalid_arguments"
+        cli.issue.assert_not_called()
         call = shell.call({"command": "vbot server status", "timeout": 1})
         process = await shell.started()
         command, env = launched(shell.launcher)

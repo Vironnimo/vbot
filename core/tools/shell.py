@@ -38,7 +38,12 @@ from core.tools._shell_arguments import (
 from core.tools._shell_arguments import (
     shell_display_values as shell_display_values,
 )
-from core.tools._shell_call_result import background_result, shell_result, waited_hint
+from core.tools._shell_call_result import (
+    background_result,
+    detached_result,
+    shell_result,
+    waited_hint,
+)
 from core.tools._shell_display import shell_detail_blocks
 from core.tools._shell_hint_common import _DEV_NULL_HINT
 from core.tools._shell_launch import (
@@ -324,6 +329,11 @@ class ShellTool:
         mailboxes: tuple[ChannelConfig, ...] = ()
         binary_directory = None
         if himalaya.CONFIG_KEY in call.credential_names:
+            if call.detached:
+                raise ToolContractError(
+                    f"{shell_name} was not run. Mailbox access needs a temporary configuration "
+                    "that vBot removes when the command ends. Omit detached for this call."
+                )
             if context.project_id is not None:
                 return _cannot_start(
                     "Project Agents have no mailbox access. Use a local Session of an "
@@ -348,7 +358,7 @@ class ShellTool:
         opaque_names = set(credential_sources)
         if confined:
             _check_environment_names(call.variables, opaque_names)
-        scratch = await self._scratch(context) if target is None else None
+        scratch = await self._scratch(context) if target is None and not call.detached else None
         if scratch is not None:
             call = call.with_scratch(scratch, opaque_names)
         object.__setattr__(context, "shell_credential_sources", tuple(credential_sources.items()))
@@ -378,6 +388,11 @@ class ShellTool:
             uses_cli = await self._check_permissions(
                 context, call, arguments, checked_environment.visible
             )
+            if uses_cli and call.detached:
+                raise ToolContractError(
+                    f"{shell_name} was not run. This vbot command needs the Run's temporary "
+                    "CLI access. Omit detached for this call."
+                )
         review = await self._review(context, arguments, call, confined)
         if review is False:
             return tool_failure(
@@ -410,7 +425,7 @@ class ShellTool:
 
                 grants.push_async_callback(remove_mailbox_files)
             handoff = None
-            if target is None and (not confined or uses_cli):
+            if target is None and not call.detached and (not confined or uses_cli):
                 handoff = issue_for_tool_context(self._update_handoffs, context)
                 if handoff is not None:
                     grants.callback(handoff.release)
@@ -420,7 +435,7 @@ class ShellTool:
                 )
                 grants.callback(cli_grant.release)
             try:
-                command_id = await self._start(
+                launch = await self._start(
                     context,
                     arguments,
                     call,
@@ -442,6 +457,9 @@ class ShellTool:
                 )
             except _NotStartedError as failure:
                 return failure.result
+            if isinstance(launch, dict):
+                return launch
+            command_id = launch
             if handoff is not None or cli_grant is not None or mailboxes:
                 self._keep(self._release_when_finished(command_id, grants.pop_all().aclose))
         if call.background:
@@ -640,7 +658,7 @@ class ShellTool:
         mailboxes: tuple[ChannelConfig, ...],
         binary_directory: Path | None,
         refresh_environment: bool,
-    ) -> str:
+    ) -> str | JsonObject:
         shell_name = context.model_tool_name(SHELL_TOOL_NAME)
         target = context.ssh_directory
 
@@ -778,8 +796,14 @@ class ShellTool:
                 {"tool_call_id": context.tool_call_id, "command_id": command_id, "output": output},
             )
 
-        if self._secrets is not None and secret_uses:
+        spent = False
+
+        async def authorize_execution() -> None:
+            nonlocal spent
             secrets = self._secrets
+            if secrets is None or not secret_uses:
+                await authorize_launch()
+                return
 
             def consume() -> None:
                 if context.is_cancelled():
@@ -796,21 +820,30 @@ class ShellTool:
                 await secrets.validate_prepared_values_async(secret_uses)
                 await secrets.run_guarded(authorize_launch, consume)
             except SecretUseError as error:
-                started.cancel()
                 raise _NotStartedError(
                     tool_failure(
                         "secret_unavailable",
                         f"{shell_name} was not run: {error}",
                     )
                 ) from error
-            except BaseException:
-                started.cancel()
-                raise
             context.record_secret_uses(describe_uses(secret_uses))
-        else:
-            await authorize_launch()
-        spent = any(use.secret is not None and use.secret.lifetime == "once" for use in secret_uses)
+            spent = any(
+                use.secret is not None and use.secret.lifetime == "once" for use in secret_uses
+            )
+
         try:
+            owner = CommandOwner(context.project_id, context.agent_id, context.session_id)
+            if call.detached:
+                receipt = await self._commands.launch_detached(
+                    owner,
+                    start,
+                    cwd=call.local_workdir,
+                    origin_run_id=context.run_id,
+                    execution_owner=context.execution_owner,
+                    authorize=authorize_execution,
+                )
+                return await run_tool_worker(detached_result, call, receipt, spent, shell_name)
+            await authorize_execution()
             report_directory: PurePath = call.workdir
             ssh_client_directory = None
             if target is not None:
@@ -820,7 +853,7 @@ class ShellTool:
                 if target.platform == "windows":
                     report_directory = PureWindowsPath(target.native_path(call.workdir.as_posix()))
             handle = await self._commands.launch(
-                CommandOwner(context.project_id, context.agent_id, context.session_id),
+                owner,
                 start.argv,
                 command=call.command,
                 description=call.description,
@@ -1016,7 +1049,7 @@ def register_shell_tool(
         tool,
         summary="Run shell commands.",
         family="execution",
-        announce_changes=("description",),
+        announce_changes=("description", "parameters.detached"),
         open_input_schema=True,
         unadvertised_parameters=SHELL_UNADVERTISED_PARAMETERS,
         argument_normalizer=normalize_shell_arguments,

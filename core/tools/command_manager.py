@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path, PurePath
 
@@ -32,10 +32,17 @@ from core.utils.ids import new_id
 from core.utils.logging import get_logger
 
 from ._command_checkpoint import CommandCheckpoints, CommandCheckpointStore
+from ._command_detached import DetachedStart
 from ._command_launch import PipeLauncher
 from ._command_output import command_output_host, read_log
 from ._command_record import BlockingRunner, CommandRecord, CommandServices
-from ._command_start import CommandStart, await_started, command_io_worker, command_stop_worker
+from ._command_start import (
+    CommandStart,
+    await_started,
+    command_io_worker,
+    command_stop_worker,
+    start_detached,
+)
 from ._command_types import (
     COMMAND_DRAIN_SECONDS,
     COMMAND_HEAD_CHARS,
@@ -77,9 +84,17 @@ from ._command_types import (
 from ._interpreter_host import InterpreterHost
 from ._powershell import PowerShellRequest
 from ._service_detection import SERVICE_POLL_SECONDS, ListeningReader, ServiceDetection
+from ._shell_launch import HostShellStart
 from .process_tree import ProcessTreeTracker, listening_pids, track_process_tree
 
 _LOGGER = get_logger("tools.command_manager")
+
+
+@dataclass(frozen=True, slots=True)
+class _LaunchScope:
+    owner: CommandOwner
+    origin_run_id: str
+    execution_owner: RunExecutionOwner | None
 
 
 class CommandManager:
@@ -159,7 +174,7 @@ class CommandManager:
             already_delivered=self._checkpoints.already_delivered if self._checkpoints else None,
         )
         self._records: dict[str, CommandRecord] = {}
-        self._pending: dict[asyncio.Task[CommandRecord], CommandStart] = {}
+        self._pending: dict[asyncio.Task[object], _LaunchScope] = {}
         self._callbacks: list[CommandChangedCallback] = []
         # Runs being cancelled: their foreground commands stop and no new one starts.
         self._cancelled_runs: set[str] = set()
@@ -328,6 +343,37 @@ class CommandManager:
 
     # Commands
 
+    async def launch_detached(
+        self,
+        owner: CommandOwner,
+        start: HostShellStart,
+        *,
+        cwd: Path,
+        origin_run_id: str,
+        execution_owner: RunExecutionOwner | None,
+        authorize: Callable[[], Awaitable[None]],
+    ) -> DetachedStart | None:
+        """Admit and settle the launch, without retaining a command or its processes."""
+
+        async def handoff() -> DetachedStart | None:
+            if (
+                self._checkpoints is not None
+                and await self._checkpoints.capture_generation(owner) is None
+            ):
+                raise CommandNotStartedError("This Session has closed")
+            # The final permission check can spend one-time Secrets. Reserve
+            # capacity and check Session ownership before that point.
+            await authorize()
+            return await start_detached(start, cwd)
+
+        self._admit(origin_run_id, execution_owner)
+        task = asyncio.create_task(handoff())
+        self._pending[task] = _LaunchScope(owner, origin_run_id, execution_owner)
+        try:
+            return await task
+        finally:
+            self._pending.pop(task, None)
+
     async def launch(
         self,
         owner: CommandOwner,
@@ -412,7 +458,7 @@ class CommandManager:
             ssh_host=ssh_host,
         )
         task = asyncio.create_task(self._launch_admitted(call, permissions))
-        self._pending[task] = call
+        self._pending[task] = _LaunchScope(owner, origin_run_id, execution_owner)
         try:
             record = await await_started(task)
         finally:
@@ -923,7 +969,7 @@ def _raise_unconfirmed(records: list[CommandRecord]) -> None:
         )
 
 
-async def _settle(launches: list[asyncio.Task[CommandRecord]]) -> None:
+async def _settle(launches: list[asyncio.Task[object]]) -> None:
     """Wait until the launches in progress started their commands or failed."""
     if launches:
         await asyncio.gather(*(asyncio.shield(task) for task in launches), return_exceptions=True)
@@ -966,6 +1012,7 @@ __all__ = [
     "CommandStopError",
     "CommandTranscript",
     "CommandWaitOutcome",
+    "DetachedStart",
     "CompletionSink",
     "LogLoss",
     "NotRunReason",

@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
 
+import psutil  # type: ignore[import-untyped]
 import pytest
 
 from core.computers.ssh import SshDirectory
@@ -40,7 +41,9 @@ from core.tools.shell import (
 )
 from core.tools.shell_environment import CommandEnvironment, terminal_environment
 from core.tools.tools import JsonObject, ToolContext, ToolRegistry
+from core.tools.update_handoff import UpdateHandoffs
 from tests.core.tools.command_manager_helpers import (
+    OWNER,
     FakeSink,
 )
 from tests.core.tools.shell_test_support import (
@@ -199,6 +202,62 @@ def _program(arguments: str) -> str:
     if sys.platform == "win32":
         return f"& '{sys.executable}' {arguments}"
     return f"'{sys.executable}' {arguments}"
+
+
+@real_shell_only
+@pytest.mark.usefixtures("share_compiled_host_cache")
+@pytest.mark.asyncio
+async def test_detached_program_outlives_the_manager_without_a_completion(tmp_path: Path) -> None:
+    # Only a real shell catches inherited pipes, killing an observer Job on
+    # close, and reporting the launcher's PID in place of the program's.
+    directory = tmp_path / "app"
+    directory.mkdir()
+    (directory / "app.py").write_text(
+        "import os, time, pathlib\n"
+        "assert 'VBOT_UPDATE_HANDOFF' not in os.environ\n"
+        "pathlib.Path(os.environ['MARKER']).write_text(str(os.getpid()))\n"
+        "time.sleep(15)\n",  # Bounded even when the test fails before cleanup.
+        encoding="utf-8",
+    )
+    program = getattr(sys, "_base_executable", None) or sys.executable
+    async with started_shell(tmp_path, update_handoffs=UpdateHandoffs(tmp_path)) as shell:
+        result = data(
+            await shell.call(
+                {
+                    "command": [program, "-I", "-S", "app.py"],
+                    "workdir": "app",
+                    "env": {"MARKER": "started"},
+                    "detached": "true",
+                }
+            )
+        )
+        pid = int((directory / "started").read_text(encoding="utf-8"))
+        process = psutil.Process(pid)
+        parent = process.parent() if sys.platform == "win32" else None
+        try:
+            assert (result["status"], result["pid"]) == ("detached", pid)
+            assert not {"command_id", "log", "output"} & result.keys()
+            assert not shell.manager.commands([OWNER])
+            assert not shell.live_output and not shell.background_callbacks
+            await shell.manager.shutdown()
+            assert process.is_running()
+        finally:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
+            await asyncio.to_thread(process.wait, timeout=5)
+            if parent is not None:
+                await asyncio.to_thread(parent.wait, timeout=5)
+        assert not shell.sink.submissions
+
+
+@real_shell_only
+@pytest.mark.usefixtures("share_compiled_host_cache")
+@pytest.mark.asyncio
+async def test_detached_launch_reports_an_immediate_failure(shell: Shell) -> None:
+    result = data(await shell.call({"command": "exit 23", "detached": True}))
+    assert (result["status"], result["exit_code"]) == ("exited", 23)
+    assert "pid" not in result and result["shell_pid"] > 0
+    assert "command_id" not in result and not shell.sink.submissions
 
 
 @real_shell_only
@@ -419,13 +478,14 @@ async def test_each_command_launch_ensures_its_sessions_scratch_tmp(
         assert "private Scratch lookup details" not in caplog.text
 
 
-def test_definition_states_the_host_shell_and_its_detached_start() -> None:
+def test_definition_states_the_host_shell_and_its_launch_options() -> None:
     windows = sys.platform == "win32"
     background = SHELL_TOOL_PARAMETERS["properties"]["run_in_background"]["description"]
 
     assert ("Write PowerShell, not bash or cmd:" in SHELL_TOOL_DESCRIPTION) is windows
     assert ("Use bash syntax." in SHELL_TOOL_DESCRIPTION) is not windows
     assert f"instead of {'Start-Process' if windows else 'nohup'} or a trailing &." in background
+    assert SHELL_TOOL_PARAMETERS["properties"]["detached"]["type"] == "boolean"
     # The handler caps the wait; the schema names no maximum.
     assert "maximum" not in SHELL_TOOL_PARAMETERS["properties"]["timeout"]
 
