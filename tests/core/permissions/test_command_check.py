@@ -510,6 +510,9 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
         pytest.param("bash", "cat ../outside.txt", "not_permitted", id="bash-read-outside"),
         pytest.param("bash", "rm -r build && git status", None, id="bash-inside"),
         pytest.param(
+            "bash", "cd repo; git log -L :compute:src/main.py -1", None, id="git-function-history"
+        ),
+        pytest.param(
             "cmd", 'if not exist "secrets/key.txt" echo absent', "deny_rule", id="cmd-exist-denied"
         ),
         pytest.param(
@@ -876,6 +879,14 @@ async def test_powershell_search_refusals_distinguish_syntax_and_binding_errors(
     split = await assess(r'rg -n "start|prefix\"|other|\"label:|description\(\)" src')
     assert split is not None and split.reason == "unsafe_form"
     assert "backtick" in (split.hint or "")
+
+    fragment = await assess(r'rg "from [\"]\$pkg/api/|to [\"]end" src')
+    assert fragment is not None and fragment.reason == "unanalyzable"
+    assert fragment.hint == split.hint
+
+    separate = await assess(r'rg "prefix\" \$folder')
+    assert separate is not None and separate.reason == "unanalyzable"
+    assert separate.hint and separate.hint != split.hint
 
     unrelated = await assess(r'rg -n "start|prefix\"|other; \"label:|description\(\)" src')
     assert unrelated is not None and unrelated.reason == "unsafe_form"

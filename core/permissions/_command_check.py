@@ -529,6 +529,18 @@ class CommandChecker:
         for mention in plan.mentions:
             add(boundary.check_path(mention.path, "read", glob=mention.glob, deny_only=True))
         for element in plan.unresolved:
+            if (
+                element.kind == "path_read"
+                and element.hint is None
+                and element.source
+                and any(
+                    command.shell == "powershell"
+                    and command.name.lower() == "rg"
+                    and _rg_dynamic_fragment(command, element.source)
+                    for command in plan.commands
+                )
+            ):
+                element = replace(element, hint=_RG_QUOTE_HINT)
             add(_unresolved_refusal(boundary, element, text, workdir_parameter))
         return CommandDecision(tuple(found), tuple(identities))
 
@@ -771,6 +783,17 @@ def _rg_pattern_fragment(command: SimpleCommand, source: str, text: str) -> bool
     _, found, tail = text.partition(command.source)
     between, sep, _ = tail.partition(source)
     return bool(found and sep and re.fullmatch(r"""[ \t]*\|[^;"'\r\n&]*""", between))
+
+
+def _rg_dynamic_fragment(command: SimpleCommand, source: str) -> bool:
+    # PowerShell can split a pattern at \" and bind its tail as a computed path.
+    # A separate path after whitespace still needs the literal-path hint.
+    before, _, _ = command.source.rpartition(source)
+    return (
+        re.search(r'\\"[^\s"]*$', before) is not None
+        and any(word.literal_data and word.text.endswith("\\") for word in command.words)
+        and any(not word.static and word.text == source for word in command.words)
+    )
 
 
 def _vbot_module(command: SimpleCommand) -> bool:
