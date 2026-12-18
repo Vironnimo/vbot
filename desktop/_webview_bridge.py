@@ -21,6 +21,7 @@ from desktop._windows import url_origin
 from desktop.bridge import DesktopBridge
 from desktop.page_permissions import PagePermissions
 from desktop.quick_chat.popup import QuickChatBridge
+from desktop.window import current_page_url
 
 _SCREEN_METHODS = frozenset({"connect", "startPairing", "forgetSignIn", "cancelPairing"})
 
@@ -113,7 +114,9 @@ class DocumentBridge:
             try:
                 if not current():
                     return
-                with self._permissions.document(origin, current):
+                with self._permissions.document(
+                    origin, current, page_url=lambda: current_page_url(window)
+                ):
                     value = method(*args[1:])
                 result: dict[str, object] = {"value": json.dumps(value)}
             except Exception as exc:

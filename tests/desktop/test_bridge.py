@@ -212,6 +212,9 @@ def test_native_bridge_binds_calls_and_replies_to_the_selected_document() -> Non
     returned = threading.Event()
 
     class Window:
+        def get_current_url(self) -> str:
+            return page[0]
+
         def run_js(self, script: str) -> None:
             replies.append(script)
             returned.set()

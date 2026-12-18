@@ -60,13 +60,20 @@ class PagePermissions:
         self._sharing_status_origins: set[str] = set()
         self._audio_ducking_choices: dict[str, bool] = {}
         self._audio_ducking_pending: dict[str, tuple[Callable[[], bool], Callable[[], None]]] = {}
-        self._document: ContextVar[tuple[str | None, Callable[[], bool]] | None] = ContextVar(
-            "desktop_document", default=None
-        )
+        self._document: ContextVar[
+            tuple[str | None, Callable[[], bool], Callable[[], str | None]] | None
+        ] = ContextVar("desktop_document", default=None)
 
     @contextmanager
-    def document(self, origin: str | None, current: Callable[[], bool]) -> Iterator[None]:
-        token = self._document.set((origin, current))
+    def document(
+        self,
+        origin: str | None,
+        current: Callable[[], bool],
+        *,
+        page_url: Callable[[], str | None] | None = None,
+    ) -> Iterator[None]:
+        """Bind checks before and after consent to the window that made this call."""
+        token = self._document.set((origin, current, page_url or self._page_url))
         try:
             yield
         finally:
@@ -344,11 +351,12 @@ class PagePermissions:
 
     def _page_origin(self) -> str | None:
         """The calling page's origin; ``None`` when the window is between two pages."""
-        origin = url_origin(self._page_url())
         document = self._document.get()
         if document is not None:
-            expected, current = document
+            expected, current, page_url = document
+            origin = url_origin(page_url())
             return origin if origin == expected and current() else None
+        origin = url_origin(self._page_url())
         with self._lock:
             return origin if origin == self._loaded_origin else None
 

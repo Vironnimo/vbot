@@ -367,7 +367,9 @@ def _run_desktop(
         )
 
     permissions = PagePermissions(
-        page_url=lambda: desktop_window.current_page_url(window_holder),
+        page_url=lambda: desktop_window.current_page_url(
+            window_holder[0] if window_holder else None
+        ),
         own_server=access.is_installation_server,
         confirm=confirm,
     )
@@ -396,10 +398,12 @@ def _run_desktop(
             computer_id = status["computer_id"]
         return status["name"], computer_id
 
+    system_actions = DesktopSystemActions()
     quick_chat = QuickChat(
         webview=webview,
         settings_path=settings_file,
         permissions=permissions,
+        system_actions=system_actions,
         page_events=page_events,
         computer=quick_chat_computer,
         focus_main=lambda: desktop_window.WindowFocus(
@@ -426,8 +430,6 @@ def _run_desktop(
     )
     zoom = DesktopZoom(settings_path=settings_file)
     taskbar_badge = TaskbarBadge()
-    system_actions = DesktopSystemActions()
-
     bridge = DesktopBridge(
         voice=voice,
         microphone=microphone,

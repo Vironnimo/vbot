@@ -11,7 +11,8 @@ import importlib
 import logging
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from desktop import _windows
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from desktop.page_permissions import PagePermissions
+    from desktop.system_actions import DesktopSystemActions
     from desktop.window import WebviewModule
 
     from .capture import Capture
@@ -44,6 +46,7 @@ class QuickChat:
         webview: WebviewModule,
         settings_path: Path | None,
         permissions: PagePermissions,
+        system_actions: DesktopSystemActions,
         page_events: PageEventDispatcher,
         focus_main: Callable[[], None],
         computer: Callable[[str], tuple[str, str | None]],
@@ -52,6 +55,7 @@ class QuickChat:
 
         self._webview = webview
         self._permissions = permissions
+        self._system_actions = system_actions
         self._page_events = page_events
         self._focus_main = focus_main
         self._computer = computer
@@ -115,7 +119,11 @@ class QuickChat:
             finally:
                 self._capturing.release()
 
-        threading.Thread(target=capture, name="vbot-quick-chat", daemon=True).start()
+        try:
+            threading.Thread(target=capture, name="vbot-quick-chat", daemon=True).start()
+        except RuntimeError:
+            self._capturing.release()
+            logger.warning("Quick Chat capture could not start", exc_info=True)
 
     def _show(self, target: QuickChatTarget, hwnd: int, image: Capture | None) -> None:
         self._close_stale()
@@ -126,6 +134,7 @@ class QuickChat:
                 target,
                 self.settings.target,
                 self._permissions,
+                self._system_actions,
                 self._open_session,
                 self._closed,
             )
@@ -145,14 +154,21 @@ class QuickChat:
         # Called from a bridge worker. Keep the popup open when the main WebUI
         # is reloading or no longer shows this server.
         request = self._page_events.request_open_session(agent, session, origin)
-        try:
-            if not request.result(timeout=3):
+        while not self._closing and self._permissions.document_is_current():
+            try:
+                handled = request.result(timeout=3)
+            except TimeoutError:
+                # Only a queued handoff can time out. Once dispatched, the page
+                # can still accept it. Wait for its answer while this popup lives.
+                if request.cancel():
+                    return False
+                continue
+            if not handled or self._closing or not self._permissions.document_is_current():
                 return False
-        except TimeoutError:
-            request.cancel()
-            return False
-        self._focus_main()
-        return True
+            self._focus_main()
+            return True
+        request.cancel()
+        return False
 
 
 @_reject_with_error_codes
@@ -164,12 +180,14 @@ class QuickChatBridge:
         target: QuickChatTarget,
         current: Callable[[], QuickChatTarget | None],
         permissions: PagePermissions,
+        system_actions: DesktopSystemActions,
         open_session: Callable[[str, str, str], bool],
         closed: Callable[[], None],
     ) -> None:
         self._target = target
         self._current = current
         self._permissions = permissions
+        self._system_actions = system_actions
         self._open_session = open_session
         self._on_closed = closed
         self._events = PageEventDispatcher()
@@ -181,6 +199,7 @@ class QuickChatBridge:
         self._version = 0
         self._error = ""
         self._closed = False
+        self._inactive = False
         self._consent = threading.Lock()
         self._approved: set[str] = set()
         self._approval_current: Callable[[], bool] | None = None
@@ -209,6 +228,7 @@ class QuickChatBridge:
             self._strip = PreviewStrip(form, lambda key: self._remove([key]))
             form.MinimizeBox = False
             form.MaximizeBox = False
+            form.Activated += self._activate
             form.Deactivate += self._deactivate
             form.FormClosed += self._dispose
             if hwnd:
@@ -239,6 +259,7 @@ class QuickChatBridge:
         self._on_closed()
         # pythonnet supplies the base Form as sender, not pywebview's subclass.
         form = self._window.native
+        form.Activated -= self._activate
         form.Deactivate -= self._deactivate
         form.FormClosed -= self._dispose
         # pywebview 6.2.1 hooks a static .NET event on every form. Without
@@ -249,8 +270,15 @@ class QuickChatBridge:
     def _close(self) -> None:
         self._window.native.Close()
 
+    def _activate(self, *_: Any) -> None:
+        self._inactive = False
+
     def _deactivate(self, *_: Any) -> None:
-        if not self._closed and not self._pinned and not self._consent.locked():
+        self._inactive = True
+        self._hide_if_inactive()
+
+    def _hide_if_inactive(self) -> None:
+        if self._inactive and not self._closed and not self._pinned and not self._consent.locked():
             self._hide()
 
     def _hide(self) -> None:
@@ -339,6 +367,34 @@ class QuickChatBridge:
 
         return self._gui(pin)
 
+    @contextmanager
+    def _consenting(self) -> Iterator[None]:
+        if not self._consent.acquire(blocking=False):
+            raise BridgeError("quick_chat_unavailable")
+        try:
+            yield
+        finally:
+            self._consent.release()
+            # A native dialog can take focus. Apply a deferred hide only if
+            # the popup did not regain focus before the user answered.
+            if self._inactive and not self._closed:
+                _windows.on_window_thread(self._window, self._hide_if_inactive)
+
+    def setClipboardText(self, text: Any) -> dict[str, bool]:  # noqa: N802
+        with self._consenting():
+            if not self._gui(lambda: self._window.native.Visible):
+                raise BridgeError("quick_chat_unavailable")
+            self._system_actions.set_clipboard_text(
+                text, authorize=self._permissions.write_clipboard
+            )
+        return {"copied": True}
+
+    def openExternalUrl(self, url: Any) -> dict[str, bool]:  # noqa: N802
+        if not self._gui(lambda: self._window.native.Visible):
+            raise BridgeError("quick_chat_unavailable")
+        self._system_actions.open_external_url(url)
+        return {"opened": True}
+
     def quickChatApprove(self, ids: list[str]) -> None:  # noqa: N802
         """Authorize one submission while visible, before any uploads begin."""
         if (
@@ -357,9 +413,7 @@ class QuickChatBridge:
             self._approval_current = current
             return True
 
-        if not self._consent.acquire(blocking=False):
-            raise BridgeError("quick_chat_unavailable")
-        try:
+        with self._consenting():
             if not self._gui(
                 lambda: requested.issubset(self._images) and self._window.native.Visible
             ):
@@ -367,8 +421,6 @@ class QuickChatBridge:
             self._permissions.send_quick_chat_images(len(requested))
             if not self._gui(approve):
                 raise BridgeError("quick_chat_unavailable")
-        finally:
-            self._consent.release()
 
     def _take(self, key: str) -> Capture:
         """A focus change must not interrupt the remaining reads of an approved send."""

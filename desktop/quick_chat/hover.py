@@ -99,12 +99,19 @@ class HoverButton:
                 self._stop.set()
                 self._stop = None
                 return
-            self._stop = threading.Event()
+            stop = threading.Event()
             if self._thread is None:
-                self._thread = threading.Thread(
+                thread = threading.Thread(
                     target=self._watch, name="vbot-quick-chat-hover", daemon=True
                 )
-                self._thread.start()
+                try:
+                    thread.start()
+                except RuntimeError:
+                    logger.warning("Quick Chat hover button could not start", exc_info=True)
+                    return
+                self._thread = thread
+            # The watcher first acquires this lock. Publish only a started thread.
+            self._stop = stop
 
     def close(self) -> None:
         with self._lock:
