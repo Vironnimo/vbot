@@ -84,6 +84,7 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     connect_streaming_with_retry,
+    is_network_host,
     iter_sse_data,
     parse_sse_json_data,
     post_json_with_retry,
@@ -201,6 +202,7 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
             debug_recorder=debug_recorder,
             http_transport=http_transport,
         )
+        self._networked_endpoint = is_network_host(self._client.base_url.host)
         self._messages_endpoint = MESSAGES_ENDPOINT
         if client is not None and base_url:
             self._messages_endpoint = f"{base_url.rstrip('/')}{MESSAGES_ENDPOINT}"

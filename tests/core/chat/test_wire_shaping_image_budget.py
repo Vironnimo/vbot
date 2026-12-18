@@ -311,6 +311,22 @@ def test_repeated_read_requires_same_original_and_preserves_simultaneous_compari
     source = [*read(0, b"other"), *read(1), *read(2, path="b.png"), *comparison, *proxied]
     assert _native_image_calls(limit_request_images(source)) == [f"call-{i}" for i in range(5)]
 
+    # The latest read refers to one half of the older comparison. Neither
+    # half can retire while that reference is recent, even under full pressure.
+    budget = RequestImageBudget()
+    history = [*source, *read(6, b"new")]
+    projected = budget.project(history)
+    budget.record_delivered(projected)
+    reduced = budget.reduce_upload(projected, size_bytes=500, target_bytes=100)
+    assert reduced is not None and _native_image_calls(reduced) == ["call-3", "call-4", "call-6"]
+    # The comparison and its reference can now leave together.
+    older = [*reduced, *read(7, b"more")]
+    limited = budget.reduce_upload(older, size_bytes=500, target_bytes=100)
+    assert limited is not None and _native_image_calls(limited) == ["call-6", "call-7"]
+    pin = budget.take_unsaved_pin()
+    assert pin is not None
+    assert {key[1] for key in pin["payloads"]} == {f"call-{i}" for i in range(6)}
+
     # The first member becomes a lone repeat when its comparison partner is
     # rejected. The retried request and a reloaded Session must already agree.
     comparison[-1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["base64"] = "BBBB"
@@ -338,6 +354,63 @@ def test_hard_pressure_retires_screens_before_files_and_never_reserves_a_huge_im
     ):
         assert _native_image_calls(smaller) == ["call-1", "call-3"]
         assert smaller[0] == user
+
+
+@pytest.mark.parametrize(
+    ("excess", "kept"),
+    [
+        (128, [1, 2, 3, 4, 6, 7, 8]),  # Duplicate alone suffices.
+        (384, [1, 2, 3, 6, 7, 8]),  # Then the screenshot.
+        (385, [3, 6, 7, 8]),  # Make room with the entire older comparison.
+        (4096, [6, 7, 8]),  # Even an unreachable target protects recent and unseen images.
+    ],
+)
+def test_upload_reduction_uses_transmitted_sizes_and_preserves_tool_batches(
+    excess: int, kept: list[int]
+) -> None:
+    user = _as_user_message({**_resolved_image_result(0), "id": "user"})
+    duplicate = OriginalImageData("A" * 1024, b"same")
+    source = [
+        user,
+        {"role": "assistant", "tool_calls": [{"id": "call-1"}, {"id": "call-2"}]},
+        _resolved_image_result(1),
+        _resolved_image_result(2),
+        _resolved_image_result(3),
+        {**_resolved_image_result(4, "B" * 1024), "name": "computer"},
+        _resolved_image_result(5, duplicate),
+        _resolved_image_result(6),
+        _resolved_image_result(7, duplicate),
+        _resolved_image_result(8),
+    ]
+    budget = RequestImageBudget()
+    budget.record_delivered(source)
+    source[-3] = _resolved_image_result(6, "CCCC")  # Same address but fresh pixels.
+    sizes = (4, 4, 4, 4, 256, 128, 4, 128, 4)
+    reduced = budget.reduce_upload(
+        source, size_bytes=5000, target_bytes=5000 - excess, image_sizes=sizes
+    )
+    assert reduced is not None
+    assert reduced[0] == user
+    assert _native_image_calls(reduced) == [f"call-{index}" for index in kept]
+    assert _native_image_calls(source) == [f"call-{index}" for index in range(1, 9)]
+
+    budget.record_delivered(reduced)
+    delivery = budget.take_unsaved_delivery_pin()
+    restored = RequestImageBudget()
+    restored.restore(budget.take_unsaved_pin(), delivery)
+    assert restored.project(source) == reduced
+    assert restored.new_epoch(delivery).project(source) == source
+
+
+def test_upload_reduction_cannot_retire_an_address_shared_with_recent_work() -> None:
+    # A public message id can recur in imported or forked history.
+    old = {**_resolved_image_result(1), "id": "reused"}
+    recent = {**_resolved_image_result(3), "id": "reused"}
+    source = [old, _resolved_image_result(2), recent]
+    budget = RequestImageBudget()
+    budget.record_delivered(source)
+    assert budget.reduce_upload(source, size_bytes=500, target_bytes=100) is None
+    assert budget.take_unsaved_pin() is None
 
 
 def test_measured_overflow_keeps_a_fresh_prefix_and_only_suggests_available_reads() -> None:

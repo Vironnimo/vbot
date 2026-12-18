@@ -11,6 +11,7 @@ from __future__ import annotations
 import codecs
 import contextvars
 import gzip
+import ipaddress
 import json
 import math
 import re
@@ -47,6 +48,7 @@ from core.utils.http_status import (
     parse_rate_limit_retry_after,
     parse_retry_after,
 )
+from core.utils.ipv4 import parse_ipv4
 from core.utils.logging import get_logger
 from core.utils.retry import (
     request_attempt_restarted,
@@ -475,6 +477,35 @@ def json_body_headers(headers: Mapping[str, str]) -> httpx.Headers:
     return prepared
 
 
+def is_network_host(host: str) -> bool:
+    host = host.rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return False
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = parse_ipv4(host)
+    return address is None or not (address.is_loopback or address.is_unspecified)
+
+
+@dataclass(frozen=True)
+class ImageUploadCheck:
+    """A Chat preflight for full image uploads, run on the request-body worker."""
+
+    protocol: str
+    limit: int
+    on_excess: Callable[[int, tuple[int, ...]], None]
+
+    def check(self, size: int, payload: Mapping[str, Any]) -> None:
+        if size > self.limit:
+            from core.providers._wire_compatibility import inline_image_sizes
+
+            sizes = inline_image_sizes(payload, self.protocol)
+            if sizes:
+                self.on_excess(size, sizes)
+
+
 @dataclass(frozen=True, eq=False)
 class RequestPlan:
     """How one Provider request is rendered: its payload build and the checks on it.
@@ -502,6 +533,7 @@ class RequestPlan:
     local_load_floor: Callable[[Mapping[str, Any]], int | None] | None = None
     # Keep PNG format and try a smaller copy on a networked native Ollama request.
     repack_png: bool = False
+    image_upload: ImageUploadCheck | None = None
 
 
 ZSTD_BODY_LEVEL = 3
@@ -552,6 +584,7 @@ class PreparedRequest:
         "_payload",
         "_released",
         "compression",
+        "image_upload",
         "digest",
         "headers",
     )
@@ -572,6 +605,7 @@ class PreparedRequest:
         self.headers = headers
         self.digest = digest
         self.compression = compression
+        self.image_upload: ImageUploadCheck | None = None
 
     @property
     def payload(self) -> dict[str, Any]:
@@ -623,6 +657,7 @@ class PreparedRequest:
         """Drop the payload and bodies; the headers stay for diagnostics."""
         self._released = True
         self._payload = None
+        self.image_upload = None
         self._body = None
         self._compressed_bodies.clear()
 
@@ -703,12 +738,24 @@ def _render_request(
         plan.body_limit is None or _json_size_bound(payload) <= plan.body_limit
     )
     body = None if defer else _encode_json_body(payload)
-    if body is not None and plan.body_limit is not None and len(body) > plan.body_limit:
+    overflow = body is not None and plan.body_limit is not None and len(body) > plan.body_limit
+    # A lazy request may send a tiny WebSocket continuation. Wait for the
+    # selected transport unless even the complete input violates a hard limit.
+    if (
+        body is not None
+        and (overflow or not plan.lazy_body)
+        and revise is None
+        and plan.image_upload is not None
+    ):
+        plan.image_upload.check(len(body), payload)
+    if overflow and body is not None:
         raise ProviderRequestTooLargeError(len(body), plan.body_limit)
     headers = context.run(plan.payload_headers, payload) if plan.payload_headers is not None else {}
     digest = plan.digest(payload) if plan.digest is not None else None
     compression = plan.compression
     prepared = PreparedRequest(payload, body, headers, digest, compression)
+    if plan.lazy_body and revise is None:
+        prepared.image_upload = plan.image_upload
     if (
         body is not None
         and not plan.lazy_body
@@ -812,6 +859,9 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
         return await attempt(request, None)
 
     body = await request.encode_body()
+    guard = request.image_upload
+    if guard is not None and len(body) > guard.limit:
+        await _REQUEST_BODY_WORKERS.run(guard.check, len(body), request.payload)
     compression = request.compression
     if compression is not None and compression.eligible(body):
         encoded = await request.compressed_body(compression.encoding)

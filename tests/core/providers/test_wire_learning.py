@@ -1355,6 +1355,98 @@ async def test_lossless_webp_wire_retry_replays_the_png_without_changing_retirem
     await adapter.aclose()
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(paths.PLATFORM, id="responses"),
+        pytest.param(replace(paths.OLLAMA, model_id="vision-cloud"), id="ollama-proxy"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_large_read_uses_webp_only_on_the_wire_and_can_retry_its_original(
+    path: paths.RequestPath,
+) -> None:
+    import base64
+    import io
+    import random
+
+    from PIL import Image, PngImagePlugin
+
+    from core.chat.wire_shaping import RequestImageBudget
+    from core.providers._wire_compatibility import inline_image_sizes
+    from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD, request_body_recovery
+
+    size = (640, 560)
+    raw = random.Random(42).randbytes(size[0] * size[1] * 3)
+    with io.BytesIO() as stream:
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add(b"sRGB", bytes([0]))
+        metadata.add(b"gAMA", (45455).to_bytes(4, "big"))
+        Image.frombytes("RGB", size, raw).save(stream, "PNG", pnginfo=metadata, dpi=(96, 96))
+        png = base64.b64encode(stream.getvalue()).decode("ascii")
+    block = {"type": "media", "media_type": "image/png", "base64": png}
+    budget = RequestImageBudget()
+    messages = budget.project(
+        [
+            {"role": "user", "id": "upload", "content": [block]},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "t", "name": "read", "arguments": {"path": "view.png"}}],
+            },
+            {
+                "role": "tool",
+                "id": "reading",
+                "tool_call_id": "t",
+                "content": "image",
+                TOOL_RESULT_CONTENT_BLOCKS_FIELD: [block],
+            },
+        ]
+    )
+    assert messages[2][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0] == block
+    refusal = (
+        _error("invalid image input")
+        if path is paths.PLATFORM
+        else {"error": "invalid image input"}
+    )
+    with respx.mock, caller_owns_retries():
+        route = respx.post(path.url).mock(
+            side_effect=[
+                path.success(),
+                _rejection(400, refusal),
+                path.success(),
+                path.success(),
+            ]
+        )
+        async with path.adapter() as adapter:
+            await paths.request(adapter, path, {}, budget.project(messages))
+            upload = adapter.image_upload_check(path.model_id, 32 * 1024**2, lambda *_: None)
+            assert upload is not None
+            with request_body_recovery(path.model_id, None, upload=upload):
+                for _ in range(2):
+                    await paths.request(adapter, path, {}, budget.project(messages))
+        standalone, first, retry, learned = [request_json(call.request) for call in route.calls]
+    if path is paths.PLATFORM:
+        protocol = "responses"
+        parts = first["input"][-1]["output"]
+        webp = parts[1]["image_url"].split(",", 1)[1]
+        assert parts[2]["type"] == "input_text"
+        assert retry["input"][-1]["output"][1]["image_url"] == "data:image/png;base64," + png
+    else:
+        protocol = "ollama_chat"
+        image = first["messages"][-1]
+        [webp] = image["images"]
+        assert image["content"] != retry["messages"][-1]["content"]
+        assert retry["messages"][-1]["images"] == [png]
+    assert standalone == retry == learned
+    assert inline_image_sizes(first, protocol) == (len(png), len(webp))
+    assert inline_image_sizes(retry, protocol) == (len(png), len(png))
+    with Image.open(io.BytesIO(base64.b64decode(webp))) as decoded:
+        assert decoded.format == "WEBP" and decoded.size == size
+        assert decoded.tobytes() != raw
+    assert len(webp) <= len(png) * 0.8
+
+
 @pytest.mark.asyncio
 async def test_gateway_413_measures_the_uploaded_body_and_only_preflights_recoverable_requests():
     from core.providers.adapter import request_body_recovery

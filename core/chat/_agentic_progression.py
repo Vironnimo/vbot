@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import AsyncExitStack
+from collections.abc import Iterator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -50,6 +51,7 @@ from core.chat.messages import (
     usage_token_is_estimated,
 )
 from core.chat.output_files import OutputFileScope
+from core.chat.request_runner import RebuildImageUploadError
 from core.chat.tool_dispatch import (
     ToolRound,
     _fail_tool_calls_without_dispatch,
@@ -66,7 +68,7 @@ from core.chat.wire_shaping import (
 )
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
-from core.performance import count, measure, record_span, session_track
+from core.performance import Measurement, count, measure, record_span, session_track
 from core.permissions import PermissionBoundary
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
@@ -106,6 +108,34 @@ if TYPE_CHECKING:
 
 
 _LOGGER = get_logger("chat")
+# Full network requests only. Keep enough room for multiple new Tool
+# batches before the next change to a cached prefix.
+_IMAGE_UPLOAD_LIMIT = 32 * 1024 * 1024
+_IMAGE_UPLOAD_TARGET = 12 * 1024 * 1024
+
+
+@contextmanager
+def _exclude_unsent_request(response: Measurement) -> Iterator[None]:
+    try:
+        yield
+    except RebuildImageUploadError:
+        response.discard()
+        raise
+
+
+def _reduce_image_upload(
+    context: _RunExecutionContext,
+    messages: list[JsonObject],
+    size: int,
+    image_sizes: tuple[int, ...],
+) -> None:
+    smaller = context.image_budget.reduce_upload(
+        messages, size_bytes=size, target_bytes=_IMAGE_UPLOAD_TARGET, image_sizes=image_sizes
+    )
+    if smaller is not None:
+        raise RebuildImageUploadError(smaller)
+
+
 # Allow late input during preparation and again during Compaction. A steady
 # stream of new messages must still let the Model see the ones already taken.
 _MAX_STEERING_REBUILDS = 2
@@ -665,6 +695,7 @@ class AgenticProgression:
 
             assistant_step = None
             recovered_body_limit = None
+            rebuild: RebuildImageUploadError | None = None
             while True:
                 run.raise_if_cancelled()
                 request_context_usage = context.context_usage.project_prepared(
@@ -686,9 +717,16 @@ class AgenticProgression:
                     context.image_budget.can_retire, messages_for_request
                 ):
                     soft_limit = None
+                upload = None
+                if request_estimate.has_images and isinstance(target.adapter, ProviderAdapter):
+                    upload = target.adapter.image_upload_check(
+                        target.model_id,
+                        min(soft_limit, _IMAGE_UPLOAD_LIMIT) if soft_limit else _IMAGE_UPLOAD_LIMIT,
+                        partial(_reduce_image_upload, context, messages_for_request),
+                    )
                 try:
                     with (
-                        request_body_recovery(target.model_id, soft_limit),
+                        request_body_recovery(target.model_id, soft_limit, upload=upload),
                         request_input_budget(
                             target.model_id, projected_request_input(request_context_usage)
                         ),
@@ -698,6 +736,7 @@ class AgenticProgression:
                             name="provider response",
                             args={**run_args, "iteration": request_iteration_number},
                         ) as response,
+                        _exclude_unsent_request(response),
                     ):
                         if request_estimate.has_images:
                             response.annotate(
@@ -760,6 +799,7 @@ class AgenticProgression:
                                 else ""
                             ),
                             before_request=request_is_current,
+                            rebuild=rebuild,
                         )
                         if assistant_step is None:
                             # No physical attempt started. The outer loop retires
@@ -791,8 +831,19 @@ class AgenticProgression:
                     messages, tools = state.messages, state.tools
                     evaluated_tool_key = None
                     break
-                except (ProviderRequestTooLargeError, ProviderImageLimitError) as exc:
-                    if isinstance(exc, ProviderImageLimitError):
+                except (
+                    RebuildImageUploadError,
+                    ProviderRequestTooLargeError,
+                    ProviderImageLimitError,
+                ) as exc:
+                    if isinstance(exc, RebuildImageUploadError):
+                        # Do not retain traceback frames containing the large payload.
+                        rebuild = exc.with_traceback(None)
+                        tool_rounds.push_async_callback(
+                            rebuild.cancel_unused, self._dependencies.usage_recorder
+                        )
+                        smaller, rebuild.messages = rebuild.messages, []
+                    elif isinstance(exc, ProviderImageLimitError):
                         if not exc.request_only:
                             limit = min(target.max_request_images or exc.max_images, exc.max_images)
                             target = replace(target, max_request_images=limit)

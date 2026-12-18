@@ -36,6 +36,7 @@ from core.providers._responses_websocket import (
     ResponsesStringDigests,
     responses_conversation_id,
 )
+from core.providers.adapter import request_body_recovery
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -1127,16 +1128,23 @@ async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_
         assert (await _send(adapter, large))["content"] == "Done"
         # A different Session with the same large frame has no checkpoint.
         # Skip the handshake entirely, even exactly at the learned limit.
-        assert (await _send(adapter, large, conversation_id="other"))["content"] == "Done"
+        uploads: list[tuple[int, ...]] = []
+        check = adapter.image_upload_check(MODEL_ID, 1, lambda _, sizes: uploads.append(sizes))
+        with request_body_recovery(MODEL_ID, None, upload=check):
+            assert (await _send(adapter, large, conversation_id="other"))["content"] == "Done"
+        assert uploads == [(8000,)]  # Full HTTP fallback
         assert len(connector.calls) == 1
         prefix = _screenshot_history(screenshot="aW1hZ2U=" * 700)
         assert (await _send(adapter, prefix))["content"] == "Done"
         assert (await _send(adapter, large))["content"] == "Done"
-        turn = await _send(adapter, prefix)
-        assert turn["content"] == "Done"
-        # The full replay exceeds the same limit, but the new suffix fits.
-        continued = [*prefix, turn, {"role": "user", "content": "More " * 600}]
-        assert (await _send(adapter, continued))["content"] == "Done"
+        with request_body_recovery(MODEL_ID, None, upload=check):
+            turn = await _send(adapter, prefix)
+            assert turn["content"] == "Done"
+            assert uploads == [(8000,), (5600,)]  # Full WebSocket frame
+            # The full replay exceeds the same limit, but the new suffix fits.
+            continued = [*prefix, turn, {"role": "user", "content": "More " * 600}]
+            assert (await _send(adapter, continued))["content"] == "Done"
+            assert uploads == [(8000,), (5600,)]
         assert sse.call_count == 3
 
     assert len(refusing.sent_payloads) == 1

@@ -94,6 +94,7 @@ from core.providers.http import (
     classify_http_status,
     connect_streaming_with_retry,
     format_http_error_detail,
+    is_network_host,
     iter_sse_events,
     parse_sse_json_data,
     post_json_with_retry,
@@ -206,6 +207,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             debug_recorder=debug_recorder,
             http_transport=http_transport,
         )
+        self._networked_endpoint = is_network_host(self._client.base_url.host)
         # A composed Gemini wire can borrow a client based at a different API.
         self._api_base = base_url.rstrip("/") if client is not None and base_url else ""
 

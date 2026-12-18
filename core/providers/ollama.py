@@ -32,7 +32,6 @@ Key wire facts (verified live against Ollama 0.24.0 on 2026-07-07):
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
@@ -96,6 +95,7 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     connect_streaming_with_retry,
+    is_network_host,
     iter_stream_lines,
     parse_sse_json_data,
     post_json_with_retry,
@@ -110,7 +110,6 @@ from core.providers.reasoning_dialects import render_reasoning
 from core.providers.token_getter import StaticTokenGetter, TokenGetter
 from core.providers.tool_schema import render_tool_definitions
 from core.providers.wire_profile import Protocol, WireProfile
-from core.utils.ipv4 import parse_ipv4
 
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
@@ -128,18 +127,6 @@ __all__ = [
     "REMOTE_METADATA_FIELD",
     "SHOW_ENDPOINT",
 ]
-
-
-def _is_non_loopback_host(host: str) -> bool:
-    host = host.rstrip(".").lower()
-    if not host or host == "localhost" or host.endswith(".localhost"):
-        return False
-    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        address = parse_ipv4(host)
-    return address is None or not (address.is_loopback or address.is_unspecified)
 
 
 def _native_reply_error(error: Any) -> ProviderError:
@@ -197,7 +184,7 @@ class OllamaAdapter(ProviderAdapter):
             debug_recorder=debug_recorder,
             http_transport=http_transport,
         )
-        self._networked_endpoint = _is_non_loopback_host(self._client.base_url.host)
+        self._networked_endpoint = is_network_host(self._client.base_url.host)
 
     @classmethod
     @override
@@ -484,10 +471,11 @@ class OllamaAdapter(ProviderAdapter):
             local_load_floor=lambda rendered: request_floor(
                 self, model_id, messages, kwargs, rendered
             ),
-            repack_png=self._should_repack_png(model_id),
+            repack_png=self.network_image_upload(model_id),
         )
 
-    def _should_repack_png(self, model_id: str) -> bool:
+    @override
+    def network_image_upload(self, model_id: str) -> bool:
         model = self._model_lookup(model_id) if self._model_lookup is not None else None
         if model is None:
             return self._networked_endpoint

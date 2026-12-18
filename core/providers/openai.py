@@ -1105,6 +1105,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                     self._responses_socket.stream(
                         request.payload,
                         digest=digest,
+                        image_upload=request.image_upload,
                         headers=websocket_headers,
                         route=route,
                         state=state,

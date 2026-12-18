@@ -1343,6 +1343,61 @@ async def test_fork_replays_attachment_paths_within_its_current_permission_bound
 
 
 @pytest.mark.asyncio
+async def test_full_network_upload_trims_old_tool_batches_once_before_dispatch(
+    resources_dir: Path,
+    start_runtime: StartRuntime,
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.chat import _agentic_progression
+    from core.chat.recovery import RecoveryBudget, RoutePatience
+
+    # The first preflight must leave this one actual attempt available.
+    monkeypatch.setattr(RecoveryBudget, "patience", lambda self, target: RoutePatience(attempts=1))
+
+    # Exercise the full path with three small read batches instead of 32 MiB of data.
+    monkeypatch.setattr(_agentic_progression, "_IMAGE_UPLOAD_LIMIT", 1024)
+    monkeypatch.setattr(_agentic_progression, "_IMAGE_UPLOAD_TARGET", 384)
+    _isolate_from_compaction(resources_dir)
+    uploads: list[int] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        index = len(uploads)
+        uploads.append(request.content.count(b"data:image/"))
+        delta: JsonObject = {"content": "done"}
+        if index < 3:
+            function = {"name": "read", "arguments": json.dumps({"path": f"{index}.png"})}
+            delta = {
+                "tool_calls": [
+                    {"type": "function", "id": f"call_{index}", "index": 0, "function": function}
+                ]
+            }
+        reason = "tool_calls" if index < 3 else "stop"
+        body = {"choices": [{"delta": delta, "finish_reason": reason}]}
+        return httpx.Response(
+            200,
+            text=f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    respx_mock.post(url__regex=r".*/chat/completions").mock(side_effect=reply)
+    with start_runtime() as runtime:
+        agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
+        for index in range(3):
+            Path(agent.workspace, f"{index}.png").write_bytes(_PNG_BYTES)
+        await runtime.chat_loop.send("coder", "inspect", session_id="trim")
+        await runtime.chat_loop.send("coder", "again", session_id="trim")
+        assert uploads == [0, 1, 2, 2, 2]
+        statuses = [
+            record.status
+            for page in runtime.usage_recorder.read_since()
+            for record in page.records
+            if record.kind == "chat" and record.session_id == "trim"
+        ]
+        assert statuses == ["completed"] * len(uploads)
+
+
+@pytest.mark.asyncio
 async def test_learned_gateway_body_threshold_spares_uploads_and_preserves_fresh_images(
     resources_dir: Path, start_runtime: StartRuntime
 ):

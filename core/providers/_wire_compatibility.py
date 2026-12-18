@@ -73,13 +73,18 @@ def rejected_shape(
     if (
         repacked_png
         and protocol == "ollama_chat"
-        and (error.status_code in {400, 422, 500} or isinstance(error, ProviderInBandError))
-        and provider_rejection_message(str(error)).rstrip(".")
-        == "failed to load image or audio file"
+        and (error.status_code in {400, 415, 422, 500} or isinstance(error, ProviderInBandError))
     ):
-        # A rebuild sends the original PNGs. The learner skips an unchanged
-        # rebuild and remembers the rejection only after a successful retry.
-        return _OLLAMA_PNG, 1
+        detail = provider_rejection_message(str(error))
+        if detail.rstrip(".") == "failed to load image or audio file" or (
+            substituted_webp
+            and (
+                _GENERIC_IMAGE_REJECTION.fullmatch(detail)
+                or "image/webp" in rejected_image_media_types(detail)
+            )
+        ):
+            # Retry with the prepared originals. Learn only after success.
+            return _OLLAMA_PNG, 1
     if (
         error.status_code not in {400, 403, 415, 422}
         and not isinstance(error, ProviderInBandError)
@@ -146,8 +151,8 @@ def rejected_shape(
         ):
             return kind, 1
     if substituted_webp and _GENERIC_IMAGE_REJECTION.fullmatch(detail):
-        # The request changed a PNG to WebP. A generic rejection proves
-        # less than a rejection naming the format, so retry only that change.
+        # A generic rejection proves less than a rejection naming the
+        # format. Restore originals only for the WebP substitutions.
         return _WEBP_SUBSTITUTION, 1
     return None
 
@@ -167,8 +172,14 @@ def _image_parts(
     protocol: str,
     *,
     selected: Collection[str] | None = None,
+    forward: bool = False,
 ) -> Iterator[_ImagePart]:
     """Only inline input image carriers. Never visit Tool arguments or arbitrary JSON."""
+
+    def indices(parts: list[Any]) -> range:
+        # Mutations insert notes from the end. Size accounting follows prompt order.
+        return range(len(parts) - 1, -1, -1) if forward else range(len(parts))
+
     messages = payload.get({"responses": "input", "gemini": "contents"}.get(protocol, "messages"))
     if not isinstance(messages, list):
         return
@@ -180,7 +191,7 @@ def _image_parts(
             parts = message.get("output")
         if not isinstance(parts, list):
             continue
-        queue = [(parts, index) for index in range(len(parts))]
+        queue = [(parts, index) for index in indices(parts)]
         while queue:
             siblings, index = queue.pop()
             part = siblings[index]
@@ -189,7 +200,7 @@ def _image_parts(
             kind = part.get("type")
             if kind == "tool_result" and isinstance(part.get("content"), list):
                 children = part["content"]
-                queue.extend((children, i) for i in range(len(children)))
+                queue.extend((children, i) for i in indices(children))
             elif kind in ("image_url", "input_image"):
                 source = part.get("image_url")
                 carrier = source if isinstance(source, dict) else part
@@ -208,11 +219,30 @@ def _image_parts(
                     isinstance(source, dict)
                     and isinstance(source.get("data"), str)
                     and isinstance(source.get(field), str)
+                    and source[field].startswith("image/")
                     and (selected is None or source[field] in selected)
                 ):
                     yield _ImagePart(
                         siblings, index, source, field, source[field], source["data"], 0
                     )
+
+
+def inline_image_sizes(payload: Mapping[str, Any], protocol: str) -> tuple[int, ...]:
+    """Base64 lengths in wire order, excluding data URL prefixes."""
+    if protocol == "ollama_chat":
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            return ()
+        return tuple(
+            len(image)
+            for message in messages
+            if isinstance(message, Mapping) and isinstance(images := message.get("images"), list)
+            for image in images
+            if isinstance(image, str)
+        )
+    return tuple(
+        len(part.encoded) - part.start for part in _image_parts(payload, protocol, forward=True)
+    )
 
 
 @cache
@@ -229,8 +259,9 @@ def apply_shape(
     media: MediaRules,
     *,
     repack_png: bool = False,
+    compact_reads: bool = False,
 ) -> tuple[dict[str, Any], bool]:
-    """Apply learned repairs and report any PNG-to-WebP substitution."""
+    """Apply learned repairs and report any WebP substitution."""
     if changes.get("stream_options") and payload.get("stream_options") == {"include_usage": True}:
         payload.pop("stream_options")
     if changes.get("service_tier") and payload.get("service_tier") == "priority":
@@ -246,9 +277,10 @@ def apply_shape(
     if "image/png" not in supported:
         return payload, False
     if protocol == "ollama_chat":
-        # The local GGUF runner does not have a still-image WebP decoder.
         if repack_png and not changes.get(_OLLAMA_PNG):
-            return _repack_ollama_pngs(payload, _converter()), False
+            return _repack_ollama_pngs(
+                payload, _converter(), allow_webp=compact_reads and "image/webp" in supported
+            )
         return payload, False
     compact_png = (
         "image/webp" in supported
@@ -258,12 +290,15 @@ def apply_shape(
     transcode = {kind for kind in _IMAGE_FORMATS if kind in changes}
     if compact_png:
         transcode.add("image/png")
+        if compact_reads:
+            transcode.add("image/webp")
     if not transcode:
         return payload, False
     from core.attachments.images import (
         ImageConversionError,
         ImageTarget,
         PixelExactImageData,
+        ReadImageData,
         image_payload_digest,
     )
 
@@ -280,11 +315,28 @@ def apply_shape(
     for parts, index, carrier, field, mime, encoded, start in _image_parts(
         payload, protocol, selected=transcode
     ):
-        if mime == "image/png":
-            data = converter.compact_png_for_webp(encoded, start=start)
-            if data is None:
+        if (
+            compact_reads
+            and compact_png
+            and mime in {"image/png", "image/webp"}
+            and isinstance(encoded, ReadImageData)
+        ):
+            converted = converter.compact_read_image(encoded, start=start)
+            if converted is None:
                 continue
+            data, media_type = converted.data, converted.media_type
+            if converted.note:
+                notes[id(parts), index] = converted.note
+            substituted_webp = True
+        elif mime == "image/png":
+            lossless = converter.compact_png_for_webp(encoded, start=start)
+            if lossless is None:
+                continue
+            data = lossless
             media_type = "image/webp"
+            substituted_webp = True
+        elif mime not in changes:
+            continue
         else:
             try:
                 target = replacement_target
@@ -314,7 +366,6 @@ def apply_shape(
         else:
             replacement = {**carrier, field: media_type, "data": data}
         replacements[id(carrier)] = replacement
-        substituted_webp |= mime == "image/png"
 
     # Use the replacement carriers when copying. On a missed optimization the
     # original request can go straight to serialization without a deep copy.

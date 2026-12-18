@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, tzinfo
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, runtime_checkable
 from typing import Protocol as TypingProtocol
@@ -46,6 +47,7 @@ from core.providers._tool_result_text import (
     tool_result_text,
 )
 from core.providers.http import (
+    ImageUploadCheck,
     ProviderHTTPTransports,
     RequestBodyCompression,
     RequestBodyEncoding,
@@ -221,20 +223,44 @@ def is_request_context_message(message: Mapping[str, Any]) -> bool:
     return message.get("role") == "user" and isinstance(message.get("content"), RequestContextText)
 
 
-_SOFT_BODY_LIMIT: ContextVar[tuple[str, int] | None] = ContextVar(
-    "provider_soft_body_limit", default=None
+@dataclass
+class _BodyRecovery:
+    model: str
+    limit: int | None
+    task: asyncio.Task[Any] | None
+    upload: ImageUploadCheck | None
+
+
+_BODY_RECOVERY: ContextVar[_BodyRecovery | None] = ContextVar(
+    "provider_body_recovery", default=None
 )
 
 
 @contextmanager
-def request_body_recovery(model_id: str, limit: int | None) -> Iterator[None]:
-    with _SOFT_BODY_LIMIT.set((model_id, limit) if limit else None):
-        yield
+def request_body_recovery(
+    model_id: str, limit: int | None, *, upload: ImageUploadCheck | None = None
+) -> Iterator[None]:
+    scoped = _BodyRecovery(model_id, limit, asyncio.current_task() if upload else None, upload)
+    with _BODY_RECOVERY.set(scoped):
+        try:
+            yield
+        finally:
+            # Socket timers and background Tools can outlive the dispatch.
+            # Their inherited context must not keep the Run or its images alive.
+            scoped.upload = None
+            scoped.task = None
 
 
 def recoverable_body_limit(model_id: str) -> int | None:
-    scoped = _SOFT_BODY_LIMIT.get()
-    return scoped[1] if scoped and scoped[0] == model_id else None
+    scoped = _BODY_RECOVERY.get()
+    return scoped.limit if scoped and scoped.model == model_id else None
+
+
+def current_image_upload() -> ImageUploadCheck | None:
+    scoped = _BODY_RECOVERY.get()
+    if scoped and scoped.upload and scoped.task is asyncio.current_task():
+        return scoped.upload
+    return None
 
 
 _REQUEST_INPUT_BUDGET: ContextVar[tuple[str, RequestInput] | None] = ContextVar(
@@ -443,6 +469,8 @@ class ProviderAdapter(ABC):
 
     _wire_binding: WireBinding | None = None
     _http_compression_scope: ProviderHTTPTransportScope | None = None
+
+    _networked_endpoint: bool = False
 
     local_endpoint: bool = False
     """Whether this Adapter's Connection reaches a local inference server.
@@ -840,6 +868,23 @@ class ProviderAdapter(ABC):
     def image_resolution(self, model_id: str) -> ImageResolution | None:
         """Native image processing budget on this route, before request-level limits."""
         return self.wire_profile(model_id).media.image_resolution
+
+    def network_image_upload(self, model_id: str) -> bool:
+        """Whether full requests upload inline images beyond the local computer."""
+        return self._networked_endpoint
+
+    def image_upload_check(
+        self, model_id: str, limit: int, on_excess: Callable[[int, tuple[int, ...]], None]
+    ) -> ImageUploadCheck | None:
+        """Watch full image uploads, including fallback from a stateful transport."""
+        if not self.network_image_upload(model_id):
+            return None
+        ceiling = self.request_body_limit(model_id)
+        return ImageUploadCheck(
+            self.wire_profile(model_id).protocol,
+            min(limit, ceiling) if ceiling else limit,
+            on_excess,
+        )
 
     def request_body_limit(self, model_id: str) -> int | None:
         """Verified maximum serialized request bytes for this Model's wire, if known.

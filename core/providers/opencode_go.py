@@ -657,6 +657,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
                     self._responses_socket.stream(
                         request.payload,
                         digest=request.digest,
+                        image_upload=request.image_upload,
                         headers=headers,
                         route=route,
                         state=ResponsesStreamState(on_error_status=_raise_if_go_gateway_error),

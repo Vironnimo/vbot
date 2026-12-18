@@ -59,7 +59,7 @@ from core.providers.errors import (
     NetworkError,
     ProviderError,
 )
-from core.providers.http import _REQUEST_BODY_WORKERS
+from core.providers.http import _REQUEST_BODY_WORKERS, ImageUploadCheck
 from core.utils.logging import get_logger
 from core.utils.retry import (
     request_attempt_restarted,
@@ -910,6 +910,7 @@ def _render_websocket_message(
     size_limit: int | None,
     turn_token: str | None,
     opencode_go: bool,
+    upload_check: ImageUploadCheck | None = None,
 ) -> _ResponsesMessage:
     """Chain ``payload`` to ``continuation``, encode it and deflate it if negotiated.
 
@@ -942,6 +943,8 @@ def _render_websocket_message(
     text = json.dumps(
         {"type": "response.create", **request}, ensure_ascii=False, separators=(",", ":")
     ).encode("utf-8")
+    if upload_check is not None and "previous_response_id" not in request:
+        upload_check.check(len(text), request)
     if size_limit is not None and len(text) >= size_limit:
         return _ResponsesMessage(request, text, None)
     data = text if deflate is None else deflate.compress_message(text)
@@ -1112,6 +1115,7 @@ class ResponsesWebSocket:
         payload: dict[str, Any],
         *,
         digest: ResponsesRequestDigest,
+        image_upload: ImageUploadCheck | None = None,
         headers: dict[str, str],
         route: ResponsesWebSocketRoute,
         state: ResponsesStreamState,
@@ -1138,6 +1142,7 @@ class ResponsesWebSocket:
                     self._exchange(
                         payload,
                         digest=digest,
+                        image_upload=image_upload,
                         url=url,
                         key=key,
                         headers=headers,
@@ -1192,6 +1197,7 @@ class ResponsesWebSocket:
         payload: dict[str, Any],
         *,
         digest: ResponsesRequestDigest,
+        image_upload: ImageUploadCheck | None,
         url: str,
         key: _SocketKey,
         headers: dict[str, str],
@@ -1254,6 +1260,7 @@ class ResponsesWebSocket:
                 else self._transports.websocket_message_limit(self._connection),
                 turn.value if turn is not None else None,
                 self._opencode_go,
+                image_upload,
             )
             message_size = len(message.text)
             if message.data is None:

@@ -72,7 +72,7 @@ if TYPE_CHECKING:
     from core.chat._effort_epoch import EffortState
     from core.chat._stream_draft import StreamDraft
     from core.runs import Run
-    from core.usage import ChatOrigin
+    from core.usage import ChatOrigin, UsageRecorder
 
 
 _LOGGER = get_logger("chat")
@@ -132,6 +132,25 @@ def _normalize_non_streaming_step(
     )
 
 
+class RebuildImageUploadError(ProviderError):
+    """Local preflight changed the request. Keep the unsent dispatch intent."""
+
+    def __init__(self, messages: list[JsonObject]) -> None:
+        super().__init__("Rebuild the unsent image request", retryable=False)
+        self.messages = messages
+        self.call_id: str | None = None
+
+    def take_call_id(self) -> str | None:
+        call_id, self.call_id = self.call_id, None
+        return call_id
+
+    async def cancel_unused(self, recorder: UsageRecorder | None) -> None:
+        # Steering, cancellation or a failed recount can end this step before
+        # the smaller request takes ownership of the original Usage intent.
+        if recorder is not None and (call_id := self.take_call_id()) is not None:
+            await recorder.finish(call_id, status="cancelled")
+
+
 class WireRequestRunner:
     """Sends one ChatLoop Model step over the wire and recovers its stream.
 
@@ -184,6 +203,7 @@ class WireRequestRunner:
         chat_origin: ChatOrigin | None = None,
         session_owner_name: str | None = None,
         before_request: Callable[[], Awaitable[bool]] | None = None,
+        rebuild: RebuildImageUploadError | None = None,
     ) -> _AssistantStep | None:
         """Send one Model step; its Assistant messages name ``public_model``.
 
@@ -247,7 +267,9 @@ class WireRequestRunner:
                     )
                 )
             try:
-                call_id = await self._start_usage_call(
+                call_id = (
+                    rebuild.take_call_id() if rebuild else None
+                ) or await self._start_usage_call(
                     public_model,
                     run,
                     session_generation_id,
@@ -400,6 +422,11 @@ class WireRequestRunner:
                             if learn_plain and isinstance(adapter, ProviderAdapter):
                                 adapter.wire.remember_route(model_id, "stream")
                             preserve_after_cancel = False
+                except RebuildImageUploadError:
+                    budget.release_unsent(response_model)
+                    if not use_streaming:
+                        budget.defer_plain_request(response_model, route_wide=learn_plain)
+                    raise
                 except _StreamRestartNeeded as restart:
                     if restart.non_streaming:
                         learn_plain = isinstance(
@@ -508,6 +535,9 @@ class WireRequestRunner:
                 public_model=public_model,
                 message_id=message_id,
             )
+        except RebuildImageUploadError as rebuild:
+            rebuild.call_id = call_id
+            raise
         except BaseException as exc:
             if recorder is not None and call_id is not None:
                 usage = normalized.get("usage") if normalized is not None else None
@@ -613,6 +643,9 @@ class WireRequestRunner:
                 on_tool_calls=on_tool_calls,
                 on_tool_preview=on_tool_preview,
             )
+        except RebuildImageUploadError as rebuild:
+            rebuild.call_id = call_id
+            raise
         except BaseException as exc:
             if recorder is not None and call_id is not None:
                 await recorder.finish(

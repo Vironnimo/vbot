@@ -15,11 +15,12 @@ import threading
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, override
 
-from core.attachments._png import can_encode_exact_palette, can_encode_exact_webp, recompress_png
+from core.attachments._png import can_encode_exact_palette, can_encode_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
 from core.utils.screenshots import COMPUTER_USE, ScreenshotRules
 from core.utils.workers import BoundedWorkerPool
@@ -35,6 +36,7 @@ _HEADER_BYTES = 256 * 1024
 _PIXEL_LIMIT = 32_000_000
 _CHAT_MAX_DIMENSION = 2048
 _CHAT_MAX_BYTES = 2 * 1024 * 1024
+_READ_WEBP_THRESHOLD = 1024 * 1024
 _PHOTO_TYPES = {"image/jpeg", "image/heic", "image/heif", "image/avif", "image/webp"}
 _MIN_INLINE_PNG_BYTES = 4 * 1024
 _REPACK_PNG_MAX_BYTES = 2 * 1024 * 1024
@@ -399,6 +401,26 @@ class OriginalImageData(str):
         return tagged
 
 
+class ReadImageData(OriginalImageData):
+    """A large file read. Keep its prepared bytes intact for retries and replay."""
+
+    payload_digest: str
+
+    @classmethod
+    def tag(cls, data: str, payload_digest: str) -> str:
+        if (
+            isinstance(data, PixelExactImageData)
+            or len(data) < 4 * ((_READ_WEBP_THRESHOLD + 2) // 3)
+            or not data.startswith(("iVBORw0KGgo", "UklGR"))
+        ):
+            return data
+        if isinstance(data, cls) and data.payload_digest == payload_digest:
+            return data
+        tagged = cls(data, data.original_digest if isinstance(data, OriginalImageData) else None)
+        tagged.payload_digest = payload_digest
+        return tagged
+
+
 class PixelExactImageData(OriginalImageData):
     """Base64 or data URL whose pixels must survive fallback and wire repairs.
 
@@ -451,6 +473,10 @@ def encode_image_data(
 def image_data_url(media_type: str, data: str) -> str:
     """Wrap inline data without losing the per-image policy on URL-based wires."""
     url = f"data:{media_type};base64,{data}"
+    if isinstance(data, ReadImageData):
+        tagged = ReadImageData(url, data.original_digest)
+        tagged.payload_digest = data.payload_digest
+        return tagged
     return (
         PixelExactImageData(
             url,
@@ -610,7 +636,7 @@ class ImageConverter:
             return None
 
         def compact() -> str | None:
-            prepared = _encode_compact_png(encoded[start:])
+            prepared = _encode_compact_image(encoded[start:])
             if prepared is None:
                 return None
             data = base64.b64encode(prepared.data).decode("ascii")
@@ -618,6 +644,32 @@ class ImageConverter:
 
         result = self._cached_inline(encoded, ("webp", start), compact)
         assert result is None or isinstance(result, str)
+        return result
+
+    def compact_read_image(
+        self, encoded: ReadImageData, *, start: int = 0, repack_png: bool = False
+    ) -> EncodedImage | None:
+        """Compare Q95 against the smaller lossless wire copy, without caching the input."""
+
+        def compact() -> EncodedImage | None:
+            source = encoded[start:]
+            # Native Ollama can already shrink a PNG by indexing its palette.
+            png = (
+                _encode_smaller_png(source.encode("ascii"))
+                if repack_png and _is_inline_png(source, 0) and source.isascii()
+                else None
+            )
+            prepared = _encode_compact_image(png or source, read_image=True)
+            if prepared is None:
+                return EncodedImage(png, "image/png", None, False, False) if png else None
+            data = base64.b64encode(prepared.data).decode("ascii")
+            if start:
+                data = "data:image/webp;base64," + data
+            return EncodedImage(data, "image/webp", prepared.note, prepared.lossy, False)
+
+        # Full input keys would evict all 32 MiB on each large history replay.
+        result = self._cached_inline(encoded.payload_digest, ("read", start, repack_png), compact)
+        assert result is None or isinstance(result, EncodedImage)
         return result
 
     def repack_inline_png(self, encoded: str) -> str | None:
@@ -867,37 +919,56 @@ def _inline_dimensions(encoded: str) -> tuple[int, int] | None:
         return None
 
 
-def _encode_compact_png(encoded: str) -> PreparedImage | None:
+def _encode_compact_image(encoded: str, *, read_image: bool = False) -> PreparedImage | None:
     try:
         from PIL import Image, features
     except ImportError, OSError:
         return None
     try:
         data = base64.b64decode(encoded, validate=True)
-        if (
-            len(data) < _MIN_INLINE_PNG_BYTES
-            or not can_encode_exact_webp(data)
-            or not features.check_module("webp")
+        if len(data) < _MIN_INLINE_PNG_BYTES or not features.check_module("webp"):
+            return None
+        # A simple VP8L WebP has lossless samples and no extra metadata.
+        lossless_webp = read_image and data[8:16] == b"WEBPVP8L"
+        exact_png = not lossless_webp and can_encode_webp(data)
+        if not (lossless_webp or exact_png) and not (
+            read_image
+            and len(data) > _READ_WEBP_THRESHOLD
+            and can_encode_webp(data, lossy_read=True)
         ):
             return None
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            _verify_raster(data, "image/png")
+            _verify_raster(data, "image/webp" if lossless_webp else "image/png")
             with open_raster(data) as image:
                 profile = image.info.get("icc_profile")
                 if "icc_profile" in image.info and (not isinstance(profile, bytes) or not profile):
                     return None
-                webp = _encode(
-                    image,
-                    "image/webp",
-                    None,
-                    profile,
-                    len(data) * 9 // 10,
-                    fast_webp=True,
-                )
-                return PreparedImage(webp, "image/webp", image.size, image.size)
+                lossless = None
+                if exact_png:
+                    with suppress(_EncodingTooLargeError):
+                        lossless = _encode(
+                            image, "image/webp", None, profile, len(data) * 9 // 10, fast_webp=True
+                        )
+                baseline = len(lossless or data)
+                if read_image and baseline > _READ_WEBP_THRESHOLD:
+                    try:
+                        webp = _encode(image, "image/webp", 95, profile, baseline * 4 // 5)
+                    except (_EncodingTooLargeError, *_DECODE_ERRORS):
+                        pass
+                    else:
+                        return PreparedImage(
+                            webp,
+                            "image/webp",
+                            image.size,
+                            image.size,
+                            reencoded=True,
+                            lossy_compression=True,
+                        )
+                if lossless is not None:
+                    return PreparedImage(lossless, "image/webp", image.size, image.size)
+                return None
     except (
-        _EncodingTooLargeError,
         ImageConversionError,
         Image.DecompressionBombWarning,
         Image.DecompressionBombError,
