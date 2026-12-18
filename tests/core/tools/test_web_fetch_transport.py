@@ -852,6 +852,9 @@ async def test_a_paused_host_admits_one_probe_then_releases_other_calls(
 @pytest.mark.parametrize(
     ("status", "code", "delay"),
     [
+        (404, "page_not_found", "600"),
+        (403, "access_denied", "600"),
+        (422, "request_rejected", "600"),
         (429, "rate_limited", "1000"),
         (406, "rate_limited", "30"),
         (503, "server_error", "3.01"),
@@ -891,8 +894,11 @@ async def test_a_long_wait_ends_only_this_url(
     context = make_context(tmp_path)
     limited, healthy = "https://example.com/limited", "https://example.com/healthy"
     error = assert_failure_envelope(await tool.dispatch(context, {"url": limited}), code)
-    assert error["attempts_made"] == 1
-    assert str(math.ceil(float(delay))) in error["message"]
+    if code in {"server_error", "rate_limited"}:
+        assert error["retryable"] is True and error["attempts_made"] == 1
+        assert str(math.ceil(float(delay))) in error["message"]
+    else:
+        assert error["retryable"] is False and "attempts_made" not in error
     assert_success_envelope(await tool.dispatch(context, {"url": healthy}))
     assert attempts == [limited, healthy] and retry_sleeps == []
 
