@@ -39,7 +39,7 @@
   import TelegramSetupRequest from './chat/TelegramSetupRequest.svelte';
   import {
     applySessionCompletionActivity,
-    ownedSessionDraftKey,
+    sessionGenerationKey,
   } from '$lib/chatState/sessionState.js';
   import ChatSearchPanel from './chat/ChatSearchPanel.svelte';
   import { latestSearchMessage } from '$lib/chatState/sessionSearch.svelte.js';
@@ -671,7 +671,8 @@
             return;
           await chatController.retryRun(session, runId, generation);
         } finally {
-          session.retryPending = false;
+          if (session.historyGeneration === generation)
+            session.retryPending = false;
         }
       },
     };
@@ -715,7 +716,7 @@
   // `agent@project` for a project agent), so sessions of the same agent share
   // one history.
   let composerDraftKey = $derived(
-    ownedSessionDraftKey(
+    sessionGenerationKey(
       target.displayedSessionKey(),
       ownedInput?.generation_id,
     ),
@@ -945,7 +946,7 @@
       search.key &&
       active &&
       !staleGeneration &&
-      search.key === target.activeSessionState?.key,
+      search.isOpenFor(target.activeSessionState),
     ),
   );
   const latestSearchId = $derived(
@@ -1254,7 +1255,7 @@
         class="chat-view__surface"
         class:chat-view__surface--info-open={activityPanelOpen || searchOpen}
         bind:clientWidth={surfaceWidth}
-        style={`--chat-overlay-height: ${layout.footerOverlayHeight}px; --chat-scrollbar-width: ${layout.chatScrollbarWidth}px`}
+        style:--chat-scrollbar-width={`${layout.chatScrollbarWidth}px`}
       >
         <div class="chat-view__timeline-shell">
           <ChatTimeline
@@ -1266,6 +1267,8 @@
             uiContext={contributionContext}
             timelineItems={activity.timelineItems}
             sessionKey={target.activeSessionState?.key ?? ''}
+            historyGeneration={target.activeSessionState?.historyGeneration ??
+              ''}
             currentRun={target.activeSessionState?.currentRun ?? null}
             {runRetry}
             agentName={target.activeAgent.name}
@@ -1277,7 +1280,6 @@
               !target.activeAddressing().sessionId}
             transientCards={actions.transientCards}
             submittedTurnScrollKey={actions.submittedTurnScrollKey}
-            bottomOverlayHeight={layout.footerOverlayHeight}
             onScrollbarWidthChange={(width) => {
               layout.chatScrollbarWidth = width;
             }}
@@ -1300,6 +1302,8 @@
             onLoadOlder={actions.loadOlderHistory}
             onLoadRunHistory={(gap) =>
               chatController.loadRunHistory(target.activeSessionState, gap)}
+            runHistoryError={(gap) =>
+              chatController.runHistoryError(target.activeSessionState, gap)}
             onLoadToolCall={(call) =>
               chatController.loadToolCall(target.activeSessionState, call)}
             onNavigateToSubAgent={navigation.handleNavigateToSubAgentLink}
@@ -1320,15 +1324,7 @@
                 { runId, toolCallId },
               )}
             onCancelSubAgent={actions.handleCancelSubAgent}
-            messageEditingDisabledReason={ownedInput
-              ? t('chat.editUnavailableOwned')
-              : chatState.loadingHistory
-                ? t('chat.editUnavailableLoading')
-                : isRunActive(target.activeSessionState)
-                  ? t('chat.editUnavailableRunning')
-                  : (target.activeSessionState?.queue?.length ?? 0) > 0
-                    ? t('chat.editUnavailableQueued')
-                    : ''}
+            messageEditingDisabledReason={actions.messageEditingDisabledReason}
             onEditMessage={actions.handleEditMessage}
             onChooseModel={!readOnly && composerSessionSettings
               ? () => composerSessionSettings?.openModelPicker()
@@ -1336,10 +1332,7 @@
             onClaudeCodeLogin={readOnly ? null : openClaudeCodeLogin}
           />
         </div>
-        <div
-          class="chat-view__footer-stack"
-          bind:this={layout.footerStackElement}
-        >
+        <div class="chat-view__footer-stack">
           {#if chatState.historyError || chatState.actionError || chatState.commandsError || target.activeSessionState?.actionError || target.activeSessionState?.streamError}
             <div class="chat-view__composer-feedback" aria-live="polite">
               <div class="chat-view__measure chat-view__feedback-inner">
@@ -1545,7 +1538,12 @@
                   placeholder={ownedInput
                     ? t('chat.ownedMessagePlaceholder')
                     : undefined}
-                  widgetSessionKey={target.displayedSessionKey()}
+                  widgetSessionKey={target.activeSessionState?.historyGeneration
+                    ? sessionGenerationKey(
+                        target.displayedSessionKey(),
+                        target.activeSessionState.historyGeneration,
+                      )
+                    : ''}
                   historyKey={composerHistoryKey}
                   focusRequest={layout.composerFocusRequest}
                   availableSkills={ownedInput

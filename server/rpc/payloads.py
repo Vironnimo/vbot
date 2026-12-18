@@ -21,6 +21,7 @@ from core.providers.providers import (
 )
 from core.providers.wire_observations import EXCLUSIVE_GROUP_SEPARATOR
 from core.runs import QueuedRunItem, Run
+from core.sessions import SessionMessagePage
 from core.settings import AgentDefaults
 from core.tools import is_tool_result_envelope
 from core.utils.workers import OwnerWorkerPools
@@ -205,6 +206,27 @@ def windowed_history_message(
                 projected["tool_display"]["widget_reference"] = _WindowFiles(references)
                 return cast(JsonObject, projected)
     return history_message(message, file_delivery=file_delivery)
+
+
+def history_records(
+    page: SessionMessagePage, *, file_delivery: Any | None, defer_files: bool
+) -> list[JsonObject]:
+    """Keep exact record positions through filtering, including on Run-only reads."""
+    project = windowed_history_message if defer_files else history_message
+    records = []
+    for index, message in enumerate(page.messages):
+        record = project(message, file_delivery=file_delivery)
+        if record is None:
+            continue
+        if page.record_sequences:
+            sequence = page.record_sequences[index]
+            record["history_sequence"] = sequence
+            if sequence in page.editable_sequences:
+                record["editable"] = True
+        if page.record_run_ids:
+            record["history_run_id"] = page.record_run_ids[index]
+        records.append(record)
+    return records
 
 
 def _agent_context_window(state: Any, agent: Any) -> int | None:

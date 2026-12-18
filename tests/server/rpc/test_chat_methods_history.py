@@ -1136,6 +1136,9 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
                 tool_display={"widget_reference": {"id": f"widget-{index}", "title": "Preview"}},
             ),
         ]
+    # Search and Edit need the exact occurrences even outside the first window.
+    steps[2] = replace(steps[2], id=steps[0].id)
+    steps.insert(2, ChatMessage.user("Steer"))
     seed_history(
         history.session(),
         [ChatMessage.user("Question"), *steps, _summary("run-one", "summary")],
@@ -1158,7 +1161,8 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     gap, *window = run["items"]
     assert run["toolCallCount"] == 4
     children = full_run["items"]
-    assert [child["type"] for child in children[8:]] == [
+    start = 9
+    assert [child["type"] for child in children[start:]] == [
         "tool_call",
         "reasoning",
         "assistant_output",
@@ -1167,13 +1171,19 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     # The window is the complete Run cut: the same steps and Run, positioned.
     assert {key: value for key, value in run.items() if key != "items"} == {
         **{key: value for key, value in full_run.items() if key != "items"},
-        "window_start": 8,
+        "window_start": start,
     }
-    assert window == [{**child, "position": 8 + index} for index, child in enumerate(children[8:])]
+    assert window == [
+        {**child, "position": index} for index, child in enumerate(children[start:], start)
+    ]
     assert window[0]["result"]["data"]["widget_reference"] == {"id": "data", "title": "Result JSON"}
     assert window[0]["status"] == "success"
-    assert (gap["type"], gap["before"], gap["remaining"]) == ("history_gap", children[8]["id"], 8)
-    assert [message["role"] for message in bounded["messages"]] == ["user"]
+    assert (gap["type"], gap["before"], gap["remaining"]) == (
+        "history_gap",
+        children[start]["id"],
+        start,
+    )
+    assert [message["role"] for message in bounded["messages"]] == ["user", "user"]
     # Paging back from the gap delivers every earlier step once, in place.
     pages: list[dict[str, Any]] = []
     before = gap["before"]
@@ -1195,9 +1205,13 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         ]
         pages = steps_page + pages
         before = page["items"][0]["before"] if page["has_more"] else None
-    assert [(child["id"], child["position"], child.get("result")) for child in pages] == [
-        (child["id"], index, child.get("result")) for index, child in enumerate(children[:8])
-    ]
+    assert pages == [{**child, "position": index} for index, child in enumerate(children[:start])]
+    assert pages[3]["message"]["editable"] is True
+    assert [
+        child["messages"][0]["history_sequence"]
+        for child in pages
+        if child["type"] == "assistant_output"
+    ] == [1, 4, 6]
     # A fresh stream of a settled Run must retain the same Tool result data.
     settled = Run(run_id="run-one", agent_id="coder", session_id="session-one")
     settled.mark_completed(None)
@@ -1287,6 +1301,7 @@ async def test_timeline_previews_a_tool_call_and_reads_it_whole_on_request(
         pytest.fail("A raw Tool lookup cannot hydrate the entire Run")
 
     monkeypatch.setattr(ChatSession, "load_run_messages_async", unavailable)
+    monkeypatch.setattr(ChatSession, "load_run_page_async", unavailable)
 
     async def read_call(step: dict[str, Any]) -> dict[str, Any]:
         return await history.read(

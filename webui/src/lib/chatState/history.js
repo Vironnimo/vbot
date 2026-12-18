@@ -18,13 +18,18 @@ export function loadHistory(sessionState, messages, options = {}) {
     options.generation &&
     options.generation !== sessionState.historyGeneration,
   );
-  if (
-    changedGeneration &&
-    sessionState.notificationGeneration === sessionState.historyGeneration
-  ) {
-    resetSessionCompletionActivity(sessionState, options.generation);
+  if (changedGeneration) {
+    if (sessionState.notificationGeneration === sessionState.historyGeneration)
+      resetSessionCompletionActivity(sessionState, options.generation);
+    sessionState.actionEpoch++;
+    sessionState.actionError = '';
+    sessionState.pendingRunControls = {};
+    sessionState.cancellingRunIds = [];
+    sessionState.stoppingAll = false;
+    sessionState.retryPending = false;
   }
-  const incremental = options.incremental === true && !changedGeneration;
+  const incremental =
+    options.incremental === true && !changedGeneration && !options.reset;
   const visibleMessages = incremental
     ? mergeHistoryRecords(sessionState.messages, incomingMessages)
     : incomingMessages;
@@ -49,8 +54,18 @@ export function loadHistory(sessionState, messages, options = {}) {
         )));
   loadTimelineItems(sessionState, options.items, {
     ...options,
+    historyMessages: incomingMessages,
     incremental,
     reset: changedGeneration || options.reset,
+    // The Run can settle on the stream before its Run Summary is durable.
+    // Until then even a full History read may have only provisional rows.
+    retainedRunId:
+      !options.reset &&
+      !changedGeneration &&
+      !options.activeRunId &&
+      hasRetainedTerminalRunProjection(sessionState)
+        ? sessionState.currentRun.runId
+        : undefined,
   });
   sessionState.messages = visibleMessages;
   if (
@@ -271,7 +286,7 @@ export function prependHistory(sessionState, messages, options = {}) {
   loadTimelineItems(sessionState, options.items, { ...options, prepend: true });
   if (options.runs?.length) {
     const runs = { ...sessionState.historyRuns };
-    for (const run of options.runs) runs[run.run_id] = run;
+    for (const run of options.runs) runs[run.run_id] ??= run;
     sessionState.historyRuns = runs;
   }
   const existingIds = new Set((sessionState.messages ?? []).map(recordKey));

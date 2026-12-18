@@ -16,7 +16,7 @@ import {
   subAgentResultData,
   visibleRunChildren,
 } from '../chatTimelinePresentation.js';
-import { isRecord } from './sessionState.js';
+import { beginSessionAction, isRecord } from './sessionState.js';
 
 const SUBAGENT_LEGACY_HISTORY_LIMIT = 20;
 const SUBAGENT_STATUS_CACHE_LIMIT = 2000;
@@ -377,7 +377,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       scope === 'turn' &&
       status === 'queued' &&
       statuses[`workQueue:${workId}`];
-    sessionState.actionError = '';
+    const current = beginSessionAction(sessionState);
     try {
       // Legacy rows may cancel only their own explicitly identified Run.
       if (!workId && scope === 'turn' && plan.kind === 'run') {
@@ -394,7 +394,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       const generationId =
         statuses[`workGeneration:${workId}`] ||
         (await refreshSubAgent(request))?.generation_id;
-      if (!generationId) return false;
+      if (!generationId || !current()) return false;
       try {
         const result = await operations.stopSubAgent({
           ...workAddress(request),
@@ -410,6 +410,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         await refreshSubAgent(request, { afterStop: true });
       }
     } catch (error) {
+      if (!current()) return false;
       const prefix =
         scope === 'turn' ? t('chat.cancelError') : t('chat.stopAllError');
       sessionState.actionError = `${prefix} ${errorMessage(error)}`;
@@ -523,18 +524,20 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       return false;
     }
 
-    sessionState.actionError = '';
+    const current = beginSessionAction(sessionState);
     try {
       const result = await operations.stopCommand(
         sessionId,
         normalizedCommandId,
       );
+      if (!current()) return false;
       learnCommandStatus(sessionId, normalizedCommandId, {
         status: trimmedString(result?.status),
         stillRunning: false,
       });
       return true;
     } catch (error) {
+      if (!current()) return false;
       if (error?.code === RPC_ERROR_COMMAND_NOT_FOUND) {
         learnCommandStatus(sessionId, normalizedCommandId, {
           status: COMMAND_STATUS_ENDED,

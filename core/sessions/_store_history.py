@@ -619,10 +619,24 @@ def run_messages(
     expected_generation_id: str | None = None,
 ) -> Callable[[], list[ChatMessage]]:
     """Load the current entries one Run wrote in the requested Session generation."""
-    ranges, key = _run_view(connection, address, run_id, expected_generation_id)
-    if key is None:
-        return list
-    return view_batch(connection, ranges, where="e.run_key = ?", params=(key,)).messages
+    _, _, batch = run_batch(connection, address, run_id, expected_generation_id)
+    return batch.messages
+
+
+def run_batch(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    expected_generation_id: str | None,
+) -> tuple[int, tuple[ViewRange, ...], _store_codec.EntryBatch]:
+    """Keep the complete current view alongside the Run for positional checks."""
+    state, ranges, key = _run_view(connection, address, run_id, expected_generation_id)
+    batch = (
+        _store_codec.EntryBatch([])
+        if key is None
+        else view_batch(connection, ranges, where="e.run_key = ?", params=(key,))
+    )
+    return own_floor(state), ranges, batch
 
 
 def _run_view(
@@ -630,7 +644,7 @@ def _run_view(
     address: SessionAddress,
     run_id: str,
     expected_generation_id: str | None,
-) -> tuple[tuple[ViewRange, ...], int | None]:
+) -> tuple[sqlite3.Row, tuple[ViewRange, ...], int | None]:
     state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
     session_key = int(state["session_key"])
     own = connection.execute(
@@ -641,7 +655,7 @@ def _run_view(
         if own is not None
         else _store_lineage.inherited_run_key(connection, session_key, run_id)
     )
-    return ranges, key
+    return state, ranges, key
 
 
 def run_tool_call(
@@ -655,7 +669,7 @@ def run_tool_call(
     """Resolve the current Tool row before reading its stored arguments and result."""
     from core.chat.timeline import history_tool_call
 
-    ranges, key = _run_view(connection, address, run_id, expected_generation_id)
+    _, ranges, key = _run_view(connection, address, run_id, expected_generation_id)
     if key is None:
         return lambda: None
     sql, params = _store_lineage.view_query(

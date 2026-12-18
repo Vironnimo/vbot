@@ -53,6 +53,7 @@
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import { isPlainObject } from '$lib/values.js';
   import {
+    bindWidgetState,
     reportWidgetState,
     storedWidgetState,
     storedWidgetView,
@@ -65,7 +66,8 @@
   // Outside a Chat timeline (the Swarm page) there is no Session to keep the
   // widget's state, and its frame could not load there.
   const viewState = timelineViewState();
-  let sessionKey = $derived(viewState.sessionKey);
+  let sessionKey = $derived(viewState.widgetSessionKey);
+  let heightKey = $derived(`${sessionKey}\n${widget.id}`);
   let title = $derived(widget.title || t('chat.widget.untitled'));
   let frame = $state(null);
   // The document the frame shows. A newer URL for the same widget (a server
@@ -73,7 +75,7 @@
   // reached the bridge, so a working widget never reloads needlessly.
   let src = $state(untrack(() => widget.url));
   let height = $state(
-    untrack(() => lastHeights.get(widget.id) ?? DEFAULT_HEIGHT_PX),
+    untrack(() => lastHeights.get(heightKey) ?? DEFAULT_HEIGHT_PX),
   );
   // The current document's bridge: its window, nonce and whether a message
   // with that nonce arrived. Set by the document's hello.
@@ -193,7 +195,7 @@
       MAX_HEIGHT_PX,
       Math.max(MIN_HEIGHT_PX, Math.ceil(data.height)),
     );
-    rememberHeight(widget.id, height);
+    rememberHeight(heightKey, height);
   }
 
   function handleMessage(event) {
@@ -223,6 +225,10 @@
 
   $effect(() => {
     if (!sessionKey || !src) return undefined;
+    const address = viewState.sessionKey;
+    const key = sessionKey;
+    const id = widget.id;
+    untrack(() => bindWidgetState(address, key, id));
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   });

@@ -26,11 +26,10 @@ export function createChatViewActions(context) {
   // timeline anchors it in place instead of restacking all cards at the bottom.
   let transientCards = $state([]);
 
-  let transientCardsSessionKey = '';
-
   let displayedSessionGeneration = $state(0);
 
   let generationSessionKey = '';
+  let historyGeneration = '';
 
   let destroyed = false;
 
@@ -54,21 +53,22 @@ export function createChatViewActions(context) {
 
   const updateDisplayedSessionGeneration = () => {
     const key = context.target.displayedSessionKey();
-    if (key !== generationSessionKey) {
+    const generation =
+      context.target.activeSessionState?.historyGeneration ?? '';
+    if (
+      key !== generationSessionKey ||
+      (historyGeneration && historyGeneration !== generation)
+    ) {
       generationSessionKey = key;
       displayedSessionGeneration += 1;
+      transientCards = [];
     }
-    return key;
+    historyGeneration = generation;
   };
 
   // An Identity Agent rename keeps the displayed Session under a new key: it
   // keeps its transient cards and presentation generation.
   const renameAgent = (oldAgentId, newAgentId) => {
-    transientCardsSessionKey = renameAgentInKey(
-      transientCardsSessionKey,
-      oldAgentId,
-      newAgentId,
-    );
     generationSessionKey = renameAgentInKey(
       generationSessionKey,
       oldAgentId,
@@ -95,16 +95,8 @@ export function createChatViewActions(context) {
     );
   };
 
-  // Transient cards belong to the displayed session only. Switching sessions
-  // (or the page reloading) drops them; reloading the same session's history
-  // (e.g. after /compact) does not, because the displayed key is unchanged.
-  $effect(() => {
-    const key = updateDisplayedSessionGeneration();
-    if (key !== transientCardsSessionKey) {
-      transientCardsSessionKey = key;
-      transientCards = [];
-    }
-  });
+  // A History reload keeps the cards unless the Session itself changed.
+  $effect(updateDisplayedSessionGeneration);
 
   const showChatToast = (message) => {
     if (chatToastTimeoutId !== null) {
@@ -395,13 +387,34 @@ export function createChatViewActions(context) {
     Boolean(sessionState?.pendingRunControls?.compact) ||
     compactionSubmissions.includes(sessionState?.key ?? '');
 
+  function messageEditingDisabledReason(session) {
+    if (session?.ownedInput) return t('chat.editUnavailableOwned');
+    if (
+      session === context.target.activeSessionState &&
+      context.chatState.loadingHistory
+    )
+      return t('chat.editUnavailableLoading');
+    if (isRunActive(session)) return t('chat.editUnavailableRunning');
+    if (session?.queue?.length) return t('chat.editUnavailableQueued');
+    return '';
+  }
+
   const handleEditMessage = async (messageId, content) => {
     const sessionState = context.target.activeSessionState;
     if (!sessionState) return false;
+    const generation = sessionState.historyGeneration;
     const presentation = captureDisplayedSession(sessionState.key);
     if (
       context.sessionSettings.hasPending(sessionState.key) &&
       !(await context.sessionSettings.flush(sessionState.key))
+    )
+      return false;
+    // While a settings write was in flight, this address may have been
+    // replaced or a Run may have started in another tab.
+    if (
+      context.chatState.sessions[sessionState.key] !== sessionState ||
+      (generation && generation !== sessionState.historyGeneration) ||
+      messageEditingDisabledReason(sessionState)
     )
       return false;
     const outcome = await context.chatController.editMessage(
@@ -580,6 +593,9 @@ export function createChatViewActions(context) {
     },
     get handleEditMessage() {
       return handleEditMessage;
+    },
+    get messageEditingDisabledReason() {
+      return messageEditingDisabledReason(context.target.activeSessionState);
     },
     get handleCompactContext() {
       return handleCompactContext;

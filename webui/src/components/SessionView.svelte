@@ -5,7 +5,7 @@
   import ChatComposer from './ChatComposer.svelte';
   import {
     sessionKey,
-    ownedSessionDraftKey,
+    sessionGenerationKey,
   } from '$lib/chatState/sessionState.js';
   import ChatView from './ChatView.svelte';
   import { formatAgentAddress, parseAgentAddress } from '$lib/agentAddress.js';
@@ -36,7 +36,7 @@
   let closed = false;
   let sending = false;
   const destinationKey = (address) =>
-    ownedSessionDraftKey(
+    sessionGenerationKey(
       sessionKey(
         formatAgentAddress(address.agent_id, address.project_id),
         address.session_id,

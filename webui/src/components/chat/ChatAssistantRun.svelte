@@ -113,6 +113,7 @@
     // will wake it: a completed Run's footer says `Waiting` and keeps ticking.
     sessionWaiting = false,
     retryButton = null,
+    historyGap = null,
     // This is the Session's latest Run and the Session is working or
     // waiting: when its work span began (Session activity), else null.
     sessionWorkStartedAt = null,
@@ -475,7 +476,9 @@
       {/if}
       {@const shownWidget = showWidgetFromTool(child)}
       {#if shownWidget}
-        <ChatWidget widget={shownWidget} />
+        {#key shownWidget.id}
+          <ChatWidget widget={shownWidget} />
+        {/key}
       {/if}
       {@const shownPortal = portalFromTool(child)}
       {#if shownPortal}
@@ -512,14 +515,7 @@
     {/snippet}
     {#snippet runChildContent(child, calls = [])}
       {#if child.type === 'history_gap'}
-        <!-- The timeline's scroll controller loads the omitted steps once
-             this marker comes near the visible area. -->
-        <div
-          class="run-history-gap"
-          aria-hidden="true"
-          data-history-gap={child.run_id}
-          data-history-gap-before={child.before}
-        ></div>
+        {@render historyGap?.(child)}
       {:else if child.type === 'reasoning'}
         {@const working = isRunChildWorking(item, child)}
         <ChatReasoning
@@ -909,7 +905,7 @@
         {/if}
       {:else if child.type === 'user_message'}
         <ChatTimelineEntry
-          item={{ type: 'message', message: child.message }}
+          item={{ id: child.id, type: 'message', message: child.message }}
           uiContext={{ ...uiContext, run_id: item.runId ?? '' }}
           {messageEditingDisabledReason}
           {onEditMessage}
@@ -925,9 +921,8 @@
         }}
         {#snippet messageContent()}
           <div
-            data-search-message={message.id}
-            use:searchHighlight={() =>
-              viewState.searchFor(child.messages?.[0] ?? message)}
+            data-search-message={child.id}
+            use:searchHighlight={() => viewState.searchFor(child.id)}
           >
             <MarkdownContent
               contentId={child.id}

@@ -419,8 +419,14 @@
       resetInputHeight();
       return;
     }
-    inputElement.style.height = 'auto';
+    // Measuring the natural height briefly shrinks the textarea. Reserve
+    // its space so this intermediate layout cannot clamp the chat scroll.
+    const field = inputElement.parentElement;
+    field.style.minHeight = `${field.getBoundingClientRect().height}px`;
+    // An auto-sized flex child would stretch back to the reserved height.
+    inputElement.style.height = '0px';
     inputElement.style.height = `${inputElement.scrollHeight}px`;
+    field.style.minHeight = '';
   };
 
   const resetInputHeight = () => {

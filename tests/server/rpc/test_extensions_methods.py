@@ -36,7 +36,7 @@ from core.extensions.interactions import InteractionHandlerDeclaration
 from core.extensions.operations import ExtensionOperationError, ExtensionOperations
 from core.extensions.settings_schema import parse_settings_fields
 from core.runs import ChatRunManager, Run, RunExecutionOwner
-from core.sessions import SessionAddress
+from core.sessions import SessionAddress, SessionMessagePage
 from core.tools.tools import tool_success
 from core.utils.errors import ConfigError
 from server.events import ServerEventBus
@@ -1131,19 +1131,19 @@ async def test_extension_page_history_windows_runs_and_pages_their_earlier_steps
         name="read",
         content=json.dumps(tool_success({"path": "a.txt", "content": "x" * 5_000})),
     )
+    history_page = SessionMessagePage(
+        record_sequences=tuple(range(7)),
+        record_run_ids=("run-a",) * 7,
+        messages=(question, *steps, tool),
+        has_more=False,
+    )
     snapshot = SimpleNamespace(
         runs=(),
         generation_id="generation",
         after_cursor="after",
         incremental=False,
         has_newer=False,
-        page=SimpleNamespace(
-            record_sequences=tuple(range(7)),
-            record_run_ids=("run-a",) * 7,
-            messages=(question, *steps, tool),
-            has_more=False,
-            before_cursor=None,
-        ),
+        page=history_page,
         session_usage={},
         run_usage=None,
         context_messages=(),
@@ -1168,9 +1168,9 @@ async def test_extension_page_history_windows_runs_and_pages_their_earlier_steps
     class Session:
         generation_id = "generation"
 
-        async def load_run_messages_async(self, run_id: str) -> list[ChatMessage]:
+        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
             assert run_id == "run-a"
-            return [question, *steps, tool]
+            return history_page
 
         async def load_run_tool_call_async(self, run_id: str, tool_id: str) -> JsonObject:
             assert (run_id, tool_id) == ("run-a", "assistant-run-run-a-tool_call-0")

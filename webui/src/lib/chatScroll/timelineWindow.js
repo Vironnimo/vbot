@@ -1,8 +1,8 @@
 // Which Chat timeline rows are mounted, internal to the scroll controller.
 // The window covers the viewport plus about one viewport of overscan on each
-// side, expressed in row ids so rows added or removed around it do not shift
-// it. Held rows stay mounted outside the window. Every run of unmounted rows
-// becomes one spacer with the height the layout model assigns it.
+// side. The controller aims at the tail or reading point whenever row ids
+// change. Until then the mounted indices are stable. Held rows stay mounted
+// outside the window, with one spacer for each run of unmounted rows.
 
 const OVERSCAN_VIEWPORTS = 1;
 // Hysteresis: the window is recomputed only when its margin beyond the
@@ -23,8 +23,7 @@ export function createTimelineWindow(model) {
   // { mode: 'around', id, delta }        rows around a row whose top sits
   //                                      `delta` px below the viewport top
   // { mode: 'offset', top }              rows around a list offset
-  // { mode: 'range', startId, endId,     concrete rows; `endId: null` also
-  //   startIndex, endIndex }             mounts every row appended below
+  // { mode: 'range', start, end }        concrete rows [start, end)
   let intent = { mode: 'tail' };
   let viewportHeight = DEFAULT_VIEWPORT_HEIGHT_PX;
   // id -> hold count
@@ -32,10 +31,6 @@ export function createTimelineWindow(model) {
 
   function overscan() {
     return viewportHeight * OVERSCAN_VIEWPORTS;
-  }
-
-  function clampIndex(index, size) {
-    return Math.max(0, Math.min(index, size - 1));
   }
 
   function spanAround(top) {
@@ -53,14 +48,7 @@ export function createTimelineWindow(model) {
       return [0, 0];
     }
     if (intent.mode === 'range') {
-      const start =
-        model.indexOf(intent.startId) ?? clampIndex(intent.startIndex, size);
-      const end =
-        intent.endId === null
-          ? size
-          : (model.indexOf(intent.endId) ??
-              clampIndex(intent.endIndex - 1, size)) + 1;
-      return [start, Math.max(start + 1, end)];
+      return [intent.start, intent.end];
     }
     if (intent.mode === 'around') {
       const index = model.indexOf(intent.id);
@@ -77,16 +65,6 @@ export function createTimelineWindow(model) {
       return spanAround(intent.top);
     }
     return [model.indexAt(model.total() - viewportHeight - overscan()), size];
-  }
-
-  function concreteRange(start, end) {
-    return {
-      mode: 'range',
-      startId: model.idAt(start),
-      startIndex: start,
-      endId: end >= model.size() ? null : model.idAt(end - 1),
-      endIndex: end,
-    };
   }
 
   // Re-derives the window from the viewport (`top` in list coordinates).
@@ -109,7 +87,12 @@ export function createTimelineWindow(model) {
     const covered =
       startY <= Math.max(0, top - keep) &&
       endY >= Math.min(model.total(), bottom + keep);
-    const lean = startY >= top - trim && endY <= bottom + trim;
+    // Only trim whole rows beyond the margin. The first or last row can
+    // itself span many viewports. Replanning it on every token would also
+    // resize the spacers while the window has not moved at all.
+    const lean =
+      model.offsetOf(start + 1) >= top - trim &&
+      model.offsetOf(end - 1) <= bottom + trim;
     if (covered && lean && !(followTail && end < size)) {
       return false;
     }
@@ -121,9 +104,9 @@ export function createTimelineWindow(model) {
     const estimatesChanged = model.refreshEstimates();
     const viewportTop = model.offsetOf(topIndex) + topWithinRow;
     const [nextStart, nextEnd] = followTail
-      ? [model.indexAt(viewportTop - overscan()), size]
+      ? [model.indexAt(model.total() - viewportHeight - overscan()), size]
       : spanAround(viewportTop);
-    intent = concreteRange(nextStart, nextEnd);
+    intent = { mode: 'range', start: nextStart, end: nextEnd };
     return estimatesChanged || nextStart !== start || nextEnd !== end;
   }
 
@@ -152,8 +135,8 @@ export function createTimelineWindow(model) {
     const [start, end] = resolve();
     // Freeze the rows we actually mount. After measurement, resolving a
     // tail or reading point again could count rows still inside a spacer
-    // as covering the viewport. A range at the tail stays open for appends.
-    intent = concreteRange(start, end);
+    // as covering the viewport.
+    intent = { mode: 'range', start, end };
     const { before, after } = heldIndices(start, end);
     const entries = [];
     const layoutParts = [];

@@ -7,6 +7,7 @@ import {
   visibleTimelineItemsForRender,
 } from '../chatState.js';
 import { ApiClientError } from '../api/transport.js';
+import { sessionGenerationKey } from '../chatState/sessionState.js';
 import { applyTimelineEvent } from '../chatTimeline.js';
 import { t } from '../i18n.js';
 import {
@@ -463,12 +464,17 @@ describe('send and edit admission', () => {
         'alpha',
         'session-one',
       );
-      reportWidgetState(sessionState.key, 'w1', {
+      sessionState.historyGeneration = 'widget-generation';
+      const key = sessionGenerationKey(
+        sessionState.key,
+        sessionState.historyGeneration,
+      );
+      reportWidgetState(key, 'w1', {
         state: { size: 1 },
         initial: true,
       });
-      reportWidgetState(sessionState.key, 'w1', { state: { size: 2 } });
-      const widgetStates = pendingWidgetStates(sessionState.key);
+      reportWidgetState(key, 'w1', { state: { size: 2 } });
+      const widgetStates = pendingWidgetStates(key);
 
       // A command carries no widget states; the server would refuse them.
       await controller.sendMessage(sessionState, '/status', { widgetStates });
@@ -476,24 +482,26 @@ describe('send and edit admission', () => {
         agent_id: 'alpha',
         session_id: 'session-one',
         content: '/status',
+        expected_generation_id: 'widget-generation',
         input_id: expect.any(String),
       });
-      expect(changedWidgetStates(sessionState.key)).toHaveLength(1);
+      expect(changedWidgetStates(key)).toHaveLength(1);
 
       expect(
         await controller.sendMessage(sessionState, content, { widgetStates }),
       ).toMatchObject({ kind: 'failed' });
-      expect(changedWidgetStates(sessionState.key)).toHaveLength(1);
+      expect(changedWidgetStates(key)).toHaveLength(1);
 
       await controller.sendMessage(sessionState, content, { widgetStates });
       expect(startChatRun).toHaveBeenLastCalledWith({
         agent_id: 'alpha',
         session_id: 'session-one',
         content,
+        expected_generation_id: 'widget-generation',
         input_id: expect.any(String),
         widget_states: [{ widget_id: 'w1', state: { size: 2 } }],
       });
-      expect(changedWidgetStates(sessionState.key)).toEqual([]);
+      expect(changedWidgetStates(key)).toEqual([]);
       resetWidgetStates();
     },
   );
@@ -1464,6 +1472,60 @@ describe('Queue', () => {
 });
 
 describe('Run controls and cancellation', () => {
+  it('retires pending controls and their replies when the Session is replaced at the same address', async () => {
+    const failed = deferred();
+    const accepted = deferred();
+    const next = deferred();
+    const controlRun = vi
+      .fn()
+      .mockReturnValueOnce(failed.promise)
+      .mockReturnValueOnce(next.promise);
+    const { controller, chatState, runStream } = setupController({
+      operationOverrides: {
+        controlRun,
+        cancelToolCall: () => failed.promise,
+        stopCommand: () => failed.promise,
+        cancelRun: () => accepted.promise,
+        stopAll: () => accepted.promise,
+      },
+    });
+    const session = ensureSessionState(chatState, 'alpha', 'one');
+    startRun(session, { run_id: 'run-one', status: 'running' });
+    // A Run can be announced before its first History identifies the Session.
+    const cancelling = controller.cancelActiveRun(session);
+    loadHistory(session, [], { generation: 'first', activeRunId: 'run-one' });
+    expect(session.cancellingRunIds).toEqual(['run-one']);
+    const pending = [
+      cancelling,
+      controller.controlRun(session, 'compact'),
+      controller.cancelTool({
+        sessionState: session,
+        runId: 'run-one',
+        toolCallId: 'tool',
+      }),
+      controller.stopCommand({ sessionState: session, commandId: 'command' }),
+      controller.stopAll(session),
+    ];
+    session.actionError = 'first error';
+    loadHistory(session, [], { generation: 'second' });
+    expect(session.actionError).toBe('');
+    expect(session.cancellingRunIds).toEqual([]);
+    expect(session.stoppingAll).toBe(false);
+    startRun(session, { run_id: 'run-two', status: 'running' });
+    const compact = controller.controlRun(session, 'compact');
+    expect(controlRun).toHaveBeenCalledTimes(2);
+    session.actionError = 'second error';
+    accepted.resolve({ run_id: 'run-one', stopped: 1 });
+    failed.reject(new Error('former Session'));
+    await Promise.all(pending);
+    expect(runStream.mergeRunResponse).not.toHaveBeenCalled();
+    expect(session.actionError).toBe('second error');
+    expect(session.pendingRunControls.compact).toBe(true);
+    next.resolve({ run_id: 'run-two' });
+    await compact;
+    controller.destroy();
+  });
+
   it('submits controls to the captured Session and coalesces clicks', async () => {
     let resolve;
     const controlRun = vi.fn(

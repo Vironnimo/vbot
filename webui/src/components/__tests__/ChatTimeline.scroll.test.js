@@ -665,7 +665,8 @@ describe('ChatTimeline scrolling', () => {
     // End reaches the bottom before the browser delivers its scroll event.
     view.container.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
     view.geometry.setScrollHeight(2300);
-    view.geometry.setScrollTop(2280);
+    // 2300px of content and a 500px scrollport leave 1800px of travel.
+    view.geometry.setScrollTop(1780);
     timeline.notifyContentResize();
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(view.geometry.currentScrollTop()).toBe(2300);

@@ -1,9 +1,13 @@
 import { t } from '../i18n.js';
-import { mergeTimelineItems, mergeRunChildPage } from '../chatTimeline.js';
+import {
+  findRunHistoryGap,
+  mergeTimelineItems,
+  mergeRunChildPage,
+  runIdOf,
+} from '../chatTimeline.js';
 import {
   CHAT_STATUS_IDLE,
   ensureSessionState,
-  supersedeRenamedSessionKey,
   isRecord,
   isRunActive,
   resetStaleRun,
@@ -18,6 +22,10 @@ import {
 const HISTORY_INITIAL_LIMIT = 100;
 
 const HISTORY_OLDER_LIMIT = 50;
+
+// Allow a reconnect and a durable completion to supersede one read. If
+// snapshots keep changing, leave the gap available for an explicit Retry.
+const RUN_PAGE_ATTEMPTS = 3;
 
 // `chat.history` omits what an unchanged read did not recompute; an absent
 // field keeps the Session's current value. `context_usage` is present (possibly
@@ -78,6 +86,66 @@ function mergeBackgroundStatuses(earlier, later) {
   return { ...(isRecord(earlier) ? earlier : {}), ...later };
 }
 
+// Every batch overlays the live Run, even if the cursor hasn't reached it.
+// Giving it a slot ahead of the intervening History would reorder the page
+// should the Run settle between reads. Only the final batch needs that tail.
+function orderedBatch(page) {
+  const id = page.active_run?.run_id;
+  if (!page.has_newer || !id || page.runs?.some((run) => run.run_id === id))
+    return page;
+  return {
+    ...page,
+    items: page.items?.filter((item) => runIdOf(item) !== id),
+    replace_run_ids: page.replace_run_ids?.filter((runId) => runId !== id),
+  };
+}
+
+function appendBatch(previous, page) {
+  if (!previous || !page.incremental) return page;
+  const result = {
+    ...page,
+    incremental: previous.incremental,
+    has_more: previous.has_more,
+    next_before: previous.next_before,
+    history_reset: previous.history_reset,
+    messages: [...(previous.messages ?? []), ...(page.messages ?? [])],
+    items: mergeTimelineItems(previous.items, page.items, {
+      replaceRunIds: page.replace_run_ids,
+    }),
+    replace_run_ids: [
+      ...new Set([
+        ...(previous.replace_run_ids ?? []),
+        ...(page.replace_run_ids ?? []),
+      ]),
+    ],
+    runs: mergeHistoryRuns(previous.runs, page.runs),
+    background_command_statuses: mergeBackgroundStatuses(
+      previous.background_command_statuses,
+      page.background_command_statuses,
+    ),
+  };
+  // Whole-Session facts can be omitted on an unchanged last page. A field
+  // explicitly set to null, or an empty command list, still wins.
+  for (const key of [
+    'session_model',
+    'agent_name',
+    'session_usage',
+    'context_usage',
+    'compaction_policy',
+    'last_usage',
+    'run_usage',
+    'output_speed',
+    'output_latency',
+    'background_commands_still_running',
+    'background_command_processes',
+    'subagent_background_commands',
+  ]) {
+    if (!Object.hasOwn(page, key) && Object.hasOwn(previous, key))
+      result[key] = previous[key];
+  }
+  return result;
+}
+
 // History requests, paging and retention share one versioned Session snapshot.
 export function createChatHistory({
   chatState,
@@ -88,13 +156,37 @@ export function createChatHistory({
   syncSessionQueue,
   errorMessage,
 }) {
-  const historyLoadVersions = new Map();
   const historyCache = new Map();
-  const runHistoryLoads = new Map();
-  const olderHistoryLoads = new Map();
+  const sessionReads = new WeakMap();
   let displayedHistoryRequest = null;
   let preparedHistory = null;
   let destroyed = false;
+
+  // A refresh supersedes previous refreshes but can leave page cursors
+  // intact. An eviction, rename or local edit retires all reads, even if
+  // the Session returns to the same address and cursor before they settle.
+  function readsFor(session) {
+    if (!sessionReads.has(session)) {
+      const reads = {
+        latest: 0,
+        older: null,
+        runs: new Map(),
+        current: () => !destroyed && sessionReads.get(session) === reads,
+      };
+      sessionReads.set(session, reads);
+    }
+    return sessionReads.get(session);
+  }
+
+  function retireReads(session) {
+    sessionReads.delete(session);
+    if (preparedHistory?.sessionState === session) preparedHistory = null;
+    if (displayedHistoryRequest?.sessionState === session)
+      clearDisplayedHistoryLoad();
+    session.loadingOlderHistory = false;
+    session.olderHistoryError = '';
+    session.runHistoryErrors = {};
+  }
 
   // Unchanged immutable records survive page loads, so charge them at their
   // last measured size without serializing the entire transcript again.
@@ -113,6 +205,10 @@ export function createChatHistory({
   }
 
   function retainHistory(session) {
+    for (const [runId, failure] of Object.entries(session.runHistoryErrors)) {
+      if (!matchingGap(session, runId, failure))
+        delete session.runHistoryErrors[runId];
+    }
     historyCache.delete(session);
     historyCache.set(
       session,
@@ -127,34 +223,39 @@ export function createChatHistory({
       )
         continue;
       runStream.closeSubscriptionFor(cached.key);
-      historyLoadVersions.set(
-        cached.key,
-        (historyLoadVersions.get(cached.key) ?? 0) + 1,
-      );
       cached.messages = [];
       cached.timelineItems = [];
+      cached.timelineSequences = {};
       cached.historyRuns = {};
       cached.historyLoaded = false;
+      cached.historySnapshotVersion++;
       cached.historyAfter = '';
       cached.historyBefore = '';
+      cached.hasOlderHistory = false;
+      retireReads(cached);
       historyCache.delete(cached);
       bytes -= size;
     }
   }
+
+  function clearDisplayedHistoryLoad() {
+    displayedHistoryRequest = null;
+    chatState.loadingHistory = false;
+    chatState.historyError = '';
+  }
+
   function syncDisplayedHistoryLoad() {
     if (
       displayedHistoryRequest &&
       !displayedHistoryRequest.request.isDisplayed()
     ) {
-      displayedHistoryRequest = null;
-      chatState.loadingHistory = false;
-      chatState.historyError = '';
+      clearDisplayedHistoryLoad();
     }
   }
 
   function beginHistoryRequest(sessionState) {
-    const version = (historyLoadVersions.get(sessionState.key) ?? 0) + 1;
-    historyLoadVersions.set(sessionState.key, version);
+    const reads = readsFor(sessionState);
+    const version = ++reads.latest;
     const snapshotVersion = sessionState.historySnapshotVersion;
     const compactionPolicy = sessionState.compactionPolicy;
     const usage = sessionState.usage;
@@ -163,7 +264,7 @@ export function createChatHistory({
     const contextUsage = sessionState.contextUsage;
     const outputSpeed = sessionState.outputSpeed;
     const outputLatency = sessionState.outputLatency;
-    return {
+    const request = {
       snapshotVersion,
       loadOptions(history) {
         const options = historyLoadOptions(history);
@@ -185,75 +286,36 @@ export function createChatHistory({
           options.preserveOutputLatency = true;
         return options;
       },
-      isLatest: () => historyLoadVersions.get(sessionState.key) === version,
+      isLatest: () => reads.current() && reads.latest === version,
       isDisplayed: () =>
         isDisplayedSession(sessionState.agentId, sessionState.sessionId),
+      // Starting recovery must not leave a freshly opened Session empty if
+      // recovery is slow or fails. A newer applied read or edit still wins.
+      canApply: () =>
+        reads.current() &&
+        sessionState.historySnapshotVersion === snapshotVersion &&
+        (reads.latest === version ||
+          (!sessionState.historyLoaded &&
+            displayedHistoryRequest?.request === request &&
+            request.isDisplayed())),
     };
+    return request;
   }
 
-  async function readCurrentHistory(sessionState) {
+  async function readCurrentHistory(sessionState, request) {
+    const { agentId, sessionId } = sessionState;
     let after = sessionState.historyAfter;
     let result = null;
     do {
       const page = await operations.loadChatHistory({
-        agent_id: sessionState.agentId,
-        session_id: sessionState.sessionId,
+        agent_id: agentId,
+        session_id: sessionId,
         limit: after ? 500 : HISTORY_INITIAL_LIMIT,
         child_limit: 100,
         ...(after ? { after } : {}),
       });
-      if (!result || !page.incremental) result = page;
-      else
-        result = {
-          ...page,
-          session_model: Object.hasOwn(page, 'session_model')
-            ? page.session_model
-            : result.session_model,
-          agent_name: Object.hasOwn(page, 'agent_name')
-            ? page.agent_name
-            : result.agent_name,
-          incremental: result.incremental,
-          has_more: result.has_more,
-          next_before: result.next_before,
-          history_reset: result.history_reset,
-          messages: [...(result.messages ?? []), ...(page.messages ?? [])],
-          items: mergeTimelineItems(result.items, page.items),
-          replace_run_ids: [
-            ...new Set([
-              ...(result.replace_run_ids ?? []),
-              ...(page.replace_run_ids ?? []),
-            ]),
-          ],
-          runs: mergeHistoryRuns(result.runs, page.runs),
-          background_command_statuses: mergeBackgroundStatuses(
-            result.background_command_statuses,
-            page.background_command_statuses,
-          ),
-          // Each list is complete; the newest one wins.
-          background_commands_still_running:
-            page.background_commands_still_running ??
-            result.background_commands_still_running,
-          background_command_processes:
-            page.background_command_processes ??
-            result.background_command_processes,
-          subagent_background_commands:
-            page.subagent_background_commands ??
-            result.subagent_background_commands,
-          ...(Object.hasOwn(page, 'last_usage')
-            ? { last_usage: page.last_usage }
-            : Object.hasOwn(result, 'last_usage')
-              ? { last_usage: result.last_usage }
-              : {}),
-          ...Object.fromEntries(
-            ['run_usage', 'output_speed', 'output_latency'].flatMap((key) =>
-              Object.hasOwn(page, key)
-                ? [[key, page[key]]]
-                : Object.hasOwn(result, key)
-                  ? [[key, result[key]]]
-                  : [],
-            ),
-          ),
-        };
+      if (!request.canApply()) return null;
+      result = appendBatch(result, orderedBatch(page));
       after = page.next_after;
     } while (result?.has_newer);
     return result;
@@ -270,7 +332,7 @@ export function createChatHistory({
       request,
       reflectionRequest,
       runId: sessionState.currentRun?.runId ?? '',
-      result: readCurrentHistory(sessionState),
+      result: readCurrentHistory(sessionState, request),
     };
   }
 
@@ -288,7 +350,7 @@ export function createChatHistory({
     preparedHistory = null;
     if (!link?.preload) return;
     const session = ensureSessionState(chatState, link.agentId, link.sessionId);
-    if (session.historyLoaded || historyLoadVersions.has(session.key)) return;
+    if (session.historyLoaded || sessionReads.has(session)) return;
     preparedHistory = startHistoryRead(session);
     // The destination may be abandoned before the promise is consumed.
     preparedHistory.result.catch(() => {});
@@ -336,15 +398,7 @@ export function createChatHistory({
       chatState.historyError = '';
       runStream.closeSubscriptionsExcept(sessionState.key);
     }
-    // Starting recovery must not leave a freshly opened Session empty if
-    // recovery is slow or fails. A newer applied read or edit still wins.
-    const canApply = () =>
-      sessionState.historySnapshotVersion === request.snapshotVersion &&
-      (request.isLatest() ||
-        (!sessionState.historyLoaded &&
-          displayedHistoryRequest === read &&
-          sessionState.agentId === agentId &&
-          isDisplayed()));
+    const canApply = request.canApply;
     // The Queue owns its freshness and errors. Reading it must not hold the composer.
     void syncSessionQueue(sessionState);
     try {
@@ -354,11 +408,11 @@ export function createChatHistory({
       do {
         if (!result) {
           staleRunId = sessionState.currentRun?.runId ?? '';
-          result = readCurrentHistory(sessionState);
+          result = readCurrentHistory(sessionState, request);
         }
         history = await result;
         result = null;
-        if (!canApply()) return false;
+        if (!history || !canApply()) return false;
         // Run admission can overtake a History response, including while the
         // composer is disabled. Read again rather than reattach the old Run
         // or install the lineage from before an accepted edit.
@@ -435,11 +489,13 @@ export function createChatHistory({
       : (initialLoad?.reflectionRequest ??
         reflections.beginRequest(sessionState));
     const isLatestRequest = request.isLatest;
+    const observedRunId = sessionState.currentRun?.runId;
     try {
-      const history = await readCurrentHistory(sessionState);
+      const history = await readCurrentHistory(sessionState, request);
       // History may settle an older Run while its successor owns the stream.
       // Keep the current Run's projection and subscription in that case.
       if (
+        !history ||
         !isLatestRequest() ||
         sessionState.historySnapshotVersion !== request.snapshotVersion
       ) {
@@ -458,35 +514,47 @@ export function createChatHistory({
         return sessionState.historyRuns?.[expectedRunId]?.complete === true;
       }
 
-      const successor = sessionState.currentRun?.runId !== expectedRunId;
       const currentRunId = sessionState.currentRun?.runId;
+      // A reset can remove a Run already known when recovery started. A
+      // successor admitted during the read can be newer than the reset.
+      // The successor's own durable completion always settles its window.
+      const changedGeneration =
+        sessionState.historyGeneration &&
+        history.history_generation &&
+        sessionState.historyGeneration !== history.history_generation;
+      const keepSuccessor =
+        currentRunId &&
+        currentRunId !== expectedRunId &&
+        !changedGeneration &&
+        (!history.history_reset || currentRunId !== observedRunId) &&
+        !history.runs?.some(
+          (run) => run.run_id === currentRunId && run.complete === true,
+        );
 
       loadHistory(sessionState, history?.messages ?? [], {
         ...request.loadOptions(history),
-        ...(successor ? { activeRunId: currentRunId, reset: false } : {}),
-        ...(successor && currentRunId !== history?.active_run?.run_id
+        ...(keepSuccessor ? { activeRunId: currentRunId, reset: false } : {}),
+        ...(keepSuccessor && currentRunId !== history?.active_run?.run_id
           ? { timelineSequence: undefined }
           : {}),
       });
       if (displayedHistoryRequest?.sessionState === sessionState) {
-        displayedHistoryRequest = null;
-        chatState.loadingHistory = false;
-        chatState.historyError = '';
+        clearDisplayedHistoryLoad();
       }
       retainHistory(sessionState);
       reflectionRequest?.apply(history?.reflection_runs);
       sessionState.markReadFailedRunId = '';
-      if (successor) {
+      if (keepSuccessor) {
         await syncSessionQueue(sessionState);
         return sessionState.historyRuns?.[expectedRunId]?.complete === true;
       }
-      const activeRun = attachableHistoryRun(sessionState, history?.active_run);
+      const activeRun = attachableHistoryRun(sessionState, history.active_run);
       if (activeRun) {
         if (isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
           runStream.attachRunStream(sessionState, activeRun);
         }
       } else if (
-        !history?.active_run &&
+        !history.active_run &&
         !hasRetainedTerminalRunProjection(sessionState)
       ) {
         resetStaleRun(sessionState);
@@ -503,27 +571,19 @@ export function createChatHistory({
   }
 
   function loadOlderHistory(sessionState, limit = HISTORY_OLDER_LIMIT) {
-    if (destroyed || !sessionState) return Promise.resolve(false);
-    if (!olderHistoryLoads.has(sessionState.key)) {
-      const key = sessionState.key;
-      olderHistoryLoads.set(
-        key,
-        readOlderHistory(sessionState, limit).finally(() =>
-          olderHistoryLoads.delete(key),
-        ),
-      );
+    if (destroyed || !sessionState?.agentId || !sessionState.hasOlderHistory)
+      return Promise.resolve(false);
+    const reads = readsFor(sessionState);
+    if (!reads.older) {
+      reads.older = readOlderHistory(sessionState, limit, reads).finally(() => {
+        reads.older = null;
+        if (reads.current()) sessionState.loadingOlderHistory = false;
+      });
     }
-    return olderHistoryLoads.get(sessionState.key);
+    return reads.older;
   }
 
-  async function readOlderHistory(sessionState, limit) {
-    if (
-      !sessionState?.agentId ||
-      !sessionState.hasOlderHistory ||
-      sessionState.loadingOlderHistory
-    ) {
-      return false;
-    }
+  async function readOlderHistory(sessionState, limit, reads) {
     const pageBefore = () =>
       sessionState.historyBefore ||
       (sessionState.messages ?? []).find(
@@ -536,89 +596,135 @@ export function createChatHistory({
     }
     sessionState.loadingOlderHistory = true;
     sessionState.olderHistoryError = '';
-    const editVersion = sessionState.historyEditVersion;
-    const isCurrentRead = () =>
-      !destroyed && sessionState.historyEditVersion === editVersion;
-    try {
-      while (sessionState.hasOlderHistory && pageBefore()) {
-        const before = pageBefore();
-        const generation = sessionState.historyGeneration;
-        const isCurrentBoundary = () =>
-          pageBefore() === before &&
-          sessionState.historyGeneration === generation;
-        let history;
-        try {
-          history = await operations.loadChatHistory({
-            agent_id: sessionState.agentId,
-            session_id: sessionState.sessionId,
-            limit,
-            child_limit: 100,
-            before,
-          });
-        } catch (error) {
-          if (!isCurrentRead()) return false;
-          if (!isCurrentBoundary()) continue;
-          sessionState.olderHistoryError = `${t('chat.historyOlderLoadError')} ${errorMessage(error)}`;
-          return false;
-        }
-        if (!isCurrentRead()) return false;
-        // Appends leave this boundary valid. A replacement that moved it
-        // needs a fresh page, without waiting for another scroll gesture.
-        if (!isCurrentBoundary()) continue;
-        prependHistory(sessionState, history?.messages ?? [], {
-          items: history?.items,
-          replaceRunIds: history?.replace_run_ids,
-          runs: history?.runs,
-          hasMore: history?.has_more === true,
-          nextBefore: history?.next_before,
+    while (sessionState.hasOlderHistory && pageBefore()) {
+      const before = pageBefore();
+      const generation = sessionState.historyGeneration;
+      const isCurrentBoundary = () =>
+        sessionState.hasOlderHistory &&
+        pageBefore() === before &&
+        sessionState.historyGeneration === generation;
+      let history;
+      try {
+        history = await operations.loadChatHistory({
+          agent_id: sessionState.agentId,
+          session_id: sessionState.sessionId,
+          limit,
+          child_limit: 100,
+          before,
         });
-        retainHistory(sessionState);
-        return true;
+      } catch (error) {
+        if (!reads.current()) return false;
+        if (!isCurrentBoundary()) continue;
+        sessionState.olderHistoryError = `${t('chat.historyOlderLoadError')} ${errorMessage(error)}`;
+        return false;
       }
-      return false;
-    } finally {
-      sessionState.loadingOlderHistory = false;
+      if (!reads.current()) return false;
+      // Appends leave this boundary valid. A replacement that moved it
+      // needs a fresh page, without waiting for another scroll gesture.
+      if (!isCurrentBoundary()) continue;
+      prependHistory(sessionState, history?.messages ?? [], {
+        items: history?.items,
+        replaceRunIds: history?.replace_run_ids,
+        runs: history?.runs,
+        hasMore: history?.has_more === true,
+        nextBefore: history?.next_before,
+      });
+      retainHistory(sessionState);
+      return true;
     }
+    return false;
   }
 
-  // Loads the steps before one Run's history gap. Concurrent requests for the
-  // same gap share one read; different Runs load independently.
+  function matchingGap(session, runId, { before, generation }) {
+    if (!before || session.historyGeneration !== generation) return;
+    const gap = findRunHistoryGap(session, runId);
+    return gap?.before === before ? gap : undefined;
+  }
+
+  function runHistoryError(session, gap) {
+    const failure = session?.runHistoryErrors?.[gap.run_id];
+    return !destroyed &&
+      failure &&
+      failure.before === gap.before &&
+      matchingGap(session, gap.run_id, failure)
+      ? failure.message
+      : '';
+  }
+
+  // The viewport, Retry and search all continue the same gap. Only the
+  // current cursor can accept a page or display a failure.
   function loadRunHistory(sessionState, gap) {
     if (destroyed || !sessionState) return Promise.resolve(false);
-    const key = `${sessionState.key}\n${gap.run_id}\n${gap.before}`;
-    if (!runHistoryLoads.has(key)) {
-      runHistoryLoads.set(
-        key,
-        readRunHistory(sessionState, gap).finally(() =>
-          runHistoryLoads.delete(key),
-        ),
-      );
-    }
-    return runHistoryLoads.get(key);
+    const runId = gap.run_id;
+    const boundary = {
+      before: gap.before,
+      generation: sessionState.historyGeneration,
+    };
+    if (!matchingGap(sessionState, runId, boundary))
+      return Promise.resolve(false);
+    const reads = readsFor(sessionState);
+    const pending = reads.runs.get(runId);
+    if (
+      pending?.before === boundary.before &&
+      pending.generation === boundary.generation
+    )
+      return pending.result;
+    reads.runs.set(runId, boundary);
+    const currentGap = () =>
+      reads.current() &&
+      reads.runs.get(runId) === boundary &&
+      matchingGap(sessionState, runId, boundary);
+    boundary.result = readRunHistory(
+      sessionState,
+      runId,
+      boundary,
+      currentGap,
+    ).finally(() => {
+      if (reads.runs.get(runId) === boundary) reads.runs.delete(runId);
+    });
+    return boundary.result;
   }
 
-  async function readRunHistory(sessionState, gap) {
-    const generation = sessionState.historyGeneration;
-    try {
-      const page = await operations.loadTimelineChildren({
-        agent_id: sessionState.agentId,
-        session_id: sessionState.sessionId,
-        run_id: gap.run_id,
-        before: gap.before,
-        history_generation: generation,
-        limit: 100,
-      });
-      if (destroyed) return false;
-      // Newer snapshots may have arrived meanwhile; the page still applies
-      // while the Run shows the same gap.
+  async function readRunHistory(
+    sessionState,
+    runId,
+    { before, generation },
+    currentGap,
+  ) {
+    const fail = (message) => {
+      sessionState.runHistoryErrors[runId] = {
+        generation,
+        before,
+        message: message || t('chat.historyOlderLoadError'),
+      };
+      return false;
+    };
+    // An authoritative snapshot can settle a Tool outside the visible window
+    // without moving its cursor. Retry that page against the new snapshot.
+    // A text patch preserves the gap object and lets the original read finish.
+    let attempts = 0;
+    for (let gap = currentGap(); gap; gap = currentGap()) {
+      if (++attempts > RUN_PAGE_ATTEMPTS) return fail();
+      let page;
+      try {
+        page = await operations.loadTimelineChildren({
+          agent_id: sessionState.agentId,
+          session_id: sessionState.sessionId,
+          run_id: runId,
+          before,
+          history_generation: generation,
+          limit: 100,
+        });
+      } catch (error) {
+        if (gap !== currentGap()) continue;
+        return fail(errorMessage(error));
+      }
+      if (gap !== currentGap()) continue;
       const merged = mergeRunChildPage(sessionState, page);
       if (merged) retainHistory(sessionState);
       return merged;
-    } catch (error) {
-      if (!destroyed && sessionState.historyGeneration === generation)
-        sessionState.actionError = errorMessage(error);
-      return false;
     }
+    return false;
   }
 
   return {
@@ -628,16 +734,14 @@ export function createChatHistory({
     reconcileRunSession,
     loadOlderHistory,
     loadRunHistory,
+    runHistoryError,
+    retireReads,
     syncDisplayedHistoryLoad,
-    renameSession(oldKey, newKey) {
-      supersedeRenamedSessionKey(historyLoadVersions, oldKey, newKey);
-    },
     destroy() {
       destroyed = true;
+      for (const session of Object.values(chatState.sessions))
+        if (sessionReads.has(session)) retireReads(session);
       preparedHistory = null;
-      historyLoadVersions.clear();
-      olderHistoryLoads.clear();
-      runHistoryLoads.clear();
       historyCache.clear();
       displayedHistoryRequest = null;
       chatState.loadingHistory = false;

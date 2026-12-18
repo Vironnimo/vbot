@@ -64,6 +64,7 @@ function sessionWithHistory(sessionId, messages, chatState) {
 }
 
 function expectSameTop(top, expected) {
+  expect(top).not.toBeNull();
   expect(Math.abs(top - expected)).toBeLessThanOrEqual(1);
 }
 
@@ -171,12 +172,17 @@ describe('ChatTimeline virtualization', () => {
   });
 
   it('fills a tall viewport to the top when the initial rows are shorter than estimated', async () => {
+    let lastHeight = 80;
     const props = await mountWithLayout(
       { sessionState: sessionWithHistory('empty', []) },
       {
         viewportHeight: 1100,
         rowHeight: (row) =>
-          row.dataset.timelineItemId.startsWith('user-') ? 60 : 80,
+          row.dataset.timelineItemId === 'history-run-answer-39'
+            ? lastHeight
+            : row.dataset.timelineItemId.startsWith('user-')
+              ? 60
+              : 80,
       },
     );
 
@@ -184,6 +190,38 @@ describe('ChatTimeline virtualization', () => {
     await layout.settle();
     expect(layout.scrollTop()).toBe(layout.maxScrollTop());
     expect(layout.rowTop(layout.firstVisibleRowId())).toBeLessThanOrEqual(0);
+    // Jump past all mounted rows into a spacer. New height estimates must
+    // carry the destination through the same row instead of clamping to
+    // the end. Jump to latest must then reach the actual last row.
+    layout.scrollTo(layout.maxScrollTop() * 0.4);
+    await layout.settle();
+    expect(layout.firstVisibleRowId()).toBeTruthy();
+    expect(layout.scrollTop()).toBeGreaterThan(0);
+    expect(layout.scrollTop()).toBeLessThan(layout.maxScrollTop());
+    document.querySelector('.chat-timeline__jump-latest').click();
+    await layout.settle();
+    expect(layout.scrollTop()).toBe(layout.maxScrollTop());
+    expect(mountedRowIds().at(-1)).toBe('history-run-answer-39');
+
+    // A scrollbar drag can reach a spacer before the scroll event.
+    // Apply an update with unchanged row ids in between. Taller rows at
+    // the end must not strand the reader above the real bottom.
+    const scroller = document.querySelector('.messages');
+    scroller.scrollTop = 200;
+    props.sessionState.timelineItems = [...props.sessionState.timelineItems];
+    flushSync();
+    expect(mountedRowIds().length).toBeLessThan(60);
+    await layout.settle();
+    expect(layout.scrollTop()).toBeLessThan(layout.maxScrollTop());
+    lastHeight = 1400;
+    layout.resizeWidth(300);
+    await layout.settle();
+    scroller.scrollTop = layout.maxScrollTop();
+    props.sessionState.timelineItems = [...props.sessionState.timelineItems];
+    flushSync();
+    await layout.settle();
+    expect(layout.scrollTop()).toBe(layout.maxScrollTop());
+    expect(mountedRowIds().at(-1)).toBe('history-run-answer-39');
   });
 
   it('keeps the reading position while rows with unexpected heights mount above and below it', async () => {
@@ -203,9 +241,53 @@ describe('ChatTimeline virtualization', () => {
     expect(mountedRow('user-0')).toBeNull();
   });
 
+  it('keeps reading the same paragraph when a late step moves it into the next Run part', async () => {
+    const steps = Array.from({ length: 40 }, (_, n) =>
+      outputItem(`Step ${n}`, { id: `step-${n}` }),
+    );
+    // Give each paragraph a block box so the reading point can follow
+    // its Markdown scope across a remount.
+    const paragraphs = (row) =>
+      Array.from(row.querySelectorAll('.msg-markdown p'));
+    const props = await mountWithLayout(
+      {
+        sessionState: sessionWithHistory('parts', [
+          assistantRun('long', steps),
+        ]),
+      },
+      { rowHeight: (row) => paragraphs(row).length * 100 },
+    );
+    vi.spyOn(
+      HTMLParagraphElement.prototype,
+      'getBoundingClientRect',
+    ).mockImplementation(function () {
+      const row = this.closest('[data-timeline-item-id]');
+      const top =
+        row.getBoundingClientRect().top + paragraphs(row).indexOf(this) * 100;
+      return { top, bottom: top + 100, height: 100 };
+    });
+    const readingTop = () =>
+      document
+        .querySelector('[data-timeline-content-id="step-29"] p')
+        .getBoundingClientRect().top;
+    layout.scrollTo(2920);
+    await layout.settle();
+    expect(readingTop()).toBe(-20);
+
+    props.sessionState.timelineItems = [
+      assistantRun('long', [
+        ...steps.slice(0, 29),
+        outputItem('Late insertion', { id: 'late' }),
+        ...steps.slice(29),
+      ]),
+    ];
+    await layout.settle();
+    expect(readingTop()).toBe(-20);
+  });
+
   it('keeps one expanded row out of the height estimates of unmeasured rows', async () => {
     const rowCount = 80;
-    const tallHeight = 6000;
+    let tallHeight = 6000;
     layout = installFakeLayout({
       viewportHeight: VIEWPORT_HEIGHT,
       rowHeight: (element) =>
@@ -218,6 +300,15 @@ describe('ChatTimeline virtualization', () => {
       sessionState: sessionWithHistory('session-tall', historyTurns(40)),
     });
     await layout.settle();
+
+    // Only the tall Run is mounted at the new width. As it grows, the
+    // scroller must grow by the same amount, even before another sample.
+    layout.resizeWidth(400);
+    await layout.settle();
+    const before = layout.maxScrollTop();
+    tallHeight += 100;
+    await layout.settle();
+    expect(layout.maxScrollTop()).toBe(before + 100);
 
     // Scrolling moves the window, which adopts new estimates.
     await scrollInSteps(
@@ -373,36 +464,78 @@ describe('ChatTimeline virtualization', () => {
     },
   );
 
-  it('keeps the reading position when older History loads above it', async () => {
-    let props = null;
-    const onLoadOlder = vi.fn(async () => {
+  it.each([0, 20])(
+    'keeps the reading position when older History loads at %i px',
+    async (top) => {
+      let props = null;
+      const onLoadOlder = vi.fn(async () => {
+        props.sessionState.timelineItems = [
+          ...historyTurns(30, 'older-'),
+          ...props.sessionState.timelineItems,
+        ];
+        return true;
+      });
+      props = await mountWithLayout({
+        sessionState: sessionWithHistory(
+          'session-older',
+          historyTurns(30, 'recent-'),
+        ),
+        onLoadOlder,
+      });
+      await scrollInSteps(-400, () => layout.scrollTop() === 0);
+      layout.scrollTo(top);
+      await layout.settle();
+      const anchorId = layout.firstVisibleRowId();
+      const anchorTop = layout.rowTop(anchorId);
+
+      props.hasOlderHistory = true;
+      flushSync();
+      layout.scrollTo(top, { upward: true });
+      await layout.settle();
+
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      expect(anchorId).toBe('recent-user-0');
+      expectSameTop(layout.rowTop(anchorId), anchorTop);
+      expect(layout.scrollTop()).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(['following', 'reading'])(
+    'skips intervening rows when a reconnect appends many turns while %s',
+    async (mode) => {
+      const measured = new Set();
+      const props = await mountWithLayout(
+        { sessionState: sessionWithHistory('reconnect', historyTurns(10)) },
+        {
+          rowHeight(element) {
+            measured.add(element.dataset.timelineItemId);
+            return 100;
+          },
+        },
+      );
+      if (mode === 'reading') {
+        layout.scrollTo(layout.maxScrollTop() - 150);
+        await layout.settle();
+      }
+      const anchor = layout.firstVisibleRowId();
+      const top = layout.rowTop(anchor);
       props.sessionState.timelineItems = [
-        ...historyTurns(30, 'older-'),
         ...props.sessionState.timelineItems,
+        ...historyTurns(50, 'new-'),
       ];
-      return true;
-    });
-    props = await mountWithLayout({
-      sessionState: sessionWithHistory(
-        'session-older',
-        historyTurns(30, 'recent-'),
-      ),
-      onLoadOlder,
-    });
-    await scrollInSteps(-400, () => layout.scrollTop() === 0);
-    const anchorId = layout.firstVisibleRowId();
-    const anchorTop = layout.rowTop(anchorId);
+      await layout.settle();
 
-    props.hasOlderHistory = true;
-    flushSync();
-    layout.scrollTo(0, { upward: true });
-    await layout.settle();
-
-    expect(onLoadOlder).toHaveBeenCalledTimes(1);
-    expect(anchorId).toBe('recent-user-0');
-    expectSameTop(layout.rowTop(anchorId), anchorTop);
-    expect(layout.scrollTop()).toBeGreaterThan(0);
-  });
+      // The first new plan must already be bounded. Trimming all the
+      // intervening turns after mounting them still stalls the viewport.
+      expect(measured.has('new-user-25')).toBe(false);
+      if (mode === 'reading') {
+        expectSameTop(layout.rowTop(anchor), top);
+      } else {
+        expect(mountedRow('history-run-new-answer-49')).not.toBeNull();
+        expect(layout.scrollTop()).toBe(layout.maxScrollTop());
+      }
+    },
+  );
 
   it('keeps an expanded Tool row expanded after it leaves the window and returns', async () => {
     await mountWithLayout({

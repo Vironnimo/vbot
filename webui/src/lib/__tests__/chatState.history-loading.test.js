@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { applyRunOutputMeasurements } from '../chatState/sessionState.js';
+import { applyTimelineEvent } from '../chatTimeline.js';
 import { createRunEventFeed } from '../runEventFeed.svelte.js';
 import {
   assistantRun,
   messageItem,
   outputItem,
+  toolItem,
 } from '../../components/__tests__/timelineItems.support.js';
 import {
   appendRunEvent,
@@ -116,95 +118,364 @@ describe('History reads', () => {
     ]);
   });
 
-  it('ignores a child page once its Run gap is gone', async () => {
-    const pending = deferred();
+  const gap = {
+    type: 'history_gap',
+    id: 'gap',
+    run_id: 'one',
+    before: 'fresh',
+  };
+  const fresh = outputItem('Fresh', { id: 'fresh', position: 5 });
+  const windowed = {
+    history_generation: 'g',
+    items: [assistantRun('one', [gap, fresh])],
+  };
+  const children = {
+    run_id: 'one',
+    history_generation: 'g',
+    before: 'fresh',
+    items: [outputItem('Old', { id: 'old', position: 4, messageId: 'old' })],
+  };
+  const childHit = {
+    run_id: 'one',
+    message_id: 'old',
+    role: 'assistant',
+    sequence: 4,
+  };
+
+  it.each(['unique', 'repeated'])(
+    'reconciles a live prefix with a %s Steer id and pages repeated answers only on search',
+    async (steerId) => {
+      const answer = (id, position) =>
+        outputItem(id, {
+          id,
+          position,
+          messageId: 'same',
+        });
+      const first = answer('first', 0);
+      const steer = {
+        type: 'user_message',
+        id: 'steer',
+        position: 1,
+        message: { role: 'user', id: steerId, content: 'Steer' },
+      };
+      const second = answer('second', 2);
+      const tool = toolItem({ id: 'tool', position: 3, result: { ok: true } });
+      const last = answer('last', 4);
+      const stored = {
+        ...steer.message,
+        history_run_id: 'one',
+        history_sequence: 11,
+        editable: true,
+      };
+      const storedAnswer = (child, history_sequence) => ({
+        ...child,
+        messages: [{ id: 'same', role: 'assistant', history_sequence }],
+      });
+      const loadTimelineChildren = vi.fn().mockResolvedValue({
+        ...children,
+        before: 'tool',
+        items: [
+          storedAnswer(first, 10),
+          { ...steer, message: stored },
+          storedAnswer(second, 12),
+        ],
+      });
+      const { chatState, controller } = setupController({
+        operationOverrides: {
+          loadTimelineChildren,
+          loadChatHistory: vi.fn().mockResolvedValue({
+            history_generation: 'g',
+            messages: [
+              {
+                ...stored,
+                history_sequence: 9,
+                id: 'repeated',
+                editable: false,
+              },
+              stored,
+            ],
+            items: [
+              assistantRun(
+                'one',
+                [
+                  { ...gap, before: 'last', remaining: 4, position: -1 },
+                  storedAnswer(last, 14),
+                ],
+                { source: 'history', status: 'completed', window_start: 4 },
+              ),
+            ],
+          }),
+        },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      session.timelineItems = [
+        assistantRun('one', [first, steer, second, tool, last]),
+      ];
+      await controller.loadHistoryForSession('alpha', 'one');
+      expect(loadTimelineChildren).not.toHaveBeenCalled();
+      const held = session.timelineItems[0].items;
+      if (steerId === 'unique') {
+        expect(held[0]).toBe(first);
+        expect(held[1].message).toEqual(stored);
+      } else {
+        expect(held[0]).toMatchObject({
+          type: 'history_gap',
+          before: 'second',
+          remaining: 2,
+        });
+      }
+      expect(held).toContainEqual(second);
+      const reveal = vi.fn().mockResolvedValue(true);
+      controller.search.open(session);
+      const hit = { ...childHit, sequence: 12, message_id: 'same' };
+      expect(await controller.search.select(hit, reveal)).toBe(true);
+      expect(loadTimelineChildren).toHaveBeenCalledTimes(1);
+      expect(loadTimelineChildren.mock.calls[0][0].before).toBe('tool');
+      expect(reveal.mock.calls[0][0].itemId).toBe('second');
+      expect(session.timelineItems[0].items[1].message).toEqual(stored);
+    },
+  );
+
+  it('shares a Run page with search and retries its own error without touching other actions', async () => {
+    const loadTimelineChildren = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        ...children,
+        items: [
+          {
+            ...children.items[0],
+            messages: [{ id: 'old', role: 'assistant', history_sequence: 4 }],
+          },
+        ],
+      });
     const { chatState, controller } = setupController({
       operationOverrides: {
-        loadTimelineChildren: vi.fn().mockReturnValue(pending.promise),
-        loadChatHistory: vi.fn().mockResolvedValue({
-          messages: [],
-          history_generation: 'g',
-          items: [
-            assistantRun('one', [
-              outputItem('Fresh', { id: 'fresh', position: 5 }),
-            ]),
-          ],
-        }),
+        loadTimelineChildren,
+        loadChatHistory: vi
+          .fn()
+          .mockResolvedValueOnce({
+            ...windowed,
+            items: [assistantRun('one', [gap, { ...fresh, messageId: 'old' }])],
+          })
+          .mockResolvedValueOnce({ ...windowed, history_reset: true }),
       },
     });
     await controller.loadHistoryForSession('alpha', 'one');
     const session = ensureSessionState(chatState, 'alpha', 'one');
-    const reading = controller.loadRunHistory(session, {
-      run_id: 'one',
-      before: 'fresh',
-    });
-    await controller.loadHistoryForSession('alpha', 'one');
-    pending.resolve({
-      run_id: 'one',
-      history_generation: 'g',
-      before: 'fresh',
-      items: [outputItem('Stale', { id: 'stale', position: 4 })],
-    });
+    session.actionError = 'unrelated';
+    controller.search.open(session);
+    const reveal = vi.fn().mockResolvedValue(true);
+    const reading = controller.loadRunHistory(session, gap);
+    expect(await controller.search.select(childHit, reveal)).toBe(false);
     expect(await reading).toBe(false);
+    expect(loadTimelineChildren).toHaveBeenCalledTimes(1);
+    expect(controller.runHistoryError(session, gap)).toBe('offline');
+    expect(controller.search.error).toBe('offline');
+    expect(session.actionError).toBe('unrelated');
+
+    expect(await controller.search.select(childHit, reveal)).toBe(true);
+    expect(reveal.mock.calls[0][0].itemId).toBe('old');
+    expect(controller.runHistoryError(session, gap)).toBe('');
+    expect(controller.search.error).toBe('');
+    expect(session.actionError).toBe('unrelated');
     expect(session.timelineItems[0].items.map((item) => item.id)).toEqual([
+      'old',
       'fresh',
     ]);
+    await controller.loadHistoryForSession('alpha', 'one');
+    expect(session.timelineItems[0].items[0]).toEqual(gap);
+    expect(controller.runHistoryError(session, gap)).toBe('');
   });
 
-  it.each(['Session', 'Run'])(
-    'ignores an older %s page after the Chat controller is destroyed',
-    async (kind) => {
+  it.each(['completion', 'reconnect', 'text patch'])(
+    'uses the Run page from the current snapshot after a %s at the same cursor',
+    async (change) => {
       const pending = deferred();
-      const gap = { id: 'gap', type: 'history_gap', before: 'fresh' };
-      const initial = { id: 'initial', role: 'user', content: 'Initial' };
+      const tool = { id: 'first', position: 4 };
+      const loadTimelineChildren = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({
+          ...children,
+          items: [toolItem({ ...tool, result: 'done' })],
+        });
       const { chatState, controller } = setupController({
         operationOverrides: {
-          loadTimelineChildren: vi.fn().mockReturnValue(pending.promise),
+          loadTimelineChildren,
           loadChatHistory: vi
             .fn()
             .mockResolvedValueOnce({
-              messages: [initial],
-              history_generation: 'generation',
-              has_more: true,
-              next_before: 'before',
-              items: [
-                assistantRun('one', [
-                  gap,
-                  outputItem('Fresh', { id: 'fresh', position: 5 }),
-                ]),
-              ],
+              ...windowed,
+              active_run: { run_id: 'one' },
+              timeline_sequence: 1,
+              next_after: 'initial',
             })
-            .mockReturnValueOnce(pending.promise),
+            .mockResolvedValueOnce({
+              ...windowed,
+              incremental: true,
+              runs: [{ run_id: 'one', complete: true }],
+              replace_run_ids: ['one'],
+              items: [
+                assistantRun('one', [{ ...gap }, fresh], {
+                  status: 'completed',
+                }),
+              ],
+            }),
         },
       });
       await controller.loadHistoryForSession('alpha', 'one');
       const session = ensureSessionState(chatState, 'alpha', 'one');
-      const reading =
-        kind === 'Session'
-          ? controller.loadOlderHistory(session)
-          : controller.loadRunHistory(session, { ...gap, run_id: 'one' });
-      controller.destroy();
-      pending.resolve({
-        messages: [{ id: 'old', role: 'user', content: 'Old' }],
-        run_id: 'one',
-        history_generation: 'generation',
-        before: gap.before,
-        items: [outputItem('Old', { id: 'old', position: 4 })],
-      });
+      const reading = controller.loadRunHistory(session, gap);
+      const event = { run_id: 'one', history_generation: 'g', sequence: 2 };
+      if (change === 'completion') {
+        await controller.loadHistoryForSession('alpha', 'one');
+      } else if (change === 'reconnect') {
+        expect(
+          applyTimelineEvent(session, 'timeline_snapshot', {
+            ...event,
+            items: [assistantRun('one', [{ ...gap }, fresh])],
+          }),
+        ).toBe(true);
+      } else {
+        expect(
+          applyTimelineEvent(session, 'timeline_update', {
+            ...event,
+            base_sequence: 1,
+            run: { id: session.timelineItems[0].id },
+            child_updates: [{ id: fresh.id, append: { content: '!' } }],
+          }),
+        ).toBe(true);
+      }
+      pending.resolve({ ...children, items: [toolItem(tool)] });
+      expect(await reading).toBe(true);
+      expect(loadTimelineChildren).toHaveBeenCalledTimes(
+        change === 'text patch' ? 1 : 2,
+      );
+      const [run] = session.timelineItems;
+      expect(run.tools[0].finished).toBe(change !== 'text patch');
+      if (change === 'text patch')
+        expect(run.outputs[0].content).toBe('Fresh!');
+    },
+  );
 
+  it('leaves a retryable Run gap if snapshots repeatedly overtake the read', async () => {
+    const loadTimelineChildren = vi.fn().mockResolvedValue(children);
+    const { chatState, controller } = setupController({
+      operationOverrides: {
+        loadChatHistory: vi.fn().mockResolvedValue(windowed),
+        loadTimelineChildren,
+      },
+    });
+    await controller.loadHistoryForSession('alpha', 'one');
+    const session = ensureSessionState(chatState, 'alpha', 'one');
+    for (const sequence of [1, 2, 3]) {
+      loadTimelineChildren.mockImplementationOnce(async () => {
+        applyTimelineEvent(session, 'timeline_snapshot', {
+          run_id: 'one',
+          sequence,
+          items: windowed.items,
+        });
+        throw new Error('obsolete');
+      });
+    }
+    expect(await controller.loadRunHistory(session, gap)).toBe(false);
+    expect(controller.runHistoryError(session, gap)).toBeTruthy();
+    expect(controller.runHistoryError(session, gap)).not.toContain('obsolete');
+    expect(await controller.loadRunHistory(session, gap)).toBe(true);
+    expect(controller.runHistoryError(session, gap)).toBe('');
+  });
+
+  it.each(['success', 'failure'])(
+    'ignores a late child page %s once its Run gap is gone',
+    async (outcome) => {
+      const pending = deferred();
+      const loadTimelineChildren = vi.fn().mockReturnValue(pending.promise);
+      const { chatState, controller } = setupController({
+        operationOverrides: {
+          loadTimelineChildren,
+          loadChatHistory: vi
+            .fn()
+            .mockResolvedValueOnce(windowed)
+            .mockResolvedValueOnce({
+              history_generation: 'g',
+              items: [assistantRun('one', [{ ...fresh, messageId: 'old' }])],
+            }),
+        },
+      });
+      await controller.loadHistoryForSession('alpha', 'one');
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      const reading = controller.loadRunHistory(session, gap);
+      controller.search.open(session);
+      const jump = controller.search.select(childHit, async () => true);
+      await controller.loadHistoryForSession('alpha', 'one');
+      if (outcome === 'success') pending.resolve(children);
+      else pending.reject(new Error('stale'));
       expect(await reading).toBe(false);
-      expect(session.messages).toEqual([initial]);
+      expect(await jump).toBe(true);
+      expect(await controller.loadRunHistory(session, gap)).toBe(false);
+      expect(loadTimelineChildren).toHaveBeenCalledTimes(1);
+      expect(controller.runHistoryError(session, gap)).toBe('');
+      expect(session.actionError).toBe('');
       expect(session.timelineItems[0].items.map((item) => item.id)).toEqual([
-        'gap',
         'fresh',
       ]);
     },
   );
 
+  it.each([
+    ['Session', 'destruction'],
+    ['Run', 'destruction'],
+    ['Session', 'rename'],
+    ['Run', 'rename'],
+  ])('ignores an older %s page after %s', async (kind, change) => {
+    const pending = deferred();
+    const initial = { id: 'initial', role: 'user', content: 'Initial' };
+    const { chatState, controller } = setupController({
+      operationOverrides: {
+        loadTimelineChildren: vi.fn().mockReturnValue(pending.promise),
+        loadChatHistory: vi
+          .fn()
+          .mockResolvedValueOnce({
+            ...windowed,
+            messages: [initial],
+            has_more: true,
+            next_before: 'before',
+          })
+          .mockReturnValueOnce(pending.promise),
+      },
+    });
+    await controller.loadHistoryForSession('alpha', 'one');
+    const session = ensureSessionState(chatState, 'alpha', 'one');
+    const reading =
+      kind === 'Session'
+        ? controller.loadOlderHistory(session)
+        : controller.loadRunHistory(session, gap);
+    if (change === 'destruction') controller.destroy();
+    else {
+      controller.renameAgent('alpha', 'beta');
+      controller.renameAgent('beta', 'alpha');
+    }
+    pending.resolve({
+      ...children,
+      messages: [{ id: 'old', role: 'user', content: 'Old' }],
+    });
+
+    expect(await reading).toBe(false);
+    expect(session.loadingOlderHistory).toBe(false);
+    expect(session.messages).toEqual([initial]);
+    expect(session.timelineItems[0].items.map((item) => item.id)).toEqual([
+      'gap',
+      'fresh',
+    ]);
+  });
+
   it('evicts departed histories while retaining their Queue state', async () => {
     const { chatState, controller } = setupController({
       operationOverrides: {
         loadChatHistory: vi.fn().mockImplementation(async ({ session_id }) => ({
+          has_more: true,
+          next_before: 'before',
           messages: [{ id: session_id, role: 'user', content: 'Saved' }],
           items: [
             messageItem({ id: session_id, role: 'user', content: 'Saved' }),
@@ -226,6 +497,8 @@ describe('History reads', () => {
     const first = chatState.sessions['alpha::session-0'];
     expect(first.timelineItems).toEqual([]);
     expect(first.historyLoaded).toBe(false);
+    expect(first.hasOlderHistory).toBe(false);
+    expect(await controller.loadOlderHistory(first)).toBe(false);
     expect(first.queue).toEqual([{ id: 'queued-0' }]);
     expect(chatState.sessions['alpha::session-9'].timelineItems).toHaveLength(
       1,
@@ -427,6 +700,7 @@ describe('History reads', () => {
         next_after: 'cursor-2',
         incremental: true,
         has_newer: true,
+        session_usage: { input_tokens: 13 },
         context_usage: { used_tokens: 7 },
         last_usage: { input_tokens: 11 },
         background_command_statuses: { cmd_one: 'completed' },
@@ -460,6 +734,7 @@ describe('History reads', () => {
     expect(loadChatHistory).toHaveBeenCalledTimes(3);
     expect(source.historyAfter).toBe('cursor-3');
     expect(source.usage).toEqual({ input_tokens: 11 });
+    expect(source.sessionUsage).toEqual({ input_tokens: 13 });
     expect(source.backgroundCommandStatuses).toEqual({
       cmd_one: { status: 'completed', stillRunning: false },
       cmd_two: { status: 'failed', stillRunning: false },
@@ -479,6 +754,42 @@ describe('History reads', () => {
     ]);
     // A page that read the context and found none clears it.
     expect(source.contextUsage).toBeNull();
+  });
+
+  it('keeps durable Run order when a live Run settles during cursor catch-up', async () => {
+    const batch = (runId, extra = {}) => ({
+      next_after: runId,
+      incremental: true,
+      has_newer: true,
+      runs: [{ run_id: runId, status: 'completed' }],
+      items: [assistantRun(runId, [])],
+      replace_run_ids: [runId],
+      ...extra,
+    });
+    const loadChatHistory = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [], next_after: 'start' })
+      .mockResolvedValueOnce(
+        batch('a', {
+          active_run: { run_id: 'c' },
+          items: [assistantRun('a', []), assistantRun('c', [])],
+          replace_run_ids: ['a', 'c'],
+        }),
+      )
+      .mockResolvedValueOnce(batch('b'))
+      .mockResolvedValueOnce(batch('c', { has_newer: false }));
+    const { chatState, controller } = setupController({
+      operationOverrides: { loadChatHistory },
+    });
+    await controller.loadHistoryForSession('alpha', 'one');
+    await controller.loadHistoryForSession('alpha', 'one');
+    const session = ensureSessionState(chatState, 'alpha', 'one');
+    expect(session.timelineItems.map((item) => item.runId)).toEqual([
+      'a',
+      'b',
+      'c',
+    ]);
+    expect(session.historyAfter).toBe('c');
   });
 
   it.each([
@@ -789,10 +1100,13 @@ describe('History reads', () => {
     resolveOlderHistory({
       active_run: { run_id: 'run-old', status: 'running' },
       has_more: false,
+      has_newer: true,
+      next_after: 'stale',
       messages: [{ id: 'user-old', role: 'user', content: 'Old snapshot' }],
     });
 
     expect(await olderLoad).toBe(false);
+    expect(loadChatHistory).toHaveBeenCalledTimes(2);
     expect(chatState.loadingHistory).toBe(true);
     expect(runStream.attachRunStream).not.toHaveBeenCalled();
 
@@ -1081,6 +1395,7 @@ describe('older History pages', () => {
         expect(loadChatHistory).toHaveBeenCalledTimes(2);
         persisted();
       }
+      expect(sessionState.loadingOlderHistory).toBe(false);
       older.resolve({
         messages: [{ id: 'stale', role: 'user', content: 'Stale' }],
         has_more: false,
@@ -1520,6 +1835,7 @@ describe('Run recovery', () => {
     });
     resolveHistory({
       timeline_sequence: 99,
+      history_reset: true,
       output_speed: { message_id: 'old-answer', output_tokens_per_second: 5 },
       output_latency: { message_id: 'old-answer', first_token_ms: 95 },
       active_run: { run_id: 'predecessor', status: 'running' },
@@ -1577,6 +1893,73 @@ describe('Run recovery', () => {
     expect(runStream.closeSubscriptionFor).not.toHaveBeenCalled();
     expect(runStream.attachRunStream).not.toHaveBeenCalled();
   });
+
+  it.each(['completion', 'removal', 'new generation'])(
+    'accepts successor %s when a late predecessor event owns the latest read',
+    async (change) => {
+      const pending = deferred();
+      const settled = change === 'completion';
+      const ids = settled ? ['first', 'last'] : ['replacement'];
+      const runs = ids.map((run_id) => ({
+        run_id,
+        status: 'completed',
+        complete: true,
+      }));
+      const loadChatHistory = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({
+          incremental: settled,
+          history_reset: change === 'removal',
+          history_generation: change === 'new generation' ? 'new' : 'original',
+          next_after: 'settled',
+          runs,
+          replace_run_ids: ids,
+          items: runs.map(({ run_id }) =>
+            assistantRun(run_id, [outputItem(run_id)], {
+              status: 'completed',
+              source: 'history',
+            }),
+          ),
+        });
+      const { chatState, controller, runStream } = setupController({
+        isDisplayedSession: () => true,
+        operationOverrides: { loadChatHistory },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      session.historyAfter = 'start';
+      session.historyGeneration = 'original';
+      startRun(session, { run_id: 'last', status: 'running' });
+      applyTimelineEvent(session, 'timeline_snapshot', {
+        run_id: 'last',
+        sequence: 1,
+        items: [
+          messageItem(
+            { id: 'question', role: 'user', content: 'Old question' },
+            { run_id: 'last' },
+          ),
+          assistantRun('last', [outputItem('Provisional')]),
+        ],
+      });
+      appendRunEvent(session, {
+        type: 'run_completed',
+        run_id: 'last',
+        sequence: 2,
+        payload: { status: 'completed' },
+      });
+      const superseded = controller.reconcileRunSession(session, 'last');
+      expect(await controller.reconcileRunSession(session, 'first')).toBe(true);
+      pending.resolve({ messages: [] });
+      expect(await superseded).toBe(settled);
+      expect(
+        session.timelineItems.map(({ outputs }) => outputs[0].content),
+      ).toEqual(ids);
+      expect(session.historyAfter).toBe('settled');
+      expect(session.timelineSequences.last).toBeUndefined();
+      expect(session.currentRun).toBeNull();
+      expect(runStream.closeSubscriptionFor).toHaveBeenCalledWith(session.key);
+    },
+  );
 
   it('drops sparse live replay after history proves every Run is finished', async () => {
     const durableMessages = [
@@ -1698,34 +2081,42 @@ describe('Run recovery', () => {
     ).toEqual([]);
   });
 
-  it('reattaches a Run that durable history still reports as active', async () => {
-    const activeRun = {
-      run_id: 'run-active',
-      status: 'running',
-      sse_url: '/api/runs/run-active/events',
-      events: [],
-    };
-    const loadChatHistory = vi.fn().mockResolvedValue({
-      active_run: activeRun,
-      has_more: false,
-      messages: [],
-    });
-    const { chatState, controller, runStream } = setupController({
-      isDisplayedSession: () => true,
-      operationOverrides: { loadChatHistory },
-    });
-    const sessionState = ensureSessionState(chatState, 'alpha', 'session-one');
-    startRun(sessionState, activeRun);
+  it.each(['run-active', 'predecessor'])(
+    'attaches the active Run while reconciling %s',
+    async (expectedRunId) => {
+      const activeRun = {
+        run_id: 'run-active',
+        status: 'running',
+        sse_url: '/api/runs/run-active/events',
+        events: [],
+      };
+      const loadChatHistory = vi.fn().mockResolvedValue({
+        active_run: activeRun,
+        runs: [{ run_id: 'predecessor', complete: true, status: 'completed' }],
+        has_more: false,
+        messages: [],
+      });
+      const { chatState, controller, runStream } = setupController({
+        isDisplayedSession: () => true,
+        operationOverrides: { loadChatHistory },
+      });
+      const sessionState = ensureSessionState(
+        chatState,
+        'alpha',
+        'session-one',
+      );
+      if (expectedRunId === 'run-active') startRun(sessionState, activeRun);
 
-    expect(
-      await controller.reconcileRunSession(sessionState, 'run-active'),
-    ).toBe(true);
-    expect(runStream.attachRunStream).toHaveBeenCalledWith(
-      sessionState,
-      activeRun,
-    );
-    expect(runStream.closeSubscriptionFor).not.toHaveBeenCalled();
-  });
+      expect(
+        await controller.reconcileRunSession(sessionState, expectedRunId),
+      ).toBe(true);
+      expect(runStream.attachRunStream).toHaveBeenCalledWith(
+        sessionState,
+        activeRun,
+      );
+      expect(runStream.closeSubscriptionFor).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps failed background reconciliation silent for the next retry', async () => {
     const loadChatHistory = vi.fn().mockRejectedValue(new Error('offline'));

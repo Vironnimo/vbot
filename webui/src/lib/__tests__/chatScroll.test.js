@@ -177,7 +177,7 @@ describe('createChatScrollController', () => {
       controller.sessionChanged('session-a');
       controller.contentChanged();
       controller.noteUserInput({ upward: true });
-      container.scrollHeight += 200;
+      container.offsetHeight -= 200;
       controller.contentChanged();
       await vi.runOnlyPendingTimersAsync();
       expect(container.scrollTop).toBe(1700);
@@ -185,6 +185,25 @@ describe('createChatScrollController', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('accepts motion to the end before its scroll event, even without wheel input', () => {
+    const container = createClampedContainer();
+    const controller = createController(container);
+    controller.sessionChanged('session-a');
+    controller.contentChanged();
+    container.scrollTop = 1335;
+    container.dispatchScroll();
+    // The browser applies a drag after layout but before the queued correction.
+    container.offsetHeight += 28;
+    container.scrollTop = container.scrollHeight;
+    controller.contentChanged();
+    expect(container.scrollTop).toBe(1472);
+    container.dispatchScroll();
+    container.offsetHeight -= 128;
+    controller.contentChanged();
+    expect(container.scrollTop).toBe(1600);
+    controller.destroy();
   });
 
   it('holds a reading position stable while content grows below', () => {
@@ -198,6 +217,13 @@ describe('createChatScrollController', () => {
     container.scrollHeight = 2400;
     controller.contentChanged();
 
+    expect(container.scrollTop).toBe(600);
+    // A brief resize can clamp the reading point without relinquishing it.
+    container.offsetHeight = 2000;
+    container.scrollTop = 400;
+    container.dispatchScroll();
+    container.offsetHeight = 500;
+    controller.contentChanged();
     expect(container.scrollTop).toBe(600);
     controller.destroy();
   });
@@ -233,6 +259,10 @@ describe('createChatScrollController', () => {
         await vi.runOnlyPendingTimersAsync();
         expect(container.scrollTop).toBe(670);
         expect(items[1].offsetTop - container.scrollTop).toBe(120);
+        // An edit can remove the row after the successful correction.
+        items.pop();
+        controller.contentChanged();
+        expect(container.scrollTop).toBe(670);
         controller.destroy();
       } finally {
         vi.useRealTimers();
@@ -540,14 +570,13 @@ describe('createChatScrollController', () => {
     container.clientHeight = 500;
     const onViewChanged = vi.fn();
     const controller = createController(container, {
-      bottomInset: () => 300,
       onViewChanged,
     });
     controller.sessionChanged('session-a');
     controller.contentChanged();
     controller.alignSearchMatch(createElement('hit', 850, container));
-    expect(container.scrollTop).toBe(800);
-    controller.alignSearchMatch(createElement('last', 1580, container));
+    expect(container.scrollTop).toBe(725);
+    controller.alignSearchMatch(createElement('last', 1880, container));
     expect(controller.isNearBottom()).toBe(true);
     onViewChanged.mockClear();
     container.scrollHeight += 200;

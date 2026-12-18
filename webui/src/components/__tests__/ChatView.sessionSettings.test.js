@@ -1291,9 +1291,14 @@ describe('ChatView Session settings', () => {
       },
     );
 
-    it.each(['chat.edit', 'chat.stream'])(
-      'waits for the selected Model before starting an edit or manual Compaction (%s)',
-      async (rpc) => {
+    it.each([
+      ['chat.edit', 'ready'],
+      ['chat.edit', 'replacement'],
+      ['chat.edit', 'queued'],
+      ['chat.stream', 'ready'],
+    ])(
+      'checks the Session after saving the selected Model for %s (%s)',
+      async (rpc, state) => {
         const write = Promise.withResolvers();
         const base = settingsRpcMock({
           usage: { input_tokens: 1000, output_tokens: 100 },
@@ -1306,6 +1311,11 @@ describe('ChatView Session settings', () => {
         rpcMock.mockImplementation(async (method, params) => {
           if (method === 'session.set_agent_overrides') await write.promise;
           if (method === rpc) return runningRun('new-model');
+          if (method === 'chat.timeline')
+            return {
+              ...(await base(method, params)),
+              history_generation: 'first',
+            };
           return base(method, params);
         });
         await chat.mountChat();
@@ -1324,7 +1334,16 @@ describe('ChatView Session settings', () => {
         }
         await settle();
         expect(rpcCalls(rpc)).toHaveLength(0);
+        const session = testChatStateRefs[0].sessions['alpha::session-1'];
+        if (state === 'replacement') session.historyGeneration = 'second';
+        if (state === 'queued')
+          session.queue = [{ id: 'queued', content: 'Next' }];
         write.resolve();
+        if (state !== 'ready') {
+          await settle();
+          expect(rpcCalls(rpc)).toHaveLength(0);
+          return;
+        }
         await waitForCondition(() => rpcCalls(rpc).length === 1);
         expect(rpcCalls(rpc)[0].content).toBe(
           rpc === 'chat.edit' ? 'Revised' : '/compact',

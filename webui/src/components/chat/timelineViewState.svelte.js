@@ -10,6 +10,7 @@
 // embeds `ChatAssistantRun` directly) get a private store and keep the
 // previous component-local behavior.
 import { getContext, setContext } from 'svelte';
+import { sessionGenerationKey } from '$lib/chatState/sessionState.js';
 
 const CONTEXT_KEY = Symbol('chat-timeline-view-state');
 const MAX_SESSIONS = 20;
@@ -40,9 +41,11 @@ export function createTimelineViewState(
   // read reactively; this index is bookkeeping.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, not rendered state
   const scopes = new Map();
+  let pendingId = 0;
   let scope = $state.raw(createScope());
   // The displayed Session's key; '' for a store outside a Chat timeline.
   let shownSessionKey = $state('');
+  let widgetSessionKey = $state('');
   // Sources whose automatic start was already requested; speech URLs are
   // unique, so this is not scoped per Session. Claims are made while
   // rendering and must not be reactive state.
@@ -50,39 +53,45 @@ export function createTimelineViewState(
   const autoplaySources = new Set();
 
   return {
-    searchFor(message) {
+    searchFor(itemId) {
       const target = searchTarget();
-      return target &&
-        target.hit.message_id === message?.id &&
-        (message.history_sequence == null ||
-          target.hit.sequence === message.history_sequence)
-        ? target
-        : null;
+      return target && target.itemId === itemId ? target : null;
     },
     get readOnly() {
       return readOnly();
     },
-    // Selects the displayed Session's state; earlier Sessions keep theirs
-    // up to a bound.
-    setSession(sessionKey) {
+    // A new Session can render before its first History or live snapshot.
+    // Learning its generation binds the existing rows and viewport. A
+    // replacement at the same address always gets a fresh scope.
+    setSession(sessionKey, generation = '') {
       const key = sessionKey ?? '';
       let next = scopes.get(key);
-      if (next) {
-        scopes.delete(key);
-      } else {
-        next = createScope();
+      const destination = sessionGenerationKey(key, generation);
+      if (!next || (next.generation && next.generation !== generation)) {
+        // A reused address can also start out loading. Its provisional
+        // viewport must never match the previous Session's initial one.
+        const id =
+          key && !generation ? `${key}::pending:${++pendingId}` : destination;
+        next = { id, scope: createScope() };
       }
+      next.generation = generation;
+      scopes.delete(key);
       scopes.set(key, next);
       while (scopes.size > MAX_SESSIONS) {
         scopes.delete(scopes.keys().next().value);
       }
-      scope = next;
+      scope = next.scope;
       shownSessionKey = key;
+      widgetSessionKey = destination;
+      return next.id;
     },
-    // The key of the Session whose rows read this store: its Chat widgets
-    // keep their states under it.
+    // Portal navigation needs the plain address. Widget state is local
+    // to this incarnation of that address.
     get sessionKey() {
       return shownSessionKey;
+    },
+    get widgetSessionKey() {
+      return widgetSessionKey;
     },
     isOpen(key) {
       return scope.open[key] === true;

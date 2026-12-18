@@ -157,6 +157,41 @@ def _editable_sequences(
     return frozenset(seq for message_id, seq in candidates.items() if newest[message_id] == seq)
 
 
+def _message_page(
+    batch: _store_codec.EntryBatch,
+    editable: frozenset[int],
+    fork_point: int,
+    *,
+    has_more: bool = False,
+    before_cursor: str | None = None,
+) -> SessionMessagePage:
+    return SessionMessagePage(
+        messages=tuple(batch.messages()),
+        has_more=has_more,
+        editable_sequences=editable,
+        before_cursor=before_cursor,
+        record_sequences=tuple(int(row["seq"]) for row in batch.rows),
+        record_run_ids=tuple(
+            None if row["run_key"] is None else batch.run_ids[int(row["run_key"])]
+            for row in batch.rows
+        ),
+        fork_point=fork_point,
+    )
+
+
+def run_page(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    expected_generation_id: str | None,
+) -> Callable[[], SessionMessagePage]:
+    fork_point, full_view, batch = _store_history.run_batch(
+        connection, address, run_id, expected_generation_id
+    )
+    editable = _editable_sequences(connection, full_view, batch)
+    return lambda: _message_page(batch, editable, fork_point)
+
+
 def _page(
     connection: sqlite3.Connection,
     state: sqlite3.Row,
@@ -526,20 +561,15 @@ def chat_history_snapshot(
 
     def decode() -> SessionChatHistorySnapshot:
         return SessionChatHistorySnapshot(
-            page=SessionMessagePage(
-                messages=tuple(batch.messages()),
+            page=_message_page(
+                batch,
+                editable,
+                fork_point,
                 has_more=has_more,
-                editable_sequences=editable,
                 before_cursor=(
                     _encode_chat_history_cursor(generation, page_floor)
                     if has_more and page_floor is not None
                     else None
-                ),
-                record_sequences=tuple(int(row["seq"]) for row in batch.rows),
-                fork_point=fork_point,
-                record_run_ids=tuple(
-                    None if row["run_key"] is None else batch.run_ids[int(row["run_key"])]
-                    for row in batch.rows
                 ),
             ),
             session_usage=usage,

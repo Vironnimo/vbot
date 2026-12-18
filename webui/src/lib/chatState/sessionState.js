@@ -155,8 +155,19 @@ export function selectedAgent(state) {
   );
 }
 
-export function ownedSessionDraftKey(key, generation) {
+// Local state tied to one incarnation of a Session, including Widget values
+// and owner-bound drafts. Keep the Agent first so renames can move the key.
+export function sessionGenerationKey(key, generation) {
   return generation ? `${key}::${generation}` : key;
+}
+
+// A Run control can start before the first snapshot identifies the
+// generation. Learning it keeps that action, replacing it retires the
+// action even though the Session object and address are unchanged.
+export function beginSessionAction(session) {
+  const epoch = session?.actionEpoch;
+  if (session) session.actionError = '';
+  return () => epoch === session?.actionEpoch;
 }
 
 export function sessionKey(agentId, sessionId) {
@@ -290,6 +301,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       queue: [],
       status: CHAT_STATUS_IDLE,
       error: null,
+      actionEpoch: 0,
       actionError: '',
       streamError: '',
       streamStatus: CHAT_STATUS_IDLE,
@@ -326,6 +338,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       historyBefore: '',
       loadingOlderHistory: false,
       olderHistoryError: '',
+      runHistoryErrors: {},
       notificationGeneration: '',
       notificationEpoch: 0,
       notificationRevision: -1,

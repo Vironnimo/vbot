@@ -50,6 +50,7 @@ from core.sessions._types import (
     SessionConversationPage,
     SessionDescriptorSource,
     SessionHistoryRevision,
+    SessionMessagePage,
     SessionSearchResult,
     TimelineSearchView,
 )
@@ -1150,6 +1151,15 @@ class SessionStore:
         return self._read_decoded(
             lambda connection: _store_history.run_messages(
                 connection, address, run_id, expected_generation_id=expected_generation_id
+            )
+        )
+
+    def run_page(
+        self, address: SessionAddress, run_id: str, *, expected_generation_id: str | None = None
+    ) -> SessionMessagePage:
+        return self._read_decoded(
+            lambda connection: _store_timeline.run_page(
+                connection, address, run_id, expected_generation_id
             )
         )
 

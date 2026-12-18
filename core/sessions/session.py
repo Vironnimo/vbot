@@ -17,6 +17,7 @@ from core.sessions._types import (
     SeenSkillsUpdate,
     SessionAddress,
     SessionChatHistorySnapshot,
+    SessionMessagePage,
     SessionReadBatch,
     SessionReadCursor,
     SessionRunAdmission,
@@ -594,6 +595,15 @@ class ChatSession:
         """Load one Run's messages from this Session generation."""
         return await self._store.run_async(
             self._store.run_messages,
+            self.address,
+            run_id,
+            expected_generation_id=self.generation_id,
+        )
+
+    async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+        """Load a Run with the same positions and editable occurrences as a History page."""
+        return await self._store.run_async(
+            self._store.run_page,
             self.address,
             run_id,
             expected_generation_id=self.generation_id,

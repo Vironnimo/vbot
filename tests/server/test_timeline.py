@@ -25,7 +25,7 @@ from core.compaction.compaction import (
     COMPACTION_REFERENCE_PREFIX,
 )
 from core.runs import Run, RunTimeline
-from core.sessions import SessionAddress
+from core.sessions import SessionAddress, SessionMessagePage
 from core.tools import tool_success
 from server import timeline
 from server.file_delivery import FileDelivery
@@ -155,8 +155,13 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
     class Session:
         generation_id = "generation"
 
-        async def load_run_messages_async(self, _run_id: str) -> list[ChatMessage]:
-            return messages
+        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+            return SessionMessagePage(
+                messages=tuple(messages),
+                has_more=False,
+                record_sequences=tuple(range(100, 100 + len(messages))),
+                record_run_ids=(run_id,) * len(messages),
+            )
 
     class Sessions:
         async def get_async(self, address: SessionAddress) -> Session:
@@ -210,6 +215,9 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
             "generation",
         )
         assert [child["position"] for child in page["items"][1:]] == [23, 24, 25, 26]
+        if not live:
+            assert children[-1]["messages"][0]["history_sequence"] == 129
+            assert page["items"][-1]["messages"][0]["history_sequence"] == 126
         assert signings == [original] * 4
         assert page["items"][-1]["content"].startswith("step 26\n[answer.txt](/api/files/")
         assert (
@@ -349,8 +357,8 @@ async def test_timeline_reports_settled_run_after_terminal_projection_failure(
     active = run()
 
     class EmptySession:
-        async def load_run_messages_async(self, run_id: str) -> list[ChatMessage]:
-            return []
+        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+            return SessionMessagePage(messages=(), has_more=False)
 
     async def get_session(address: SessionAddress) -> EmptySession:
         return EmptySession()
@@ -695,8 +703,13 @@ async def test_live_and_reconnected_artifacts_use_same_public_content(tmp_path: 
     )
 
     class Session:
-        async def load_run_messages_async(self, _run_id: str) -> list[ChatMessage]:
-            return [message, summary]
+        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+            return SessionMessagePage(
+                messages=(message, summary),
+                has_more=False,
+                record_sequences=(0, 1),
+                record_run_ids=(run_id, run_id),
+            )
 
     class Sessions:
         async def get_async(self, _address: Any) -> Session:

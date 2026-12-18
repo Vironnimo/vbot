@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import { reopenSearchGap } from '../chatTimeline.js';
 
 // History has stable sequences, live rows acquire them on reconciliation.
 function searchMessageOf(item) {
@@ -12,28 +13,37 @@ function searchMessageOf(item) {
   return null;
 }
 
-function matchesHit(item, hit) {
-  const message = searchMessageOf(item);
-  return (
-    message?.id === hit.message_id &&
-    message.role === hit.role &&
-    (message.history_sequence == null ||
-      message.history_sequence === hit.sequence)
-  );
-}
-
-export function locateSearchHit(rows, hit) {
+// A public Message id can repeat, including in a single Run. Prefer the
+// exact stored occurrence. An unsequenced live row is a fallback only if
+// unambiguous. Carry the semantic id through viewport splitting and the DOM.
+export function locateSearchHit(rows, hit, itemId) {
+  let live = null;
+  let ambiguous = false;
   for (const row of rows) {
-    if (matchesHit(row, hit)) return { row, message: row.message };
-    if (
-      row.type !== 'assistant_run' ||
-      (hit.run_id && row.runId !== hit.run_id)
-    )
-      continue;
-    const child = row.items.find((item) => matchesHit(item, hit));
-    if (child) return { row, child, message: searchMessageOf(child) };
+    const runId = row.runId ?? row.run_id ?? row.message?.history_run_id;
+    if (hit.run_id && runId && runId !== hit.run_id) continue;
+    for (const item of row.type === 'assistant_run' ? row.items : [row]) {
+      if (itemId && item.id !== itemId) continue;
+      const message = searchMessageOf(item);
+      if (
+        !message ||
+        message.id !== hit.message_id ||
+        message.role !== hit.role
+      )
+        continue;
+      const found = { row, child: item === row ? null : item, message };
+      if (
+        message.history_sequence != null &&
+        message.history_sequence === hit.sequence
+      )
+        return found;
+      if (message.history_sequence == null) {
+        if (live) ambiguous = true;
+        live = found;
+      }
+    }
   }
-  return null;
+  return ambiguous ? null : live;
 }
 
 // A stable dependency across token deltas; only canonical messages get ids.
@@ -41,15 +51,15 @@ export function latestSearchMessage(items) {
   for (let i = items.length - 1; i >= 0; i--) {
     const row = items[i];
     const child = row.items?.findLast((item) => searchMessageOf(item)?.id);
-    const message = searchMessageOf(child ?? row);
-    if (message?.id) return message.id;
+    const item = child ?? row;
+    if (searchMessageOf(item)?.id) return item.id;
   }
   return '';
 }
 
 export function createSessionSearch({ operations, history, errorMessage }) {
-  let session = null;
-  let key = $state('');
+  let session = $state.raw(null);
+  let generation = $state('');
   let query = $state('');
   let hits = $state.raw([]);
   let complete = $state(true);
@@ -62,6 +72,14 @@ export function createSessionSearch({ operations, history, errorMessage }) {
   let request = 0;
   let jump = 0;
 
+  function isOpenFor(source) {
+    return Boolean(
+      source &&
+      source === session &&
+      (!generation || generation === source.historyGeneration),
+    );
+  }
+
   function clearJump() {
     jump++;
     jumping = false;
@@ -73,7 +91,7 @@ export function createSessionSearch({ operations, history, errorMessage }) {
     clearTimeout(timer);
     request++;
     session = null;
-    key = '';
+    generation = '';
     query = '';
     hits = [];
     complete = true;
@@ -86,7 +104,8 @@ export function createSessionSearch({ operations, history, errorMessage }) {
     clearTimeout(timer);
     const version = ++request;
     const term = query.trim();
-    if (!session || !term) return;
+    if (!isOpenFor(session) || !term) return;
+    generation ||= session.historyGeneration ?? '';
     searching = true;
     async function read() {
       try {
@@ -95,7 +114,7 @@ export function createSessionSearch({ operations, history, errorMessage }) {
           session_id: session.sessionId,
           query: term,
         });
-        if (request !== version) return;
+        if (request !== version || !isOpenFor(session)) return;
         hits = result.hits;
         complete = result.complete;
         if (
@@ -120,43 +139,52 @@ export function createSessionSearch({ operations, history, errorMessage }) {
 
   async function select(hit, reveal) {
     const version = ++jump;
-    const current = () => version === jump;
     const source = session;
-    if (!source || !hit) return false;
+    const current = () => version === jump && isOpenFor(source);
+    if (!current() || !hit) return false;
+    generation ||= source.historyGeneration ?? '';
     selected = hit;
     jumping = true;
     error = '';
+    let pageError = '';
     try {
       while (current()) {
         const rows = source.timelineItems;
-        if (locateSearchHit(rows, hit)) {
-          const destination = { hit, query };
-          target = destination;
-          if (await reveal(destination, current)) return current();
-          break;
-        }
+        const found = locateSearchHit(rows, hit);
+        // Until the whole Run is loaded a matching live row can still
+        // conceal an earlier occurrence with the requested sequence.
         const run =
+          found?.message.history_sequence == null &&
           hit.run_id &&
           rows.find(
             (item) =>
               item.type === 'assistant_run' && item.runId === hit.run_id,
           );
+        if (reopenSearchGap(source, run, hit)) continue;
         const gap = run?.items?.find((item) => item.type === 'history_gap');
-        if (gap) {
-          if (!(await history.loadRunHistory(source, gap))) break;
-        } else if (
-          run ||
-          !source.hasOlderHistory ||
-          !(await history.loadOlderHistory(source, 500))
-        )
+        if (found && !gap) {
+          const destination = {
+            hit,
+            query,
+            itemId: found.child?.id ?? found.row.id,
+          };
+          target = destination;
+          if (await reveal(destination, current)) return current();
           break;
+        }
+        if (gap) {
+          if (await history.loadRunHistory(source, gap)) continue;
+          pageError = history.runHistoryError(source, gap);
+        } else if (!run && source.hasOlderHistory) {
+          if (await history.loadOlderHistory(source, 500)) continue;
+          pageError = source.olderHistoryError;
+        } else break;
+        // A refresh can replace the gap with the target while we wait.
+        if (pageError || source.timelineItems === rows) break;
       }
       if (current()) {
         target = null;
-        error =
-          source.olderHistoryError ||
-          source.actionError ||
-          t('chat.search.unavailable');
+        error = pageError || t('chat.search.unavailable');
       }
       return false;
     } finally {
@@ -166,7 +194,7 @@ export function createSessionSearch({ operations, history, errorMessage }) {
 
   return {
     get key() {
-      return key;
+      return session?.key ?? '';
     },
     get query() {
       return query;
@@ -193,10 +221,11 @@ export function createSessionSearch({ operations, history, errorMessage }) {
       return error;
     },
     open(source) {
-      if (session !== source) close();
+      if (!isOpenFor(source)) close();
       session = source;
-      key = source.key;
+      generation = source.historyGeneration ?? '';
     },
+    isOpenFor,
     setQuery(value) {
       if (value === query) return;
       query = value;

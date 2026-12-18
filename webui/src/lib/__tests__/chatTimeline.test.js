@@ -91,6 +91,20 @@ describe('server Timeline projection', () => {
     applyTimelineEvent(
       session,
       'timeline_snapshot',
+      snapshot(
+        [
+          assistantRun(
+            'one',
+            [gap('draft'), { ...child(8), id: 'step-draft' }, child(9)],
+            { window_start: 8 },
+          ),
+        ],
+        9,
+      ),
+    );
+    applyTimelineEvent(
+      session,
+      'timeline_snapshot',
       snapshot([
         assistantRun('one', [gap(8), child(8), child(9)], { window_start: 8 }),
       ]),
@@ -136,10 +150,20 @@ describe('server Timeline projection', () => {
     expect(
       session.timelineItems[0].items.slice(1, 3).map((item) => item.id),
     ).toEqual(['step-7', 'step-6']);
+    expect(session.timelineItems[0].items[0].before).toBe('step-7');
+    expect(
+      mergeRunChildPage(session, {
+        run_id: 'one',
+        history_generation: 'g',
+        before: 'step-6',
+        items: [child(0)],
+      }),
+    ).toBe(false);
     expect(
       mergeRunChildPage(session, {
         run_id: 'one',
         history_generation: 'other',
+        before: 'step-7',
         items: [child(0)],
       }),
     ).toBe(false);
@@ -200,6 +224,26 @@ describe('server Timeline projection', () => {
     );
     const run = assistantRun('one', children);
     const first = timelineRowsForViewport([run]);
+    for (const count of [30, 31, 60, 61]) {
+      const growing = timelineRowsForViewport([
+        assistantRun('one', children.slice(0, count)),
+      ]);
+      // A reader, selection or inline editor stays on the same row even
+      // when the next child turns a short Run into a multi-part Run.
+      expect(growing[0].id).toBe(run.id);
+      expect(growing.map((row) => row.id)).toEqual(
+        first.slice(0, Math.ceil(count / 30)).map((row) => row.id),
+      );
+    }
+    const paged = timelineRowsForViewport([
+      assistantRun('one', [
+        { id: 'gap', type: 'history_gap', position: -1 },
+        children[60],
+      ]),
+    ]);
+    expect(paged.at(-1).id).toBe(first[2].id);
+    expect(paged.at(-1).segment_tail).toBe(true);
+    expect(paged[0].segment_first).toBe(true);
     expect(
       Math.max(...first.map((part) => part.items.length)),
     ).toBeLessThanOrEqual(30);
@@ -430,6 +474,8 @@ describe('server Timeline projection', () => {
       child_updates: [{ id: 'missing', append: { content: 'x' } }],
     },
     { item_order: ['missing'] },
+    { run: { id: 'assistant-run-one' }, order: ['missing'] },
+    { history_generation: 'another' },
     { base_sequence: 9, run: { id: 'assistant-run-one' } },
   ])(
     'rejects a patch without its matching base without partial application: %j',
@@ -469,30 +515,115 @@ describe('server Timeline projection', () => {
     expect(mergeTimelineItems(merged, [structuredClone(second)])[0]).toBe(
       first,
     );
+    expect(mergeTimelineItems([second, first], [first, second])).toEqual([
+      first,
+      second,
+    ]);
+    expect(mergeTimelineItems(merged, [], { replaceRunIds: ['one'] })).toEqual([
+      first,
+    ]);
   });
 
-  it('keeps a newer live Run while applying a stale active-History page', () => {
-    const session = state();
+  it.each([
+    ['unfinished Tool', toolItem({ id: 'first', position: 0 })],
+    [
+      'failed Compaction',
+      {
+        id: 'failed',
+        type: 'compaction_separator',
+        position: 0,
+        status: 'failed',
+      },
+    ],
+    [
+      'streaming text',
+      outputItem('Partial', { id: 'first', position: 0, streaming: true }),
+    ],
+    ['sparse prefix', outputItem('Last only', { id: 'first', position: 1 })],
+  ])('leaves an omitted %s loadable on reconnect', (_case, oldChild) => {
+    const second = outputItem('Next', { id: 'second', position: 1 });
+    const third = outputItem('Final', { id: 'third', position: 2 });
+    const gap = {
+      id: 'gap',
+      type: 'history_gap',
+      before: third.id,
+      remaining: 2,
+      position: -1,
+    };
+    const session = state([
+      assistantRun(
+        'one',
+        oldChild.position === 1 ? [oldChild] : [oldChild, second],
+      ),
+    ]);
     applyTimelineEvent(
       session,
       'timeline_snapshot',
-      snapshot([assistantRun('one', [outputItem('Fresh')])], 12),
+      snapshot([
+        assistantRun('one', [gap, third], {
+          source: 'history',
+          status: 'completed',
+          window_start: 2,
+        }),
+      ]),
     );
-    const live = session.timelineItems[0];
-    const older = assistantRun('old', [outputItem('Older')], {
-      status: 'completed',
-    });
-    loadTimelineItems(
-      session,
-      [older, assistantRun('one', [outputItem('Stale')])],
-      {
-        activeRunId: 'one',
-        timelineSequence: 8,
-      },
-    );
-    expect(session.timelineItems).toEqual([older, live]);
-    expect(session.timelineItems[1]).toBe(live);
+    expect(session.timelineItems[0].items).toEqual([gap, third]);
+    const first =
+      oldChild.type === 'tool_call'
+        ? toolItem({ id: 'first', position: 0, result: { ok: true } })
+        : outputItem('Complete', { id: 'first', position: 0 });
+    expect(
+      mergeRunChildPage(session, {
+        history_generation: 'g',
+        run_id: 'one',
+        before: third.id,
+        items: [first, second],
+      }),
+    ).toBe(true);
+    expect(session.timelineItems[0].items).toEqual([first, second, third]);
   });
+
+  it.each(['shifted', 'absent'])(
+    'reloads a gapped prefix when the overlap with durable History is %s',
+    (overlap) => {
+      const gap = (remaining, before) => ({
+        id: 'gap',
+        type: 'history_gap',
+        position: -1,
+        remaining,
+        before: 'tool-' + before,
+      });
+      const tool = (number, position) =>
+        toolItem({ id: 'tool-' + number, position, result: { ok: true } });
+      // A failed Compaction in the hidden part of the live Run is absent
+      // from History. Reusing Tool 4 at position 5 would hide Tool 5 forever.
+      const live = [gap(5, 4), tool(4, 5)];
+      if (overlap === 'shifted') live.push(tool(5, 6), tool(6, 7));
+      const session = state([assistantRun('one', live, { window_start: 5 })]);
+      const history = [gap(6, 6), tool(6, 6), tool(7, 7)];
+      loadTimelineItems(session, [
+        assistantRun('one', history, {
+          source: 'history',
+          status: 'completed',
+          window_start: 6,
+        }),
+      ]);
+      expect(session.timelineItems[0].items).toEqual(history);
+      expect(
+        mergeRunChildPage(session, {
+          run_id: 'one',
+          before: 'tool-6',
+          items: [gap(4, 4), tool(4, 4), tool(5, 5)],
+        }),
+      ).toBe(true);
+      expect(session.timelineItems[0].tools.map((child) => child.id)).toEqual([
+        'tool-4',
+        'tool-5',
+        'tool-6',
+        'tool-7',
+      ]);
+    },
+  );
 
   it('displays standalone Compaction separators without hiding failed Run outcomes', () => {
     const separator = {

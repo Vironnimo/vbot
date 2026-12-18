@@ -14,7 +14,7 @@
   overflow-anchor: none;
   padding: 28px var(--chat-activity-reserve, 0px) 0 0;
   /* Keep native focus scrolling and paging above the composer, too. */
-  scroll-padding-bottom: var(--chat-overlay-height, 0px);
+  scroll-padding-bottom: var(--chat-overlap, 0px);
   /* Short Sessions reserve the scrollbar's column too, so the timeline and the
      composer keep their position when the Session changes or starts to
      scroll. */
@@ -24,8 +24,7 @@
 
 .btn-secondary.btn-icon.chat-timeline__jump-latest {
   position: absolute;
-  /* Floats immediately above the composer overlay, not behind it. */
-  bottom: calc(12px + var(--chat-overlay-height, 0px));
+  bottom: calc(12px + var(--chat-overlap, 0px));
   left: calc(50% - var(--chat-activity-reserve, 0px) / 2);
   z-index: 1;
   width: 36px;
@@ -82,12 +81,12 @@
   flex: 0 0 auto;
 }
 
-/* Include the floating composer and bottom gutter in the scroll extent. */
+/* The last line clears the fade even before any script has run. */
 .messages__content::after {
   content: '';
   display: block;
   flex: 0 0 auto;
-  height: calc(28px + var(--chat-overlay-height, 0px));
+  height: calc(28px + var(--chat-overlap, 0px));
 }
 
 /* Chat column width. `.messages` stays full-width (scrollbar at the edge);

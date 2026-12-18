@@ -8,8 +8,8 @@
 //
 // Entries are keyed by Session and widget: a fork shows its source's widgets
 // under the same ids, and each Session keeps its own values. The Session key
-// is the Chat's displayed Session key (`<agent address>::<session id>`), the
-// key composer drafts use.
+// includes the generation of the displayed Session so reopening a replaced
+// address can never offer another Session's pending values.
 //
 // Origin-local storage keeps the entries across a reload, so a widget mounted
 // again (a reload, a row scrolled back into view) gets its current state
@@ -254,6 +254,21 @@ export function reportWidgetState(
       dismissed: false,
       updatedAt: now(),
     },
+  });
+}
+
+// Values stored before generation scoping have no destination until
+// this exact Session displays their immutable widget payload. Move just
+// that entry once, leaving unrelated widget ids out of the composer.
+export function bindWidgetState(address, sessionKey, widgetId) {
+  if (!address || !sessionKey || address === sessionKey) return;
+  const oldKey = entryKey(address, widgetId);
+  const entry = entries[oldKey];
+  if (!entry) return;
+  const key = entryKey(sessionKey, widgetId);
+  setEntries({
+    [oldKey]: null,
+    [key]: entries[key] ?? { ...entry, sessionKey },
   });
 }
 

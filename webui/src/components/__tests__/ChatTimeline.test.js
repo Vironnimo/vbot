@@ -10,6 +10,7 @@ import {
   stubClipboard,
   timelineSession,
 } from './ChatTimeline.support.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 import {
   assistantRun,
   messageItem,
@@ -1103,8 +1104,8 @@ describe('ChatTimeline messages', () => {
           id: 'user-edit',
           editable: true,
         });
-        timeline.render(
-          sessionWithItems([
+        const props = reactiveProps({
+          sessionState: sessionWithItems([
             messageItem(
               userMessage('Channel-originated request', { id: 'user-channel' }),
             ),
@@ -1122,8 +1123,10 @@ describe('ChatTimeline messages', () => {
                 ]
               : [messageItem(editable)]),
           ]),
-          { onEditMessage },
-        );
+          onEditMessage,
+          messageEditingDisabledReason: '',
+        });
+        timeline.mount(props);
 
         const editButtons = document.querySelectorAll('.message-edit');
         expect(editButtons).toHaveLength(1);
@@ -1134,6 +1137,22 @@ describe('ChatTimeline messages', () => {
         expect(editor.value).toBe('Original request');
         editor.value = 'Edited request';
         editor.dispatchEvent(new Event('input', { bubbles: true }));
+        // A Run can start elsewhere after the editor has opened.
+        props.messageEditingDisabledReason = t('chat.editUnavailableRunning');
+        flushSync();
+        expect(
+          document.querySelector('.message-edit-actions .btn-primary').disabled,
+        ).toBe(true);
+        editor.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            ctrlKey: true,
+            bubbles: true,
+          }),
+        );
+        expect(onEditMessage).not.toHaveBeenCalled();
+        props.messageEditingDisabledReason = '';
+        flushSync();
         document.querySelector('.message-edit-actions .btn-primary').click();
         await flushAsync();
 
