@@ -56,7 +56,7 @@ from server.rpc.errors import (
 from server.rpc.payloads import (
     _agent_context_window,
     _run_response,
-    history_message,
+    history_records,
 )
 from server.rpc.validation import (
     _optional_bool,
@@ -812,25 +812,10 @@ def _project_chat_history(
     child_limit: int | None,
     newest: bool,
 ) -> _ChatHistoryProjection:
-    from server.rpc.payloads import windowed_history_message
     from server.timeline import project_timeline_history
 
     page = history.page
-    project_record = windowed_history_message if child_limit else history_message
-    messages = [
-        {
-            **record,
-            **(
-                {"editable": True}
-                if page.record_sequences and page.record_sequences[index] in page.editable_sequences
-                else {}
-            ),
-            **({"history_sequence": page.record_sequences[index]} if page.record_sequences else {}),
-            **({"history_run_id": page.record_run_ids[index]} if page.record_run_ids else {}),
-        }
-        for index, message in enumerate(page.messages)
-        if (record := project_record(message, file_delivery=file_delivery)) is not None
-    ]
+    messages = history_records(page, file_delivery=file_delivery, defer_files=bool(child_limit))
     # The first User message of a Run an Automation started is its prompt.
     automations = {run["run_id"]: run["automation"] for run in history.runs if "automation" in run}
     for message in messages:

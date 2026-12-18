@@ -19,18 +19,17 @@ from core.chat.messages import ChatMessage
 from core.chat.timeline import history_timeline
 from core.compaction import compaction_summary_text
 from core.runs import Run, RunStatus, RunTimeline
-from core.sessions import SessionAddress
+from core.sessions import SessionAddress, SessionMessagePage
 from core.utils.workers import finish_despite_cancel
 from server._http_dependencies import StreamingResponse
 from server.rpc.payloads import (
     RUN_PROJECTION_WORKERS,
     file_url_candidates,
-    history_message,
+    history_records,
     project_window_files,
     remove_opaque_provider_metadata,
     remove_opaque_provider_metadata_async,
     verified_file_urls,
-    windowed_history_message,
 )
 
 JsonObject = dict[str, Any]
@@ -290,13 +289,13 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
     else:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         session = await state.runtime.chat_sessions.get_async(address)
-        messages = await session.load_run_messages_async(run.id)
+        page = await session.load_run_page_async(run.id)
 
         def project() -> tuple[list[JsonObject], JsonObject]:
             from core.chat import output_measurements
 
             output: JsonObject = {}
-            for message in reversed(messages):
+            for message in reversed(page.messages):
                 if message.role == "assistant" and not message.programmatic:
                     measurement = output_measurements(
                         message.usage, model=message.model, message_id=message.id
@@ -306,7 +305,7 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
                     if "output_speed" in output and "output_latency" in output:
                         break
             items = _run_history_items(
-                messages,
+                page,
                 run.id,
                 state.file_delivery,
                 defer_files=bool(child_limit),
@@ -359,21 +358,17 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
 
 
 def _run_history_items(
-    messages: Sequence[ChatMessage],
+    page: SessionMessagePage,
     run_id: str,
     file_delivery: Any,
     *,
     defer_files: bool,
     status: str | None = None,
 ) -> list[JsonObject]:
-    project = windowed_history_message if defer_files else history_message
     return history_timeline(
-        [
-            {**record, "history_run_id": run_id}
-            for message in messages
-            if (record := project(message, file_delivery=file_delivery)) is not None
-        ],
+        history_records(page, file_delivery=file_delivery, defer_files=defer_files),
         run_statuses={run_id: status} if status is not None else None,
+        fork_point=page.fork_point,
     )
 
 
@@ -403,11 +398,11 @@ async def timeline_children(
         assert captured is not None
         page = _child_page(captured["items"], before, limit)
     else:
-        messages = await session.load_run_messages_async(run_id)
+        history = await session.load_run_page_async(run_id)
 
         def project() -> list[JsonObject]:
             delivery = state.file_delivery
-            items = _run_history_items(messages, run_id, delivery, defer_files=True)
+            items = _run_history_items(history, run_id, delivery, defer_files=True)
             page = _child_page(items, before, limit)
             return project_window_files(page, delivery) if delivery is not None else page
 
