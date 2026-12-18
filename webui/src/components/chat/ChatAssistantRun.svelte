@@ -521,7 +521,7 @@
         {@const working = isRunChildWorking(item, child)}
         <ChatReasoning
           source={child.content ?? ''}
-          summary={child.reasoningSummary}
+          sections={child.reasoningSummary}
           {working}
           open={isReasoningOpen(child.id)}
           durationLabel={reasoningDurationLabel(child, nowMs)}

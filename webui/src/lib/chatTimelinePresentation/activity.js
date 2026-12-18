@@ -7,6 +7,7 @@ import {
 } from './time.js';
 import { t } from '$lib/i18n.js';
 import { isPlainObject } from '$lib/values.js';
+import { hasReasoningText } from '$lib/markdown/reasoning.js';
 import {
   toolNameForRunTool,
   shellCommandPresentation,
@@ -34,6 +35,9 @@ import {
 const MAX_BACKGROUND_COMMAND_LABEL_LENGTH = 96;
 
 function isVisibleRunChild(child) {
+  if (child.type === 'reasoning') {
+    return hasReasoningText(child.content, child.reasoningSummary);
+  }
   if (child.type === 'tool_call') {
     return shouldRenderToolCall(child);
   }

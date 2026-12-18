@@ -1,64 +1,40 @@
 <script>
   import { t } from '$lib/i18n.js';
-  import { reasoningMarkdownSource } from '$lib/markdown.js';
-  import { reasoningSummaryTitle } from '$lib/chatTimelinePresentation.js';
+  import {
+    reasoningMarkdownSource,
+    reasoningSections,
+  } from '$lib/markdown/reasoning.js';
   import CopyButton from '../ui/CopyButton.svelte';
   import CollapseRail from './CollapseRail.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
 
   let {
     source = '',
-    summary = null,
+    sections = null,
     working = false,
     open = false,
     durationLabel = '',
     onOpenChange = () => {},
   } = $props();
   const durationId = $props.id();
-  const sections = $derived(
-    Array.isArray(summary) ? summary.filter((text) => text.trim()) : [],
-  );
-  // Compatible Providers may mix a summary with additional readable reasoning.
-  // Keep that complete text visible through the existing fallback.
-  const isSummary = $derived(
-    sections.length > 0 && source.trim() === sections.join('\n\n').trim(),
-  );
-  const title = $derived(
-    isSummary ? reasoningSummaryTitle(sections.at(-1)) : '',
-  );
+  const parts = $derived(reasoningSections(source, sections));
   const label = $derived(
-    isSummary
-      ? t('chat.reasoning.summary')
-      : working
-        ? t('chat.reasoning.active')
-        : t('chat.reasoning.done'),
-  );
-  const copyText = $derived(
-    reasoningMarkdownSource(isSummary ? sections.join('\n\n') : source),
+    working ? t('chat.reasoning.active') : t('chat.reasoning.done'),
   );
 </script>
 
 <details
   class="reasoning-block"
-  class:reasoning-summary={isSummary}
   {open}
   ontoggle={(event) => onOpenChange(event.currentTarget.open)}
 >
   <summary
     class="reasoning-header"
-    aria-label={title ? `${label}: ${title}` : label}
+    aria-label={label}
     aria-describedby={durationLabel ? durationId : undefined}
   >
     <span class="reasoning-spacer" aria-hidden="true"></span>
-    <span class="reasoning-summary__label">{label}</span>
-    {#if title}<span class="reasoning-summary__title">{title}</span>{/if}
-    {#if isSummary && sections.length > 1}
-      <span class="reasoning-summary__count"
-        >{t('chat.reasoning.sections', {
-          count: sections.length,
-        })}</span
-      >
-    {/if}
+    <span class="reasoning-label">{label}</span>
     {#if durationLabel}
       <span id={durationId} class="reasoning-duration">{durationLabel}</span>
     {/if}
@@ -78,73 +54,25 @@
       <CollapseRail />
       <div class="reasoning-body__actions">
         <CopyButton
-          text={copyText}
+          text={() => parts.map(reasoningMarkdownSource).join('\n\n')}
           class="chat-copy-action reasoning-copy"
-          label={isSummary
-            ? t('chat.reasoning.copySummary')
-            : t('chat.copyReasoning')}
-          copiedLabel={isSummary
-            ? t('chat.reasoning.summaryCopied')
-            : t('chat.reasoningCopied')}
+          label={t('chat.copyReasoning')}
+          copiedLabel={t('chat.reasoningCopied')}
         />
       </div>
-      {#if isSummary}
-        {#each sections as section, index (index)}
-          <div class="reasoning-summary__section">
-            <MarkdownContent
-              source={section}
-              streaming={working && index === sections.length - 1}
-              reasoning
-              class="reasoning-markdown"
-            />
-          </div>
-        {/each}
-      {:else}
+      {#each parts as part, index (index)}
         <MarkdownContent
-          {source}
-          streaming={working}
+          source={part}
+          streaming={working && index === parts.length - 1}
           reasoning
           class="reasoning-markdown"
         />
-      {/if}
+      {/each}
     </div>
   {/if}
 </details>
 
 <style>
-  .reasoning-summary > .reasoning-header {
-    flex-wrap: nowrap;
-    gap: 7px;
-  }
-  .reasoning-summary__label {
-    flex-shrink: 0;
-  }
-  .reasoning-summary .reasoning-summary__label {
-    color: var(--text-med);
-    font-size: 11px;
-  }
-  .reasoning-summary__title {
-    color: var(--text-med);
-    font-family: var(--font-ui);
-    font-size: 12px;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .reasoning-summary__count {
-    flex-shrink: 0;
-    color: var(--text-med);
-    font-size: 10px;
-    white-space: nowrap;
-  }
-  .reasoning-summary__section + .reasoning-summary__section {
-    margin-top: 16px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
-  }
-  .reasoning-summary > .reasoning-body {
-    max-width: 720px;
-    font-style: normal;
-  }
   .reasoning-header:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 3px;
