@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
+from core.attachments.images import (
+    OriginalImageData,
+    PixelExactImageData,
+    ReadImageData,
+    image_payload_digest,
+)
 from core.chat._quick_chat import QuickChatNote
 from core.chat.messages import ChatMessage, JsonObject
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -408,10 +413,10 @@ def _image_omission_route(
 class RequestImageBudget:
     """Which images a Session's requests still carry, shared by rebuilds and fallback.
 
-    Keep every distinct image until a real limit or soft compaction. References
-    to unchanged images remain valid only while the matching pixels are present.
-    Under pressure retire delivered copies, screenshots, other Tool images and
-    user images in that order. Defer fresh images only if necessary.
+    A large upload can retire older delivered Tool batches. A hard Provider
+    limit can also force out recent images, user images and finally unseen
+    images. References to unchanged images remain valid only while the matching
+    pixels are present.
 
     The retired addresses and payload hashes persist in the Session's prompt epoch
     (``PINNED_IMAGE_RETIREMENT_SLOT``), so later Runs render the same notes,
@@ -600,6 +605,68 @@ class RequestImageBudget:
     def can_retire(self, messages: list[JsonObject]) -> bool:
         return bool(self._delivered) and bool(self.delivered_images(messages))
 
+    def reduce_upload(
+        self,
+        messages: list[JsonObject],
+        *,
+        size_bytes: int,
+        target_bytes: int,
+        image_sizes: tuple[int, ...] = (),
+    ) -> list[JsonObject] | None:
+        """Trim a large full upload once, keeping comparisons and recent Tool work intact.
+
+        Use the measured body and transmitted base64 sizes, including any format
+        changes the Adapter made. If a wire override changed the number of images,
+        fall back to the prepared image lengths. The target is best effort.
+        """
+        if not self._delivered or size_bytes <= target_bytes:
+            return None
+        images = [
+            slot
+            for slot in _request_images(messages, self._digests)
+            if slot.key not in self._omissions
+        ]
+        tool_batches = {
+            slot.batch for slot in images if slot.field == TOOL_RESULT_CONTENT_BLOCKS_FIELD
+        }
+        if len(tool_batches) <= 2:
+            return None
+        recent = set(sorted(tool_batches)[-2:])
+        # Imported or forked history can reuse a message id. A pin at an
+        # ambiguous address would silently remove pixels in another batch too.
+        occurrences = Counter(slot.key for slot in images)
+        visible = _visible_images(images)
+        if len(image_sizes) != len(visible):
+            image_sizes = tuple(item.latest.size for item in visible)
+
+        # Each reference occupies a single-image batch. Keep it with its source
+        # and protect the whole source comparison if a recent read points at it.
+        batches: dict[int, list[tuple[_VisibleImage, int]]] = {}
+        for item, size in zip(visible, image_sizes, strict=True):
+            batches.setdefault(item.slots[0].batch, []).append((item, size))
+
+        priority = _retirement_priority(visible)
+        eligible = []
+        for batch in batches.values():
+            if any(
+                item.includes_user_image
+                or not item.delivered(self._delivered)
+                or any(slot.batch in recent or occurrences[slot.key] > 1 for slot in item.slots)
+                for item, _ in batch
+            ):
+                continue
+            # A duplicate beside a unique file should not retire the file early.
+            eligible.append((max(priority(item) for item, _ in batch), batch))
+
+        keys = []
+        for _, batch in sorted(eligible, key=lambda entry: entry[0]):
+            for item, size in batch:
+                keys.extend(item.keys)
+                size_bytes -= size
+            if size_bytes <= target_bytes:
+                break
+        return self.project(messages) if self.retire(keys) else None
+
     def record_delivered(self, messages: list[JsonObject]) -> None:
         delivered: set[_ImageKey] = set()
         for image in _request_images(messages, self._digests):
@@ -756,6 +823,11 @@ class RequestImageBudget:
                 )
             else:
                 replacement = original_image_block(block)
+                if image.origin and not image.screenshot and image.key is not None:
+                    data = replacement["base64"]
+                    tagged = ReadImageData.tag(data, image.key[3])
+                    if tagged is not data:
+                        replacement = {**replacement, "base64": tagged}
             if replacement is not block:
                 if result[index] is messages[index]:
                     result[index] = {**messages[index], field_name: list(blocks)}
@@ -790,6 +862,33 @@ def _conditional_omissions(
     if triggers[0] < lost[0] or (triggers[0] == lost[0] and len(triggers) == len(lost)):
         return ordinary
     return {slot: _Omission.DELIVERED for index in triggers for slot in visible[index].slots}
+
+
+def _retirement_priority(
+    visible: list[_VisibleImage],
+) -> Callable[[_VisibleImage], tuple[int, int]]:
+    """Rank delivered images for both upload reduction and hard Provider limits."""
+    # When the same pixels occur in multiple Results preserve the newest copy.
+    newest: dict[tuple[bytes, str], _VisibleImage] = {}
+    for item in sorted(visible, key=lambda group: group.latest.message_index):
+        slot = item.latest
+        if slot.original_digest is not None and slot.key is not None:
+            newest[slot.original_digest, slot.key[3]] = item
+
+    def priority(item: _VisibleImage) -> tuple[int, int]:
+        slot = item.latest
+        assert slot.key is not None
+        duplicate = (
+            slot.original_digest is not None
+            and newest[slot.original_digest, slot.key[3]] is not item
+        )
+        if duplicate:
+            return 0, slot.message_index
+        if item.includes_user_image:
+            return 3, slot.message_index
+        return (1 if slot.screenshot else 2), slot.message_index
+
+    return priority
 
 
 def _pressure_omissions(
@@ -833,26 +932,7 @@ def _pressure_omissions(
         incoming = sum(map(cost, fresh)) or total // max(1, len(visible))
         reserve = min(incoming, max(int(limit >= 4), limit // 8))
 
-    # When the same pixels occur in multiple Results preserve the newest copy.
-    newest: dict[tuple[bytes, str], _VisibleImage] = {}
-    for item in sorted(visible, key=lambda group: group.latest.message_index):
-        slot = item.latest
-        if slot.original_digest is not None and slot.key is not None:
-            newest[slot.original_digest, slot.key[3]] = item
-
-    def priority(item: _VisibleImage) -> tuple[int, int]:
-        slot = item.latest
-        assert slot.key is not None
-        duplicate = (
-            slot.original_digest is not None
-            and newest[slot.original_digest, slot.key[3]] is not item
-        )
-        if duplicate:
-            return 0, slot.message_index
-        if item.includes_user_image:
-            return 3, slot.message_index
-        return (1 if slot.screenshot else 2), slot.message_index
-
+    priority = _retirement_priority(visible)
     last_tier = -1
     for item in sorted(delivered, key=priority):
         tier = priority(item)[0]

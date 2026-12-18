@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-12T19:51:20.718790+00:00",
+  "fetched_at": "2026-12-18T16:23:57.840578+00:00",
   "models": {
     "gemini-2.5-computer-use-preview-10-2025": {
       "canonical": "google/gemini-2.5-computer-use-preview-10-2025",
@@ -2104,6 +2104,34 @@
         "source": "models.dev:google/gemini-4-carbon"
       }
     },
+    "gemini-4-helium": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "name": "Gemini 4 Helium"
+    },
     "gemini-4-hydrogen": {
       "canonical": "google/gemini-4-hydrogen",
       "capabilities": {
@@ -2384,6 +2412,50 @@
       "max_output_tokens": null,
       "name": "Gemini Decision 1"
     },
+    "gemini-decision-2": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "decisions"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_options": {
+          "decision": {
+            "limits": {
+              "max_choices": 255,
+              "max_input_tokens": 262144,
+              "max_levels": 255,
+              "max_questions": 1000
+            },
+            "pricing": {
+              "rates": {
+                "input": 0.1,
+                "output": 0
+              },
+              "source": "google:decision"
+            }
+          }
+        },
+        "task_types": [
+          "decision"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "max_output_tokens": null,
+      "name": "Gemini Decision 2"
+    },
     "gemini-embedding-001": {
       "canonical": "google/gemini-embedding-001",
       "capabilities": {
@@ -2570,6 +2642,34 @@
         },
         "source": "models.dev:google/gemini-flash-lite-latest"
       }
+    },
+    "gemini-helium": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "name": "Gemini Helium"
     },
     "gemini-nano-banana-2.1": {
       "capabilities": {
@@ -3306,6 +3406,36 @@
       "context_window": 1048576,
       "max_output_tokens": 65536,
       "name": "Lyria 3.5"
+    },
+    "lyria-4": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text",
+          "audio"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "music_generation",
+          "audio_generation"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "name": "Lyria 4"
     },
     "nano-banana-pro-preview": {
       "capabilities": {

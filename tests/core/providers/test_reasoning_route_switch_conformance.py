@@ -440,8 +440,8 @@ def _bundled_adapter(provider_id: str) -> ProviderAdapter:
     return OpenCodeGoAdapter(config, "test-token", model_lookup=lookup)
 
 
-def _native_response(provider_id: str, readable_field: str) -> dict[str, Any]:
-    if provider_id in {"openai", "opencode-zen"}:
+def _native_response(profile: str, readable_field: str) -> dict[str, Any]:
+    if profile == "responses":
         return {"output": NATIVE_RESPONSES_OUTPUT, "status": "completed"}
     return {
         "choices": [
@@ -490,7 +490,7 @@ def _persist_and_restore(data_dir: Path, messages: list[ChatMessage]) -> list[Ch
         pytest.param("openai", "gpt-6-astra", "subscription", id="responses"),
         pytest.param("openai", "gpt-6.1-sol", "subscription", id="gpt61-responses"),
         pytest.param("opencode-zen", "gpt-6.1-sol", "api-key", id="zen-gpt61-no-replay"),
-        pytest.param("opencode-go", "deepseek-v4.1-flash", "api-key", id="chat-reasoning-content"),
+        pytest.param("opencode-go", "deepseek-v4.1-flash", "api-key", id="go-readable-responses"),
         pytest.param("opencode-go", "longcat-2.5-preview-free", "api-key", id="longcat-replay"),
         pytest.param("ollama-cloud", "deepseek-v4.1-flash", "api-key", id="chat-reasoning"),
         pytest.param("ollama-cloud", "kimi-k3.1-pro", "api-key", id="ollama-kimi-k31"),
@@ -508,6 +508,7 @@ async def test_bundled_models_replay_only_readable_reasoning_after_an_account_sw
     """
 
     adapter = _bundled_adapter(provider_id)
+    profile = adapter.wire_profile(model_id).protocol
     readable_field = "reasoning" if provider_id == "ollama-cloud" else "reasoning_content"
     scope = f"{provider_id}/{model_id}::{connection}:default"
     other_account_scope = f"{provider_id}/{model_id}::{connection}:other"
@@ -515,13 +516,13 @@ async def test_bundled_models_replay_only_readable_reasoning_after_an_account_sw
         codex_sse_response(COMPLETED_RESPONSE)
         if provider_id == "openai"
         else httpx.Response(
-            200, json=COMPLETED_RESPONSE if provider_id == "opencode-zen" else CHAT_RESPONSE
+            200, json=COMPLETED_RESPONSE if profile == "responses" else CHAT_RESPONSE
         )
     )
     payloads: dict[bool, dict[str, Any]] = {}
     try:
         normalized = adapter.normalize_response(
-            _native_response(provider_id, readable_field), model_id=model_id
+            _native_response(profile, readable_field), model_id=model_id
         )
         assistant = assistant_turn_from_response(
             f"{provider_id}/{model_id}", normalized, reasoning_scope=scope
@@ -551,7 +552,6 @@ async def test_bundled_models_replay_only_readable_reasoning_after_an_account_sw
     finally:
         await adapter.aclose()
 
-    profile = "responses" if provider_id in {"openai", "opencode-zen"} else "chat-completions"
     for same_route, payload in payloads.items():
         assert _wire_tool_ids(profile, payload) == (["call_native"], ["call_native"])
         serialized = json.dumps(payload)
@@ -561,8 +561,15 @@ async def test_bundled_models_replay_only_readable_reasoning_after_an_account_sw
             assert serialized.count(READABLE_REASONING) == 1
         assert "foreign-encrypted" not in serialized
         if profile == "responses":
-            if same_route and provider_id == "openai":
+            if same_route and provider_id != "opencode-zen":
                 assert payload["input"][1:4] == NATIVE_RESPONSES_OUTPUT
+            elif provider_id == "opencode-go":
+                assert "native-encrypted" not in serialized
+                assert payload["input"][1] == {
+                    "type": "reasoning",
+                    "summary": [],
+                    "content": [{"type": "reasoning_text", "text": READABLE_REASONING}],
+                }
             else:
                 assert "native-encrypted" not in serialized
                 assert all(item.get("type") != "reasoning" for item in payload["input"])

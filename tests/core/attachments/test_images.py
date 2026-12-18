@@ -262,8 +262,30 @@ def test_lossless_wire_webp_preserves_pixels_transparency_and_profile(mode):
         assert actual.convert("RGBA").tobytes() == original.convert("RGBA").tobytes()
 
 
-@pytest.mark.parametrize("feature", ["rgb16", "gray16", "gamma", "exif", "signature", "animation"])
-def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_format(feature):
+def test_read_prefers_a_small_lossless_wire_copy_and_reuses_it():
+    stream = io.BytesIO()
+    Image.new("RGB", (640, 560), "navy").save(stream, "PNG", compress_level=0)
+    assert stream.tell() > 1024**2
+    encoded = base64.b64encode(stream.getvalue()).decode("ascii")
+    digest = image_module.image_payload_digest("image/png", encoded)
+    exact = image_module.PixelExactImageData(encoded)
+    assert image_module.ReadImageData.tag(exact, digest) is exact
+    tagged = image_module.ReadImageData.tag(encoded, digest)
+    assert isinstance(tagged, image_module.ReadImageData)
+    converter = ImageConverter()
+    lossless = converter.compact_png_for_webp(encoded)
+    compact = converter.compact_read_image(tagged)
+    assert compact and compact.data == lossless and not compact.lossy and compact.note is None
+    with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
+        assert converter.compact_read_image(tagged) is compact
+
+
+@pytest.mark.parametrize(
+    "feature", ["rgb16", "gray16", "gamma", "non-square", "exif", "signature", "animation"]
+)
+def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_format(
+    feature, monkeypatch
+):
     stream = io.BytesIO()
     image = Image.new("I;16" if feature == "gray16" else "RGB", (96, 48))
     options = {}
@@ -279,6 +301,8 @@ def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_
             metadata = PngImagePlugin.PngInfo()
             metadata.add(b"gAMA", struct.pack(">I", 45455))
             options["pnginfo"] = metadata
+        elif feature == "non-square":
+            options["dpi"] = (96, 72)
         elif feature == "exif":
             exif = Image.Exif()
             exif[274] = 6
@@ -294,6 +318,12 @@ def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_
     encoded = base64.b64encode(png).decode("ascii")
     converter = ImageConverter()
     assert converter.compact_png_for_webp(encoded) is None
+    monkeypatch.setattr(image_module, "_READ_WEBP_THRESHOLD", 4096)
+    tagged = image_module.ReadImageData.tag(
+        encoded, image_module.image_payload_digest("image/png", encoded)
+    )
+    assert isinstance(tagged, image_module.ReadImageData)
+    assert converter.compact_read_image(tagged) is None
     with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
         assert converter.compact_png_for_webp(encoded) is None
 

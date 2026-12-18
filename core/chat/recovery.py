@@ -204,6 +204,10 @@ class RecoveryBudget:
         route.attempts += 1
         return True
 
+    def release_unsent(self, target: str) -> None:
+        """An admitted request rebuilt by local preflight never consumed an attempt."""
+        self._routes[target].attempts -= 1
+
     def complete(self, target: str) -> None:
         """End the step: ``target`` answered, and the next step starts afresh."""
         self._completed.add(target)

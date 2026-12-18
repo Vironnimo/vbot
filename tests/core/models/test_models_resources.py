@@ -319,12 +319,11 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
 
     expected_by_protocol = {
         "responses": (
+            "deepseek-v4.1-flash",
             "grok-4.7",
             "gpt-5.6-luna",
             "gpt-6-luna",
-            "muse-ember-1.1-free",
-            "muse-spark-1.2-contributor",
-            "muse-spark-1.3-contributor",
+            "muse-ember-1.1",
             "subq-savant-1.4-free",
         ),
         "gemini": ("gemini-4-argon",),
@@ -338,7 +337,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "kimi-k3",
             "kimi-k3.1-pro",
             "longcat-2.5",
-            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-fast",
             "deepseek-v4-pro",
             "mimo-v2.6-flash",
             "mimo-v2.6-pro",
@@ -366,6 +365,8 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
     } == expected
     sampling = {"temperature", "top_p", "top_k"}
     for model_id, effective in (
+        ("deepseek-v4.1-flash", {"temperature", "top_p"}),
+        ("deepseek-v4.1-flash-fast", sampling),
         ("grok-4.7", {"temperature", "top_p"}),
         ("gpt-5.6-luna", set()),
         ("gpt-6-luna", set()),
@@ -380,7 +381,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
         model.model_id for model in published if "chat" in model.capabilities.task_types
     } == set(expected)
     for task, ids in (
-        ("decision", {"jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"}),
+        ("decision", {"jev-1.14", "gemini-decision-1", "gemini-decision-2", "gpt-6-luna-decision"}),
         ("text_embedding", {"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"}),
     ):
         assert {

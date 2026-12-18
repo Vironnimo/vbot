@@ -82,17 +82,20 @@ def _extract_reasoning_parts(output_items: list[Mapping[str, Any]]) -> list[str]
     for item in output_items:
         if item.get("type") != "reasoning":
             continue
-        for summary_text in _content_text_parts(item.get("summary"), {"summary_text", "text"}):
+        summary = _content_text_parts(item.get("summary"), {"summary_text", "text"})
+        for summary_text in summary:
             if summary_text:
                 if parts:
                     parts.append("\n\n")
                 parts.append(summary_text)
-        parts.extend(
-            _content_text_parts(
-                item.get("content"),
-                {"summary_text", "reasoning_text", "output_text", "text"},
-            )
+        content = _content_text_parts(
+            item.get("content"),
+            {"summary_text", "reasoning_text", "output_text", "text"},
         )
+        # A translated Responses item can mirror the same text in both fields.
+        # Keep the complete item for replay but present its text only once.
+        if content != summary:
+            parts.extend(content)
         text = item.get("text")
         if isinstance(text, str):
             parts.append(text)

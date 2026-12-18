@@ -13,6 +13,7 @@ import respx
 from core.models.models import ReasoningCapabilities
 from core.providers.reasoning import (
     REASONING_REPLAY_FIDELITY_META_ONLY,
+    REASONING_REPLAY_FIDELITY_META_PREFERRED,
     REASONING_REPLAY_FIDELITY_READABLE_ONLY,
     REASONING_REPLAY_FULL_HISTORY,
 )
@@ -46,11 +47,7 @@ def _sent_payload(route: respx.Route) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("model_id", "effort", "thinking", "wire_effort", "intent"),
     [
-        # DeepSeek V4.1 Flash and its latest-Flash alias: a toggle independent of the ladder.
-        ("deepseek-v4.1-flash", None, {"type": "enabled"}, None, ("on", None)),
-        ("deepseek-v4.1-flash", "none", {"type": "disabled"}, None, ("off", None)),
-        ("deepseek-v4.1-flash", "medium", {"type": "enabled"}, "low", ("effort", "low")),
-        ("deepseek-v4.1-flash", "max", {"type": "enabled"}, "max", ("effort", "max")),
+        # The older DeepSeek alias retains its Chat Completions toggle.
         ("deepseek-flash", "high", {"type": "enabled"}, "high", ("effort", "high")),
         ("deepseek-flash", "none", {"type": "disabled"}, None, ("off", None)),
         # Future versions inherit the current family behavior without catalog facts.
@@ -166,6 +163,10 @@ async def test_profile_thinking_controls_replace_the_effort_ladder(
     ("model_id", "effort", "reasoning"),
     [
         pytest.param(RESPONSES_MODEL, "none", {"effort": "none", "summary": "auto"}, id="off-rung"),
+        ("deepseek-v4.1-flash", None, None),
+        ("deepseek-v4.1-flash", "none", {"effort": "none", "summary": "auto"}),
+        ("deepseek-v4.1-flash", "medium", {"effort": "low", "summary": "auto"}),
+        ("deepseek-v4.1-flash", "max", {"effort": "max", "summary": "auto"}),
         pytest.param(
             "gpt-future", "none", {"effort": "none", "summary": "auto"}, id="future-gpt-off-rung"
         ),
@@ -189,10 +190,9 @@ async def test_profile_thinking_controls_replace_the_effort_ladder(
     ],
 )
 @pytest.mark.asyncio
-async def test_responses_wire_never_sends_an_unsupported_off_effort(
-    model_id: str, effort: str, reasoning: dict[str, str] | None
+async def test_responses_wire_renders_the_selected_effort(
+    model_id: str, effort: str | None, reasoning: dict[str, str] | None
 ) -> None:
-    """The Responses wire rejects an explicit ``none`` rung unless the Model lists it."""
     with respx.mock:
         route = respx.post(RESPONSES_URL).mock(
             return_value=success_response("responses", streaming=False)
@@ -248,6 +248,7 @@ async def test_inferred_minimum_effort_follows_the_new_models_reported_ladder(
         pytest.param("iceman-contributor-free", REASONING_REPLAY_FIDELITY_META_ONLY, id="iceman"),
         pytest.param(MESSAGES_MODEL, REASONING_REPLAY_FIDELITY_META_ONLY, id="messages"),
         pytest.param(RESPONSES_MODEL, REASONING_REPLAY_FIDELITY_META_ONLY, id="responses"),
+        ("deepseek-v4.1-flash", REASONING_REPLAY_FIDELITY_META_PREFERRED),
         pytest.param(GEMINI_MODEL, REASONING_REPLAY_FIDELITY_META_ONLY, id="gemini"),
     ],
 )
@@ -259,11 +260,11 @@ def test_every_wire_replays_full_history_with_its_own_fidelity(
     assert adapter.reasoning_replay_policy(model_id) == REASONING_REPLAY_FULL_HISTORY
     assert adapter.reasoning_replay_fidelity(model_id) == fidelity
     assert adapter.supports_readable_reasoning_replay(model_id) is (
-        fidelity == REASONING_REPLAY_FIDELITY_READABLE_ONLY
+        fidelity != REASONING_REPLAY_FIDELITY_META_ONLY
     )
 
 
-@pytest.mark.parametrize("model_id", ["deepseek-v4.1-flash", "iceman-contributor-free"])
+@pytest.mark.parametrize("model_id", ["deepseek-flash", "iceman-contributor-free"])
 @pytest.mark.asyncio
 async def test_chat_wire_replays_one_reasoning_class_for_every_assistant(model_id: str) -> None:
     reasoning = "EXACT old Reasoning: äöü\nline two\n"

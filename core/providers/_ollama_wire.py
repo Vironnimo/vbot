@@ -51,12 +51,17 @@ def _ollama_image_count(payload: Mapping[str, Any]) -> int:
     )
 
 
-def _repack_ollama_pngs(payload: dict[str, Any], converter: ImageConverter) -> dict[str, Any]:
-    """Use smaller PNGs on the native wire's bare-base64 image arrays."""
+def _repack_ollama_pngs(
+    payload: dict[str, Any], converter: ImageConverter, *, allow_webp: bool
+) -> tuple[dict[str, Any], bool]:
+    """Compact native images, keeping local GGUF requests in PNG."""
+    from core.attachments.images import ReadImageData
+
     messages = payload.get("messages")
     if not isinstance(messages, list):
-        return payload
+        return payload, False
     updated = None
+    substituted_webp = False
     for index, message in enumerate(messages):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
@@ -64,16 +69,33 @@ def _repack_ollama_pngs(payload: dict[str, Any], converter: ImageConverter) -> d
         if not isinstance(images, list):
             continue
         repacked = None
+        notes = []
         for image_index, image in enumerate(images):
-            if isinstance(image, str) and (smaller := converter.repack_inline_png(image)):
+            if not isinstance(image, str):
+                continue
+            smaller: str | None
+            if allow_webp and isinstance(image, ReadImageData):
+                compact = converter.compact_read_image(image, repack_png=True)
+                if compact is None:
+                    continue
+                substituted_webp |= compact.media_type == "image/webp"
+                if compact.note:
+                    notes.append(f"[For the current Model, {compact.note}.]")
+                smaller = compact.data
+            else:
+                smaller = converter.repack_inline_png(image)
+            if smaller:
                 if repacked is None:
                     repacked = list(images)
                 repacked[image_index] = smaller
         if repacked is not None:
             if updated is None:
                 updated = list(messages)
-            updated[index] = {**message, "images": repacked}
-    return {**payload, "messages": updated} if updated is not None else payload
+            changed = {**message, "images": repacked}
+            if notes:
+                changed["content"] = "\n".join([message.get("content", ""), *notes])
+            updated[index] = changed
+    return ({**payload, "messages": updated} if updated is not None else payload), substituted_webp
 
 
 def _to_ollama_messages(

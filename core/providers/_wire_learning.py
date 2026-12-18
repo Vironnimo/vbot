@@ -57,7 +57,7 @@ from core.providers._wire_compatibility import (
     rejected_shape,
     repaired_shape,
 )
-from core.providers.adapter import recoverable_body_limit
+from core.providers.adapter import current_image_upload, recoverable_body_limit
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -442,7 +442,12 @@ async def _wire_attempts(
         nonlocal configured, floor, repacked_png, substituted_webp
         original = original_build()
         payload, substituted_webp = apply_shape(
-            original, profile.protocol, changes, profile.media, repack_png=plan.repack_png
+            original,
+            profile.protocol,
+            changes,
+            profile.media,
+            repack_png=plan.repack_png,
+            compact_reads=plan.image_upload is not None,
         )
         repacked_png = plan.repack_png and payload is not original
         options = payload.get("options")
@@ -468,7 +473,7 @@ async def _wire_attempts(
         if soft_limit and plan.body_limit
         else soft_limit or plan.body_limit
     )
-    plan = replace(plan, build=build, body_limit=body_limit)
+    plan = replace(plan, build=build, body_limit=body_limit, image_upload=current_image_upload())
 
     request = await prepare_request(plan)
     rejected_parameters: set[str] = set()

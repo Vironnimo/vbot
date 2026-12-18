@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "_comment": "OpenCode Go gateway. One API key reaches four wires. Exact catalog protocol hints override inferred family defaults; unfamiliar families use Chat Completions. Every wire carries the x-opencode-session prompt-cache affinity header (Adapter code). Chat defaults to readable reasoning_content; Iceman alone replays its encrypted reasoning_details. The default Chat profile gives every historical Tool Call a reasoning_content carrier, empty when the call had no readable Reasoning: DeepSeek's thinking mode rejects a Tool Call without it. Responses uses store false (streamed Chat can continue on a live socket), takes only max_output_tokens (max_tokens maps onto it) and top_p, and structured output on every Model; its default ladder has no none rung because the gateway rejected an explicit none (live 2026-08-25), so only a Model whose ladder lists none sends it. Models that cannot stop reasoning get their cheapest rung for none. Replay scope is full_history, also where an upstream preserved-thinking contract is stronger than a particular gateway measurement; only Qwen replays tool_turns.",
+  "_comment": "OpenCode Go gateway. One API key reaches four wires. Exact catalog protocol hints override inferred family defaults; unfamiliar families use Chat Completions. Every wire carries the x-opencode-session prompt-cache affinity header (Adapter code). Chat defaults to readable reasoning_content; Iceman alone replays its encrypted reasoning_details. The default Chat profile gives every historical Tool Call a reasoning_content carrier, empty when the call had no readable Reasoning: DeepSeek's thinking mode rejects a Tool Call without it. Responses uses store false (streamed Chat can continue on a live socket), maps max_tokens to max_output_tokens and supports structured output. The resolved Model profile controls temperature and top_p. Send explicit none only if the ladder or off rule supports it. Models that cannot stop reasoning get their cheapest rung for none. Replay scope is full_history, also where an upstream preserved-thinking contract is stronger than a particular gateway measurement; only Qwen replays tool_turns.",
   "defaults": {
     "protocol": "chat_completions",
     "decision": {"protocol": "system_one", "endpoint": "/inference/go/systemone/v1/systemone"},
@@ -241,16 +241,16 @@
       "note": "Hy and Kimi answer with readable reasoning plus reasoning_details; their history still replays reasoning_content."
     },
     {
-      "when": {"ids": ["deepseek-flash", "deepseek-v4.1-flash", "glm-5.1", "omen-alpha"]},
+      "when": {"ids": ["deepseek-flash", "glm-5.1", "omen-alpha"]},
       "set": {
         "response": {
           "reasoning_fields": ["reasoning_content", "reasoning", "reasoning_text", "thinking"]
         }
       },
-      "note": "These Models answer with readable reasoning_content; the listing carries no response-field hint for most of them. deepseek-flash is the gateway alias of DeepSeek V4.1 Flash, so both ids resolve alike."
+      "note": "These Chat Completions Models answer with readable reasoning_content. The listing carries no response-field hint for most of them."
     },
     {
-      "when": {"ids": ["deepseek-flash", "deepseek-v4.1-flash"]},
+      "when": {"ids": ["deepseek-flash"]},
       "set": {
         "reasoning": {
           "dialect": "thinking_toggle_with_effort",
@@ -322,8 +322,13 @@
     },
     {
       "when": {"ids": ["deepseek-v4.1-flash"]},
-      "set": {"request": {"output_limit_default": 384000}},
-      "note": "Asks for the curated ceiling above the general allowance cap: it leaves well over half of the 1000000 window free."
+      "set": {
+        "protocol": "responses",
+        "request": {"output_limit_default": 384000},
+        "reasoning": {"floor": ["low", "high", "max"], "off": "none"},
+        "replay": {"fidelity": "meta_preferred"}
+      },
+      "note": "Go translates Responses for this exact Model. Reuse Tool images over WebSocket, preserve readable Reasoning from prior Chat Completions history, and retain the 384000 output allowance. Verified on 2026-12-18 with HTTP and WebSocket."
     }
   ],
   "models": {
