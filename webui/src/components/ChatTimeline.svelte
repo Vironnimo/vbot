@@ -331,6 +331,8 @@
           windowVersion += 1;
         },
         shouldLoadOlder: shouldLoadOlderHistory,
+        hasOlderHistoryError: () =>
+          Boolean(olderHistoryError && hasOlderHistory),
         requestLoadOlder: () => onLoadOlder?.(),
         requestLoadRunHistory: ({ runId, before }) =>
           onLoadRunHistory?.({ run_id: runId, before }),
@@ -676,12 +678,11 @@
     controller?.pinToBottom();
   }
 
-  function shouldLoadOlderHistory({ automatic }) {
+  function shouldLoadOlderHistory() {
     return (
       historyLoaded &&
       hasOlderHistory &&
       !loadingOlderHistory &&
-      (!automatic || !olderHistoryError) &&
       Boolean(scrollContainer)
     );
   }

@@ -71,6 +71,7 @@ export function createChatScrollController(
     // The rows to mount changed: the renderer must ask `renderPlan()` again.
     onWindowChanged = () => {},
     shouldLoadOlder = () => false,
+    hasOlderHistoryError = () => false,
     requestLoadOlder = async () => false,
     // Loads the earlier steps of one Run: `{ runId, before }` from its history
     // gap; resolves true once they were merged.
@@ -250,6 +251,7 @@ export function createChatScrollController(
   }
 
   function classifyUserScroll(actual) {
+    const movingDown = actual > expectedScrollTop;
     expectedScrollTop = actual;
     pendingUserScrollTop = null;
     const viewport = viewportFor(currentSessionId);
@@ -259,7 +261,7 @@ export function createChatScrollController(
     } else {
       viewport.pinned = false;
       captureAnchor(viewport);
-      maybeRequestLoadOlder();
+      if (!movingDown) maybeRequestLoadOlder();
     }
     forgetRunGapLoads('failed');
     maybeLoadRunGaps();
@@ -270,10 +272,11 @@ export function createChatScrollController(
     if (
       destroyed ||
       restorePending ||
-      (automatic && (!hasLayout() || olderHistoryFailed)) ||
+      (automatic &&
+        (!hasLayout() || olderHistoryFailed || hasOlderHistoryError())) ||
       loadingOlderSessions.has(currentSessionId) ||
       (!explicit && container.scrollTop > LOAD_OLDER_THRESHOLD_PX) ||
-      !shouldLoadOlder({ automatic })
+      !shouldLoadOlder()
     ) {
       return;
     }
@@ -478,9 +481,17 @@ export function createChatScrollController(
       writeBottom();
     } else {
       const desired = findAnchorTop(viewport) ?? expectedScrollTop;
+      const delta = desired - container.scrollTop;
       if (
-        Math.abs(desired - container.scrollTop) > PROGRAMMATIC_ECHO_TOLERANCE_PX
+        delta > PROGRAMMATIC_ECHO_TOLERANCE_PX &&
+        container.scrollTop <= LOAD_OLDER_THRESHOLD_PX &&
+        hasOlderHistoryError()
       ) {
+        // Holding the first row here would push a newly inserted error
+        // and its Retry button above the viewport.
+        writeScroll(0);
+        captureAnchor(viewport);
+      } else if (Math.abs(delta) > PROGRAMMATIC_ECHO_TOLERANCE_PX) {
         writeScroll(desired);
       }
     }

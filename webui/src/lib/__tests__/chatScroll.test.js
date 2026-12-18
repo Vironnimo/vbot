@@ -401,9 +401,14 @@ describe('createChatScrollController', () => {
 
   it('retries older History on upward input without leaving the top', async () => {
     const container = createClampedContainer();
+    let errorHeight = 0;
+    container.querySelectorAll = vi.fn(() => [
+      createElement('oldest', errorHeight, container),
+    ]);
     const requestLoadOlder = vi.fn().mockRejectedValue(new Error('offline'));
     const controller = createController(container, {
       shouldLoadOlder: () => true,
+      hasOlderHistoryError: () => errorHeight > 0,
       requestLoadOlder,
     });
     controller.sessionChanged('session-a');
@@ -413,12 +418,23 @@ describe('createChatScrollController', () => {
     await Promise.resolve();
     await Promise.resolve();
 
+    // The error above the oldest row must remain readable.
+    errorHeight = 54;
+    controller.contentChanged();
+    expect(container.scrollTop).toBe(0);
+    expect(requestLoadOlder).toHaveBeenCalledTimes(1);
     // Still at zero, so the browser has no new scroll event to dispatch.
     controller.noteUserInput({ upward: true });
     expect(requestLoadOlder).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    // A small movement away from the error must not cause a retry or snap.
+    container.scrollTop = 12;
+    container.dispatchScroll();
+    controller.contentChanged();
+    expect(requestLoadOlder).toHaveBeenCalledTimes(2);
+    expect(container.scrollTop).toBe(12);
     controller.destroy();
-    await Promise.resolve();
-    await Promise.resolve();
   });
 
   it('loads a Run history gap near the viewport below the reading anchor', async () => {
