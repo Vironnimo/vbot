@@ -14,6 +14,8 @@ Shared-package resolution, stale-share checks and background protection batch na
 
 ## Calls
 
+Attended file edits can address an invalid package by exact folder in the Agent's own home or an explicitly selected global home. Authoring validates its declared name before a repair, including support-file patch matching and hints (`skills/authoring.md`). This does not make the package visible, shared, publishable or a target for background work.
+
 Publish and a delete with `absorbed_into` require a readable, valid Skill Policy before the package can move. A failed check returns non-retryable `skill_write_rejected` (`SKILL_MANAGE_POLICY_REFUSAL`) with both packages intact. If a policy write fails after publication, `skill_write_error` reports an unconfirmed outcome and the runtime refreshes scoped and global registries. A merge reports failed reference moves through its existing warning.
 
 - `create` checks the live scoped registry under the authoring lock before writing: a name already resolving to a global, bundled, Project, shared, folder or Extension Skill is refused as `skill_write_rejected`, so neither an attended call nor a Reflection can hide that package with a private copy. A fresh name still creates an own Skill; user Accessors retain their explicit package scopes (`test_skill_manage.py`).

@@ -2060,15 +2060,16 @@ _ROLLBACK = "Rollback with make rollback.\n"
 
 
 @pytest.mark.parametrize(
-    ("files", "file_path", "patched"),
+    ("files", "file_path", "patched", "damaged"),
     [
         # file_path omitted: the one support file that holds the text is patched.
-        ({"references/notes.md": _ROLLBACK}, None, "references/notes.md"),
+        ({"references/notes.md": _ROLLBACK}, None, "references/notes.md", False),
+        ({"references/notes.md": _ROLLBACK}, None, "references/notes.md", True),
         # A file_path the call names is never exchanged for another file.
-        ({"references/notes.md": _ROLLBACK}, "SKILL.md", None),
+        ({"references/notes.md": _ROLLBACK}, "SKILL.md", None, False),
         # Twice in one file, or in two files: no single place, so nothing changes.
-        ({"references/notes.md": _ROLLBACK * 2}, None, None),
-        ({"references/notes.md": _ROLLBACK, "scripts/notes.sh": _ROLLBACK}, None, None),
+        ({"references/notes.md": _ROLLBACK * 2}, None, None, False),
+        ({"references/notes.md": _ROLLBACK, "scripts/notes.sh": _ROLLBACK}, None, None, False),
     ],
 )
 @pytest.mark.parametrize("unchanged", [False, True])
@@ -2077,11 +2078,19 @@ def test_patch_text_missing_from_skill_md_reaches_only_the_one_support_file_hold
     files: dict[str, str],
     file_path: str | None,
     patched: str | None,
+    damaged: bool,
     unchanged: bool,
 ) -> None:
     harness, skill_file = _patch_harness(tmp_path)
+    if damaged:
+        skill_file.write_bytes(
+            b"---\nname: demo\nmetadata: {vbot: {requirements: {bogus: true}}}\n---\nBody\n"
+        )
     for path, content in files.items():
-        harness.run({"action": "write_file", "name": "demo", "file_path": path, "content": content})
+        written = harness.run(
+            {"action": "write_file", "name": "demo", "file_path": path, "content": content}
+        )
+        assert written["ok"]
     paths = ["SKILL.md", *files]
     before = {path: (skill_file.parent / path).read_bytes() for path in paths}
 

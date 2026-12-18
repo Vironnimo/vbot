@@ -276,7 +276,7 @@ class SkillAuthoringService:
 
         The caller holds ``exclusive()``. Unreadable or oversized files yield no text.
         """
-        package = self._resolved_skill_dir(target_root, skill_name)
+        package = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
 
         def paths() -> Iterator[Path]:
             if include_document:
