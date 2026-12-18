@@ -427,7 +427,7 @@ class ProviderAdapter(ABC):
     builds its HTTP client through ``http.build_async_client``,
     which wires HTTP capture into a single transport. A stateful non-HTTP
     transport may feed one canonical exchange directly to the same recorder;
-    OpenAI Subscription WebSocket streaming is the sanctioned implementation.
+    OpenAI and OpenCode Go use this for Responses WebSocket streaming.
     The chat loop calls
     ``set_debug_context()`` before each ``send()`` / ``stream()`` call;
     the base implementation forwards the context to the recorder, which

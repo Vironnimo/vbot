@@ -26,6 +26,32 @@
       "release_date": "2024-08-14",
       "temperature": true
     },
+    "abacusai/smaug-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 1048576,
+      "family": "smaug-flash",
+      "last_updated": "2026-09-10",
+      "max_output_tokens": 384000,
+      "name": "Smaug Flash",
+      "release_date": "2026-09-10",
+      "temperature": true
+    },
     "ai21/jamba-large": {
       "capabilities": {
         "input_modalities": [
@@ -4530,6 +4556,35 @@
       "release_date": "2024-08-01",
       "temperature": false
     },
+    "bytedance-seed/coze-2.2-turbo": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "coze-turbo",
+      "last_updated": "2026-12-15",
+      "max_output_tokens": 262144,
+      "name": "Coze 2.2 Turbo",
+      "release_date": "2026-12-15",
+      "temperature": true
+    },
     "bytedance-seed/seed-1-6": {
       "capabilities": {
         "input_modalities": [
@@ -4836,6 +4891,35 @@
       "release_date": "2026-06-23",
       "temperature": true
     },
+    "bytedance-seed/seed-2.2-turbo": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "seed-turbo",
+      "last_updated": "2026-12-15",
+      "max_output_tokens": 262144,
+      "name": "Seed 2.2 Turbo",
+      "release_date": "2026-12-15",
+      "temperature": true
+    },
     "bytedance-seed/seed-character": {
       "capabilities": {
         "input_modalities": [
@@ -4864,11 +4948,38 @@
       "release_date": "2026-06-23",
       "temperature": true
     },
+    "bytedance-seed/seed-character-251128": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 131072,
+      "family": "seed",
+      "last_updated": "2026-04",
+      "max_output_tokens": 32768,
+      "name": "Seed Character 251128",
+      "release_date": "2026-04",
+      "temperature": true
+    },
     "bytedance-seed/seed-evolving": {
       "capabilities": {
         "input_modalities": [
           "text",
           "image",
+          "audio",
           "video"
         ],
         "json_mode": false,
@@ -4886,7 +4997,7 @@
       },
       "context_window": 1048576,
       "family": "seed",
-      "last_updated": "2026-11-05",
+      "last_updated": "2026-12-16",
       "max_output_tokens": 262144,
       "name": "Seed Evolving",
       "release_date": "2026-06-23",
@@ -6590,6 +6701,34 @@
       "max_output_tokens": 384000,
       "name": "DeepSeek V4.1 Flash 1017",
       "release_date": "2026-10-17",
+      "temperature": true
+    },
+    "deepseek/deepseek-v4.1-flash-1214": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "deepseek-flash",
+      "knowledge": "2025-05",
+      "last_updated": "2026-12-14",
+      "max_output_tokens": 384000,
+      "name": "DeepSeek V4.1 Flash 1214",
+      "release_date": "2026-12-14",
       "temperature": true
     },
     "elorian-labs/glimpse-1.0": {
@@ -9799,6 +9938,57 @@
       "release_date": "2026-10-27",
       "temperature": true
     },
+    "literal-labs/whittle-9b": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 262144,
+      "family": "whittle",
+      "last_updated": "2026-12-01",
+      "max_output_tokens": 81920,
+      "name": "Whittle 9B",
+      "release_date": "2026-12-01",
+      "temperature": true
+    },
+    "magicpath/juice-1": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 32000,
+      "family": "juice",
+      "last_updated": "2026-12-04",
+      "max_output_tokens": 32000,
+      "name": "Juice 1",
+      "release_date": "2026-12-04",
+      "temperature": false
+    },
     "mancer/weaver": {
       "capabilities": {
         "input_modalities": [
@@ -10808,6 +10998,29 @@
       "release_date": "2026-11-17",
       "temperature": false
     },
+    "microsoft/mai-thinking-1": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 256000,
+      "family": "mai-thinking",
+      "last_updated": "2026-08-12",
+      "max_output_tokens": 64000,
+      "name": "MAI-Thinking-1",
+      "release_date": "2026-08-12",
+      "temperature": false
+    },
     "microsoft/phi-4": {
       "capabilities": {
         "input_modalities": [
@@ -11435,7 +11648,8 @@
       "capabilities": {
         "input_modalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "json_mode": false,
         "output_modalities": [
@@ -11469,6 +11683,47 @@
         "source": "models.dev:minimax/MiniMax-M4"
       },
       "release_date": "2026-12-03",
+      "temperature": false
+    },
+    "minimax/MiniMax-M4-Highspeed": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "minimax-m",
+      "last_updated": "2026-12-14",
+      "max_output_tokens": 262144,
+      "name": "MiniMax-M4-Highspeed",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.1,
+          "input": 1.6,
+          "output": 6.2
+        },
+        "source": "models.dev:minimax/MiniMax-M4-Highspeed"
+      },
+      "release_date": "2026-12-14",
       "temperature": false
     },
     "minimax/MiniMax-Text-01": {
@@ -12135,6 +12390,88 @@
       "max_output_tokens": 8192,
       "name": "Ministral 8B Instruct",
       "release_date": "2024-10-16",
+      "temperature": true
+    },
+    "mistral/mistral-5-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "mistral-flash",
+      "last_updated": "2026-12-17",
+      "max_output_tokens": 262144,
+      "name": "Mistral 5 Flash",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.025,
+          "input": 0.21,
+          "output": 0.6
+        },
+        "source": "models.dev:mistral/mistral-5-flash"
+      },
+      "release_date": "2026-12-17",
+      "temperature": true
+    },
+    "mistral/mistral-5-nano": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "mistral-nano",
+      "last_updated": "2026-12-17",
+      "max_output_tokens": 262144,
+      "name": "Mistral 5 Nano",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.0125,
+          "input": 0.105,
+          "output": 0.3
+        },
+        "source": "models.dev:mistral/mistral-5-nano"
+      },
+      "release_date": "2026-12-17",
       "temperature": true
     },
     "mistral/mistral-7b-instruct-v0.3": {
@@ -13083,6 +13420,7 @@
       "name": "Voxtral Small (latest)",
       "pricing": {
         "rates": {
+          "cache_read": 0.01,
           "input": 0.1,
           "output": 0.3
         },
@@ -13874,7 +14212,7 @@
         "tools": false,
         "vision": false
       },
-      "context_window": 128000,
+      "context_window": 8192,
       "family": "nemotron-safety",
       "last_updated": "2025-10-28",
       "max_output_tokens": 4096,
@@ -18336,6 +18674,11 @@
           "text"
         ],
         "reasoning": {
+          "control": "levels",
+          "levels": [
+            "high",
+            "xhigh"
+          ],
           "supported": true
         },
         "tools": true,
@@ -18346,7 +18689,40 @@
       "last_updated": "2026-09-11",
       "max_output_tokens": 128000,
       "name": "Fugu Max",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.1,
+          "input": 1.0,
+          "output": 4.5
+        },
+        "source": "models.dev:sakana/fugu-max"
+      },
       "release_date": "2026-09-11",
+      "temperature": false
+    },
+    "sakana/fugu-max-v2": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "fugu-max",
+      "last_updated": "2026-12-15",
+      "max_output_tokens": null,
+      "name": "Fugu Max v2",
+      "release_date": "2026-12-15",
       "temperature": false
     },
     "sakana/fugu-ultra": {
@@ -18605,6 +18981,47 @@
       "max_output_tokens": 4096,
       "name": "ALLaM-2-7b",
       "release_date": "2025-01-23",
+      "temperature": true
+    },
+    "sensenova/sensenova-6.9-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "sensenova-flash",
+      "last_updated": "2026-12-14",
+      "max_output_tokens": 393216,
+      "name": "SenseNova 6.9 Flash",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.015,
+          "input": 0.15,
+          "output": 0.6
+        },
+        "source": "models.dev:sensenova/sensenova-6.9-flash"
+      },
+      "release_date": "2026-12-14",
       "temperature": true
     },
     "stepfun/step-1o-turbo-vision": {
@@ -19364,6 +19781,33 @@
       "release_date": "2026-08-28",
       "temperature": true
     },
+    "tether/visionpsy2-850m": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 131072,
+      "family": "visionpsy",
+      "last_updated": "2026-12-03",
+      "max_output_tokens": 131072,
+      "name": "VisionPsy2-850M",
+      "release_date": "2026-12-03",
+      "temperature": true
+    },
     "thedrummer/cydonia-24b-v4.1": {
       "capabilities": {
         "input_modalities": [
@@ -19790,9 +20234,9 @@
       "name": "Solar Mini 4.5",
       "pricing": {
         "rates": {
-          "cache_read": 0.01,
-          "input": 0.1,
-          "output": 0.4
+          "cache_read": 0.003,
+          "input": 0.03,
+          "output": 0.12
         },
         "source": "models.dev:upstage/solar-mini-4-5"
       },

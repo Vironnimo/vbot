@@ -27,6 +27,7 @@ from core.providers._openai_constants import (
     TOOL_PARAMETER_NAMES,
 )
 from core.providers._responses_values import ResponsesImageDetail
+from core.providers.reasoning import REASONING_REPLAY_FIDELITY_META_PREFERRED
 from core.providers.reasoning_dialects import render_reasoning
 from core.providers.wire_profile import WireProfile
 
@@ -38,6 +39,7 @@ __all__ = [
     "catalog_tool_support",
     "drop_unsupported_request_kwargs",
     "profile_responses_policy",
+    "responses_readable_replay",
     "take_reasoning_renderer",
 ]
 
@@ -82,6 +84,7 @@ class ProfileResponsesPolicy:
     developer_prompt: bool = False
     image_detail: ResponsesImageDetail | None = None
     audio_media_types: frozenset[str] = frozenset()
+    readable_replay: bool = False
 
     def filter_request_kwargs(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
         filtered = drop_unsupported_request_kwargs(
@@ -129,6 +132,15 @@ def catalog_tool_support(model: Model | None) -> CatalogToolSupport:
     }
 
 
+def responses_readable_replay(profile: WireProfile) -> bool:
+    """Only opted-in Responses routes take plain text when a native item is absent."""
+
+    return (
+        profile.reasoning.supported is not False
+        and profile.replay.fidelity == REASONING_REPLAY_FIDELITY_META_PREFERRED
+    )
+
+
 def profile_responses_policy(profile: WireProfile, model: Model | None) -> ProfileResponsesPolicy:
     """The request policy of ``model`` on a profile-driven Responses wire.
 
@@ -149,6 +161,7 @@ def profile_responses_policy(profile: WireProfile, model: Model | None) -> Profi
         developer_prompt=_uses_developer_prompt(profile),
         image_detail=_image_detail(profile),
         audio_media_types=profile.media.types & _RESPONSES_AUDIO_TYPES,
+        readable_replay=responses_readable_replay(profile),
     )
 
 

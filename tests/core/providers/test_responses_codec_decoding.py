@@ -1092,6 +1092,12 @@ _SPLIT_REASONING_ITEM = {
             id="streamed-text-not-duplicated",
         ),
         pytest.param(
+            [sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs lookup."})],
+            {**_SUMMARY_ITEM, "content": [{"type": "reasoning_text", "text": "Need docs lookup."}]},
+            [_summary_delta("Need docs lookup.")],
+            id="gateway-mirrors-summary-in-content",
+        ),
+        pytest.param(
             [sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs"})],
             _SPLIT_REASONING_ITEM,
             [

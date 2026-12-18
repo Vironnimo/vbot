@@ -553,10 +553,12 @@ async def test_curated_output_limit_goes_past_the_general_cap() -> None:
     adapter = go_adapter({model_id: catalog}.get, defaults={"max_tokens": 4096})
 
     with respx.mock:
-        route = respx.post(CHAT_URL).mock(return_value=success_response("chat", streaming=False))
+        route = respx.post(RESPONSES_URL).mock(
+            return_value=success_response("responses", streaming=False)
+        )
         await adapter.send(HELLO, model_id=model_id)
 
-    assert json.loads(route.calls.last.request.content)["max_tokens"] == 384_000
+    assert json.loads(route.calls.last.request.content)["max_output_tokens"] == 384_000
 
 
 @pytest.mark.parametrize(

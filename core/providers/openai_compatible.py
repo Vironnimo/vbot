@@ -379,6 +379,10 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         self, model_id: str, *, thinking_effort: str | None = None
     ) -> bool:
         profile = self.wire_profile(model_id)
+        if profile.protocol == "responses":
+            from core.providers._responses_profile import responses_readable_replay
+
+            return responses_readable_replay(profile)
         # Multi-protocol Adapters use this serializer only on Chat Completions.
         return (
             profile.protocol == "chat_completions"

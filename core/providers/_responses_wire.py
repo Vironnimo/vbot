@@ -227,7 +227,7 @@ def _messages_to_responses_input(
         if role == "system":
             continue
         if role == "assistant":
-            input_items.extend(_assistant_message_to_input_items(message))
+            input_items.extend(_assistant_message_to_input_items(message, policy))
             continue
         if role == "tool":
             input_items.append(
@@ -298,7 +298,9 @@ def _check_pcm_limits(items: list[dict[str, Any]]) -> None:
                 raise ProviderError("Responses audio exceeds 64 MiB decoded", retryable=False)
 
 
-def _assistant_message_to_input_items(message: dict[str, Any]) -> list[dict[str, Any]]:
+def _assistant_message_to_input_items(
+    message: dict[str, Any], policy: ResponsesRequestPolicy | None
+) -> list[dict[str, Any]]:
     response_output = _response_output_from_meta(message.get("reasoning_meta"))
     if response_output:
         # Stateless Responses continuation is an item protocol, not a message
@@ -308,8 +310,25 @@ def _assistant_message_to_input_items(message: dict[str, Any]) -> list[dict[str,
         # neutralized (``_replay_item``).
         return _safe_response_output_items(response_output, message.get("tool_calls"))
 
-    input_items: list[dict[str, Any]] = []
-    input_items.extend(_reasoning_meta_input_items(message.get("reasoning_meta")))
+    input_items = _reasoning_meta_input_items(message.get("reasoning_meta"))
+    # A prior Chat Completions turn can have readable Reasoning but no Responses items.
+    reasoning = message.get("reasoning")
+    if (
+        not input_items
+        and policy is not None
+        and policy.readable_replay
+        and isinstance(reasoning, str)
+        and reasoning
+    ):
+        input_items.append(
+            {
+                "type": "reasoning",
+                "summary": [],
+                "content": [
+                    {"type": "reasoning_text", "text": neutralize_system_reminder_tags(reasoning)}
+                ],
+            }
+        )
     content = message.get("content")
     if isinstance(content, str) and content:
         input_items.append(
