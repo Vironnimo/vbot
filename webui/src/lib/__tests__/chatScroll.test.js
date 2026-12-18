@@ -169,6 +169,24 @@ describe('createChatScrollController', () => {
     controller.destroy();
   });
 
+  it('resumes following if the composer grows during an ineffective gesture', async () => {
+    vi.useFakeTimers();
+    try {
+      const container = createClampedContainer();
+      const controller = createController(container);
+      controller.sessionChanged('session-a');
+      controller.contentChanged();
+      controller.noteUserInput({ upward: true });
+      container.scrollHeight += 200;
+      controller.contentChanged();
+      await vi.runOnlyPendingTimersAsync();
+      expect(container.scrollTop).toBe(1700);
+      controller.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('holds a reading position stable while content grows below', () => {
     const container = createFakeContainer();
     const controller = createController(container);
@@ -457,25 +475,70 @@ describe('createChatScrollController', () => {
     expect(requestLoadRunHistory).toHaveBeenCalledTimes(2);
     scrollTo(container.scrollTop - 10);
     expect(requestLoadRunHistory).toHaveBeenCalledTimes(3);
+
+    // A short view has no scroll event to retry its remaining failed gap.
+    container.scrollHeight = 500;
+    scrollTo(0);
+    pages[2].reject(new Error('offline'));
+    await settle();
+    controller.noteUserInput({ upward: true });
+    expect(requestLoadRunHistory).toHaveBeenCalledTimes(4);
     controller.destroy();
   });
 
-  it('restores a saved reading pixel position when returning to a session', () => {
-    const container = createFakeContainer();
-    const controller = createController(container);
+  it.each([false, true])(
+    'restores a saved reading position after switching Sessions (hidden: %s)',
+    (hidden) => {
+      const container = createFakeContainer();
+      const controller = createController(container);
+      controller.sessionChanged('session-a');
+      controller.contentChanged();
+
+      container.scrollTop = 700;
+      container.dispatchScroll();
+
+      if (hidden) {
+        container.offsetHeight = container.scrollHeight = 0;
+        container.scrollTop = 0;
+        container.dispatchScroll();
+      }
+      controller.sessionChanged('session-b');
+      controller.contentChanged();
+      expect(container.scrollTop).toBe(hidden ? 0 : 2000);
+
+      controller.sessionChanged('session-a');
+      controller.contentChanged();
+      if (hidden) {
+        expect(controller.isRestorePending()).toBe(true);
+        container.offsetHeight = 500;
+        container.scrollHeight = 2000;
+        controller.contentChanged();
+      }
+      expect(container.scrollTop).toBe(700);
+      controller.destroy();
+    },
+  );
+
+  it('keeps a search hit in the visible area and reports a growing gap to the tail', () => {
+    const container = createClampedContainer();
+    container.clientHeight = 500;
+    const onViewChanged = vi.fn();
+    const controller = createController(container, {
+      bottomInset: () => 300,
+      onViewChanged,
+    });
     controller.sessionChanged('session-a');
     controller.contentChanged();
-
-    container.scrollTop = 700;
-    container.dispatchScroll();
-
-    controller.sessionChanged('session-b');
+    controller.alignSearchMatch(createElement('hit', 850, container));
+    expect(container.scrollTop).toBe(800);
+    controller.alignSearchMatch(createElement('last', 1580, container));
+    expect(controller.isNearBottom()).toBe(true);
+    onViewChanged.mockClear();
+    container.scrollHeight += 200;
     controller.contentChanged();
-    expect(container.scrollTop).toBe(2000);
-
-    controller.sessionChanged('session-a');
-    controller.contentChanged();
-    expect(container.scrollTop).toBe(700);
+    expect(container.scrollTop).toBe(1500);
+    expect(controller.isNearBottom()).toBe(false);
+    expect(onViewChanged).toHaveBeenCalled();
     controller.destroy();
   });
 

@@ -40,7 +40,7 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg);
-  container: chat-surface / inline-size;
+  container: chat-surface / size;
 }
 
 /* The Session list and the Session information panel dock beside the chat
@@ -123,7 +123,11 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding-top: 26px;
+  /* Keep a reading area even in a stacked Chat. Size the children against
+     this pane, since the window can be much taller. Leave overflow visible
+     here for autocomplete and toasts that open above the composer. */
+  max-height: 66%;
+  padding-top: min(26px, 4cqh);
   background: linear-gradient(to top, var(--bg) 72%, transparent);
   pointer-events: none;
 }
@@ -139,8 +143,13 @@
 }
 
 .chat-view__composer-feedback {
-  flex-shrink: 0;
   padding: 0 0 10px;
+}
+
+.chat-view__composer-feedback,
+.chat-view__composer-shell > .banner {
+  max-height: 20cqh;
+  overflow-y: auto;
 }
 
 /* Capped and centered like the message column, with its content inset to the
@@ -163,11 +172,41 @@
      the composer's own attachment-error toast), across the input box. */
 .chat-view__composer-shell {
   position: relative;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+/* On very short panes even the controls alone can exceed the available
+   space. Keep them reachable without clipping upward-opening popups. */
+.chat-view__composer-shell:not(
+  :has(.autocomplete-popup, .composer-toast, .chat-view__command-toast)
+) {
+  overflow-y: auto;
 }
 
 /* Only a composer above a scrolling timeline needs an opaque backdrop. */
 .chat-view__composer-shell > .input-area {
   background: var(--bg);
+}
+
+.chat-view__composer-shell .msg-input {
+  max-height: clamp(32px, 32cqh - 72px, 182px);
+}
+
+.chat-view__composer-shell .attachment-tray {
+  max-height: 14cqh;
+  overflow-y: auto;
+}
+
+@container chat-surface (max-height: 320px) {
+  .chat-view__footer-stack {
+    padding-top: 4px;
+  }
+
+  .chat-view__composer-shell > .input-area {
+    padding-block: 4px;
+  }
 }
 
 .chat-view__command-toast {
@@ -203,6 +242,8 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: min(36px, 12cqh);
+  overflow-y: auto;
   margin-inline: var(--composer-tray-inset);
   border: 1px solid var(--border-2);
   border-bottom: 0;
@@ -212,6 +253,10 @@
 
 .composer-tray:not(:has(> *)) {
   display: none;
+}
+
+.composer-tray:has(.composer-plan__steps) {
+  min-height: min(68px, 24cqh);
 }
 
 .composer-tray:has(> *) + .input-area {

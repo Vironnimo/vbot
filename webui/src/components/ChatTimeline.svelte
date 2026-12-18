@@ -325,11 +325,12 @@
     if (!controller) {
       controller = createChatScrollController(container, {
         content: timelineContent,
+        bottomInset: () => bottomOverlayHeight,
         onViewChanged: syncJumpToLatestVisibility,
         onWindowChanged: () => {
           windowVersion += 1;
         },
-        shouldLoadOlder: () => shouldLoadOlderHistory(),
+        shouldLoadOlder: shouldLoadOlderHistory,
         requestLoadOlder: () => onLoadOlder?.(),
         requestLoadRunHistory: ({ runId, before }) =>
           onLoadRunHistory?.({ run_id: runId, before }),
@@ -352,11 +353,17 @@
     };
   });
 
-  // After every update of the mounted rows the controller measures new rows
-  // and corrects the position before the browser paints.
+  // Measure window changes synchronously. At initial mount the contribution
+  // can still be waiting for its first rows when this parent effect runs.
   $effect(() => {
-    renderEntries;
-    untrack(() => controller?.rendered());
+    const entries = renderEntries;
+    untrack(() => {
+      if (entries.length && !timelineContent?.firstElementChild) {
+        tick().then(() => {
+          if (controller && entries === renderEntries) controller.rendered();
+        });
+      } else controller?.rendered();
+    });
   });
 
   $effect(() => {
@@ -434,23 +441,18 @@
   $effect(() => {
     timelineItems;
     transientCardIds;
-    tick().then(() => controller?.contentChanged());
-  });
-
-  // Composer-stack growth (typing, attachment tray) only grows the reserved
-  // bottom padding: content geometry is untouched, so the content
-  // ResizeObserver stays silent and the coordination must be re-run
-  // explicitly — a pinned session stays glued to the live tail while the
-  // composer rises, a reading position needs no correction at all.
-  $effect(() => {
+    // A bounded History page can have a cursor but no visible rows.
+    historyLoaded;
+    hasOlderHistory;
+    loadingOlderHistory;
     bottomOverlayHeight;
     tick().then(() => controller?.contentChanged());
   });
 
   // Delegated click handling is needed because Markdown images are rendered
   // through {@html}. Input listeners feed real-user signals to the scroll
-  // controller: upward input releases the follow pin before the browser
-  // scrolls, so concurrent content growth cannot yank the view back down.
+  // controller before the browser scrolls, so a concurrent render cannot
+  // undo the movement.
   $effect(() => {
     const container = scrollContainer;
     if (!container) {
@@ -459,31 +461,29 @@
     let touchY = null;
     // Input that a nested scroll box (Tool output, diffs) moves leaves the
     // timeline where it is, so it must not release the follow pin.
-    const movesTimelineUp = (event, upward) =>
-      upward && !nestedScrollConsumes(event.target, container, true);
-    const handleWheel = (event) => {
-      controller?.noteUserInput({
-        upward: movesTimelineUp(event, event.deltaY < 0),
-      });
+    const noteMotion = (event, delta) => {
+      const upward = delta < 0;
+      if (!delta || nestedScrollConsumes(event.target, container, upward))
+        return;
+      controller?.noteUserInput({ upward });
     };
+    const handleWheel = (event) => noteMotion(event, event.deltaY);
     const handleTouchStart = (event) => {
       controller?.noteUserInput();
       touchY = event.touches?.[0]?.clientY ?? null;
     };
     const handleTouchMove = (event) => {
       const nextTouchY = event.touches?.[0]?.clientY ?? null;
-      controller?.noteUserInput({
-        upward: movesTimelineUp(
-          event,
-          touchY !== null && nextTouchY !== null && nextTouchY > touchY,
-        ),
-      });
+      if (touchY !== null && nextTouchY !== null)
+        noteMotion(event, touchY - nextTouchY);
       touchY = nextTouchY;
     };
     const handleKeyDown = (event) => {
-      controller?.noteUserInput({
-        upward: movesTimelineUp(event, isUpwardScrollKey(event.key)),
-      });
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key))
+        noteMotion(event, -1);
+      else if (['ArrowDown', 'PageDown', 'End'].includes(event.key))
+        noteMotion(event, 1);
+      else if (event.key === ' ') noteMotion(event, event.shiftKey ? -1 : 1);
     };
     // A native selection normally also puts HTML (including signed href and
     // src attributes) on the clipboard. Keep just the reader's selected text
@@ -676,15 +676,12 @@
     controller?.pinToBottom();
   }
 
-  function isUpwardScrollKey(key) {
-    return key === 'ArrowUp' || key === 'PageUp' || key === 'Home';
-  }
-
-  function shouldLoadOlderHistory() {
+  function shouldLoadOlderHistory({ automatic }) {
     return (
+      historyLoaded &&
       hasOlderHistory &&
       !loadingOlderHistory &&
-      sourceTimelineItems.length > 0 &&
+      (!automatic || !olderHistoryError) &&
       Boolean(scrollContainer)
     );
   }
@@ -707,7 +704,7 @@
       <Banner variant="neutral" class="chat-timeline-loading">
         {t('loading.history')}
       </Banner>
-    {:else if historyLoaded}
+    {:else if historyLoaded && !hasOlderHistory}
       <EmptyState
         fill
         class="chat-timeline-empty"

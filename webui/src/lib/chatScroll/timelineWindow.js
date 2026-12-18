@@ -65,7 +65,12 @@ export function createTimelineWindow(model) {
     if (intent.mode === 'around') {
       const index = model.indexOf(intent.id);
       if (index !== undefined) {
-        return spanAround(model.offsetOf(index) - intent.delta);
+        // A width change can replace a tall row's measured height with a
+        // much smaller estimate. Aim inside the row so it mounts, then the
+        // controller can restore the actual reading point within it.
+        const start = model.offsetOf(index);
+        const end = model.offsetOf(index + 1);
+        return spanAround(Math.min(end, start + Math.max(0, -intent.delta)));
       }
     }
     if (intent.mode === 'offset') {
@@ -74,13 +79,12 @@ export function createTimelineWindow(model) {
     return [model.indexAt(model.total() - viewportHeight - overscan()), size];
   }
 
-  function concreteRange(start, end, openEnd) {
-    const size = model.size();
+  function concreteRange(start, end) {
     return {
       mode: 'range',
       startId: model.idAt(start),
       startIndex: start,
-      endId: openEnd || end >= size ? null : model.idAt(end - 1),
+      endId: end >= model.size() ? null : model.idAt(end - 1),
       endIndex: end,
     };
   }
@@ -107,10 +111,6 @@ export function createTimelineWindow(model) {
       endY >= Math.min(model.total(), bottom + keep);
     const lean = startY >= top - trim && endY <= bottom + trim;
     if (covered && lean && !(followTail && end < size)) {
-      // Pin the resolved rows by id so later model changes (estimates,
-      // prepended rows) cannot move them. A window reaching the last row
-      // stays open, so appended rows mount at once.
-      intent = concreteRange(start, end, followTail);
       return false;
     }
     // The window moves, so unmeasured rows adopt the latest estimates now.
@@ -123,7 +123,7 @@ export function createTimelineWindow(model) {
     const [nextStart, nextEnd] = followTail
       ? [model.indexAt(viewportTop - overscan()), size]
       : spanAround(viewportTop);
-    intent = concreteRange(nextStart, nextEnd, followTail);
+    intent = concreteRange(nextStart, nextEnd);
     return estimatesChanged || nextStart !== start || nextEnd !== end;
   }
 
@@ -150,6 +150,10 @@ export function createTimelineWindow(model) {
       return { entries: [], layoutKey: '' };
     }
     const [start, end] = resolve();
+    // Freeze the rows we actually mount. After measurement, resolving a
+    // tail or reading point again could count rows still inside a spacer
+    // as covering the viewport. A range at the tail stays open for appends.
+    intent = concreteRange(start, end);
     const { before, after } = heldIndices(start, end);
     const entries = [];
     const layoutParts = [];

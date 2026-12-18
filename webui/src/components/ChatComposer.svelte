@@ -415,7 +415,8 @@
   });
 
   const resizeInput = () => {
-    if (!inputElement) {
+    if (!inputElement?.value) {
+      resetInputHeight();
       return;
     }
     inputElement.style.height = 'auto';

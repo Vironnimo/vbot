@@ -10,8 +10,8 @@
 // scroll goes through `writeScroll`, which records the expected scrollTop. A
 // scroll event matching that expectation is our own echo; anything else is
 // real user motion and immediately reclassifies the viewport from the live
-// position. Upward input (wheel/touch/keys) releases the pin before the
-// browser scrolls, so streaming growth can never yank the view back down.
+// position. Wheel, touch and key gestures suspend corrections until the
+// browser moves or the gesture proves ineffective.
 //
 // The controller also decides which rows are mounted. Once the timeline has
 // shown real layout, only the rows in and around the viewport (the window)
@@ -66,6 +66,7 @@ export function createChatScrollController(
   {
     // The element whose children are the rendered rows and spacers.
     content = null,
+    bottomInset = () => 0,
     onViewChanged = () => {},
     // The rows to mount changed: the renderer must ask `renderPlan()` again.
     onWindowChanged = () => {},
@@ -83,16 +84,15 @@ export function createChatScrollController(
   let restorePending = false;
   let restoreToPinned = true;
   let expectedScrollTop = 0;
-  // Position at upward input, until the browser moves (null otherwise).
-  // This also protects an existing reading position: a queued resize/render
-  // correction must not undo motion whose scroll event has not arrived yet.
+  // A queued resize/render correction must not undo motion whose scroll
+  // event has not arrived yet. Keep the original mode until actual motion.
   let pendingUserScrollTop = null;
   let userInputFrame = null;
   // Each Session owns its pending page; a slow request must not block a
   // different Session after navigation.
   const loadingOlderSessions = new Set();
-  // Failed pages wait for another user gesture; render/resize updates must
-  // not turn an unavailable server into a retry loop.
+  // A rejected request waits for user input. The History owner separately
+  // guards its reported errors and can invalidate an in-flight request.
   let olderHistoryFailed = false;
   // Run history gaps of the current Session requested so far, by Run id and
   // cursor: 'pending', 'loaded' until the merged steps rendered, or
@@ -196,6 +196,10 @@ export function createChatScrollController(
     return container.clientHeight > 0;
   }
 
+  function readingHeight() {
+    return Math.max(0, container.offsetHeight - bottomInset());
+  }
+
   function isNearBottom() {
     return (
       container.offsetHeight + container.scrollTop >
@@ -213,14 +217,18 @@ export function createChatScrollController(
   }
 
   function writeBottom() {
-    // Only snap when content actually fills the viewport; otherwise
-    // scrollTop = scrollHeight collapses to the top during initial loads.
-    if (container.scrollHeight > container.offsetHeight) {
-      writeScroll(container.scrollHeight);
-    }
+    // Record the browser's clamp to zero as well. Its scroll event can
+    // arrive after the next layout already overflows again.
+    if (container.offsetHeight > 0)
+      writeScroll(
+        container.scrollHeight > container.offsetHeight
+          ? container.scrollHeight
+          : 0,
+      );
   }
 
   function handleContainerScroll() {
+    if (!container.offsetHeight) return;
     if (virtualActive) {
       queueWindowSync();
     }
@@ -265,7 +273,7 @@ export function createChatScrollController(
       (automatic && (!hasLayout() || olderHistoryFailed)) ||
       loadingOlderSessions.has(currentSessionId) ||
       (!explicit && container.scrollTop > LOAD_OLDER_THRESHOLD_PX) ||
-      !shouldLoadOlder()
+      !shouldLoadOlder({ automatic })
     ) {
       return;
     }
@@ -274,13 +282,16 @@ export function createChatScrollController(
     olderHistoryFailed = false;
     loadingOlderSessions.add(requestedSessionId);
     Promise.resolve(requestLoadOlder())
-      .catch(() => false)
+      .catch(() => {
+        if (!destroyed && currentSessionId === requestedSessionId)
+          olderHistoryFailed = true;
+        return false;
+      })
       .then((loaded) => {
         loadingOlderSessions.delete(requestedSessionId);
-        if (destroyed || currentSessionId !== requestedSessionId) {
+        if (!loaded || destroyed || currentSessionId !== requestedSessionId) {
           return;
         }
-        olderHistoryFailed = !loaded;
         // Prepended history grew the content above the reading position.
         // The anchor correction handles this when an anchor exists; without
         // one (layout-less or replaced content), shift the held pixel
@@ -370,8 +381,7 @@ export function createChatScrollController(
     viewport.fallbackTop = container.scrollTop;
     viewport.fallbackScrollHeight = container.scrollHeight;
     const containerRect = container.getBoundingClientRect();
-    const containerBottom =
-      containerRect.bottom ?? containerRect.top + container.offsetHeight;
+    const containerBottom = containerRect.top + readingHeight();
     const visible = timelineItemElements().filter((element) => {
       if (!elementHasLayout(element)) {
         return false;
@@ -443,6 +453,9 @@ export function createChatScrollController(
   // Re-applies the viewport's mode to the current content: a pending restore,
   // following the bottom, or holding the reading anchor.
   function settlePosition() {
+    // Retained Chat views still receive content updates while display:none.
+    // Zero geometry must neither consume a restore nor replace an anchor.
+    if (!container.offsetHeight) return;
     if (restorePending) {
       applyRestore();
       return;
@@ -458,25 +471,22 @@ export function createChatScrollController(
         // just an echo of this already accepted position.
         classifyUserScroll(container.scrollTop);
       } else {
-        // An ineffective gesture at the bottom must not stop following.
-        if (isNearBottom()) {
-          viewport.pinned = true;
-          pendingUserScrollTop = null;
-          onViewChanged();
-        }
         return;
       }
     }
     if (viewport.pinned) {
       writeBottom();
-      return;
+    } else {
+      const desired = findAnchorTop(viewport) ?? expectedScrollTop;
+      if (
+        Math.abs(desired - container.scrollTop) > PROGRAMMATIC_ECHO_TOLERANCE_PX
+      ) {
+        writeScroll(desired);
+      }
     }
-    const desired = findAnchorTop(viewport) ?? expectedScrollTop;
-    if (
-      Math.abs(desired - container.scrollTop) > PROGRAMMATIC_ECHO_TOLERANCE_PX
-    ) {
-      writeScroll(desired);
-    }
+    // Growing the composer or collapsing a row can move the bottom without
+    // a scroll event. Jump to latest follows the resulting distance.
+    if (hasLayout()) onViewChanged();
   }
 
   function queueContentChanged() {
@@ -534,7 +544,7 @@ export function createChatScrollController(
   }
 
   function saveViewport(sessionId) {
-    if (!sessionId) {
+    if (!sessionId || restorePending || !container.offsetHeight) {
       return;
     }
     const viewport = viewportFor(sessionId);
@@ -605,11 +615,8 @@ export function createChatScrollController(
     aimWindow(viewport);
   }
 
-  // Real user input releases the follow pin before the browser has scrolled,
-  // so concurrent content growth cannot yank the view back down — and it
-  // cancels a still-pending passive restore, because a user reaching for the
-  // viewport wins over it.
-  function noteUserInput({ upward = false, disclosure = false } = {}) {
+  // A null direction is a pointer/disclosure, without a scroll gesture.
+  function noteUserInput({ upward = null, disclosure = false } = {}) {
     if (destroyed) {
       return;
     }
@@ -621,52 +628,35 @@ export function createChatScrollController(
       restorePending = false;
       classifyUserScroll(container.scrollTop);
     }
-    if (!upward) return;
-    // At the top an upward gesture cannot move the viewport, so no scroll
-    // event will arrive to settle a released follow pin. A short timeline
-    // stays pinned; an overflowing one already has a reading position,
-    // even if its initial restore has not run yet.
-    if (container.scrollTop <= 0) {
-      if (!isNearBottom()) {
-        restorePending = false;
-        classifyUserScroll(container.scrollTop);
-      } else {
-        maybeRequestLoadOlder();
-      }
+    if (upward === null || (!upward && viewportFor(currentSessionId).pinned))
+      return;
+    if (upward && container.scrollTop <= 0) {
+      // At the top there is no scroll event to retry failed pages or Run
+      // gaps. A timeline that fits in the viewport still follows the tail.
+      classifyUserScroll(container.scrollTop);
+      if (isNearBottom()) maybeRequestLoadOlder();
       return;
     }
-    restorePending = false;
     pendingUserScrollTop ??= container.scrollTop;
     if (userInputFrame === null) {
       userInputFrame = requestFrame(() => {
         userInputFrame = null;
         if (pendingUserScrollTop === null) return;
         if (
+          container.offsetHeight &&
           Math.abs(container.scrollTop - pendingUserScrollTop) >
-          PROGRAMMATIC_ECHO_TOLERANCE_PX
+            PROGRAMMATIC_ECHO_TOLERANCE_PX
         ) {
           classifyUserScroll(container.scrollTop);
         } else {
-          // The browser's default action had its chance. An ineffective
-          // gesture must not suppress anchor corrections indefinitely.
+          // No motion. Keep the original pin or reading anchor even if
+          // streaming or composer growth moved the bottom meanwhile.
           pendingUserScrollTop = null;
-          if (isNearBottom()) {
-            viewportFor(currentSessionId).pinned = true;
-            onViewChanged();
-          }
         }
         queueContentChanged();
       });
     }
-    const viewport = viewportFor(currentSessionId);
-    if (!viewport.pinned) {
-      maybeRequestLoadOlder();
-      return;
-    }
-    captureAnchor(viewport);
-    viewport.pinned = false;
-    onViewChanged();
-    maybeRequestLoadOlder();
+    if (upward) maybeRequestLoadOlder();
   }
 
   // --- Window ---------------------------------------------------------------
@@ -1019,7 +1009,7 @@ export function createChatScrollController(
         container.scrollTop +
           top -
           container.getBoundingClientRect().top -
-          container.clientHeight * 0.25,
+          readingHeight() * 0.25,
       );
       const viewport = viewportFor(currentSessionId);
       viewport.pinned = false;
