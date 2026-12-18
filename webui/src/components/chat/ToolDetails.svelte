@@ -23,7 +23,10 @@
   import PlanSteps from './PlanSteps.svelte';
   import ToolNotice from './ToolNotice.svelte';
   import ToolResults from './ToolResults.svelte';
-  import { timelineViewState } from './timelineViewState.svelte.js';
+  import {
+    onDisclosureChange,
+    timelineViewState,
+  } from './timelineViewState.svelte.js';
 
   let {
     tool,
@@ -209,7 +212,7 @@
     <details
       class="tool-code-calls"
       open={viewState.isOpen(key)}
-      ontoggle={(event) => viewState.setOpen(key, event.currentTarget.open)}
+      {@attach onDisclosureChange((open) => viewState.setOpen(key, open))}
     >
       <summary class="tool-disclosure-summary">{callsLabel}</summary>
       {#if viewState.isOpen(key)}
@@ -282,8 +285,7 @@
       <details
         class="tool-raw-call"
         open={viewState.isOpen(rawKey)}
-        ontoggle={(event) =>
-          viewState.setOpen(rawKey, event.currentTarget.open)}
+        {@attach onDisclosureChange((open) => viewState.setOpen(rawKey, open))}
       >
         <summary class="tool-disclosure-summary">
           {t('chat.toolRawCall')}

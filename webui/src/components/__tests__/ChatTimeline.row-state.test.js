@@ -82,6 +82,7 @@ describe('ChatTimeline row state', () => {
     expand('.working-block');
     expand('.reasoning-block');
     expand('.run-tool-event');
+    const previousTool = document.querySelector('.run-tool-event');
     document.querySelector('[data-cancel="tool"]').click();
     flushSync();
     const expanded = {
@@ -102,6 +103,11 @@ describe('ChatTimeline row state', () => {
       tool: false,
       cancelling: false,
     });
+    // Native toggle events can be queued until after the old row unmounts.
+    // A Tool id shared by both Sessions must not open the new Session's row.
+    previousTool.dispatchEvent(new Event('toggle'));
+    expand('.working-block');
+    expect(rowState().tool).toBe(false);
     props.sessionState = first;
     flushSync();
     expect(rowState()).toEqual(expanded);

@@ -11,7 +11,10 @@
     subAgentMessageTarget,
   } from '$lib/chatTimelinePresentation.js';
   import MarkdownContent from './MarkdownContent.svelte';
-  import { timelineViewState } from './timelineViewState.svelte.js';
+  import {
+    onDisclosureChange,
+    timelineViewState,
+  } from './timelineViewState.svelte.js';
 
   let {
     item,
@@ -49,7 +52,7 @@
   <details
     class="tool-event run-tool-event subagent-tool-event subagent-message"
     open={viewState.isOpen(key)}
-    ontoggle={(event) => viewState.setOpen(key, event.currentTarget.open)}
+    {@attach onDisclosureChange((open) => viewState.setOpen(key, open))}
   >
     <summary class="tool-event-line subagent-line">
       <span class="te-fn">{t('chat.subagent.messageFromLabel')}</span>

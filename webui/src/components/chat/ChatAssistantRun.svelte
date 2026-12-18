@@ -75,7 +75,10 @@
   import ChatPortal from './ChatPortal.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import { searchHighlight } from './searchHighlight.svelte.js';
-  import { timelineViewState } from './timelineViewState.svelte.js';
+  import {
+    onDisclosureChange,
+    timelineViewState,
+  } from './timelineViewState.svelte.js';
 
   let {
     item,
@@ -552,11 +555,9 @@
           <details
             class="tool-event run-tool-event subagent-tool-event"
             open={viewState.isOpen(toolDisclosureKey(child))}
-            ontoggle={(event) =>
-              viewState.setOpen(
-                toolDisclosureKey(child),
-                event.currentTarget.open,
-              )}
+            {@attach onDisclosureChange((open) =>
+              viewState.setOpen(toolDisclosureKey(child), open),
+            )}
           >
             <summary class="tool-event-line subagent-line">
               <ToolCategoryIcon category="agent" />
@@ -674,11 +675,9 @@
           <details
             class="tool-event run-tool-event subagent-tool-event"
             open={viewState.isOpen(toolDisclosureKey(child))}
-            ontoggle={(event) =>
-              viewState.setOpen(
-                toolDisclosureKey(child),
-                event.currentTarget.open,
-              )}
+            {@attach onDisclosureChange((open) =>
+              viewState.setOpen(toolDisclosureKey(child), open),
+            )}
           >
             <summary class="tool-event-line subagent-line">
               <ToolCategoryIcon category="agent" />
@@ -778,11 +777,9 @@
           <details
             class="tool-event run-tool-event"
             open={viewState.isOpen(toolDisclosureKey(child))}
-            ontoggle={(event) =>
-              viewState.setOpen(
-                toolDisclosureKey(child),
-                event.currentTarget.open,
-              )}
+            {@attach onDisclosureChange((open) =>
+              viewState.setOpen(toolDisclosureKey(child), open),
+            )}
           >
             <summary class="tool-event-line">
               <ToolCategoryIcon
@@ -1012,8 +1009,9 @@
         <details
           class="working-block"
           open={groupOpen}
-          ontoggle={(event) =>
-            setWorkingGroupOpen(group.id, event.currentTarget.open)}
+          {@attach onDisclosureChange((open) =>
+            setWorkingGroupOpen(group.id, open),
+          )}
         >
           <summary
             class="working-block__summary tool-event-line"

@@ -16,6 +16,16 @@ const MAX_SESSIONS = 20;
 const MAX_OPEN_PER_SESSION = 500;
 const MAX_AUTOPLAY_SOURCES = 200;
 
+// A native <details> toggle can arrive after a window or Session change.
+// Remove the listener with its row before it can write to the new scope.
+export function onDisclosureChange(change) {
+  return (element) => {
+    const toggle = () => change(element.open);
+    element.addEventListener('toggle', toggle);
+    return () => element.removeEventListener('toggle', toggle);
+  };
+}
+
 // Reactive per key: readers of one key update when it is set or deleted.
 function createScope() {
   const scope = $state({ open: {}, pending: {} });

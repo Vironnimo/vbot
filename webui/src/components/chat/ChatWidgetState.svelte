@@ -10,7 +10,10 @@
     widgetStateJson,
     widgetStatePreview,
   } from '$lib/chatTimelinePresentation.js';
-  import { timelineViewState } from './timelineViewState.svelte.js';
+  import {
+    onDisclosureChange,
+    timelineViewState,
+  } from './timelineViewState.svelte.js';
 
   let { item } = $props();
 
@@ -30,7 +33,7 @@
   <details
     class="tool-event run-tool-event widget-state-row"
     open={viewState.isOpen(key)}
-    ontoggle={(event) => viewState.setOpen(key, event.currentTarget.open)}
+    {@attach onDisclosureChange((open) => viewState.setOpen(key, open))}
   >
     <summary class="tool-event-line">
       <svg
