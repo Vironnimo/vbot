@@ -2,6 +2,7 @@ import { trimmedString, parseJsonValue } from './values.js';
 import { activeLocaleTag, formatFileSize, t } from '$lib/i18n.js';
 import { formatMoment } from '$lib/timeText.js';
 import { isPlainObject } from '$lib/values.js';
+import { hasReasoningText } from '$lib/markdown/reasoning.js';
 import { toolNameForRunTool } from './toolFacts.js';
 import {
   dateKeyInApplicationZone,
@@ -135,15 +136,8 @@ export const labelForEvent = (event) => {
   return t('common.unknown').toUpperCase();
 };
 
-export const textFromMessage = (message) => {
-  if (message.reasoning && !message.content) {
-    return message.reasoning;
-  }
-  if (typeof message.content === 'string') {
-    return message.content;
-  }
-  return '';
-};
+export const textFromMessage = (message) =>
+  typeof message.content === 'string' ? message.content : '';
 
 // Provider errors are persisted as "<prefix>: <status> <json-body>" with the
 // human-readable message buried inside the JSON (usually `error.message`,
@@ -346,15 +340,8 @@ export const attachmentPreviewLabel = (block) =>
   trimmedString(block?.filename) || t('chat.attachment.preview');
 
 export const hasReadableReasoning = (message) =>
-  message.role === 'assistant' && Boolean(message.reasoning);
-
-export const hasAssistantContent = (message) =>
-  message.role === 'assistant' && Boolean(message.content);
-
-export const isReasoningOnlyAssistantMessage = (message) =>
-  message.role === 'assistant' &&
-  Boolean(message.reasoning) &&
-  !message.content;
+  message?.role === 'assistant' &&
+  hasReasoningText(message.reasoning, message.reasoning_summary);
 
 export const messageFromEvent = (event) => event.payload?.message ?? null;
 
@@ -362,6 +349,9 @@ export const toolCallFromEvent = (event) => event.payload?.tool_call ?? null;
 
 export const textFromEvent = (event) => {
   const message = messageFromEvent(event);
+  if (event.type === 'reasoning') {
+    return hasReadableReasoning(message) ? message.reasoning : '';
+  }
   if (message) {
     return textFromMessage(message);
   }

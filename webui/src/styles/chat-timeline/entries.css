@@ -425,7 +425,8 @@
   flex-shrink: 0;
 }
 
-.reasoning-summary__label {
+.reasoning-label {
+  flex-shrink: 0;
   font-style: italic;
 }
 
@@ -458,7 +459,7 @@
   right: 0;
 }
 
-.reasoning-markdown > :first-child {
+.reasoning-body__actions + .reasoning-markdown > :first-child {
   padding-right: 30px;
 }
 

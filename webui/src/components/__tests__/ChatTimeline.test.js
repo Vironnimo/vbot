@@ -626,26 +626,61 @@ describe('ChatTimeline messages', () => {
   });
 
   describe('Thinking', () => {
-    it('keeps reasoning-only Assistant History as plain text', () => {
+    it('shows standalone reasoning once as Thinking, even without an answer', () => {
       timeline.render(
         sessionWithMessages([
           {
             id: 'assistant-history-reasoning-only',
             role: 'assistant',
             content: null,
-            reasoning: '## Thinking **bold** [link](https://example.com)',
+            reasoning: '## Inspecting the input',
             timestamp: '2026-05-10T12:00:00Z',
           },
         ]),
       );
 
       const assistant = document.querySelector('.msg.assistant');
-      expect(assistant.querySelector('.msg-body-text').textContent).toContain(
-        '## Thinking **bold** [link](https://example.com)',
-      );
+      expect(assistant.querySelector('.reasoning-block').open).toBe(false);
+      expect(assistant.querySelector('.reasoning-duration')).toBeNull();
       expect(
-        assistant.querySelector('.msg-markdown, h2, strong, a'),
+        assistant.querySelector('.msg-body-text, .msg-markdown, .message-copy'),
       ).toBeNull();
+      openDisclosures('.reasoning-block');
+      expect(assistant.querySelector('.reasoning-body h2').textContent).toBe(
+        'Inspecting the input',
+      );
+    });
+
+    it('keeps reasoning and output events from the same Message separate', () => {
+      // Markers in separate sections are literal text, not one HTML comment.
+      const sections = ['<!-- Opening marker', 'Closing marker -->'];
+      const message = {
+        role: 'assistant',
+        reasoning: sections.join('\n\n'),
+        reasoning_summary: sections,
+        content: 'I will check the logs.',
+        phase: 'commentary',
+      };
+      timeline.render(
+        sessionWithItems(
+          ['reasoning', 'assistant_output'].map((type) => ({
+            id: type,
+            type: 'event',
+            event: { type, payload: { message } },
+          })),
+        ),
+      );
+
+      openDisclosures('.reasoning-block');
+      expect(
+        Array.from(
+          document.querySelectorAll('.reasoning-markdown p'),
+          (paragraph) => paragraph.textContent,
+        ),
+      ).toEqual(sections);
+      expect(document.querySelector('.msg-body-text').textContent.trim()).toBe(
+        message.content,
+      );
     });
 
     it('renders reasoning as Markdown and strips HTML comment separators', () => {
@@ -676,18 +711,28 @@ describe('ChatTimeline messages', () => {
       expect(reasoningBody.innerHTML).not.toContain('&lt;!--');
     });
 
-    it('preserves streamed summary sections through batching and stable output', async () => {
+    it('shows streamed summary sections in one Thinking block through reconnect', async () => {
       const sessionState = timelineSession('summary-stream');
+      const writeText = stubClipboard();
       const sections = [
-        '**Inspecting evidence**\n\nRead the available sources.',
-        '**Comparing options**\n\nWeigh the two approaches.',
+        // An unfinished fence belongs to its section only.
+        '**Inspecting evidence**\n\n~~~js\ninspect()',
+        '## Comparing options\n\nWeigh the two approaches.',
       ];
+      const text = sections.join('\n\n');
+      const headings = () =>
+        Array.from(
+          document.querySelectorAll(
+            '.reasoning-markdown strong, .reasoning-markdown h2',
+          ),
+          (heading) => heading.textContent,
+        );
       applyTimelineEvent(sessionState, 'timeline_snapshot', {
         run_id: 'summary-run',
         sequence: 5,
         items: [
           assistantRun('summary-run', [
-            reasoningItem(sections.join('\n\n'), {
+            reasoningItem(text, {
               reasoningSummary: sections,
               streaming: true,
               durationEstimateMs: 1200,
@@ -697,26 +742,24 @@ describe('ChatTimeline messages', () => {
       });
       timeline.render(sessionState);
       expect(
+        document.querySelector('.reasoning-header').getAttribute('aria-label'),
+      ).toBe(t('chat.reasoning.active'));
+      expect(
+        document.querySelector('.reasoning-header').textContent,
+      ).not.toContain('Comparing options');
+      expect(
         document.querySelector('.reasoning-header .reasoning-duration')
           .textContent,
       ).toBe('1.2s');
       openDisclosures('.reasoning-block');
-      expect(
-        document.querySelectorAll('.reasoning-summary__section'),
-      ).toHaveLength(2);
-      expect(
-        document.querySelector('.reasoning-summary__title').textContent,
-      ).toBe('Comparing options');
-      expect(
-        document.querySelector('.reasoning-summary__count').textContent,
-      ).toBe(t('chat.reasoning.sections', { count: 2 }));
+      expect(headings()).toEqual(['Inspecting evidence', 'Comparing options']);
 
       applyTimelineEvent(sessionState, 'timeline_snapshot', {
         run_id: 'summary-run',
         sequence: 7,
         items: [
           assistantRun('summary-run', [
-            reasoningItem(sections.join('\n\n'), {
+            reasoningItem(text, {
               reasoningSummary: sections,
               durationMs: 3200,
             }),
@@ -727,58 +770,39 @@ describe('ChatTimeline messages', () => {
       // Remount as a reconnect would, using the stable Run projection.
       await timeline.unmount();
       timeline.render(sessionState);
+      expect(document.querySelectorAll('.reasoning-block')).toHaveLength(1);
+      expect(
+        document.querySelector('.reasoning-header').getAttribute('aria-label'),
+      ).toBe(t('chat.reasoning.done'));
       expect(
         document.querySelector('.reasoning-header .reasoning-duration')
           .textContent,
       ).toBe('3.2s');
       openDisclosures('.reasoning-block');
-      expect(document.querySelectorAll('.reasoning-summary')).toHaveLength(1);
-      expect(
-        document.querySelectorAll('.reasoning-summary__section'),
-      ).toHaveLength(2);
+      expect(headings()).toEqual(['Inspecting evidence', 'Comparing options']);
+      document.querySelector('.reasoning-copy').click();
+      await flushAsync();
+      expect(writeText).toHaveBeenCalledWith(text);
       expect(
         document.querySelector('.assistant-run .msg-markdown').textContent,
       ).toContain('I will check');
     });
 
-    it.each([null, 'Final answer.'])(
-      'renders saved summary sections with content %s',
-      (content) => {
-        const sections = [
-          '**Comparing options**\n\nA readable summary.',
-          'A section without a heading.',
-        ];
-        timeline.render(
-          sessionWithItems([
-            assistantRun(
-              'summary-history',
-              [
-                reasoningItem(sections.join('\n\n'), {
-                  reasoningSummary: sections,
-                }),
-                ...(content ? [outputItem(content)] : []),
-              ],
-              { source: 'history', status: 'completed' },
-            ),
+    it('omits Thinking for blank text and Provider separators alone', () => {
+      timeline.render(
+        sessionWithItems([
+          messageItem({ id: 'empty', role: 'assistant', reasoning: '  \n' }),
+          assistantRun('separators', [
+            reasoningItem('\n<!-- -->\n'),
+            outputItem('Done.'),
           ]),
-        );
-
-        expect(document.querySelector('details').open).toBe(false);
-        expect(document.querySelector('.reasoning-body')).toBeNull();
-        openDisclosures('.reasoning-block');
-        expect(
-          document.querySelectorAll('.reasoning-summary__section'),
-        ).toHaveLength(2);
-        expect(document.querySelector('.reasoning-summary__title')).toBeNull();
-        expect(document.querySelector('.reasoning-duration')).toBeNull();
-        expect(
-          document.querySelector('summary').getAttribute('aria-label'),
-        ).toBe(t('chat.reasoning.summary'));
-        expect(
-          document.querySelector('.reasoning-summary__section').textContent,
-        ).toContain('A readable summary.');
-      },
-    );
+        ]),
+      );
+      expect(document.querySelector('.reasoning-block')).toBeNull();
+      expect(
+        document.querySelector('.assistant-run .msg-markdown').textContent,
+      ).toContain('Done.');
+    });
 
     it('keeps additional raw reasoning visible for compatible Provider mixtures', () => {
       timeline.render(
@@ -788,7 +812,7 @@ describe('ChatTimeline messages', () => {
             [
               reasoningItem(
                 '**Summary**\n\nReadable summary. Additional raw reasoning.',
-                { reasoningSummary: ['**Summary**\n\nReadable summary.'] },
+                { reasoningSummary: ['**Summary**', 'Readable summary.'] },
               ),
               outputItem('Answer'),
             ],
@@ -797,11 +821,11 @@ describe('ChatTimeline messages', () => {
         ]),
       );
 
-      expect(document.querySelector('.reasoning-summary')).toBeNull();
+      expect(document.querySelectorAll('.reasoning-block')).toHaveLength(1);
       openDisclosures('.reasoning-block');
-      expect(document.querySelector('.reasoning-body').textContent).toContain(
-        'Additional raw reasoning.',
-      );
+      expect(
+        document.querySelector('.reasoning-markdown').textContent.trim(),
+      ).toMatch(/^Summary\s*Readable summary\. Additional raw reasoning\.$/);
     });
   });
 

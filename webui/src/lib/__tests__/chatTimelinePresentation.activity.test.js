@@ -732,13 +732,19 @@ describe('Run children', () => {
       streaming: true,
       status: 'preparing',
     };
-    const items = [reasoning, answer, tool];
+    const separator = {
+      ...reasoning,
+      id: 'empty-reasoning',
+      content: '  <!-- -->\n',
+    };
+    const items = [reasoning, answer, tool, separator];
 
+    expect(visibleRunChildren({ items })).toEqual([reasoning, answer, tool]);
     expect(
       items.map((child) =>
         isRunChildWorking({ status: 'running', items }, child),
       ),
-    ).toEqual([false, false, true]);
+    ).toEqual([false, false, true, false]);
     expect(isRunChildWorking({ status: 'completed', items }, tool)).toBe(false);
   });
 

@@ -97,8 +97,6 @@ export {
   imageReferenceLabel,
   attachmentPreviewLabel,
   hasReadableReasoning,
-  hasAssistantContent,
-  isReasoningOnlyAssistantMessage,
   messageFromEvent,
   toolCallFromEvent,
   textFromEvent,
@@ -153,5 +151,4 @@ export {
 } from './chatTimelinePresentation/time.js';
 export { toolDetailPresentation } from '$lib/chatToolDetails.js';
 
-export { reasoningSummaryTitle } from './chatTimelinePresentation/reasoning.js';
 export { currentPlan } from './chatTimelinePresentation/plan.js';

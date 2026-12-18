@@ -16,7 +16,6 @@
     fileMentionStatusLabel,
     errorMessagePresentation,
     formatTime,
-    hasAssistantContent,
     hasReadableReasoning,
     hasUserContentBlocks,
     isAssistantItem,
@@ -26,7 +25,6 @@
     isImageMediaContentBlock,
     imageReferenceLabel,
     isMediaContentBlock,
-    isReasoningOnlyAssistantMessage,
     isTerminalEvent,
     isTextContentBlock,
     isTextToSpeechResult,
@@ -212,6 +210,18 @@
       {segment.text}
     {/if}
   {/each}
+{/snippet}
+
+{#snippet thinking(message)}
+  <ChatReasoning
+    source={message.reasoning}
+    sections={message.reasoning_summary}
+    open={isReasoningOpen(item.id)}
+    durationLabel={reasoningDurationLabel({
+      durationMs: message.reasoning_timing?.duration_ms,
+    })}
+    onOpenChange={(open) => onReasoningOpenChange(item.id, open)}
+  />
 {/snippet}
 
 {#snippet userText(text, key)}
@@ -478,16 +488,8 @@
         </div>
       {:else}
         {#snippet messageContent()}
-          {#if hasReadableReasoning(item.message) && (hasAssistantContent(item.message) || item.message.reasoning_summary?.length)}
-            <ChatReasoning
-              source={item.message.reasoning ?? ''}
-              summary={item.message.reasoning_summary}
-              open={isReasoningOpen(item.id)}
-              durationLabel={reasoningDurationLabel({
-                durationMs: item.message.reasoning_timing?.duration_ms,
-              })}
-              onOpenChange={(open) => onReasoningOpenChange(item.id, open)}
-            />
+          {#if hasReadableReasoning(item.message)}
+            {@render thinking(item.message)}
           {/if}
           {#if hasUserContentBlocks(item.message)}
             <div class="msg-body-blocks">
@@ -497,19 +499,11 @@
             </div>
           {:else if textFromMessage(item.message)}
             {#if item.message.role === 'assistant'}
-              {#if isReasoningOnlyAssistantMessage(item.message)}
-                {#if !item.message.reasoning_summary?.length}<p
-                    class="msg-body-text"
-                  >
-                    {textFromMessage(item.message)}
-                  </p>{/if}
-              {:else}
-                <MarkdownContent
-                  source={textFromMessage(item.message)}
-                  fileLinks={item.message.file_links}
-                  class="msg-markdown"
-                />
-              {/if}
+              <MarkdownContent
+                source={textFromMessage(item.message)}
+                fileLinks={item.message.file_links}
+                class="msg-markdown"
+              />
             {:else if item.message.role === 'error'}
               {@const errorPresentation = errorMessagePresentation(
                 textFromMessage(item.message),
@@ -721,16 +715,7 @@
       </div>
       <div class="msg-content">
         {#if item.event.type === 'reasoning'}
-          <ChatReasoning
-            source={textFromEvent(item.event)}
-            summary={messageFromEvent(item.event)?.reasoning_summary}
-            open={isReasoningOpen(item.id)}
-            durationLabel={reasoningDurationLabel({
-              durationMs: messageFromEvent(item.event)?.reasoning_timing
-                ?.duration_ms,
-            })}
-            onOpenChange={(open) => onReasoningOpenChange(item.id, open)}
-          />
+          {@render thinking(messageFromEvent(item.event))}
         {:else if hasUserContentBlocks(messageFromEvent(item.event))}
           <div class="msg-body-blocks">
             {#each userContentBlocks(messageFromEvent(item.event)) as block, blockIndex (`${item.id}-block-${blockIndex}`)}

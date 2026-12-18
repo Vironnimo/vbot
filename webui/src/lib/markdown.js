@@ -1,4 +1,7 @@
 import markdownit from 'markdown-it';
+import { reasoningMarkdownSource } from './markdown/reasoning.js';
+
+export { reasoningMarkdownSource };
 
 const md = markdownit({
   html: false,
@@ -295,23 +298,6 @@ export function linkifiedTextSegments(src) {
     ),
   );
   return segments;
-}
-
-// Providers embed literal HTML comments in reasoning text as section separators
-// (OpenAI's Responses summaries emit `\n\n<!-- -->` between parts). With
-// `html: false` markdown-it would escape those into visible `<!-- -->` noise, so
-// strip them before rendering. A partial `<!--` mid-stream simply stays until
-// its `-->` arrives and the pair is removed.
-const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
-// Responses reasoning summaries can arrive as adjacent bold Markdown blocks.
-// Keep both emphasis pairs while making their semantic boundary visible.
-const ADJACENT_BOLD_REASONING_BLOCKS_PATTERN = /(?<!\*)\*{4}(?!\*)/g;
-
-export function reasoningMarkdownSource(src) {
-  if (typeof src !== 'string') return '';
-  return src
-    .replace(HTML_COMMENT_PATTERN, '')
-    .replace(ADJACENT_BOLD_REASONING_BLOCKS_PATTERN, '**\n**');
 }
 
 export function renderReasoningMarkdownDocument(src, options) {
