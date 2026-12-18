@@ -14,9 +14,9 @@ from core.providers._responses_output import (
     _assistant_phase_from_output,
     _extract_output_text_parts,
     _extract_reasoning_meta,
-    _extract_reasoning_parts,
     _extract_responses_usage,
     _message_output_text_parts,
+    _reasoning_text,
     responses_terminal_outcome,
 )
 from core.providers._responses_values import (
@@ -427,28 +427,42 @@ def _summary_delta(
     ]
 
 
-def _item_summary_deltas(
-    item: Mapping[str, Any],
-    output_index: int,
-    state: ResponsesStreamState,
+def _snapshot_reasoning_deltas(
+    state: ResponsesStreamState, *, terminal: bool = False
 ) -> list[dict[str, Any]]:
-    summary = item.get("summary")
-    if item.get("type") != "reasoning" or not isinstance(summary, list):
+    """Complete both plain and summary text in the order of the output items."""
+    full, sections = _reasoning_text(sorted(state.output_items_by_index.items()))
+    emitted = state.emitted_reasoning_text
+    if not full or emitted.getvalue().startswith(full):
         return []
     deltas: list[dict[str, Any]] = []
-    for summary_index, part in enumerate(summary):
-        if isinstance(part, Mapping) and part.get("type") in {"summary_text", "text"}:
-            deltas.extend(
-                _summary_delta(
-                    {
-                        "output_index": output_index,
-                        "summary_index": summary_index,
-                        "text": part.get("text"),
-                    },
-                    state,
-                    snapshot=True,
-                )
+
+    def append_plain(text: str) -> None:
+        emitted.write(text)
+        delta: dict[str, Any] = {"type": "reasoning_delta", "text": text}
+        if terminal:
+            delta["streamed"] = False
+        deltas.append(delta)
+
+    # An item snapshot can mirror already streamed plain text as a summary.
+    # Match the visible prefix, independent of sparse or missing output indices.
+    # If a snapshot omits earlier output, keep the per-section and overlap fallback.
+    aligned = full.startswith(emitted.getvalue())
+    for (index, section), (start, text) in sections.items():
+        if aligned:
+            if start < emitted.tell() and (index, section) not in state.summary_sections:
+                continue
+            if start > emitted.tell():
+                append_plain(full[emitted.tell() : start])
+        deltas.extend(
+            _summary_delta(
+                {"output_index": index, "summary_index": section, "text": text},
+                state,
+                snapshot=True,
             )
+        )
+    if suffix := _text_backfill_delta(full, emitted.getvalue()):
+        append_plain(suffix)
     return deltas
 
 
@@ -512,11 +526,7 @@ def _output_item_event_deltas(
             )
         return text_deltas
     if item.get("type") == "reasoning":
-        reasoning_deltas = _item_summary_deltas(item, _output_index(event_data, state) or 0, state)
-        reasoning = _joined_or_none(_extract_reasoning_parts([item]))
-        reasoning_delta = _reasoning_backfill_delta(reasoning, state)
-        if reasoning_delta is not None:
-            reasoning_deltas.append({"type": "reasoning_delta", "text": reasoning_delta})
+        reasoning_deltas = _snapshot_reasoning_deltas(state)
         reasoning_deltas.append(
             {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [dict(item)]}}
         )
@@ -641,12 +651,7 @@ def _completed_event_deltas(
         state.output_items_by_index = {
             output_index: dict(item) for output_index, item in enumerate(output_items)
         }
-    for summary_output_index, summary_item in sorted(state.output_items_by_index.items()):
-        deltas.extend(_item_summary_deltas(summary_item, summary_output_index, state))
-    reasoning = _joined_or_none(_extract_reasoning_parts(output_items))
-    reasoning_backfill = _reasoning_backfill_delta(reasoning, state)
-    if reasoning_backfill is not None:
-        deltas.append({"type": "reasoning_delta", "text": reasoning_backfill, "streamed": False})
+    deltas.extend(_snapshot_reasoning_deltas(state, terminal=True))
     # With empty terminal output, retained items can cover just a prefix
     # followed by delta-only text. A repeated prefix is already accounted for.
     if (
@@ -814,18 +819,6 @@ def _text_backfill_delta(text: str | None, emitted_text: str) -> str | None:
     if overlap <= 0:
         return None
     return text[overlap:] or None
-
-
-def _reasoning_backfill_delta(
-    reasoning: str | None,
-    state: ResponsesStreamState,
-) -> str | None:
-    if reasoning is None:
-        return None
-    backfill = _text_backfill_delta(reasoning, state.emitted_reasoning_text.getvalue())
-    if backfill:
-        state.emitted_reasoning_text.write(backfill)
-    return backfill
 
 
 def _suffix_prefix_overlap(left: str, right: str) -> int:

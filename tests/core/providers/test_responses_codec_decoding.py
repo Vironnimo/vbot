@@ -1098,6 +1098,22 @@ _SPLIT_REASONING_ITEM = {
             id="gateway-mirrors-summary-in-content",
         ),
         pytest.param(
+            [sse_event("response.reasoning_text.delta", {"delta": "Need docs lookup."})],
+            {**_SUMMARY_ITEM, "content": [{"type": "reasoning_text", "text": "Need docs lookup."}]},
+            [{"type": "reasoning_delta", "text": "Need docs lookup."}],
+            id="gateway-mirrors-streamed-content-in-summary",
+        ),
+        pytest.param(
+            [
+                sse_event(
+                    "response.reasoning_summary_text.delta", {"summary_index": 1, "delta": "Need"}
+                )
+            ],
+            {**_SUMMARY_ITEM, "summary": [{"type": "other"}, *_SUMMARY_ITEM["summary"]]},
+            [_summary_delta("Need"), _summary_delta(" docs lookup.")],
+            id="summary-index-includes-unknown-parts",
+        ),
+        pytest.param(
             [sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs"})],
             _SPLIT_REASONING_ITEM,
             [
@@ -1129,6 +1145,44 @@ def test_stream_backfills_visible_reasoning_from_completed_items(
         _completion_meta("resp_1", [output_item]),
         _FINISH_STOP,
     ]
+
+
+@pytest.mark.parametrize(
+    ("delta_position", "item_position"),
+    [({"output_index": 4}, {}), ({}, {"output_index": 4})],
+)
+def test_reasoning_backfill_handles_missing_and_compacted_indices(
+    delta_position: dict[str, int], item_position: dict[str, int]
+) -> None:
+    item = {**_SUMMARY_ITEM, "content": [{"type": "reasoning_text", "text": "Need docs lookup."}]}
+    lines = [
+        sse_event("response.reasoning_text.delta", {**delta_position, "delta": "Need docs"}),
+        sse_event("response.output_item.done", {**item_position, "item": item}),
+        _completed({"output": [item]}),
+    ]
+    deltas = decode_responses_sse(lines)
+    assert [d["text"] for d in deltas if d["type"] == "reasoning_delta"] == [
+        "Need docs",
+        " lookup.",
+    ]
+
+
+@pytest.mark.parametrize("item_done", [False, True])
+def test_reasoning_backfill_keeps_repeated_sections_and_suffixes_by_item(item_done: bool) -> None:
+    output = [_SPLIT_REASONING_ITEM, {**_SPLIT_REASONING_ITEM, "id": "rs_2"}]
+    lines: list[str] = []
+    if item_done:
+        lines.extend(
+            sse_event("response.output_item.done", {"output_index": index, "item": item})
+            for index, item in enumerate(output)
+        )
+    lines.append(_completed({"output": output}))
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse(lines):
+        accumulator.add_delta(delta)
+    fields = accumulator.finalize_assistant_fields()
+    assert fields.reasoning == "Need docs lookup.\n\nNeed docs lookup."
+    assert fields.reasoning_summary == ["Need docs", "Need docs"]
 
 
 def test_stream_tool_call_accumulates_into_a_valid_chat_tool_call() -> None:

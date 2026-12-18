@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from io import StringIO
 from typing import Any
 
 from core.providers._chat_completions_wire import (
@@ -37,18 +38,18 @@ def normalize_responses_response(
     """Normalize a non-streaming Responses result to canonical assistant fields."""
 
     output_items = _response_output_items(response.get("output"))
+    reasoning, sections = _reasoning_text(enumerate(output_items))
     normalized: dict[str, Any] = {
         "role": "assistant",
         "terminal_outcome": responses_terminal_outcome(response),
         "content": _joined_or_none(_extract_output_text_parts(output_items)),
-        "reasoning": _joined_or_none(_extract_reasoning_parts(output_items)),
+        "reasoning": reasoning,
         "reasoning_meta": _extract_reasoning_meta(response, output_items),
         "tool_calls": _extract_function_calls(output_items),
     }
     phase = _assistant_phase_from_output(output_items)
-    summary = _extract_reasoning_summary(output_items)
-    if summary:
-        normalized["reasoning_summary"] = summary
+    if sections:
+        normalized["reasoning_summary"] = [text for _, text in sections.values()]
     if phase is not None:
         normalized["phase"] = phase
     usage = _extract_responses_usage(response.get("usage"), usage_extras)
@@ -77,17 +78,23 @@ def _extract_output_text_parts(output_items: list[Mapping[str, Any]]) -> list[st
     return parts
 
 
-def _extract_reasoning_parts(output_items: list[Mapping[str, Any]]) -> list[str]:
-    parts: list[str] = []
-    for item in output_items:
+def _reasoning_text(
+    items: Iterable[tuple[int, Mapping[str, Any]]],
+) -> tuple[str | None, dict[tuple[int, int], tuple[int, str]]]:
+    """Project readable text and each summary's start (before its separator) and text."""
+    parts = StringIO()
+    sections: dict[tuple[int, int], tuple[int, str]] = {}
+    for index, item in items:
         if item.get("type") != "reasoning":
             continue
-        summary = _content_text_parts(item.get("summary"), {"summary_text", "text"})
-        for summary_text in summary:
-            if summary_text:
-                if parts:
-                    parts.append("\n\n")
-                parts.append(summary_text)
+        summary = []
+        for section, text in _indexed_text_parts(item.get("summary"), {"summary_text", "text"}):
+            summary.append(text)
+            if text:
+                sections[index, section] = (parts.tell(), text)
+                if parts.tell():
+                    parts.write("\n\n")
+                parts.write(text)
         content = _content_text_parts(
             item.get("content"),
             {"summary_text", "reasoning_text", "output_text", "text"},
@@ -95,22 +102,11 @@ def _extract_reasoning_parts(output_items: list[Mapping[str, Any]]) -> list[str]
         # A translated Responses item can mirror the same text in both fields.
         # Keep the complete item for replay but present its text only once.
         if content != summary:
-            parts.extend(content)
-        text = item.get("text")
-        if isinstance(text, str):
-            parts.append(text)
-    return parts
-
-
-def _extract_reasoning_summary(output_items: list[Mapping[str, Any]]) -> list[str]:
-    """Project only human-readable summary sections, never opaque replay state."""
-    return [
-        text
-        for item in output_items
-        if item.get("type") == "reasoning"
-        for text in _content_text_parts(item.get("summary"), {"summary_text", "text"})
-        if text
-    ]
+            parts.writelines(content)
+        extra = item.get("text")
+        if isinstance(extra, str):
+            parts.write(extra)
+    return parts.getvalue() or None, sections
 
 
 def _message_output_text_parts(content: Any) -> list[str]:
@@ -129,18 +125,22 @@ def _message_output_text_parts(content: Any) -> list[str]:
 
 
 def _content_text_parts(content: Any, allowed_types: set[str]) -> list[str]:
+    return [text for _, text in _indexed_text_parts(content, allowed_types)]
+
+
+def _indexed_text_parts(content: Any, allowed_types: set[str]) -> Iterator[tuple[int, str]]:
+    # A summary delta names the original position even across unknown parts.
     if isinstance(content, str):
-        return [content]
+        yield 0, content
+        return
     if not isinstance(content, list):
-        return []
-    parts: list[str] = []
-    for block in content:
+        return
+    for index, block in enumerate(content):
         if not isinstance(block, Mapping) or block.get("type") not in allowed_types:
             continue
         text = block.get("text")
         if isinstance(text, str):
-            parts.append(text)
-    return parts
+            yield index, text
 
 
 def _extract_function_calls(output_items: list[Mapping[str, Any]]) -> list[dict[str, Any]] | None:
