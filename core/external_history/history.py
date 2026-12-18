@@ -30,11 +30,42 @@ _SOURCE_READ_ERRORS = (
 _OPENCLAW_DATABASE = "openclaw-agent.sqlite"
 
 
+def _claude_provider_cache(project: Path, problems: list[str] | None = None) -> bool:
+    # Claude Code also writes temporary copies of vBot Sessions in projects/.
+    # A similar project name alone must never hide someone's own history.
+    if not re.search(r"-vbot-[0-9a-f]{32}\Z", os.path.normcase(project.name)):
+        return False
+    marker = project / ".vbot-lease"
+    try:
+        return is_file_strict(marker, follow_symlinks=False)
+    except OSError as exc:
+        if problems is None:
+            raise ExternalHistoryError(
+                f"Cannot check the selected Claude Code project: {exc}."
+            ) from exc
+        problems.append(f"{marker.as_posix()}: {exc}")
+        return True
+
+
 def source_root(source: str, path: str | None) -> Path:
     if source not in SOURCES:
         raise ExternalHistoryError("Unknown source. Choose " + ", ".join(SOURCES) + ".")
     if path:
-        return Path(path).expanduser().absolute()
+        root = Path(path).expanduser().absolute()
+        if source == "claude-code":
+            try:
+                resolved = root.resolve()
+            except OSError as exc:
+                raise ExternalHistoryError(
+                    f"Cannot resolve the selected Claude Code path: {exc}."
+                ) from exc
+            if any(
+                os.path.normcase(folder.parent.name) == "projects"
+                and _claude_provider_cache(folder)
+                for folder in (resolved, *resolved.parents)
+            ):
+                raise ExternalHistoryError("Select an external Claude Code project or export.")
+        return root
     defaults = {
         "codex": ("CODEX_HOME", Path.home() / ".codex"),
         "claude-code": ("CLAUDE_CONFIG_DIR", Path.home() / ".claude"),
@@ -49,7 +80,9 @@ def source_root(source: str, path: str | None) -> Path:
     return Path(os.environ.get(variable) or default).expanduser().absolute()
 
 
-def _walk(root: Path, suffixes: set[str], problems: list[str]) -> list[Path]:
+def _walk(
+    root: Path, suffixes: set[str], problems: list[str], *, claude_projects: bool = False
+) -> list[Path]:
     def on_error(error: OSError) -> None:
         if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
             path = Path(error.filename) if error.filename else root
@@ -59,7 +92,14 @@ def _walk(root: Path, suffixes: set[str], problems: list[str]) -> list[Path]:
     for current, directories, files in os.walk(root, onerror=on_error, followlinks=False):
         directory = Path(current)
         directories[:] = [
-            name for name in directories if stat.S_ISDIR(_entry_mode(directory / name, problems))
+            name
+            for name in directories
+            if stat.S_ISDIR(_entry_mode(directory / name, problems))
+            and not (
+                claude_projects
+                and directory == root
+                and _claude_provider_cache(directory / name, problems)
+            )
         ]
         for name in files:
             path = directory / name
@@ -106,7 +146,9 @@ def _transcripts(source: str, root: Path, problems: list[str]) -> list[Path]:
     }[source]
     selected: list[Path] = []
     for tree in _existing_trees(root, trees, problems):
-        for file in _walk(tree, {".jsonl", ".sqlite"}, problems):
+        for file in _walk(
+            tree, {".jsonl", ".sqlite"}, problems, claude_projects=source == "claude-code"
+        ):
             if (
                 source != "openclaw"
                 or file.name.lower() == _OPENCLAW_DATABASE
@@ -183,7 +225,9 @@ def _memory_files(source: str, root: Path, problems: list[str]) -> list[Path]:
                 problems.append(f"{projects.as_posix()}: {exc}")
                 project_entries = []
             for project in project_entries:
-                if stat.S_ISDIR(_entry_mode(project, problems)):
+                if stat.S_ISDIR(_entry_mode(project, problems)) and not _claude_provider_cache(
+                    project, problems
+                ):
                     roots.extend(_existing_trees(project, names, problems))
     if source == "openclaw":
         for workspace in root_entries:
