@@ -17,9 +17,10 @@ from core.models.pricing import nonnegative_amount
 from core.providers._claude_agent_usage import _WINDOWS
 from core.providers._messages_constants import REASONING_META_CONTENT_BLOCKS
 from core.providers._messages_stream import messages_terminal_outcome
-from core.providers._native_agent_wire import calls
+from core.providers._native_agent_wire import calls, visible_message
 from core.providers._usage_parsers import _epoch_to_iso
 from core.providers.adapter import (
+    TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     canonical_tool_result_is_error,
     tool_result_content_blocks,
     tool_result_text,
@@ -40,6 +41,7 @@ JsonObject = dict[str, Any]
 
 #: Tool Call ids the Messages API accepts.
 _NATIVE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_BLOCK_ORDER = "claude_block_order"
 
 
 def record(value: Any) -> JsonObject:
@@ -189,6 +191,49 @@ def reasoning_blocks(reasoning_meta: Any) -> list[JsonObject]:
     return result
 
 
+def continuation_message(message: Mapping[str, Any]) -> JsonObject:
+    """Include the same signed state in the live prefix check as in a restore."""
+    result = visible_message(message)
+    if message.get("role") == "assistant":
+        meta = message.get("reasoning_meta")
+        if isinstance(meta, Mapping) and (signed := reasoning_blocks(meta)):
+            result["thinking"] = signed
+            result[_BLOCK_ORDER] = meta.get(_BLOCK_ORDER)
+    return result
+
+
+def _assistant_blocks(
+    visible: list[JsonObject], signed: list[JsonObject], order: Any
+) -> list[JsonObject]:
+    """Replay interleaved thinking without storing a second copy of text or arguments.
+
+    Each text span records its character count. A changed projection or an
+    older record must still send every current block exactly once.
+    """
+    fallback = signed + visible
+    if not signed or not isinstance(order, list):
+        return fallback
+    text = "".join(block["text"] for block in visible if block["type"] == "text")
+    tools = [block for block in visible if block["type"] == "tool_use"]
+    restored: list[JsonObject] = []
+    offset = tool = thinking = 0
+    for item in order:
+        if type(item) is int and 0 < item <= len(text) - offset:
+            restored.append({"type": "text", "text": text[offset : offset + item]})
+            offset += item
+        elif item == "thinking" and thinking < len(signed):
+            restored.append(signed[thinking])
+            thinking += 1
+        elif item == "tool_use" and tool < len(tools):
+            restored.append(tools[tool])
+            tool += 1
+        else:
+            return fallback
+    if (offset, tool, thinking) != (len(text), len(tools), len(signed)):
+        return fallback
+    return restored
+
+
 def native_messages(
     messages: Sequence[Mapping[str, Any]],
     *,
@@ -198,7 +243,7 @@ def native_messages(
     """Translate canonical history into the Messages API turns Claude Code resumes from.
 
     Consecutive turns of one role merge, Tool Results lead their user turn,
-    signed Reasoning returns before the visible text unless thinking is off for
+    signed Reasoning returns in its original position unless thinking is off for
     the request, and every Tool Call id
     becomes unique and wire-valid. Results without a Call cannot be sent and
     are dropped; Calls without a Result are a canonical history defect.
@@ -264,8 +309,10 @@ def native_messages(
                 )
             if visible:
                 # Reasoning alone is no Assistant turn.
-                signed = reasoning_blocks(message.get("reasoning_meta")) if reasoning else []
-                append("assistant", signed + visible)
+                meta = message.get("reasoning_meta")
+                signed = reasoning_blocks(meta) if reasoning else []
+                order = meta.get(_BLOCK_ORDER) if isinstance(meta, Mapping) else None
+                append("assistant", _assistant_blocks(visible, signed, order))
         elif role == "tool":
             waiting = open_calls.get(str(message.get("tool_call_id")))
             if not waiting:
@@ -273,8 +320,9 @@ def native_messages(
             result: JsonObject = {
                 "type": "tool_result",
                 "tool_use_id": waiting.pop(0),
-                "is_error": canonical_tool_result_is_error(message),
             }
+            if canonical_tool_result_is_error(message):
+                result["is_error"] = True
             blocks = [block for block in tool_result_blocks(message) if not _empty_text(block)]
             if blocks:
                 result["content"] = blocks
@@ -448,6 +496,29 @@ def _estimated_cost(billing_source: str, sdk_estimate: Any) -> JsonObject:
     }
 
 
+def _unparsed_tool_input(arguments: Any) -> bool:
+    """Match Claude Code's parse error envelope, not a user argument with the same name."""
+    if not isinstance(arguments, dict) or len(arguments) != 1:
+        return False
+    error = arguments.get("__unparsedToolInput")
+    return (
+        isinstance(error, dict)
+        and isinstance(error.get("raw"), str)
+        and type(error.get("len")) is int
+    )
+
+
+@dataclass
+class _ToolInput:
+    """Join the SDK ToolUseBlock to its matching stream boundary in either order."""
+
+    index: int
+    call_id: str
+    name: str
+    call: JsonObject | None = None
+    stopped: bool = False
+
+
 class StreamState:
     """One vBot Model step, even while the native Claude turn spans Tools."""
 
@@ -471,7 +542,6 @@ class StreamState:
         self.calls: list[JsonObject] = []
         self.streamed: set[str] = set()
         self.message_id = ""
-        self.message_stopped = False
         self.stop_reason: str | None = None
         self.usage: JsonObject = {}
         self._usage_by_message: dict[str, JsonObject] = {}
@@ -480,8 +550,56 @@ class StreamState:
         self.rate_limit: JsonObject = {}
         self._reasoning_blocks: list[JsonObject] = []
         self._open_reasoning: dict[Any, JsonObject] = {}
+        self._order: list[str | int] = []
+        self._open_tool: _ToolInput | None = None
+        self._cut_tool = False
 
-    def _begin_message(self, message_id: str, parts: list[JsonObject]) -> None:
+    def _tool_block(self, block: JsonObject, parts: list[JsonObject]) -> None:
+        tool = self._open_tool
+        if self._cut_tool:
+            raise ProviderError("Claude Code cut off a Tool input.", retryable=False)
+        if tool is not None and (
+            tool.call is not None
+            or (tool.call_id, tool.name) != (block.get("id"), block.get("name"))
+        ):
+            raise ProviderError("Claude Code returned mismatched Tool input.", retryable=False)
+        name = self.names.get(str(block.get("name", "")))
+        arguments = block.get("input", {})
+        if name is None or _unparsed_tool_input(arguments):
+            # Claude Code rejects unoffered Tools and invalid JSON itself and
+            # can follow up with another API message. There is no MCP Call.
+            self._open_tool = None
+            return
+        call = {"id": block.get("id"), "name": name, "arguments": arguments}
+        if tool is None or tool.stopped:
+            # Complete SDK responses can also arrive without partial events.
+            parts.append(self._complete_call(call))
+        else:
+            tool.call = call
+
+    def _complete_call(self, call: JsonObject) -> JsonObject:
+        self._open_tool = None
+        self.calls.append(call)
+        self._order.append("tool_use")
+        return {
+            "type": "tool_call_delta",
+            "id": call["id"],
+            "name_delta": call["name"],
+            "arguments_delta": json.dumps(call["arguments"], sort_keys=True),
+            "streamed": False,
+        }
+
+    def _begin_message(
+        self, message_id: str, parts: list[JsonObject], *, start: bool = False
+    ) -> None:
+        if start or message_id != self.message_id:
+            tool = self._open_tool
+            if self.calls or (tool is not None and (tool.call is not None or not start)):
+                # Never let another API message finish a pending Call.
+                raise ProviderError("Claude Code cut off a Tool input.", retryable=False)
+            self._open_tool = None
+            self._cut_tool = False
+            self.stop_reason = None
         self.message_id = message_id
         if message_id not in self._usage_by_message:
             self._usage_by_message[message_id] = {}
@@ -494,7 +612,25 @@ class StreamState:
                 self._open_reasoning.clear()
                 if self._reasoning_blocks:
                     self._reasoning_blocks = []
+                    self._order = [part for part in self._order if part != "thinking"]
                     parts.append(self._reasoning_meta())
+
+    def _add_text(self, text: str, *, start: bool = False) -> None:
+        self.text += text
+        if start or not self._order or not isinstance(self._order[-1], int):
+            self._order.append(len(text))
+        else:
+            self._order[-1] += len(text)
+
+    def _layout(self) -> JsonObject:
+        if not self._reasoning_blocks:
+            return {}
+        order = [part for part in self._order if part]
+        default: list[str | int] = ["thinking"] * len(self._reasoning_blocks)
+        if self.text:
+            default.append(len(self.text))
+        default.extend(["tool_use"] * len(self.calls))
+        return {_BLOCK_ORDER: order} if order != default else {}
 
     def _reasoning_meta(self) -> JsonObject:
         return {
@@ -508,6 +644,7 @@ class StreamState:
         signed = reasoning_blocks({REASONING_META_CONTENT_BLOCKS: [block]})
         if signed:
             self._reasoning_blocks.extend(signed)
+            self._order.append("thinking")
             parts.append(self._reasoning_meta())
 
     def update_usage(self, raw: Any) -> JsonObject | None:
@@ -665,6 +802,18 @@ class StreamState:
         if message_kind == "system" and message.get("subtype") == "api_retry":
             self._native_retried = True
             return [_retry_delta(message)]
+        if message_kind == "system" and message.get("subtype") == "thinking_tokens":
+            # A progress estimate can be all the SDK exposes during hidden
+            # thinking. Only measured Usage belongs in the counters.
+            data = message.get("data", message)
+            increment = data.get("estimated_tokens_delta") if isinstance(data, Mapping) else None
+            if (
+                isinstance(increment, int | float)
+                and not isinstance(increment, bool)
+                and 0 < increment < 2**53
+            ):
+                return [{"type": "model_progress"}]
+            return []
         if message_kind == "conversation_reset":
             self._cost_reset = True
             self._overage_observed.clear()
@@ -675,10 +824,10 @@ class StreamState:
         if message_kind == "stream_event":
             event = message.get("event", {})
             event_type = event.get("type")
+            if event_type == "ping":
+                return [{"type": "heartbeat"}]
             if event_type == "message_start":
-                self.message_stopped = False
-                self.stop_reason = None
-                self._begin_message(event.get("message", {}).get("id", ""), parts)
+                self._begin_message(event.get("message", {}).get("id", ""), parts, start=True)
                 self.streamed.add(self.message_id)
                 usage = self.update_usage(event.get("message", {}).get("usage"))
                 if usage:
@@ -687,12 +836,12 @@ class StreamState:
                     self._emit_cost_change(parts)
             if event_type == "content_block_delta":
                 delta = event.get("delta", {})
-                if delta.get("type") == "text_delta":
-                    text = str(delta.get("text", ""))
-                    self.text += text
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    text = str(delta["text"])
+                    self._add_text(text)
                     parts.append({"type": "content_delta", "text": text})
-                elif delta.get("type") == "thinking_delta":
-                    text = str(delta.get("thinking", ""))
+                elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
+                    text = str(delta["thinking"])
                     self.reasoning += text
                     parts.append({"type": "reasoning_delta", "text": text})
                     if (block := self._open_reasoning.get(event.get("index"))) is not None:
@@ -700,7 +849,19 @@ class StreamState:
                 elif delta.get("type") == "signature_delta":
                     if (block := self._open_reasoning.get(event.get("index"))) is not None:
                         block["signature"] = str(delta.get("signature") or "")
+                elif delta.get("type") == "input_json_delta":
+                    # A large Call can take longer than either stall window.
+                    # Only the completed SDK ToolUseBlock supplies the Call.
+                    fragment = delta.get("partial_json")
+                    if isinstance(fragment, str) and fragment:
+                        parts.append({"type": "model_progress"})
             if event_type == "content_block_stop":
+                if (tool := self._open_tool) is not None and event.get("index") == tool.index:
+                    tool.stopped = True
+                    if tool.call is not None:
+                        parts.append(self._complete_call(tool.call))
+                    else:
+                        parts.append({"type": "model_progress"})
                 block = self._open_reasoning.pop(event.get("index"), None)
                 if block is not None:
                     self._keep_reasoning(block, parts)
@@ -710,22 +871,37 @@ class StreamState:
                 if usage:
                     parts.append(usage)
             if event_type == "message_stop":
-                self.message_stopped = True
-                if self.calls:
-                    parts.append(
-                        {
-                            "type": "finish",
-                            "reason": messages_terminal_outcome(
-                                self.stop_reason, has_tool_calls=True
-                            ),
-                        }
-                    )
+                outcome = messages_terminal_outcome(
+                    self.stop_reason, has_tool_calls=bool(self.calls)
+                )
+                if self._open_tool is not None:
+                    self._open_tool = None
+                    if self.stop_reason is None and not self.calls:
+                        # A dropped connection can yield a synthetic stop and
+                        # a new native attempt, even without an api_retry event.
+                        self._cut_tool = True
+                        return parts
+                    if outcome != TERMINAL_OUTCOME_OUTPUT_TRUNCATED:
+                        raise ProviderError("Claude Code cut off a Tool input.", retryable=False)
+                    parts.append({"type": "finish", "reason": outcome})
+                elif self.calls:
+                    parts.append({"type": "finish", "reason": outcome})
             if event_type == "content_block_start":
                 block = event.get("content_block", {})
-                if block.get("type") == "text" and block.get("text"):
-                    text = str(block["text"])
-                    self.text += text
-                    parts.append({"type": "content_delta", "text": text})
+                if self._open_tool is not None:
+                    raise ProviderError("Claude Code cut off a Tool input.", retryable=False)
+                if block.get("type") == "tool_use":
+                    self._open_tool = _ToolInput(
+                        event.get("index", 0),
+                        block.get("id", ""),
+                        block.get("name", ""),
+                    )
+                    parts.append({"type": "model_progress"})
+                if block.get("type") == "text":
+                    text = str(block.get("text") or "")
+                    self._add_text(text, start=True)
+                    if text:
+                        parts.append({"type": "content_delta", "text": text})
                 elif block.get("type") == "thinking" and block.get("thinking"):
                     text = str(block["thinking"])
                     self.reasoning += text
@@ -738,11 +914,11 @@ class StreamState:
                 self.error_code = message["error"]
                 return parts
             raw = message.get("message", message)
-            if raw.get("stop_reason") is not None:
-                self.stop_reason = raw["stop_reason"]
             message_id = raw.get("id") or raw.get("message_id") or ""
             if message_id:
                 self._begin_message(message_id, parts)
+            if raw.get("stop_reason") is not None:
+                self.stop_reason = raw["stop_reason"]
             usage = self.update_usage(raw.get("usage"))
             if usage:
                 parts.append(usage)
@@ -758,7 +934,7 @@ class StreamState:
                 }.get(str(block_type), block_type)
                 if block_type == "text" and message_id not in self.streamed:
                     text = str(block.get("text", ""))
-                    self.text += text
+                    self._add_text(text, start=True)
                     parts.append({"type": "content_delta", "text": text, "streamed": False})
                 elif block_type == "thinking" and message_id not in self.streamed:
                     text = str(block.get("thinking", ""))
@@ -766,30 +942,11 @@ class StreamState:
                     parts.append({"type": "reasoning_delta", "text": text, "streamed": False})
                     self._keep_reasoning({**block, "type": "thinking"}, parts)
                 elif block_type == "tool_use":
-                    name = self.names.get(str(block.get("name", "")))
-                    if name is None:
-                        # Native Tools are disabled and the MCP/hook boundary denies
-                        # unoffered calls. Let Claude consume that error and recover.
-                        continue
-                    call = {
-                        "id": block.get("id"),
-                        "name": name,
-                        "arguments": block.get("input", {}),
-                    }
-                    self.calls.append(call)
-                    parts.append(
-                        {
-                            "type": "tool_call_delta",
-                            "id": call["id"],
-                            "name_delta": name,
-                            "arguments_delta": json.dumps(call["arguments"], sort_keys=True),
-                            "streamed": False,
-                        }
-                    )
+                    self._tool_block(block, parts)
         if message_kind == "result":
             if _result_failed(message):
                 self.raise_error(message)
-            if self.calls:
+            if self.calls or self._open_tool is not None or self._cut_tool:
                 # Older native versions can omit message_stop on a cut stream.
                 raise ProviderError(
                     "Claude Code ended before completing its Tool-call message.", retryable=False
@@ -801,6 +958,8 @@ class StreamState:
                 else "stop"
             )
             parts.append({"type": "finish", "reason": reason})
+        if parts and parts[-1]["type"] == "finish" and (layout := self._layout()):
+            parts.insert(-1, {"type": "reasoning_meta", "reasoning_meta": layout})
         return parts
 
     def raise_error(self, message: JsonObject) -> None:
@@ -869,4 +1028,14 @@ class StreamState:
         return ProviderError("Claude Code could not complete the request.", retryable=False)
 
     def assistant(self) -> JsonObject:
-        return {"role": "assistant", "content": self.text, "tool_calls": copy.deepcopy(self.calls)}
+        return continuation_message(
+            {
+                "role": "assistant",
+                "content": self.text,
+                "tool_calls": self.calls,
+                "reasoning_meta": {
+                    REASONING_META_CONTENT_BLOCKS: self._reasoning_blocks,
+                    **self._layout(),
+                },
+            }
+        )

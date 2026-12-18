@@ -350,7 +350,6 @@ async def test_parked_process_is_evictable_and_reconstructs_from_completed_canon
                     {
                         "type": "tool_result",
                         "tool_use_id": "tool-1",
-                        "is_error": False,
                         "content": [{"type": "text", "text": "masked result"}],
                     }
                 ],

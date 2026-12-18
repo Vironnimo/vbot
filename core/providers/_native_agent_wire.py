@@ -20,6 +20,7 @@ from core.providers.adapter import (
     tool_result_content_blocks,
     tool_result_text,
 )
+from core.providers.reasoning import merge_reasoning_meta
 
 JsonObject = dict[str, Any]
 
@@ -121,6 +122,10 @@ class NativeAgentAdapter(ProviderAdapter):
                 response["content"] += delta["text"]
             elif delta_type == "reasoning_delta":
                 response["reasoning"] += delta["text"]
+            elif delta_type == "reasoning_meta":
+                response["reasoning_meta"] = merge_reasoning_meta(
+                    response.get("reasoning_meta"), delta["reasoning_meta"]
+                )
             elif delta_type == "tool_call_delta":
                 slot = delta.get("slot")
                 key = ("id", delta["id"]) if slot is None else ("slot", slot)

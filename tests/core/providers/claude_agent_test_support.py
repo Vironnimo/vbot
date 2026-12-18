@@ -120,6 +120,7 @@ class FakeNative:
         stop_reason: str | None,
         *,
         message_stop: bool = True,
+        block_stop: bool = True,
     ) -> None:
         """Match SDK block-wise AssistantMessages before their block/message stops."""
 
@@ -142,7 +143,11 @@ class FakeNative:
                 deltas = [{"type": "text_delta", "text": block.text}]
             else:
                 wire_block = {"type": "tool_use", "id": block.id, "name": block.name, "input": {}}
-                deltas = []
+                arguments = json.dumps(block.input)
+                deltas = [
+                    {"type": "input_json_delta", "partial_json": fragment}
+                    for fragment in ("", arguments[:1], arguments[1:])
+                ]
             await event(
                 {"type": "content_block_start", "index": index, "content_block": wire_block}
             )
@@ -155,7 +160,8 @@ class FakeNative:
                     )
                 )
             )
-            await event({"type": "content_block_stop", "index": index})
+            if block_stop or index < len(blocks) - 1:
+                await event({"type": "content_block_stop", "index": index})
         if stop_reason is not None:
             await event(
                 {"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": usage}
