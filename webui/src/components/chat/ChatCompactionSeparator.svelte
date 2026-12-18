@@ -8,7 +8,10 @@
   } from '$lib/chatTimelinePresentation.js';
 
   import CopyButton from '../ui/CopyButton.svelte';
-  import { timelineViewState } from './timelineViewState.svelte.js';
+  import {
+    onDisclosureChange,
+    timelineViewState,
+  } from './timelineViewState.svelte.js';
 
   let { item, inRun = false } = $props();
 
@@ -37,8 +40,9 @@
     class="compaction-disclosure"
     class:compaction-disclosure--in-run={inRun}
     open={viewState.isOpen(disclosureKey)}
-    ontoggle={(event) =>
-      viewState.setOpen(disclosureKey, event.currentTarget.open)}
+    {@attach onDisclosureChange((open) =>
+      viewState.setOpen(disclosureKey, open),
+    )}
   >
     <summary class="date-sep compaction-sep" class:run-compaction-sep={inRun}>
       <span

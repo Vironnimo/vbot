@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { applyRunOutputMeasurements } from '../chatState/sessionState.js';
+import { createRunEventFeed } from '../runEventFeed.svelte.js';
 import {
   assistantRun,
   messageItem,
@@ -18,6 +19,7 @@ import {
   countTimelineTextOccurrences,
   deferred,
   reflectionRun,
+  runServerEvent,
   setupController,
 } from './chatState.support.js';
 
@@ -1008,38 +1010,97 @@ describe('older History pages', () => {
     expect(loadChatHistory).toHaveBeenCalledTimes(3);
   });
 
-  it('discards an older page after an accepted history edit', async () => {
-    const older = deferred();
-    const loadChatHistory = vi
-      .fn()
-      .mockResolvedValueOnce({
-        messages: [{ id: 'edited', role: 'user', content: 'Original' }],
-        has_more: true,
-        next_before: 'cursor-edited',
-      })
-      .mockReturnValueOnce(older.promise);
-    const editChatMessage = vi.fn().mockResolvedValue({
-      run_id: 'run-edited',
-      status: 'running',
-    });
-    const { chatState, controller } = setupController({
-      operationOverrides: { loadChatHistory, editChatMessage },
-    });
-    await controller.loadHistoryForSession('alpha', 'session-one');
-    const sessionState = ensureSessionState(chatState, 'alpha', 'session-one');
-    const pendingOlder = controller.loadOlderHistory(sessionState);
+  it.each(['before', 'after'])(
+    'replaces the older-page boundary on an edit persisted %s admission returns',
+    async (when) => {
+      const runEvents = createRunEventFeed();
+      const older = deferred();
+      const admission = deferred();
+      const replacement = {
+        id: 'replacement',
+        role: 'user',
+        content: 'Updated',
+      };
+      const run = { run_id: 'run-edited', status: 'running' };
+      const loadChatHistory = vi
+        .fn()
+        .mockResolvedValueOnce({
+          messages: [{ id: 'edited', role: 'user', content: 'Original' }],
+          has_more: true,
+          next_before: 'cursor-edited',
+        })
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce({
+          active_run: run,
+          messages: [replacement],
+          has_more: true,
+          next_before: 'cursor-replacement',
+        })
+        .mockResolvedValueOnce({
+          messages: [{ id: 'oldest', role: 'user', content: 'Earlier' }],
+          has_more: false,
+        });
+      const { chatState, controller } = setupController({
+        runEvents,
+        isDisplayedSession: () => true,
+        operationOverrides: {
+          loadChatHistory,
+          editChatMessage: () => admission.promise,
+        },
+      });
+      await controller.loadHistoryForSession('alpha', 'session-one');
+      const sessionState = ensureSessionState(
+        chatState,
+        'alpha',
+        'session-one',
+      );
+      const pendingOlder = controller.loadOlderHistory(sessionState);
+      const editing = controller.editMessage(
+        sessionState,
+        'edited',
+        replacement.content,
+      );
+      const persisted = () => {
+        runEvents.append(
+          runServerEvent('run_output', {
+            agent_id: 'alpha',
+            session_id: 'session-one',
+            run_id: run.run_id,
+            run_event_type: 'user_message_persisted',
+            history: 'replaced',
+          }),
+        );
+        controller.handleRunEvents();
+      };
+      if (when === 'before') persisted();
+      admission.resolve(run);
+      await editing;
+      if (when === 'after') {
+        expect(sessionState.historyBefore).toBe('');
+        expect(sessionState.hasOlderHistory).toBe(false);
+        expect(loadChatHistory).toHaveBeenCalledTimes(2);
+        persisted();
+      }
+      older.resolve({
+        messages: [{ id: 'stale', role: 'user', content: 'Stale' }],
+        has_more: false,
+      });
 
-    await controller.editMessage(sessionState, 'edited', 'Replacement');
-    older.resolve({
-      messages: [{ id: 'oldest', role: 'user', content: 'Oldest' }],
-      has_more: false,
-    });
-
-    expect(await pendingOlder).toBe(false);
-    expect(sessionState.messages).toEqual([]);
-    expect(sessionState.currentRun.runId).toBe('run-edited');
-    expect(sessionState.hasOlderHistory).toBe(true);
-  });
+      expect(await pendingOlder).toBe(false);
+      expect(sessionState.messages).toEqual([replacement]);
+      expect(sessionState.currentRun.runId).toBe('run-edited');
+      expect(sessionState.hasOlderHistory).toBe(true);
+      expect(await controller.loadOlderHistory(sessionState)).toBe(true);
+      expect(
+        loadChatHistory.mock.calls.map(([params]) => params.before),
+      ).toEqual([undefined, 'cursor-edited', undefined, 'cursor-replacement']);
+      expect(sessionState.messages.map(({ id }) => id)).toEqual([
+        'oldest',
+        'replacement',
+      ]);
+      controller.destroy();
+    },
+  );
 });
 
 describe('Run recovery', () => {

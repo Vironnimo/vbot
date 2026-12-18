@@ -353,6 +353,43 @@ describe('ChatTimeline scrolling', () => {
     );
   });
 
+  it('pages past an empty projection and waits for Retry after a failed read', async () => {
+    const session = timelineSession();
+    const props = reactiveProps({
+      sessionState: session,
+      historyLoaded: false,
+      hasOlderHistory: true,
+      olderHistoryError: '',
+      onLoadOlder: vi.fn(async () => {
+        if (props.onLoadOlder.mock.calls.length === 1) {
+          props.olderHistoryError = 'Offline';
+          return false;
+        }
+        props.olderHistoryError = '';
+        props.hasOlderHistory = false;
+        props.sessionState.timelineItems = [lateMessage('older')];
+        return true;
+      }),
+    });
+    timeline.mount(props);
+    const geometry = mockScrollGeometry(document.querySelector('.messages'));
+    geometry.setScrollHeight(500);
+    await tick();
+    expect(props.onLoadOlder).not.toHaveBeenCalled();
+    props.historyLoaded = true;
+    const retry = () => document.querySelector('[role="alert"] button');
+    await waitForCondition(retry);
+    timeline.notifyContentResize();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(props.onLoadOlder).toHaveBeenCalledTimes(1);
+    retry().click();
+    await waitForCondition(() =>
+      document.querySelector('[data-timeline-item-id]'),
+    );
+    expect(props.onLoadOlder).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeNull();
+  });
+
   it('returns to the bottom of a Session the user left at the bottom', async () => {
     const view = await mountSessions();
 
@@ -625,11 +662,18 @@ describe('ChatTimeline scrolling', () => {
     const view = await mountSessions();
 
     scrollAsUser(view.container, view.geometry, 500);
-    scrollAsUser(view.container, view.geometry, 1980);
+    // End reaches the bottom before the browser delivers its scroll event.
+    view.container.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
     view.geometry.setScrollHeight(2300);
+    view.geometry.setScrollTop(2280);
+    timeline.notifyContentResize();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(view.geometry.currentScrollTop()).toBe(2300);
+    view.container.dispatchEvent(new Event('scroll'));
+    view.geometry.setScrollHeight(2500);
     timeline.notifyContentResize();
 
-    await waitForCondition(() => view.geometry.currentScrollTop() === 2300);
+    await waitForCondition(() => view.geometry.currentScrollTop() === 2500);
   });
 
   it('offers a floating jump control while reading and follows again after activation', async () => {

@@ -76,7 +76,10 @@
   import ToolSecretsUsed from './ToolSecretsUsed.svelte';
   import UserMessageText from './UserMessageText.svelte';
   import { searchHighlight } from './searchHighlight.svelte.js';
-  import { timelineViewState } from './timelineViewState.svelte.js';
+  import {
+    onDisclosureChange,
+    timelineViewState,
+  } from './timelineViewState.svelte.js';
 
   let {
     item,
@@ -530,11 +533,9 @@
                 <details
                   class="error-details"
                   open={viewState.isOpen(disclosureKey('error'))}
-                  ontoggle={(event) =>
-                    viewState.setOpen(
-                      disclosureKey('error'),
-                      event.currentTarget.open,
-                    )}
+                  {@attach onDisclosureChange((open) =>
+                    viewState.setOpen(disclosureKey('error'), open),
+                  )}
                 >
                   <summary class="error-details-summary">
                     {t('chat.errorDetails')}
@@ -621,8 +622,9 @@
         <details
           class="tool-event"
           open={viewState.isOpen(disclosureKey('tool'))}
-          ontoggle={(event) =>
-            viewState.setOpen(disclosureKey('tool'), event.currentTarget.open)}
+          {@attach onDisclosureChange((open) =>
+            viewState.setOpen(disclosureKey('tool'), open),
+          )}
         >
           <summary class="tool-event-line">
             <ToolCategoryIcon

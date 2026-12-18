@@ -48,7 +48,9 @@ export function createChatViewLayout(context) {
     const observer = new ResizeObserver(() => {
       footerOverlayHeight = element.clientHeight;
     });
-    observer.observe(element);
+    // The stack's top padding also adapts to the pane height. Its content
+    // can stay the same size while the covered area changes.
+    observer.observe(element, { box: 'border-box' });
     return () => observer.disconnect();
   });
 

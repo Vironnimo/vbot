@@ -7,11 +7,14 @@
 }
 
 .messages {
-  display: flex;
   min-width: 0;
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
+  padding: 28px var(--chat-activity-reserve, 0px) 0 0;
+  /* Keep native focus scrolling and paging above the composer, too. */
+  scroll-padding-bottom: var(--chat-overlay-height, 0px);
   /* Short Sessions reserve the scrollbar's column too, so the timeline and the
      composer keep their position when the Session changes or starts to
      scroll. */
@@ -61,6 +64,8 @@
   stroke-width: 1.7;
 }
 
+/* Let the column grow to its actual height so the scroll controller sees
+   resizes of everything inside it, including feedback and transient cards. */
 .messages__content {
   display: flex;
   width: 100%;
@@ -68,7 +73,6 @@
   min-height: 100%;
   max-width: var(--chat-measure);
   margin-inline: auto;
-  flex: 1;
   flex-direction: column;
 }
 
@@ -78,17 +82,11 @@
   flex: 0 0 auto;
 }
 
-/* The floating composer stack overlays the timeline's bottom; this trailing
-   block reserves matching space so the newest message scrolls clear above
-   the composer. It lives INSIDE the content element because Chromium drops
-   both a scroller's bottom padding and a flex item's bottom margin from the
-   scroll extent once content overflows — an in-flow child always counts. */
+/* Include the floating composer and bottom gutter in the scroll extent. */
 .messages__content::after {
   content: '';
   display: block;
   flex: 0 0 auto;
-  /* 28px matches the timeline's own bottom gutter (which Chromium swallows
-     from the scroll extent once content overflows). */
   height: calc(28px + var(--chat-overlay-height, 0px));
 }
 
@@ -124,7 +122,6 @@
 }
 
 .chat-timeline-empty {
-  min-height: 100%;
   margin-inline: var(--space-lg);
 }
 

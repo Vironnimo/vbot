@@ -23,25 +23,33 @@ const projection = (session, runId, sequence, items) =>
   });
 
 describe('History and server Timeline synchronization', () => {
-  it('keeps the newer active projection while merging an older History page', () => {
-    const session = state();
-    startRun(session, { run_id: 'active' });
-    projection(session, 'active', 20, [
-      assistantRun('active', [outputItem('Latest')]),
-    ]);
-    const live = session.timelineItems[0];
-    loadHistory(session, [{ id: 'older', role: 'user', content: 'Earlier' }], {
-      items: [
-        messageItem({ id: 'older', role: 'user', content: 'Earlier' }),
-        assistantRun('active', [outputItem('Stale')]),
-      ],
-      activeRunId: 'active',
-      timelineSequence: 10,
-    });
-    expect(session.timelineItems[1]).toBe(live);
-    expect(session.timelineItems[0].id).toBe('older');
-    expect(session.timelineSequences.active).toBe(20);
-  });
+  it.each([false, true])(
+    'keeps the newer active projection while merging an older History page (reset: %s)',
+    (reset) => {
+      const session = state();
+      startRun(session, { run_id: 'active' });
+      projection(session, 'active', 20, [
+        assistantRun('active', [outputItem('Latest')]),
+      ]);
+      const live = session.timelineItems[0];
+      loadHistory(
+        session,
+        [{ id: 'older', role: 'user', content: 'Earlier' }],
+        {
+          items: [
+            messageItem({ id: 'older', role: 'user', content: 'Earlier' }),
+            assistantRun('active', [outputItem('Stale')]),
+          ],
+          activeRunId: 'active',
+          timelineSequence: 10,
+          reset,
+        },
+      );
+      expect(session.timelineItems[1]).toBe(live);
+      expect(session.timelineItems[0].id).toBe('older');
+      expect(session.timelineSequences.active).toBe(20);
+    },
+  );
 
   it('replaces a completed Run atomically on an incremental History read and retires its events', () => {
     const session = state();

@@ -1,4 +1,4 @@
-import { loadTimelineItems } from '../chatTimeline.js';
+import { loadTimelineItems, truncateTimelineForEdit } from '../chatTimeline.js';
 import {
   CHAT_STATUS_IDLE,
   applyRunOutputMeasurements,
@@ -308,20 +308,20 @@ export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
   }
   sessionState.messages = sessionState.messages.slice(0, targetIndex);
   sessionState.historyAfter = '';
+  // At the first loaded User the older-page cursor may name the record
+  // being replaced. Resume paging from the post-commit History response.
+  if (targetIndex === 0) {
+    sessionState.historyBefore = '';
+    sessionState.hasOlderHistory = false;
+    sessionState.olderHistoryError = '';
+  }
   sessionState.historyEditVersion = (sessionState.historyEditVersion ?? 0) + 1;
   sessionState.historySnapshotVersion =
     (sessionState.historySnapshotVersion ?? 0) + 1;
   sessionState.runEvents = sessionState.runEvents.filter(
     (event) => acceptedRunId && event.run_id === acceptedRunId,
   );
-  const itemIndex = sessionState.timelineItems.findLastIndex(
-    (item) =>
-      isTarget(item.message) ||
-      item.items?.some((child) => isTarget(child.message)),
-  );
-  if (itemIndex >= 0)
-    sessionState.timelineItems = sessionState.timelineItems.slice(0, itemIndex);
-  sessionState.timelineSequences = {};
+  truncateTimelineForEdit(sessionState, isTarget, acceptedRunId);
   sessionState.usage = findLastUsage(sessionState.messages);
   sessionState.runUsage = null;
   sessionState.outputSpeed = null;

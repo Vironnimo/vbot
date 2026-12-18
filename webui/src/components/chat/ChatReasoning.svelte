@@ -7,6 +7,7 @@
   import CopyButton from '../ui/CopyButton.svelte';
   import CollapseRail from './CollapseRail.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
+  import { onDisclosureChange } from './timelineViewState.svelte.js';
 
   let {
     source = '',
@@ -26,7 +27,7 @@
 <details
   class="reasoning-block"
   {open}
-  ontoggle={(event) => onOpenChange(event.currentTarget.open)}
+  {@attach onDisclosureChange(onOpenChange)}
 >
   <summary
     class="reasoning-header"

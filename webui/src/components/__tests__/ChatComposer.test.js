@@ -592,7 +592,7 @@ describe('ChatComposer', () => {
       expect(document.activeElement).toBe(composerInput());
     });
 
-    it('resets the field height after sending a tall draft', async () => {
+    it('resets the field height after clearing or sending a tall draft', async () => {
       const onSendMessage = vi.fn().mockResolvedValue(true);
       composer.mount({ onSendMessage });
       const input = composerInput();
@@ -603,7 +603,10 @@ describe('ChatComposer', () => {
 
       typeInComposer('line one\nline two\nline three');
       expect(input.style.height).toBe('144px');
+      typeInComposer('');
+      expect(input.style.height).toBe('');
 
+      typeInComposer('line one\nline two\nline three');
       submitComposer();
       await settle();
       expect(onSendMessage).toHaveBeenCalledWith(

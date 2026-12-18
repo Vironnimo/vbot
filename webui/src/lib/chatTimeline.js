@@ -95,6 +95,32 @@ function runIdOf(item) {
   return item?.runId ?? item?.run_id ?? item?.message?.history_run_id;
 }
 
+// A replacement invalidates other Runs' patch bases. Keep the base of a
+// live projection retained across that replacement, including sequence zero.
+function retainRunSequence(session, runId) {
+  const sequence = session.timelineSequences?.[runId];
+  session.timelineSequences =
+    runId && Number.isInteger(sequence) ? { [runId]: sequence } : {};
+}
+
+export function truncateTimelineForEdit(session, isTarget, acceptedRunId) {
+  const accepted = (item) => acceptedRunId && runIdOf(item) === acceptedRunId;
+  const target = session.timelineItems.findLastIndex(
+    (item) =>
+      !accepted(item) &&
+      (isTarget(item.message) ||
+        item.items?.some((child) => isTarget(child.message))),
+  );
+  // The Run stream can deliver the new input and output before chat.edit
+  // replies. Only the superseded tail belongs to the old conversation.
+  if (target >= 0) {
+    session.timelineItems = session.timelineItems.filter(
+      (item, index) => index < target || accepted(item),
+    );
+  }
+  retainRunSequence(session, acceptedRunId);
+}
+
 function retainWindowPrefix(previous, incoming) {
   if (!previous || !Number.isInteger(incoming?.window_start)) return incoming;
   const incomingIds = new Set((incoming.items ?? []).map((child) => child.id));
@@ -253,7 +279,7 @@ export function loadTimelineItems(sessionState, items, options = {}) {
         : []),
     ];
   }
-  if (options.reset) sessionState.timelineSequences = {};
+  if (options.reset) retainRunSequence(sessionState, newerLive && activeRunId);
   if (activeRunId && Number.isInteger(options.timelineSequence) && !newerLive) {
     (sessionState.timelineSequences ??= {})[activeRunId] =
       options.timelineSequence;

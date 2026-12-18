@@ -81,8 +81,12 @@ describe('ChatTimeline virtualization', () => {
     vi.restoreAllMocks();
   });
 
-  async function mountWithLayout(props) {
-    layout = installFakeLayout({ viewportHeight: VIEWPORT_HEIGHT, rowHeight });
+  async function mountWithLayout(props, options = {}) {
+    layout = installFakeLayout({
+      viewportHeight: VIEWPORT_HEIGHT,
+      rowHeight,
+      ...options,
+    });
     const bag = reactiveProps({ agentName: 'Alpha', ...props });
     timeline.mount(bag);
     await layout.settle();
@@ -164,6 +168,22 @@ describe('ChatTimeline virtualization', () => {
     }
     expect(mountedRowIds().at(-1)).toMatch(/^assistant-run-/);
     expect(mountedRowIds().length).toBeLessThan(30);
+  });
+
+  it('fills a tall viewport to the top when the initial rows are shorter than estimated', async () => {
+    const props = await mountWithLayout(
+      { sessionState: sessionWithHistory('empty', []) },
+      {
+        viewportHeight: 1100,
+        rowHeight: (row) =>
+          row.dataset.timelineItemId.startsWith('user-') ? 60 : 80,
+      },
+    );
+
+    props.sessionState = sessionWithHistory('short-rows', historyTurns(40));
+    await layout.settle();
+    expect(layout.scrollTop()).toBe(layout.maxScrollTop());
+    expect(layout.rowTop(layout.firstVisibleRowId())).toBeLessThanOrEqual(0);
   });
 
   it('keeps the reading position while rows with unexpected heights mount above and below it', async () => {
@@ -301,9 +321,13 @@ describe('ChatTimeline virtualization', () => {
     },
   );
 
-  it.each([false, true])(
-    'restores a reading position after a Session switch with width changed %s',
-    async (resize) => {
+  it.each([
+    { resize: false, tallRun: false },
+    { resize: true, tallRun: false },
+    { resize: true, tallRun: true },
+  ])(
+    'restores a reading position after a Session switch (resize=$resize, tall Run=$tallRun)',
+    async ({ resize, tallRun }) => {
       const chatState = createChatState();
       const first = sessionWithHistory(
         'session-first',
@@ -315,10 +339,24 @@ describe('ChatTimeline virtualization', () => {
         historyTurns(40, 'other-'),
         chatState,
       );
-      const props = await mountWithLayout({ sessionState: first });
-      layout.scrollTo(Math.round(layout.maxScrollTop() / 2));
+      const props = await mountWithLayout(
+        { sessionState: first },
+        {
+          rowHeight: (row) =>
+            tallRun && row.dataset.timelineItemId === 'history-run-answer-0'
+              ? 5000
+              : rowHeight(row),
+        },
+      );
+      if (tallRun) {
+        // Measure the first Run, then read several viewports into it.
+        layout.scrollTo(0);
+        await layout.settle();
+      }
+      layout.scrollTo(tallRun ? 3200 : Math.round(layout.maxScrollTop() / 2));
       await layout.settle();
       const anchorId = layout.firstVisibleRowId();
+      if (tallRun) expect(anchorId).toBe('history-run-answer-0');
       const anchorTop = layout.rowTop(anchorId);
 
       props.sessionState = second;

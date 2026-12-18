@@ -262,8 +262,9 @@
   }
 
   function scrollToActiveRow() {
+    if (!optionsElement?.isConnected) return;
     const element = document.getElementById(activeDescendantId);
-    if (!element || !optionsElement) return;
+    if (!element) return;
     const row = element.getBoundingClientRect();
     const view = optionsElement.getBoundingClientRect();
     if (row.top < view.top) optionsElement.scrollTop += row.top - view.top;

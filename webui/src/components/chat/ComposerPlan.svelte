@@ -62,14 +62,26 @@
 {/if}
 
 <style>
+  /* Give the checklist the remaining space in the tray, keeping the
+     progress and toggle visible even when the draft grows. */
+  :global(.composer-tray > .composer-plan) {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    flex-shrink: 1;
+    max-height: calc(32px + 30cqh);
+  }
+
+  :global(.composer-plan:has(.composer-plan__steps)) {
+    min-height: min(64px, 22cqh);
+  }
+
   .composer-plan__progress {
-    flex-shrink: 0;
     font-weight: 600;
     color: var(--text-med);
   }
 
   .composer-plan__current {
-    flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
     color: var(--text-hi);
@@ -78,8 +90,9 @@
   }
 
   :global(.composer-plan__steps) {
-    flex-basis: 100%;
-    max-height: 30vh;
+    grid-column: 1 / -1;
+    align-self: stretch;
+    min-height: 0;
     overflow-y: auto;
     padding-bottom: 4px;
   }

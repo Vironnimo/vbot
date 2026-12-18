@@ -520,8 +520,7 @@ export function createChatHistory({
     if (
       !sessionState?.agentId ||
       !sessionState.hasOlderHistory ||
-      sessionState.loadingOlderHistory ||
-      (!sessionState.historyBefore && sessionState.messages.length === 0)
+      sessionState.loadingOlderHistory
     ) {
       return false;
     }
