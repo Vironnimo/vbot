@@ -87,26 +87,31 @@ def _reasoning_text(
     for index, item in items:
         if item.get("type") != "reasoning":
             continue
-        summary = []
-        for section, text in _indexed_text_parts(item.get("summary"), {"summary_text", "text"}):
-            summary.append(text)
+        summary, content = _reasoning_item_parts(item)
+        for section, text in summary.items():
             if text:
                 sections[index, section] = (parts.tell(), text)
                 if parts.tell():
                     parts.write("\n\n")
                 parts.write(text)
-        content = _content_text_parts(
-            item.get("content"),
-            {"summary_text", "reasoning_text", "output_text", "text"},
-        )
         # A translated Responses item can mirror the same text in both fields.
         # Keep the complete item for replay but present its text only once.
-        if content != summary:
-            parts.writelines(content)
+        if list(content.values()) != list(summary.values()):
+            parts.writelines(
+                text for section, text in content.items() if text != summary.get(section)
+            )
         extra = item.get("text")
         if isinstance(extra, str):
             parts.write(extra)
     return parts.getvalue() or None, sections
+
+
+def _reasoning_item_parts(item: Mapping[str, Any]) -> tuple[dict[int, str], dict[int, str]]:
+    summary = _indexed_text_parts(item.get("summary"), {"summary_text", "text"})
+    content = _indexed_text_parts(
+        item.get("content"), {"summary_text", "reasoning_text", "output_text", "text"}
+    )
+    return dict(summary), dict(content)
 
 
 def _message_output_text_parts(content: Any) -> list[str]:

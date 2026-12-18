@@ -16,6 +16,7 @@ from core.providers._responses_output import (
     _extract_reasoning_meta,
     _extract_responses_usage,
     _message_output_text_parts,
+    _reasoning_item_parts,
     _reasoning_text,
     responses_terminal_outcome,
 )
@@ -60,6 +61,47 @@ from core.utils.http_status import parse_rate_limit_retry_after, parse_retry_aft
 
 
 @dataclass
+class _ReasoningPart:
+    """A gateway may stream the very same part as both summary and content."""
+
+    summary_first: bool
+    first: StringIO = field(default_factory=StringIO)
+    other: StringIO = field(default_factory=StringIO)
+    separate: bool = False
+
+    @property
+    def mirrored(self) -> bool:
+        return not self.separate and self.first.tell() == self.other.tell() > 0
+
+    def displayed(self, text: str) -> bool:
+        return self.first.getvalue().startswith(text) or (
+            self.separate and text == self.other.getvalue()
+        )
+
+    def append(self, text: str, *, summary: bool, snapshot: bool) -> list[tuple[bool, str]]:
+        first = summary == self.summary_first
+        parts = self.first if first else self.other
+        if snapshot:
+            if not text.startswith(parts.getvalue()):
+                return []
+            text = text[parts.tell() :]
+        if not text:
+            return []
+        parts.write(text)
+        # Stream the first channel immediately. Chunk boundaries can differ,
+        # so withhold the other only while their common prefix still matches.
+        if self.separate or not self.other.tell():
+            return [(summary, text)]
+        visible = [(summary, text)] if first else []
+        end = min(self.first.tell(), self.other.tell())
+        start = parts.tell() - len(text)
+        if start < end and self.first.getvalue()[start:end] != self.other.getvalue()[start:end]:
+            self.separate = True
+            visible.append((not self.summary_first, self.other.getvalue()))
+        return visible
+
+
+@dataclass
 class ResponsesStreamState:
     """State needed to normalize one Responses SSE stream."""
 
@@ -87,6 +129,7 @@ class ResponsesStreamState:
     open_output_section: tuple[int | None, int] | None = None
     unindexed_text_position: int = 0
     emitted_reasoning_text: StringIO = field(default_factory=StringIO)
+    reasoning_parts: dict[tuple[int, int], _ReasoningPart] = field(default_factory=dict)
     summary_sections: dict[tuple[int, int], tuple[int, StringIO]] = field(default_factory=dict)
     reasoning_meta: dict[str, Any] | None = None
     output_items_by_index: dict[int, dict[str, Any]] = field(default_factory=dict)
@@ -246,18 +289,18 @@ def normalize_responses_stream_event(
         text = _joined_or_none(_message_output_text_parts([event_data.get("part")]))
         return _output_text_delta(event_data, state, text, snapshot=True)
     if event_type in REASONING_SUMMARY_DELTA_EVENTS:
-        if "summary_text" in event_type:
-            return _summary_delta(event_data, state)
-        return _reasoning_delta(event_data, state)
+        return _reasoning_delta(event_data, state, summary="summary_text" in event_type)
     if event_type == "response.reasoning_summary_text.done":
-        return _summary_delta(event_data, state, snapshot=True)
+        return _reasoning_delta(event_data, state, summary=True, snapshot=True)
     if event_type in {
         "response.reasoning_summary_part.added",
         "response.reasoning_summary_part.done",
     }:
         part = event_data.get("part")
         if isinstance(part, Mapping):
-            return _summary_delta({**event_data, "text": part.get("text")}, state, snapshot=True)
+            return _reasoning_delta(
+                {**event_data, "text": part.get("text")}, state, summary=True, snapshot=True
+            )
         return []
     if event_type == "response.function_call_arguments.delta":
         return _function_arguments_delta(event_data, state)
@@ -368,12 +411,39 @@ def _output_text_delta(
 def _reasoning_delta(
     event_data: Mapping[str, Any],
     state: ResponsesStreamState,
+    *,
+    summary: bool,
+    snapshot: bool = False,
 ) -> list[dict[str, Any]]:
-    text = event_data.get("delta")
+    text = event_data.get("text" if snapshot else "delta")
     if not isinstance(text, str) or not text:
         return []
-    state.emitted_reasoning_text.write(text)
-    return [{"type": "reasoning_delta", "text": text}]
+    index = event_data.get("summary_index" if summary else "content_index", 0)
+    if not _is_integer(index) or index < 0:
+        if summary:
+            return []
+        index = 0
+    key = (_output_index(event_data, state) or 0, index)
+    part = state.reasoning_parts.get(key)
+    separator = ""
+    if part is None:
+        # A mirrored section can start on either channel. Preserve the
+        # paragraph boundary even when the next plain delta arrives first.
+        if state.reasoning_parts and next(reversed(state.reasoning_parts.values())).mirrored:
+            separator = "\n\n"
+        part = state.reasoning_parts[key] = _ReasoningPart(summary)
+    deltas: list[dict[str, Any]] = []
+    for is_summary, fragment in part.append(text, summary=summary, snapshot=snapshot):
+        if is_summary:
+            if snapshot and summary:
+                deltas.extend(_summary_delta(key, text, state, snapshot=True))
+            else:
+                deltas.extend(_summary_delta(key, fragment, state))
+        else:
+            fragment = separator + fragment
+            state.emitted_reasoning_text.write(fragment)
+            deltas.append({"type": "reasoning_delta", "text": fragment})
+    return deltas
 
 
 def _output_index(event_data: Mapping[str, Any], state: ResponsesStreamState) -> int | None:
@@ -390,19 +460,12 @@ def _output_index(event_data: Mapping[str, Any], state: ResponsesStreamState) ->
 
 
 def _summary_delta(
-    event_data: Mapping[str, Any],
+    key: tuple[int, int],
+    text: str,
     state: ResponsesStreamState,
     *,
     snapshot: bool = False,
 ) -> list[dict[str, Any]]:
-    text = event_data.get("text" if snapshot else "delta")
-    if not isinstance(text, str) or not text:
-        return []
-    output_index = _output_index(event_data, state) or 0
-    summary_index = event_data.get("summary_index", 0)
-    if not isinstance(summary_index, int) or isinstance(summary_index, bool) or summary_index < 0:
-        return []
-    key = (output_index, summary_index)
     section = state.summary_sections.get(key)
     if section is None:
         section = (len(state.summary_sections), StringIO())
@@ -427,14 +490,27 @@ def _summary_delta(
     ]
 
 
+def _reasoning_already_displayed(state: ResponsesStreamState) -> bool:
+    """A snapshot can list summary first even when the content arrived first."""
+    for index, item in state.output_items_by_index.items():
+        if item.get("type") != "reasoning":
+            continue
+        if item.get("text"):
+            return False
+        for fields in _reasoning_item_parts(item):
+            for position, text in fields.items():
+                part = state.reasoning_parts.get((index, position))
+                if not part or not part.displayed(text):
+                    return False
+    return True
+
+
 def _snapshot_reasoning_deltas(
     state: ResponsesStreamState, *, terminal: bool = False
 ) -> list[dict[str, Any]]:
     """Complete both plain and summary text in the order of the output items."""
     full, sections = _reasoning_text(sorted(state.output_items_by_index.items()))
     emitted = state.emitted_reasoning_text
-    if not full or emitted.getvalue().startswith(full):
-        return []
     deltas: list[dict[str, Any]] = []
 
     def append_plain(text: str) -> None:
@@ -444,6 +520,19 @@ def _snapshot_reasoning_deltas(
             delta["streamed"] = False
         deltas.append(delta)
 
+    if terminal:
+        # A stream can finish with empty or partial output. If the second
+        # channel had more text than the first, don't lose its unseen tail.
+        for (index, position), part in state.reasoning_parts.items():
+            if part.separate or part.other.tell() <= part.first.tell():
+                continue
+            fields = _reasoning_item_parts(state.output_items_by_index.get(index, {}))
+            longer = part.other.getvalue()
+            if any(channel.get(position, "").startswith(longer) for channel in fields):
+                continue
+            append_plain(longer[part.first.tell() :])
+    if not full or emitted.getvalue().startswith(full) or _reasoning_already_displayed(state):
+        return deltas
     # An item snapshot can mirror already streamed plain text as a summary.
     # Match the visible prefix, independent of sparse or missing output indices.
     # If a snapshot omits earlier output, keep the per-section and overlap fallback.
@@ -454,13 +543,7 @@ def _snapshot_reasoning_deltas(
                 continue
             if start > emitted.tell():
                 append_plain(full[emitted.tell() : start])
-        deltas.extend(
-            _summary_delta(
-                {"output_index": index, "summary_index": section, "text": text},
-                state,
-                snapshot=True,
-            )
-        )
+        deltas.extend(_summary_delta((index, section), text, state, snapshot=True))
     if suffix := _text_backfill_delta(full, emitted.getvalue()):
         append_plain(suffix)
     return deltas
