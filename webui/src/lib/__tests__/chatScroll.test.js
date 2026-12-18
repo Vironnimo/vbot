@@ -149,6 +149,29 @@ describe('createChatScrollController', () => {
     },
   );
 
+  it('lets small upward steps leave the live tail until scrolling back down', () => {
+    const container = createClampedContainer();
+    const controller = createController(container);
+    controller.sessionChanged('session-a');
+    controller.contentChanged();
+    container.scrollTop -= 14;
+    container.dispatchScroll();
+    container.scrollHeight += 20;
+    controller.contentChanged();
+    expect(container.scrollTop).toBe(1486);
+    controller.sessionChanged('session-b');
+    controller.contentChanged();
+    controller.sessionChanged('session-a');
+    controller.contentChanged();
+    expect(container.scrollTop).toBe(1486);
+    container.scrollTop += 12;
+    container.dispatchScroll();
+    container.scrollHeight += 20;
+    controller.contentChanged();
+    expect(container.scrollTop).toBe(1540);
+    controller.destroy();
+  });
+
   it('keeps following after upward input that cannot move a short timeline', () => {
     const container = createClampedContainer();
     container.scrollHeight = 500;
@@ -306,6 +329,10 @@ describe('createChatScrollController', () => {
       expect(requestLoadOlder).toHaveBeenCalledTimes(2);
       pages[1].reject(new Error('offline'));
       await settle();
+      // A render sees movement away from the failure before the scroll
+      // event. It must not interpret that movement as an upward retry.
+      container.scrollTop = 40;
+      controller.renderPlan([]);
       controller.rendered();
       controller.contentChanged();
       expect(requestLoadOlder).toHaveBeenCalledTimes(2);

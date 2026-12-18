@@ -464,9 +464,13 @@ describe('ChatTimeline virtualization', () => {
     },
   );
 
-  it.each([0, 20])(
-    'keeps the reading position when older History loads at %i px',
-    async (top) => {
+  it.each([
+    { top: 0, travel: 0 },
+    { top: 20, travel: 0 },
+    { top: 30, travel: 30 },
+  ])(
+    'keeps the reading position on prepend with $travel px of motion pending at $top px',
+    async ({ top, travel }) => {
       let props = null;
       const onLoadOlder = vi.fn(async () => {
         props.sessionState.timelineItems = [
@@ -491,11 +495,18 @@ describe('ChatTimeline virtualization', () => {
       props.hasOlderHistory = true;
       flushSync();
       layout.scrollTo(top, { upward: true });
+      if (travel) {
+        // The prepend commits between wheel and scroll. The browser then
+        // moves relative to the corrected position, in the same frame.
+        flushSync();
+        expectSameTop(layout.rowTop(anchorId), anchorTop);
+        layout.scrollTo(layout.scrollTop() - travel, { upward: false });
+      }
       await layout.settle();
 
       expect(onLoadOlder).toHaveBeenCalledTimes(1);
       expect(anchorId).toBe('recent-user-0');
-      expectSameTop(layout.rowTop(anchorId), anchorTop);
+      expectSameTop(layout.rowTop(anchorId), anchorTop + travel);
       expect(layout.scrollTop()).toBeGreaterThan(0);
     },
   );

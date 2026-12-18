@@ -113,20 +113,24 @@ function retainRunSequence(session, runId) {
 
 export function truncateTimelineForEdit(session, isTarget, acceptedRunId) {
   const accepted = (item) => acceptedRunId && runIdOf(item) === acceptedRunId;
-  const target = session.timelineItems.findLastIndex(
-    (item) =>
-      !accepted(item) &&
-      (isTarget(item.message) ||
-        item.items?.some((child) => isTarget(child.message))),
-  );
+  let target;
   // The Run stream can deliver the new input and output before chat.edit
   // replies. Only the superseded tail belongs to the old conversation.
-  if (target >= 0) {
+  for (let index = session.timelineItems.length - 1; index >= 0; index--) {
+    const row = session.timelineItems[index];
+    if (accepted(row)) continue;
+    target = isTarget(row.message)
+      ? row.message
+      : row.items?.findLast((child) => isTarget(child.message))?.message;
+    if (!target) continue;
     session.timelineItems = session.timelineItems.filter(
-      (item, index) => index < target || accepted(item),
+      (item, i) => i < index || accepted(item),
     );
+    break;
   }
-  retainRunSequence(session, acceptedRunId);
+  target ??= session.messages.findLast(isTarget);
+  if (target) retainRunSequence(session, acceptedRunId);
+  return target;
 }
 
 // A reconnect only sends the last children. Adjacency cannot establish

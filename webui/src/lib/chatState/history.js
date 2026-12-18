@@ -317,11 +317,18 @@ function findLastUsage(messages) {
 export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
   const isTarget = (message) =>
     message?.role === 'user' && message.id === messageId;
-  const targetIndex = (sessionState?.messages ?? []).findLastIndex(isTarget);
-  if (targetIndex < 0) {
-    return false;
-  }
-  sessionState.messages = sessionState.messages.slice(0, targetIndex);
+  const target = truncateTimelineForEdit(sessionState, isTarget, acceptedRunId);
+  if (!target) return false;
+  // A durable Run snapshot can expose an editable Steer before the next
+  // History read. Its sequence protects an older User with the same id.
+  const messages = sessionState.messages;
+  let targetIndex = Number.isInteger(target.history_sequence)
+    ? messages.findIndex(
+        (record) => record.history_sequence >= target.history_sequence,
+      )
+    : messages.findLastIndex(isTarget);
+  if (targetIndex < 0) targetIndex = messages.length;
+  sessionState.messages = messages.slice(0, targetIndex);
   sessionState.historyAfter = '';
   // At the first loaded User the older-page cursor may name the record
   // being replaced. Resume paging from the post-commit History response.
@@ -336,7 +343,6 @@ export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
   sessionState.runEvents = sessionState.runEvents.filter(
     (event) => acceptedRunId && event.run_id === acceptedRunId,
   );
-  truncateTimelineForEdit(sessionState, isTarget, acceptedRunId);
   sessionState.usage = findLastUsage(sessionState.messages);
   sessionState.runUsage = null;
   sessionState.outputSpeed = null;
