@@ -1695,6 +1695,21 @@ def test_own_home_wins_over_a_shared_skill_of_the_same_name(tmp_path: Path) -> N
     before = shared.read_bytes()
     own = harness.document("deploy")
     own.parent.mkdir(parents=True)
+    damaged = b"---\nname: deploy\nmetadata: {vbot: {requirements: {bogus: true}}}\n---\nBody\n"
+    own.write_bytes(damaged)
+    refused = harness.run(
+        {
+            "action": "write_file",
+            "scope": "private",
+            "name": "deploy",
+            "file_path": "references/notes.md",
+            "content": "private notes",
+        }
+    )
+    assert refused["error"]["code"] == "skill_write_rejected"
+    assert own.read_bytes() == damaged
+    assert not any((p.parent / "references/notes.md").exists() for p in (own, shared))
+
     own.write_text(_skill_md("deploy", "My own copy.", "# Own\n"), encoding="utf-8")
 
     patched = harness.run(
