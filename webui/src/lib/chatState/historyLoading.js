@@ -669,6 +669,7 @@ export function createChatHistory({
       pending.generation === boundary.generation
     )
       return pending.result;
+    delete sessionState.runHistoryErrors[runId];
     reads.runs.set(runId, boundary);
     const currentGap = () =>
       reads.current() &&
@@ -720,9 +721,9 @@ export function createChatHistory({
         return fail(errorMessage(error));
       }
       if (gap !== currentGap()) continue;
-      const merged = mergeRunChildPage(sessionState, page);
-      if (merged) retainHistory(sessionState);
-      return merged;
+      if (!mergeRunChildPage(sessionState, page)) return fail();
+      retainHistory(sessionState);
+      return true;
     }
     return false;
   }

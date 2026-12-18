@@ -274,7 +274,9 @@ describe('History reads', () => {
     expect(controller.search.error).toBe('offline');
     expect(session.actionError).toBe('unrelated');
 
-    expect(await controller.search.select(childHit, reveal)).toBe(true);
+    const retry = controller.search.select(childHit, reveal);
+    expect(controller.runHistoryError(session, gap)).toBe('');
+    expect(await retry).toBe(true);
     expect(reveal.mock.calls[0][0].itemId).toBe('old');
     expect(controller.runHistoryError(session, gap)).toBe('');
     expect(controller.search.error).toBe('');

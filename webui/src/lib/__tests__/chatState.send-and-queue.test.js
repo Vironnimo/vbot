@@ -812,67 +812,90 @@ describe('send and edit admission', () => {
     expect(sessionState.actionError).toBe(`${t('chat.editError')} busy`);
   });
 
-  it('preserves accepted edit events that arrived before its response', async () => {
-    const response = deferred();
-    const { controller, chatState } = setupController({
-      operationOverrides: { editChatMessage: vi.fn(() => response.promise) },
-    });
-    const session = ensureSessionState(chatState, 'alpha', 'session');
-    const earlier = { id: 'target', role: 'user', content: 'Earlier' };
-    session.messages = [earlier, { ...earlier, content: 'Old' }];
-    session.timelineItems = [
-      messageItem(earlier, { id: 'earlier' }),
-      messageItem(session.messages[1]),
-      assistantRun('old', [outputItem('Old reply')]),
-    ];
-    const editing = controller.editMessage(session, 'target', 'New');
-    appendRunEvent(session, {
-      run_id: 'edit',
-      sequence: 1,
-      type: 'run_started',
-    });
-    applyTimelineEvent(session, 'timeline_snapshot', {
-      run_id: 'edit',
-      sequence: 2,
-      items: [
-        messageItem(
-          { id: 'new-input', role: 'user', content: 'New' },
-          { run_id: 'edit' },
-        ),
-        assistantRun('edit', [outputItem('Reply')]),
-      ],
-    });
-    response.resolve({
-      run_id: 'edit',
-      status: 'running',
-      sse_url: '/edit',
-      events: [],
-    });
-    await editing;
-    expect(session.currentRun.runId).toBe('edit');
-    expect(session.timelineItems.map((item) => item.id)).toEqual([
-      'earlier',
-      'new-input',
-      'assistant-run-edit',
-    ]);
-    expect(
-      applyTimelineEvent(session, 'timeline_update', {
+  it.each(['history', 'snapshot Steer'])(
+    'preserves accepted edit events that arrived before its response (%s)',
+    async (source) => {
+      const response = deferred();
+      const { controller, chatState } = setupController({
+        operationOverrides: { editChatMessage: vi.fn(() => response.promise) },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'session');
+      const earlier = {
+        id: 'target',
+        role: 'user',
+        content: 'Earlier',
+        history_sequence: 8,
+      };
+      const previous = {
+        ...earlier,
+        content: 'Old',
+        editable: true,
+        history_sequence: 11,
+      };
+      const stored = source === 'history';
+      session.messages = stored ? [earlier, previous] : [earlier];
+      const steer = {
+        id: 'steer',
+        type: 'user_message',
+        message: previous,
+      };
+      session.timelineItems = [
+        messageItem(earlier, { id: 'earlier' }),
+        ...(stored ? [messageItem(previous)] : []),
+        assistantRun('old', [
+          ...(stored ? [] : [steer]),
+          outputItem('Old reply'),
+        ]),
+      ];
+      const editing = controller.editMessage(session, 'target', 'New');
+      appendRunEvent(session, {
         run_id: 'edit',
-        sequence: 3,
-        base_sequence: 2,
-        run: { id: 'assistant-run-edit' },
-        child_updates: [{ id: 'output-one', append: { content: '!' } }],
-      }),
-    ).toBe(true);
-    expect(
-      countTimelineTextOccurrences(
-        visibleTimelineItemsForRender(session),
-        'Reply!',
-      ),
-    ).toBe(1);
-    expect(session.messages).toEqual([earlier]);
-    controller.destroy();
-  });
+        sequence: 1,
+        type: 'run_started',
+      });
+      applyTimelineEvent(session, 'timeline_snapshot', {
+        run_id: 'edit',
+        sequence: 2,
+        items: [
+          messageItem(
+            { id: 'new-input', role: 'user', content: 'New' },
+            { run_id: 'edit' },
+          ),
+          assistantRun('edit', [outputItem('Reply')]),
+        ],
+      });
+      response.resolve({
+        run_id: 'edit',
+        status: 'running',
+        sse_url: '/edit',
+        events: [],
+      });
+      await editing;
+      expect(session.currentRun.runId).toBe('edit');
+      expect(session.timelineItems.map((item) => item.id)).toEqual([
+        'earlier',
+        'new-input',
+        'assistant-run-edit',
+      ]);
+      expect(
+        applyTimelineEvent(session, 'timeline_update', {
+          run_id: 'edit',
+          sequence: 3,
+          base_sequence: 2,
+          run: { id: 'assistant-run-edit' },
+          child_updates: [{ id: 'output-one', append: { content: '!' } }],
+        }),
+      ).toBe(true);
+      expect(
+        countTimelineTextOccurrences(
+          visibleTimelineItemsForRender(session),
+          'Reply!',
+        ),
+      ).toBe(1);
+      expect(session.messages).toEqual([earlier]);
+      controller.destroy();
+    },
+  );
 
   it('reconciles an accepted edit without replacing its live successor Run', async () => {
     const response = deferred();
