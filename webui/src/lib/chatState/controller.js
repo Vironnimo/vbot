@@ -524,6 +524,30 @@ export function createChatController({
     }
   }
 
+  // Admission starts the Run. Only its persisted User event proves that an
+  // updated History read will see the edit and its new paging boundary.
+  // If that event beats admission, finish trimming the old tail first.
+  const pendingEdits = new WeakMap();
+
+  function refreshEditedHistory(session) {
+    if (isDisplayedSession(session.agentId, session.sessionId)) {
+      void loadHistoryForSession(session.agentId, session.sessionId, {
+        background: true,
+      });
+    }
+  }
+
+  function editPersisted(payload) {
+    const agent = formatAgentAddress(payload.agent_id, payload.project_id);
+    const sessionId = payload.session_id;
+    history.invalidatePreparedHistory({ agentAddress: agent, sessionId });
+    const session = chatState.sessions[sessionKey(agent, sessionId)];
+    if (!session || session.historyRuns[payload.run_id]?.complete) return;
+    const pending = pendingEdits.get(session);
+    if (pending) pending.persisted = true;
+    else refreshEditedHistory(session);
+  }
+
   async function editMessage(sessionState, messageId, content) {
     if (!sessionState || !messageId) {
       return { kind: 'ignored' };
@@ -533,6 +557,8 @@ export function createChatController({
     const generation = sessionState.historyGeneration;
     const replaced = () =>
       generation && generation !== sessionState.historyGeneration;
+    const pending = { persisted: false };
+    pendingEdits.set(sessionState, pending);
     try {
       const run = await operations.editChatMessage({
         agent_id: sessionState.agentId,
@@ -546,6 +572,10 @@ export function createChatController({
       if (!replaced())
         sessionState.actionError = `${t('chat.editError')} ${errorMessage(error)}`;
       return { kind: 'failed' };
+    } finally {
+      if (pendingEdits.get(sessionState) === pending)
+        pendingEdits.delete(sessionState);
+      if (pending.persisted && !replaced()) refreshEditedHistory(sessionState);
     }
   }
 
@@ -732,6 +762,11 @@ export function createChatController({
     events.forEach((serverEvent, index) => {
       if (!earlyRunStarts.has(from + index)) {
         runStream.handleServerEvent(serverEvent);
+        if (
+          serverEvent?.payload?.history === 'replaced' &&
+          serverEvent.payload.run_event_type === 'user_message_persisted'
+        )
+          editPersisted(serverEvent.payload);
       }
     });
     earlyRunStarts.clear();

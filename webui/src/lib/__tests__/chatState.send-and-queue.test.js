@@ -7,6 +7,7 @@ import {
   visibleTimelineItemsForRender,
 } from '../chatState.js';
 import { ApiClientError } from '../api/transport.js';
+import { applyTimelineEvent } from '../chatTimeline.js';
 import { t } from '../i18n.js';
 import {
   changedWidgetStates,
@@ -16,6 +17,8 @@ import {
 } from '../widgetStates.svelte.js';
 import {
   assistantRun,
+  messageItem,
+  outputItem,
   toolItem,
 } from '../../components/__tests__/timelineItems.support.js';
 import {
@@ -809,13 +812,28 @@ describe('send and edit admission', () => {
     const session = ensureSessionState(chatState, 'alpha', 'session');
     const earlier = { id: 'target', role: 'user', content: 'Earlier' };
     session.messages = [earlier, { ...earlier, content: 'Old' }];
+    session.timelineItems = [
+      messageItem(earlier, { id: 'earlier' }),
+      messageItem(session.messages[1]),
+      assistantRun('old', [outputItem('Old reply')]),
+    ];
     const editing = controller.editMessage(session, 'target', 'New');
     appendRunEvent(session, {
       run_id: 'edit',
       sequence: 1,
       type: 'run_started',
     });
-    applyOutputSnapshot(session, 'edit', 2, 'Reply');
+    applyTimelineEvent(session, 'timeline_snapshot', {
+      run_id: 'edit',
+      sequence: 2,
+      items: [
+        messageItem(
+          { id: 'new-input', role: 'user', content: 'New' },
+          { run_id: 'edit' },
+        ),
+        assistantRun('edit', [outputItem('Reply')]),
+      ],
+    });
     response.resolve({
       run_id: 'edit',
       status: 'running',
@@ -823,12 +841,25 @@ describe('send and edit admission', () => {
       events: [],
     });
     await editing;
-    // The accepted Run start remains present after the edit acknowledgement.
     expect(session.currentRun.runId).toBe('edit');
+    expect(session.timelineItems.map((item) => item.id)).toEqual([
+      'earlier',
+      'new-input',
+      'assistant-run-edit',
+    ]);
+    expect(
+      applyTimelineEvent(session, 'timeline_update', {
+        run_id: 'edit',
+        sequence: 3,
+        base_sequence: 2,
+        run: { id: 'assistant-run-edit' },
+        child_updates: [{ id: 'output-one', append: { content: '!' } }],
+      }),
+    ).toBe(true);
     expect(
       countTimelineTextOccurrences(
         visibleTimelineItemsForRender(session),
-        'Reply',
+        'Reply!',
       ),
     ).toBe(1);
     expect(session.messages).toEqual([earlier]);
