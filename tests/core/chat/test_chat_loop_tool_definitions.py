@@ -164,6 +164,7 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
     definition = definitions[shell_name]
     assert "SSH" in definition["description"]
     assert "env_keys" not in definition["parameters"]["properties"]
+    assert "detached" not in definition["parameters"]["properties"]
 
 
 @pytest.mark.asyncio

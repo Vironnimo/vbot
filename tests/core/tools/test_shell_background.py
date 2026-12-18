@@ -18,6 +18,7 @@ from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.tools import _command_output as command_output_module
 from core.tools import _shell_results as shell_results
+from core.tools import command_manager
 from core.tools import shell as shell_module
 from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME, register_background_tasks_tool
 from core.tools.file_state import os_error_reason
@@ -59,6 +60,21 @@ def log_file(text: str) -> str:
     assert match is not None, text
     assert Path(match[1]).is_file()
     return match[1]
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_detached_start_is_never_replayed_or_tracked(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    start = AsyncMock(return_value=None)
+    monkeypatch.setattr(command_manager, "start_detached", start)
+    result = await shell.call({"command": "serve", "detached": True})
+    assert result["error"]["code"] == "command_start_unknown"
+    assert result["error"]["retryable"] is False
+    start.assert_awaited_once()
+    assert not shell.launcher.processes and not shell.manager.commands([OWNER])
 
 
 @pytest.mark.parametrize(

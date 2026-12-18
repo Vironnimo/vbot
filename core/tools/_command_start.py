@@ -17,6 +17,7 @@ from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import OwnerWorkerPools, finish_despite_cancel
 
+from ._command_detached import DetachedStart, launch_detached
 from ._command_output import CommandOutput, open_log
 from ._command_record import BlockingRunner, CommandRecord, CommandServices
 from ._command_types import (
@@ -31,6 +32,7 @@ from ._command_types import (
 )
 from ._interpreter_host import InterpreterHost
 from ._powershell import PowerShellRequest
+from ._shell_launch import HostShellStart
 from .process_tree import ProcessTreeTracker
 
 _LOGGER = get_logger("tools.command_manager")
@@ -52,6 +54,11 @@ def command_io_worker(owner: object) -> BlockingRunner:
 
 def command_stop_worker(owner: object) -> BlockingRunner:
     return _command_worker(_COMMAND_STOP, owner)
+
+
+async def start_detached(start: HostShellStart, cwd: Path) -> DetachedStart | None:
+    """Give this launch its own I/O capacity until the OS handoff settles."""
+    return await _COMMAND_IO.for_owner(object()).run(launch_detached, start, cwd)
 
 
 @dataclass(frozen=True, slots=True)

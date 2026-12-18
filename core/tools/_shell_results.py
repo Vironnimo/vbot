@@ -18,7 +18,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Sequence
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from core.permissions import PermissionBoundary
@@ -29,6 +29,7 @@ from core.tools.command_manager import (
     COMMAND_HEAD_CHARS,
     COMMAND_TAIL_CHARS,
     CommandReport,
+    NotRunReason,
     StopReason,
 )
 from core.tools.file_state import os_error_reason
@@ -314,8 +315,16 @@ def not_run_problem(report: CommandReport) -> tuple[str, bool] | None:
     The request receipt and its refusal codes establish ``CommandReport.not_run``.
     A fixed exit code alone can be the command's.
     """
-    problem = _not_run_problem(report)
-    if problem is None or not report.consumed_once_secrets:
+    return powershell_start_problem(
+        report.not_run, report.workdir, report.consumed_once_secrets, report.ssh_host
+    )
+
+
+def powershell_start_problem(
+    reason: NotRunReason | None, workdir: PurePath, spent: bool, ssh_host: str | None = None
+) -> tuple[str, bool] | None:
+    problem = _not_run_problem(reason, workdir, spent, ssh_host)
+    if problem is None or not spent:
         return problem
     return f"{problem[0]} {CONSUMED_SECRETS_NOTE}", False
 
@@ -325,30 +334,31 @@ CONSUMED_SECRETS_NOTE = (
 )
 
 
-def _not_run_problem(report: CommandReport) -> tuple[str, bool] | None:
-    if report.not_run == "request_unreadable":
+def _not_run_problem(
+    reason: NotRunReason | None, workdir: PurePath, spent: bool, ssh_host: str | None
+) -> tuple[str, bool] | None:
+    if reason == "request_unreadable":
         problem = "vBot could not pass the command to the shell."
-        if not report.consumed_once_secrets:
+        if not spent:
             problem += f" {RUN_AGAIN}"
         return problem, True
-    if report.not_run == "language_mode_unavailable":
+    if reason == "language_mode_unavailable":
         return (
             "PowerShell's language mode prevents vBot from starting the command. Tell the user.",
             False,
         )
-    if report.not_run == "guards_unavailable":
+    if reason == "guards_unavailable":
         return "vBot could not load its PowerShell command guards. Tell the user.", False
-    if report.not_run != "workdir_unavailable":
+    if reason != "workdir_unavailable":
         return None
-    path = model_path(report.workdir)
-    if report.ssh_host:
+    path = model_path(workdir)
+    if ssh_host:
         return (
-            f"PowerShell could not enter {path} on {report.ssh_host}. Check the SSH workdir.",
+            f"PowerShell could not enter {path} on {ssh_host}. Check the SSH workdir.",
             False,
         )
-    local_workdir = report.local_workdir
     try:
-        missing = local_workdir is not None and not is_dir_strict(local_workdir)
+        missing = isinstance(workdir, Path) and not is_dir_strict(workdir)
     except OSError:
         missing = False
     if missing:
@@ -1057,6 +1067,7 @@ __all__ = [
     "lost_output",
     "named_tools",
     "not_run_problem",
+    "powershell_start_problem",
     "output_location",
     "output_encoding_note",
     "process_text",

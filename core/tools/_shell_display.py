@@ -54,6 +54,8 @@ def command_result_details(data: JsonObject) -> list[JsonObject]:
     """Show the output and each fact about what ran, including processes still alive."""
     blocks = [display_text("output", source="result", path=("data", "output"))]
     status = data.get("status")
+    if status == "detached" and isinstance(data.get("pid"), int):
+        blocks = [display_notice("info", f"Started independently of vBot (PID {data['pid']}).")]
     if status == "running":
         blocks.append(display_notice("info", "The command continues in the background."))
     if status == "not_run":

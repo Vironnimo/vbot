@@ -46,6 +46,7 @@ def project_ssh_process_definitions(
                 + f" {_DEDICATED_TOOL}"
             )
             properties.pop("env_keys", None)
+            properties.pop("detached", None)
             if background := properties.get("run_in_background"):
                 properties["run_in_background"] = {
                     **background,

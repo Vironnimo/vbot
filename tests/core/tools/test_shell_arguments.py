@@ -34,6 +34,8 @@ NOT_RUN = f"{SHELL_MODEL_NAME} was not run: "
         ({"command": "ls", "timeout_secs": 5}, {"command": "ls", "timeout_seconds": 5}),
         ({"command": "ls", "mode": "auto"}, {"command": "ls", "run_in_background": False}),
         ({"command": "ls", "mode": "bg"}, {"command": "ls", "run_in_background": True}),
+        ({"command": "ls", "mode": "detached"}, {"command": "ls", "run_in_background": True}),
+        ({"command": "ls", "detach": "true"}, {"command": "ls", "detached": True}),
         ({"command": "ls", "mode": ""}, {"command": "ls"}),
         ({"command": "ls", "run_in_background": ""}, {"command": "ls"}),
         ({"command": "ls", "background": "true"}, {"command": "ls", "run_in_background": True}),
