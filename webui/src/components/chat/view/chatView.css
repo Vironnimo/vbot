@@ -32,6 +32,8 @@
 }
 
 .chat-view__surface {
+  --chat-overlap: 38px;
+
   position: relative;
   display: flex;
   min-width: 0;
@@ -105,30 +107,29 @@
   overflow: hidden;
 }
 
-/* The composer stack floats over the full-height timeline: content scrolls
-    out from behind it instead of the viewport shrinking with every composer
-    autosize. The stack itself is click-transparent (its gradient scrim lets
-    wheel and pointer input reach the timeline beneath); only the actual
-    banners, queue editor, and composer catch input. */
+/* The stack takes its real height in the column. Only a narrow strip
+   overlaps the scrollport, so text fades under the rounded top edge. */
 .chat-view__footer-stack {
-  position: absolute;
-  /* Ends before the timeline's scrollbar column so the scrollbar stays
-      visible over its full height instead of disappearing behind us. */
-  right: calc(
+  position: relative;
+  flex: none;
+  margin-top: calc(-1 * var(--chat-overlap));
+  margin-right: calc(
     var(--chat-scrollbar-width, 0px) + var(--chat-activity-reserve, 0px)
   );
-  bottom: 0;
-  left: 0;
   z-index: 3;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-height: var(--chat-overlap);
   /* Keep a reading area even in a stacked Chat. Size the children against
      this pane, since the window can be much taller. Leave overflow visible
      here for autocomplete and toasts that open above the composer. */
   max-height: 66%;
   padding-top: min(26px, 4cqh);
-  background: linear-gradient(to top, var(--bg) 72%, transparent);
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--bg) var(--chat-overlap)
+  );
   pointer-events: none;
 }
 

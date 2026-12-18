@@ -14,6 +14,8 @@ import {
   selectAgent,
   selectedAgent,
   sessionKey,
+  sessionGenerationKey,
+  beginSessionAction,
   ensureSessionState,
   isRunActive,
   renameAgentInState,
@@ -232,7 +234,7 @@ export function createChatController({
     );
     for (const [oldKey, newKey] of renamed) {
       runStream.closeSubscriptionFor(oldKey);
-      history.renameSession(oldKey, newKey);
+      history.retireReads(chatState.sessions[newKey]);
       queue.renameSession(oldKey, newKey);
       reflections.renameSession(oldKey, newKey);
     }
@@ -368,7 +370,10 @@ export function createChatController({
       if (run?.command_handled) {
         return commandOutcome(run, sessionState.agentId);
       }
-      markWidgetStatesSent(sessionState.key, widgetStates);
+      markWidgetStatesSent(
+        sessionGenerationKey(sessionState.key, expectedGenerationId),
+        widgetStates,
+      );
       return await admitSend(sessionState, run, previousRunId);
     } catch (error) {
       return {
@@ -476,8 +481,11 @@ export function createChatController({
       if (editMessageId) await reconcileRunSession(sessionState, currentRunId);
       return outcome;
     }
-    if (editMessageId)
-      truncateSessionForEdit(sessionState, editMessageId, run.run_id);
+    if (
+      editMessageId &&
+      truncateSessionForEdit(sessionState, editMessageId, run.run_id)
+    )
+      history.retireReads(sessionState);
     startRun(sessionState, run);
     if (isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
       runStream.subscribeToRun(sessionState, run.sse_url, {
@@ -544,7 +552,7 @@ export function createChatController({
     const session = chatState.sessions[sessionKey(agent, sessionId)];
     if (!session || session.historyRuns[payload.run_id]?.complete) return;
     const pending = pendingEdits.get(session);
-    if (pending) pending.persisted = true;
+    if (pending?.current()) pending.persisted = true;
     else refreshEditedHistory(session);
   }
 
@@ -552,12 +560,9 @@ export function createChatController({
     if (!sessionState || !messageId) {
       return { kind: 'ignored' };
     }
-    sessionState.actionError = '';
+    const current = beginSessionAction(sessionState);
     const previousRunId = sessionState.currentRun?.runId;
-    const generation = sessionState.historyGeneration;
-    const replaced = () =>
-      generation && generation !== sessionState.historyGeneration;
-    const pending = { persisted: false };
+    const pending = { current, persisted: false };
     pendingEdits.set(sessionState, pending);
     try {
       const run = await operations.editChatMessage({
@@ -566,16 +571,16 @@ export function createChatController({
         message_id: messageId,
         content,
       });
-      if (replaced()) return { kind: 'accepted', runId: run.run_id ?? '' };
+      if (!current()) return { kind: 'accepted', runId: run.run_id ?? '' };
       return await admitRun(sessionState, run, previousRunId, messageId);
     } catch (error) {
-      if (!replaced())
+      if (current())
         sessionState.actionError = `${t('chat.editError')} ${errorMessage(error)}`;
       return { kind: 'failed' };
     } finally {
       if (pendingEdits.get(sessionState) === pending)
         pendingEdits.delete(sessionState);
-      if (pending.persisted && !replaced()) refreshEditedHistory(sessionState);
+      if (pending.persisted && current()) refreshEditedHistory(sessionState);
     }
   }
 
@@ -585,18 +590,20 @@ export function createChatController({
       return;
     }
     sessionState.cancellingRunIds.push(runId);
-    sessionState.actionError = '';
+    const current = beginSessionAction(sessionState);
     try {
       const run = await operations.cancelRun(runId, { reason: 'user' });
+      if (!current()) return;
       runStream.mergeRunResponse(sessionState, run);
       await reconcileRunSession(sessionState, runId);
     } catch (error) {
-      if (sessionState.currentRun?.runId === runId)
+      if (current() && sessionState.currentRun?.runId === runId)
         sessionState.actionError = `${t('chat.cancelError')} ${errorMessage(error)}`;
     } finally {
-      sessionState.cancellingRunIds = sessionState.cancellingRunIds.filter(
-        (pendingId) => pendingId !== runId,
-      );
+      if (current())
+        sessionState.cancellingRunIds = sessionState.cancellingRunIds.filter(
+          (pendingId) => pendingId !== runId,
+        );
     }
   }
 
@@ -611,23 +618,27 @@ export function createChatController({
       return { kind: 'pending' };
     }
     sessionState.stoppingAll = true;
-    sessionState.actionError = '';
+    const current = beginSessionAction(sessionState);
     try {
       const result = await operations.stopAll(
         sessionState.agentId,
         sessionState.sessionId,
       );
+      if (!current()) return { kind: 'unavailable' };
       const stopped = Number(result?.stopped);
       return {
         kind: 'stopped',
         stopped: Number.isFinite(stopped) && stopped > 0 ? stopped : 0,
       };
     } catch (error) {
-      sessionState.actionError = `${t('chat.stopAllError')} ${errorMessage(error)}`;
+      if (current())
+        sessionState.actionError = `${t('chat.stopAllError')} ${errorMessage(error)}`;
       return { kind: 'failed' };
     } finally {
-      sessionState.stoppingAll = false;
-      work.refresh(sessionState);
+      if (current()) {
+        sessionState.stoppingAll = false;
+        work.refresh(sessionState);
+      }
     }
   }
 
@@ -644,7 +655,7 @@ export function createChatController({
     sessionState.pendingRunControls ??= {};
     if (sessionState.pendingRunControls[pendingKey]) return;
     sessionState.pendingRunControls[pendingKey] = true;
-    sessionState.actionError = '';
+    const current = beginSessionAction(sessionState);
     try {
       const run = await operations.controlRun({
         agentId: sessionState.agentId,
@@ -653,11 +664,12 @@ export function createChatController({
         action,
         toolCallId,
       });
-      runStream.mergeRunResponse(sessionState, run);
+      if (current()) runStream.mergeRunResponse(sessionState, run);
     } catch (error) {
-      sessionState.actionError = `${t('chat.controlRunError')} ${errorMessage(error)}`;
+      if (current())
+        sessionState.actionError = `${t('chat.controlRunError')} ${errorMessage(error)}`;
     } finally {
-      delete sessionState.pendingRunControls[pendingKey];
+      if (current()) delete sessionState.pendingRunControls[pendingKey];
     }
   }
 
@@ -682,13 +694,11 @@ export function createChatController({
     if (!runId || !toolCallId) {
       return;
     }
-    if (sessionState) {
-      sessionState.actionError = '';
-    }
+    const current = beginSessionAction(sessionState);
     try {
       await operations.cancelToolCall({ agentId, runId, toolCallId });
     } catch (error) {
-      if (sessionState) {
+      if (sessionState && current()) {
         sessionState.actionError = `${t('chat.cancelError')} ${errorMessage(error)}`;
       }
     }
@@ -880,6 +890,7 @@ export function createChatController({
     loadHistoryForSession,
     loadOlderHistory,
     loadRunHistory,
+    runHistoryError: history.runHistoryError,
     loadToolCall,
     loadReflectionChanges: reflections.loadChanges,
     loadSubAgentWork,

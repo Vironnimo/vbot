@@ -23,31 +23,56 @@ const projection = (session, runId, sequence, items) =>
   });
 
 describe('History and server Timeline synchronization', () => {
-  it.each([false, true])(
-    'keeps the newer active projection while merging an older History page (reset: %s)',
-    (reset) => {
+  it.each(['full', 'reset', 'incremental'])(
+    'keeps newer stream content in the server-ordered slot on a %s read',
+    (mode) => {
       const session = state();
+      const earlier = assistantRun('earlier', [outputItem('Earlier')]);
+      loadHistory(session, [], { items: [earlier] });
       startRun(session, { run_id: 'active' });
+      const input = messageItem({ id: 'user' }, { run_id: 'active' });
       projection(session, 'active', 20, [
+        input,
         assistantRun('active', [outputItem('Latest')]),
       ]);
-      const live = session.timelineItems[0];
-      loadHistory(
-        session,
-        [{ id: 'older', role: 'user', content: 'Earlier' }],
-        {
-          items: [
-            messageItem({ id: 'older', role: 'user', content: 'Earlier' }),
-            assistantRun('active', [outputItem('Stale')]),
-          ],
-          activeRunId: 'active',
-          timelineSequence: 10,
-          reset,
-        },
-      );
-      expect(session.timelineItems[1]).toBe(live);
-      expect(session.timelineItems[0].id).toBe('older');
+      const live = session.timelineItems.at(-1);
+      const missed = assistantRun('missed', [outputItem('Missed')], {
+        source: 'history',
+        status: 'completed',
+      });
+      const trailing = { type: 'goal_event', id: 'goal' };
+      loadHistory(session, [], {
+        items: [
+          missed,
+          assistantRun('active', [outputItem('Stale')]),
+          trailing,
+        ],
+        replaceRunIds: ['missed', 'active'],
+        activeRunId: 'active',
+        timelineSequence: 10,
+        incremental: mode === 'incremental',
+        reset: mode === 'reset',
+      });
+      expect(session.timelineItems).toEqual([
+        ...(mode === 'incremental' ? [earlier] : []),
+        missed,
+        input,
+        live,
+        trailing,
+      ]);
+      expect(session.timelineItems.at(-2)).toBe(live);
       expect(session.timelineSequences.active).toBe(20);
+      expect(
+        applyTimelineEvent(session, 'timeline_update', {
+          run_id: 'active',
+          sequence: 21,
+          base_sequence: 20,
+          run: { id: live.id },
+          child_updates: [{ id: 'output-one', append: { content: '!' } }],
+        }),
+      ).toBe(true);
+      expect(session.timelineItems.at(-2).outputs[0].content).toBe('Latest!');
+      expect(session.timelineItems.at(-1)).toEqual(trailing);
     },
   );
 
@@ -83,6 +108,7 @@ describe('History and server Timeline synchronization', () => {
     expect(session.timelineItems).toEqual([old, canonical]);
     expect(session.timelineItems[0]).toBe(loadedOld);
     expect(session.runEvents).toEqual([]);
+    expect(session.timelineSequences).toEqual({});
   });
 
   it('replaces the lineage when History generation changes despite newer local sequences', () => {
@@ -131,6 +157,7 @@ describe('History and server Timeline synchronization', () => {
 
   it('prepends an older page without changing the active Run or its streamed children', () => {
     const session = state();
+    loadHistory(session, [], { runs: [{ run_id: 'active', complete: false }] });
     startRun(session, { run_id: 'active' });
     projection(session, 'active', 10, [
       assistantRun('active', [outputItem('Current')]),
@@ -141,7 +168,12 @@ describe('History and server Timeline synchronization', () => {
       session,
       [{ id: 'older', role: 'user', content: 'Earlier' }],
       {
-        items: [messageItem({ id: 'older', role: 'user', content: 'Earlier' })],
+        items: [
+          messageItem({ id: 'older', role: 'user', content: 'Earlier' }),
+          assistantRun('active', [outputItem('Stale')]),
+        ],
+        replaceRunIds: ['active'],
+        runs: [{ run_id: 'active', complete: true }],
         hasMore: true,
         nextBefore: 'cursor',
       },
@@ -151,6 +183,8 @@ describe('History and server Timeline synchronization', () => {
       live.id,
     ]);
     expect(session.timelineItems[1]).toBe(live);
+    expect(session.historyRuns.active.complete).toBe(false);
+    expect(session.timelineSequences.active).toBe(10);
     expect(session.currentRun).toBe(current);
     expect(session.historyBefore).toBe('cursor');
   });
@@ -171,12 +205,21 @@ describe('History and server Timeline synchronization', () => {
       session,
       [{ id: 'output-one', role: 'assistant', content: 'Done' }],
       {
-        items: [],
-        incremental: true,
+        items: [assistantRun('one', [outputItem('Incomplete')])],
+        replaceRunIds: ['one'],
         runs: [{ run_id: 'one', complete: false }],
       },
     );
     expect(session.runEvents).toEqual(events);
     expect(session.timelineItems[0].outputs[0].content).toBe('Done');
+    loadHistory(session, [], {
+      items: [],
+      incremental: true,
+      replaceRunIds: ['one'],
+      runs: [{ run_id: 'one', complete: false }],
+    });
+    expect(session.timelineItems[0].outputs[0].content).toBe('Done');
+    loadHistory(session, [], { items: [], reset: true });
+    expect(session.timelineItems).toEqual([]);
   });
 });

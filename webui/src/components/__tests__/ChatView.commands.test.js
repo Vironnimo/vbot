@@ -115,6 +115,13 @@ describe('ChatView slash commands', () => {
       expect(toastText()).toBeUndefined();
       expect(streamedContents()).toEqual(['/status', '/status']);
       expect(subscribeRunEventsMock).not.toHaveBeenCalled();
+      const session = testChatStateRefs[0].sessions['alpha::session-1'];
+      session.historyGeneration = 'first';
+      flushSync();
+      expect(document.querySelectorAll('.transient-card')).toHaveLength(2);
+      session.historyGeneration = 'replacement';
+      flushSync();
+      expect(document.querySelector('.transient-card')).toBeNull();
     });
 
     it('drops a stale transient command result after navigating away and back', async () => {

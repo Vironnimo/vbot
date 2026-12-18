@@ -38,6 +38,8 @@ export function timelineItemKind(item) {
 }
 
 export function createLayoutModel() {
+  // A retained layout may outlive the History cache of this Session.
+  // Memoize the identity without retaining message bodies or Tool results.
   let sourceItems = null;
   let ids = [];
   let kinds = [];
@@ -47,7 +49,7 @@ export function createLayoutModel() {
   // kind -> estimate in use for unmeasured rows; see refreshEstimates().
   const estimates = new Map();
   let offsets = new Float64Array(1);
-  let offsetsDirty = true;
+  let validThrough = 0;
   let measuredWidth = null;
 
   // Heights belong to the wrapping width at which they were observed. Hidden
@@ -61,7 +63,7 @@ export function createLayoutModel() {
     if (changed) {
       measured.clear();
       estimates.clear();
-      offsetsDirty = true;
+      validThrough = 0;
     }
     return changed;
   }
@@ -77,11 +79,17 @@ export function createLayoutModel() {
   function refreshEstimates() {
     const heightsByKind = new Map();
     for (const { height, kind } of measured.values()) {
+      // A hidden row occupies no space itself. It tells us nothing about
+      // how tall the other rows of this kind will be when they mount.
+      if (height === 0) continue;
       if (!heightsByKind.has(kind)) heightsByKind.set(kind, []);
       heightsByKind.get(kind).push(height);
     }
     let changed = false;
     for (const [kind, heights] of heightsByKind) {
+      // The mounted window can consist of just one enormous streaming
+      // Run. A single sample cannot establish a representative median.
+      if (heights.length < 2) continue;
       heights.sort((left, right) => left - right);
       const median = heights[(heights.length - 1) >> 1];
       if (Math.abs(median - estimate(kind)) >= 1) {
@@ -90,7 +98,7 @@ export function createLayoutModel() {
       }
     }
     if (changed) {
-      offsetsDirty = true;
+      validThrough = 0;
     }
     return changed;
   }
@@ -100,35 +108,31 @@ export function createLayoutModel() {
   }
 
   function ensureOffsets() {
-    if (!offsetsDirty) {
-      return;
-    }
     if (offsets.length !== ids.length + 1) {
       offsets = new Float64Array(ids.length + 1);
     }
-    let sum = 0;
-    for (let index = 0; index < ids.length; index += 1) {
-      offsets[index] = sum;
-      sum += heightAt(index);
+    // Streaming usually resizes just the last row. Offsets up to and
+    // including the top of the first resized row are still valid.
+    while (validThrough < ids.length) {
+      offsets[validThrough + 1] =
+        offsets[validThrough] + heightAt(validThrough);
+      validThrough += 1;
     }
-    offsets[ids.length] = sum;
-    offsetsDirty = false;
   }
 
-  // Adopts the current row list. Streaming flushes hand in a new array with
-  // the same ids most of the time; only a changed id sequence rebuilds the
-  // index, and measurements of rows that left the list are dropped.
+  // Returns true only when row indices changed, so a new projection can
+  // reuse the mounted range for token updates but re-aim on a new order.
   function sync(items) {
-    if (items === sourceItems) {
-      return;
+    if (items === sourceItems?.deref()) {
+      return false;
     }
-    sourceItems = items;
+    sourceItems = new WeakRef(items);
     let sameIds = items.length === ids.length;
     for (let index = 0; sameIds && index < items.length; index += 1) {
       sameIds = items[index].id === ids[index];
     }
     if (sameIds) {
-      return;
+      return false;
     }
     ids = items.map((item) => item.id);
     kinds = items.map(timelineItemKind);
@@ -136,7 +140,8 @@ export function createLayoutModel() {
     for (const id of measured.keys()) {
       if (!indexById.has(id)) measured.delete(id);
     }
-    offsetsDirty = true;
+    validThrough = 0;
+    return true;
   }
 
   // Records a mounted row's measured height; returns whether it changed.
@@ -155,7 +160,7 @@ export function createLayoutModel() {
       return false;
     }
     measured.set(id, { height, kind });
-    offsetsDirty = true;
+    validThrough = Math.min(validThrough, index);
     return true;
   }
 
@@ -195,8 +200,8 @@ export function createLayoutModel() {
     // Height of rows [from, to).
     rangeHeight: (from, to) => (to > from ? offsetOf(to) - offsetOf(from) : 0),
     total: () => offsetOf(ids.length),
-    indexOf: (id) => indexById.get(id),
     idAt: (index) => ids[index],
+    indexOf: (id) => indexById.get(id),
     size: () => ids.length,
   };
 }

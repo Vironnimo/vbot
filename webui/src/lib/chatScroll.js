@@ -6,12 +6,11 @@
 //    it, and growth above it (image loads, prepended history, collapsed rows)
 //    is corrected once through a content anchor.
 //
-// Ownership handover is positional, never timer-based: every programmatic
-// scroll goes through `writeScroll`, which records the expected scrollTop. A
-// scroll event matching that expectation is our own echo; anything else is
-// real user motion and immediately reclassifies the viewport from the live
-// position. Wheel, touch and key gestures suspend corrections until the
-// browser moves or the gesture proves ineffective.
+// Acknowledge each offset once, either on our own write or by observing
+// native motion. Sample before every correction as well as on scroll.
+// Wheel and key input can precede a scroll or never fire (scrollbar drag,
+// keyboard focus, assistive technology). Neither is required to recognize
+// motion. Browser clamping is a layout change.
 //
 // The controller also decides which rows are mounted. Once the timeline has
 // shown real layout, only the rows in and around the viewport (the window)
@@ -66,7 +65,6 @@ export function createChatScrollController(
   {
     // The element whose children are the rendered rows and spacers.
     content = null,
-    bottomInset = () => 0,
     onViewChanged = () => {},
     // The rows to mount changed: the renderer must ask `renderPlan()` again.
     onWindowChanged = () => {},
@@ -83,12 +81,10 @@ export function createChatScrollController(
   const viewports = new Map();
   let currentSessionId = '';
   let restorePending = false;
-  let restoreToPinned = true;
-  let expectedScrollTop = 0;
-  // A queued resize/render correction must not undo motion whose scroll
-  // event has not arrived yet. Keep the original mode until actual motion.
-  let pendingUserScrollTop = null;
-  let userInputFrame = null;
+  let acknowledgedTop = 0;
+  // An input that can move the timeline gets one browser frame to act.
+  // Actual motion always wins, including outside that frame.
+  let inputFrame = null;
   // Each Session owns its pending page; a slow request must not block a
   // different Session after navigation.
   const loadingOlderSessions = new Set();
@@ -115,6 +111,9 @@ export function createChatScrollController(
   // against.
   let plannedLayoutKey = null;
   let correctedLayoutKey = null;
+  // Planning runs in a derived value. Defer loads and UI notifications
+  // for movement found there to the renderer's post-update effect.
+  let motionBeforeRender = false;
   // Render entries by key from the latest plan, reused while unchanged so
   // the keyed list does not update rows whose item did not change.
   let planEntries = new Map();
@@ -123,7 +122,6 @@ export function createChatScrollController(
   // A remounted image row can briefly lose its intrinsic image sizes even
   // from the browser cache. Keep its known height until those images settle.
   const reservedRows = new Set();
-  let windowSyncFrame = null;
   let syncWindowUpdates = 0;
   let publishQueued = false;
   let destroyed = false;
@@ -153,6 +151,7 @@ export function createChatScrollController(
       anchorId: '',
       anchorDelta: 0,
       readingAnchor: null,
+      estimated: false,
       fallbackTop: 0,
       fallbackScrollHeight: 0,
     };
@@ -197,10 +196,6 @@ export function createChatScrollController(
     return container.clientHeight > 0;
   }
 
-  function readingHeight() {
-    return Math.max(0, container.offsetHeight - bottomInset());
-  }
-
   function isNearBottom() {
     return (
       container.offsetHeight + container.scrollTop >
@@ -208,52 +203,60 @@ export function createChatScrollController(
     );
   }
 
-  // The single writer for every programmatic scroll position. The browser
-  // clamps on assignment; reading back records the position that actually
-  // took effect so echo events can be recognized.
+  function finishInput() {
+    if (inputFrame !== null) cancelFrame(inputFrame);
+    inputFrame = null;
+  }
+
+  // The only programmatic writer. Record what the browser actually accepted,
+  // so a delayed scroll event is idempotent, even across another resize.
   function writeScroll(top) {
+    finishInput();
     container.scrollTop = top;
-    expectedScrollTop = container.scrollTop;
-    pendingUserScrollTop = null;
+    acknowledgedTop = container.scrollTop;
   }
 
   function writeBottom() {
-    // Record the browser's clamp to zero as well. Its scroll event can
-    // arrive after the next layout already overflows again.
-    if (container.offsetHeight > 0)
-      writeScroll(
-        container.scrollHeight > container.offsetHeight
-          ? container.scrollHeight
-          : 0,
-      );
+    const height = container.offsetHeight;
+    if (!height) return;
+    const extent = container.scrollHeight;
+    writeScroll(extent > height ? extent : 0);
   }
 
   function handleContainerScroll() {
-    if (!container.offsetHeight) return;
-    if (virtualActive) {
-      queueWindowSync();
-    }
-    if (restorePending) {
-      // Transition noise (clamps, programmatic resets) while a restore has
-      // not been applied yet; the restore decides the position.
-      expectedScrollTop = container.scrollTop;
-      return;
-    }
-    const actual = container.scrollTop;
-    if (
-      Math.abs(actual - expectedScrollTop) <= PROGRAMMATIC_ECHO_TOLERANCE_PX
-    ) {
-      // An earlier correction's echo can arrive after new upward input.
-      // It must not end the handover before that gesture actually moves.
-      return;
-    }
-    classifyUserScroll(actual);
+    if (!container.offsetHeight || restorePending) return;
+    observeMotion({ fromScrollEvent: true });
+    if (virtualActive) queueFrame();
   }
 
-  function classifyUserScroll(actual) {
-    const movingDown = actual > expectedScrollTop;
-    expectedScrollTop = actual;
-    pendingUserScrollTop = null;
+  // A render or resize callback can run before the native scroll event.
+  // Compare positions regardless of which device moved the viewport.
+  // A shrinking extent can clamp the browser to its new limit. In that
+  // case retain the reading point so it can return as space changes.
+  function observeMotion({ fromScrollEvent = false, planning = false } = {}) {
+    const actual = container.scrollTop;
+    if (Math.abs(actual - acknowledgedTop) <= PROGRAMMATIC_ECHO_TOLERANCE_PX)
+      return;
+    const limit = Math.max(0, container.scrollHeight - container.offsetHeight);
+    if (
+      actual < 0 ||
+      (!fromScrollEvent && actual > limit + PROGRAMMATIC_ECHO_TOLERANCE_PX)
+    )
+      return;
+    if (
+      acknowledgedTop > limit &&
+      Math.abs(actual - limit) <= PROGRAMMATIC_ECHO_TOLERANCE_PX
+    ) {
+      acknowledgedTop = actual;
+      return;
+    }
+    acceptMotion(actual, planning);
+  }
+
+  function acceptMotion(actual, planning = false) {
+    finishInput();
+    const movingDown = actual > acknowledgedTop;
+    acknowledgedTop = actual;
     const viewport = viewportFor(currentSessionId);
     if (isNearBottom()) {
       viewport.pinned = true;
@@ -261,9 +264,13 @@ export function createChatScrollController(
     } else {
       viewport.pinned = false;
       captureAnchor(viewport);
-      if (!movingDown) maybeRequestLoadOlder();
     }
     forgetRunGapLoads('failed');
+    if (planning) {
+      motionBeforeRender = true;
+      return;
+    }
+    if (!movingDown && !viewport.pinned) maybeRequestLoadOlder();
     maybeLoadRunGaps();
     onViewChanged();
   }
@@ -305,7 +312,6 @@ export function createChatScrollController(
         if (growth > 0 && !virtualActive) {
           const viewport = viewportFor(currentSessionId);
           if (!viewport.pinned) {
-            expectedScrollTop += growth;
             viewport.fallbackTop += growth;
             viewport.fallbackScrollHeight = container.scrollHeight;
           }
@@ -341,20 +347,24 @@ export function createChatScrollController(
       if (rect.bottom < top || rect.top > bottom) {
         continue;
       }
-      const loads = runGapLoads;
-      loads.set(key, 'pending');
-      Promise.resolve(requestLoadRunHistory({ runId, before }))
-        .catch(() => false)
-        .then((loaded) => {
-          if (destroyed || loads !== runGapLoads) {
-            return;
-          }
-          loads.set(key, loaded ? 'loaded' : 'failed');
-          // The merged steps render next; `rendered()` checks the gap they
-          // leave behind.
-          queueContentChanged();
-        });
+      loadGap(runId, before);
     }
+  }
+
+  async function loadGap(runId, before) {
+    const loads = runGapLoads;
+    const key = `${runId}\n${before}`;
+    if (destroyed || loads.get(key) === 'pending') return;
+    loads.set(key, 'pending');
+    let loaded = false;
+    try {
+      loaded = await requestLoadRunHistory({ runId, before });
+    } catch {
+      // An unavailable page waits for Retry or a new gesture.
+    }
+    if (destroyed || loads !== runGapLoads) return;
+    loads.set(key, loaded ? 'loaded' : 'failed');
+    queueContentChanged();
   }
 
   function forgetRunGapLoads(outcome) {
@@ -379,12 +389,12 @@ export function createChatScrollController(
 
   // Record which content element sits at the current reading position, as an
   // offset the correction below can re-apply after content above it resizes.
-  // Only a visible row qualifies: a viewport showing a spacer has none.
+  // A jump into a spacer temporarily uses the row at the estimated offset.
   function captureAnchor(viewport) {
     viewport.fallbackTop = container.scrollTop;
     viewport.fallbackScrollHeight = container.scrollHeight;
     const containerRect = container.getBoundingClientRect();
-    const containerBottom = containerRect.top + readingHeight();
+    const containerBottom = containerRect.top + container.offsetHeight;
     const visible = timelineItemElements().filter((element) => {
       if (!elementHasLayout(element)) {
         return false;
@@ -398,10 +408,21 @@ export function createChatScrollController(
       visible.find(
         (element) => !element.querySelector?.('[data-history-gap]'),
       ) ?? visible[0];
+    viewport.estimated = false;
     if (!anchor) {
       viewport.anchorId = '';
       viewport.anchorDelta = 0;
       viewport.readingAnchor = null;
+      const origin = virtualActive ? listOrigin() : null;
+      if (origin !== null && layout.model.size()) {
+        // The next measurement can change thousands of estimates above
+        // us. Carry the location through the same row as the window.
+        const top = container.scrollTop - origin;
+        const index = layout.model.indexAt(top);
+        viewport.anchorId = layout.model.idAt(index);
+        viewport.anchorDelta = layout.model.offsetOf(index) - top;
+        viewport.estimated = true;
+      }
       return;
     }
     viewport.anchorId = anchor.dataset.timelineItemId ?? '';
@@ -411,6 +432,15 @@ export function createChatScrollController(
       top: containerRect.top,
       bottom: containerBottom,
     });
+    const point = viewport.readingAnchor;
+    const row = planEntries.get(viewport.anchorId)?.item;
+    if (
+      point?.scopeId &&
+      row?.type === 'assistant_run' &&
+      row.items.some((child) => child.id === point.scopeId)
+    ) {
+      point.sourceItemId = row.sourceItemId ?? row.id;
+    }
   }
 
   // Reading-mode stabilization: derive the position the viewport should hold
@@ -464,23 +494,13 @@ export function createChatScrollController(
       return;
     }
     const viewport = viewportFor(currentSessionId);
-    if (pendingUserScrollTop !== null) {
-      if (
-        Math.abs(container.scrollTop - pendingUserScrollTop) >
-        PROGRAMMATIC_ECHO_TOLERANCE_PX
-      ) {
-        // Read native motion now, before a queued correction or window
-        // update can put back the old anchor. Its later scroll event is
-        // just an echo of this already accepted position.
-        classifyUserScroll(container.scrollTop);
-      } else {
-        return;
-      }
-    }
+    observeMotion();
+    if (inputFrame !== null) return;
     if (viewport.pinned) {
       writeBottom();
     } else {
-      const desired = findAnchorTop(viewport) ?? expectedScrollTop;
+      const anchorTop = findAnchorTop(viewport);
+      const desired = anchorTop ?? viewport.fallbackTop;
       const delta = desired - container.scrollTop;
       if (
         delta > PROGRAMMATIC_ECHO_TOLERANCE_PX &&
@@ -491,8 +511,20 @@ export function createChatScrollController(
         // and its Retry button above the viewport.
         writeScroll(0);
         captureAnchor(viewport);
-      } else if (Math.abs(delta) > PROGRAMMATIC_ECHO_TOLERANCE_PX) {
+      } else if (
+        Math.abs(delta) > PROGRAMMATIC_ECHO_TOLERANCE_PX &&
+        (delta < 0 ||
+          container.scrollTop + container.offsetHeight < container.scrollHeight)
+      ) {
         writeScroll(desired);
+      }
+      if (
+        anchorTop !== null &&
+        Math.abs(container.scrollTop - anchorTop) <=
+          PROGRAMMATIC_ECHO_TOLERANCE_PX
+      ) {
+        viewport.fallbackTop = container.scrollTop;
+        viewport.fallbackScrollHeight = container.scrollHeight;
       }
     }
     // Growing the composer or collapsing a row can move the bottom without
@@ -501,22 +533,24 @@ export function createChatScrollController(
   }
 
   function queueContentChanged() {
-    if (destroyed) {
-      return;
-    }
-    if (typeof requestAnimationFrame !== 'function') {
-      contentChanged();
-      return;
-    }
-    if (contentSyncQueued) {
-      return;
-    }
     contentSyncQueued = true;
-    contentSyncFrame = requestAnimationFrame(() => {
+    queueFrame();
+  }
+
+  // Scroll and resize share a frame. After a prepend the old pixel offset
+  // is invalid until the mounted reading point has been restored.
+  function queueFrame() {
+    if (destroyed || contentSyncFrame !== null) return;
+    if (typeof requestAnimationFrame !== 'function') flushFrame();
+    else contentSyncFrame = requestAnimationFrame(flushFrame);
+  }
+
+  function flushFrame() {
+    contentSyncFrame = null;
+    if (contentSyncQueued) {
       contentSyncQueued = false;
-      contentSyncFrame = null;
       contentChanged();
-    });
+    } else syncWindow();
   }
 
   // Save the outgoing session's viewport, then prepare the incoming one. Must
@@ -531,8 +565,8 @@ export function createChatScrollController(
     runGapLoads = new Map();
     olderHistoryFailed = false;
     restorePending = true;
-    restoreToPinned = viewport.pinned;
-    pendingUserScrollTop = null;
+    motionBeforeRender = false;
+    finishInput();
     aimWindow(viewport);
     onViewChanged();
   }
@@ -571,8 +605,7 @@ export function createChatScrollController(
   function applyRestore() {
     restorePending = false;
     const viewport = viewportFor(currentSessionId);
-    if (restoreToPinned) {
-      viewport.pinned = true;
+    if (viewport.pinned) {
       writeBottom();
       onViewChanged();
       return;
@@ -580,6 +613,8 @@ export function createChatScrollController(
     const anchorTop = findAnchorTop(viewport);
     if (anchorTop !== null) {
       writeScroll(anchorTop);
+      viewport.fallbackTop = container.scrollTop;
+      viewport.fallbackScrollHeight = container.scrollHeight;
       onViewChanged();
       return;
     }
@@ -606,64 +641,37 @@ export function createChatScrollController(
   // Explicit follow requests: jump-to-latest click, submitted turn, sub-agent
   // live tail.
   function pinToBottom() {
-    restorePending = false;
-    const viewport = viewportFor(currentSessionId);
-    viewport.pinned = true;
-    viewport.anchorId = '';
-    aimWindow(viewport);
-    writeBottom();
-    onViewChanged();
+    forceFollowOnNextRestore();
+    if (container.offsetHeight) applyRestore();
   }
 
-  // A session opened explicitly (sub-agent link) starts pinned at the bottom
-  // even though its saved viewport was higher.
   function forceFollowOnNextRestore() {
+    finishInput();
     const viewport = viewportFor(currentSessionId);
     viewport.pinned = true;
     viewport.anchorId = '';
+    viewport.readingAnchor = null;
     restorePending = true;
-    restoreToPinned = true;
     aimWindow(viewport);
   }
 
-  // A null direction is a pointer/disclosure, without a scroll gesture.
   function noteUserInput({ upward = null, disclosure = false } = {}) {
-    if (destroyed) {
-      return;
-    }
-    // Pointer/scrollbar and downward input also take precedence over a
-    // passive restore. Later scroll events then classify the actual motion.
-    // Opening a list can leave the bottom without a scroll event. Classify
-    // the reader's position after the new rows have been laid out.
+    if (destroyed || !container.offsetHeight) return;
     if (restorePending || disclosure) {
       restorePending = false;
-      classifyUserScroll(container.scrollTop);
+      acceptMotion(container.scrollTop);
     }
-    if (upward === null || (!upward && viewportFor(currentSessionId).pinned))
-      return;
+    if (upward === null) return;
     if (upward && container.scrollTop <= 0) {
-      // At the top there is no scroll event to retry failed pages or Run
-      // gaps. A timeline that fits in the viewport still follows the tail.
-      classifyUserScroll(container.scrollTop);
+      // No scroll event at the top, including on a short page.
+      acceptMotion(container.scrollTop);
       if (isNearBottom()) maybeRequestLoadOlder();
       return;
     }
-    pendingUserScrollTop ??= container.scrollTop;
-    if (userInputFrame === null) {
-      userInputFrame = requestFrame(() => {
-        userInputFrame = null;
-        if (pendingUserScrollTop === null) return;
-        if (
-          container.offsetHeight &&
-          Math.abs(container.scrollTop - pendingUserScrollTop) >
-            PROGRAMMATIC_ECHO_TOLERANCE_PX
-        ) {
-          classifyUserScroll(container.scrollTop);
-        } else {
-          // No motion. Keep the original pin or reading anchor even if
-          // streaming or composer growth moved the bottom meanwhile.
-          pendingUserScrollTop = null;
-        }
+    if (!upward && viewportFor(currentSessionId).pinned) return;
+    if (inputFrame === null) {
+      inputFrame = requestFrame(() => {
+        inputFrame = null;
         queueContentChanged();
       });
     }
@@ -690,19 +698,46 @@ export function createChatScrollController(
     });
   }
 
+  // A late step can push an existing answer across a part boundary without
+  // changing either part's id. Follow the saved text within the same Run.
+  function rebindReadingPoint(viewport, items, model) {
+    const point = viewport.readingAnchor;
+    if (viewport.pinned || !point?.sourceItemId) return false;
+    const ownsPoint = (row) =>
+      row?.type === 'assistant_run' &&
+      (row.sourceItemId ?? row.id) === point.sourceItemId &&
+      row.items.some((child) => child.id === point.scopeId);
+    if (ownsPoint(items[model.indexOf(viewport.anchorId)])) return false;
+    const target = items.find(ownsPoint);
+    if (!target) return false;
+    viewport.anchorId = target.id;
+    viewport.anchorDelta = 0;
+    return true;
+  }
+
   // The rows and spacers to mount for `items` of the Session `sessionId`, as
   // keyed entries: rows `{ key, item }`, spacers `{ key, spacer, height }`.
   // Before the timeline has shown layout, every row.
   function renderPlan(items, sessionId = currentSessionId) {
+    // Sample against the old rows and extent. The browser can clamp while
+    // swapping rows or reflowing spacers, before the scroll event arrives.
+    if (sessionId === currentSessionId && !restorePending && hasLayout())
+      observeMotion({ planning: true });
     const { model, window: rowWindow } = layoutFor(sessionId || '');
-    model.sync(items);
+    const rowsChanged = model.sync(items);
     if (!resizeObserver) contentWidth = content?.getBoundingClientRect().width;
-    if (model.setWidth(contentWidth)) {
+    const widthChanged = model.setWidth(contentWidth);
+    if (widthChanged) {
       releaseReservedRows();
       measureMountedRows(model);
-      const viewport = viewportFor(sessionId);
+    }
+    // A reconnect can insert many rows at once. Re-aim before mounting
+    // them, preserving the reading point or going directly to the new tail.
+    const viewport = viewportFor(sessionId);
+    const pointMoved = rebindReadingPoint(viewport, items, model);
+    if (rowsChanged || widthChanged || pointMoved) {
       if (viewport.pinned) rowWindow.showTail();
-      else if (viewport.anchorId)
+      else if (model.indexOf(viewport.anchorId) !== undefined)
         rowWindow.showAround(viewport.anchorId, viewport.anchorDelta);
       else rowWindow.showOffset(viewport.fallbackTop);
       correctedLayoutKey = null;
@@ -739,6 +774,11 @@ export function createChatScrollController(
   // Then loads Run history gaps that came near the settled position.
   function rendered() {
     applyRenderedLayout();
+    if (motionBeforeRender) {
+      motionBeforeRender = false;
+      maybeRequestLoadOlder();
+      onViewChanged();
+    }
     forgetRunGapLoads('loaded');
     maybeRequestLoadOlder({ automatic: true });
     maybeLoadRunGaps();
@@ -758,11 +798,14 @@ export function createChatScrollController(
     }
     if (plannedLayoutKey !== correctedLayoutKey) {
       correctedLayoutKey = plannedLayoutKey;
+      // The browser may clamp while old rows are removed, before their
+      // replacement spacer exists. Nothing scrolled between these reads.
+      acknowledgedTop = container.scrollTop;
       settlePosition();
       captureMissingAnchor();
     }
     if (syncWindowUpdates >= MAX_SYNC_WINDOW_UPDATES_PER_FRAME) {
-      queueWindowSync();
+      queueFrame();
       return;
     }
     if (syncWindow()) {
@@ -790,15 +833,16 @@ export function createChatScrollController(
     aimWindow(viewport);
   }
 
-  // A reading position taken while only a spacer was visible has no anchor;
-  // take it from the rows mounted there now.
+  // Replace the estimated jump destination with a measured reading point.
   function captureMissingAnchor() {
     const viewport = viewportFor(currentSessionId);
     if (
       !restorePending &&
-      pendingUserScrollTop === null &&
+      inputFrame === null &&
       !viewport.pinned &&
-      !viewport.anchorId
+      (viewport.estimated ||
+        !viewport.anchorId ||
+        layout.model.indexOf(viewport.anchorId) === undefined)
     ) {
       captureAnchor(viewport);
     }
@@ -928,9 +972,20 @@ export function createChatScrollController(
 
   // Moves the window to cover the viewport; returns whether it changed.
   function syncWindow() {
-    if (!virtualActive || restorePending || !hasLayout()) {
+    // A width or Session change has already aimed at an anchor in the
+    // new model. The old DOM still has the old spacers until rendered().
+    if (
+      !virtualActive ||
+      restorePending ||
+      correctedLayoutKey === null ||
+      !hasLayout()
+    ) {
       return false;
     }
+    observeMotion();
+    // While a gesture may still move, keep the window around the saved
+    // anchor. A prepend can put the old numeric offset many pages away.
+    if (inputFrame !== null) return false;
     const origin = listOrigin();
     if (origin === null) {
       return false;
@@ -939,22 +994,12 @@ export function createChatScrollController(
     const changed = layout.window.update(
       container.scrollTop - origin,
       container.clientHeight,
-      { followTail: viewport.pinned && pendingUserScrollTop === null },
+      { followTail: viewport.pinned },
     );
     if (changed) {
       publish();
     }
     return changed;
-  }
-
-  function queueWindowSync() {
-    if (windowSyncFrame !== null) {
-      return;
-    }
-    windowSyncFrame = requestFrame(() => {
-      windowSyncFrame = null;
-      syncWindow();
-    });
   }
 
   // Keeps row `id` of the displayed Session mounted outside the window until
@@ -975,15 +1020,9 @@ export function createChatScrollController(
     if (contentSyncFrame !== null) {
       cancelFrame(contentSyncFrame);
     }
-    if (windowSyncFrame !== null) {
-      cancelFrame(windowSyncFrame);
-    }
-    if (userInputFrame !== null) {
-      cancelFrame(userInputFrame);
-    }
+    finishInput();
     contentSyncFrame = null;
     contentSyncQueued = false;
-    windowSyncFrame = null;
     resizeObserver?.disconnect();
     content?.removeEventListener('load', handleImageSettled, true);
     content?.removeEventListener('error', handleImageSettled, true);
@@ -998,6 +1037,7 @@ export function createChatScrollController(
 
   return {
     retryOlderHistory: () => maybeRequestLoadOlder({ explicit: true }),
+    retryRunHistory: (gap) => loadGap(gap.run_id, gap.before),
     contentChanged: queueContentChanged,
     sessionChanged,
     // Mount a viewport row in reading mode, then align the rendered match,
@@ -1005,9 +1045,10 @@ export function createChatScrollController(
     revealRow(id) {
       const viewport = viewportFor(currentSessionId);
       restorePending = false;
-      pendingUserScrollTop = null;
+      finishInput();
       viewport.pinned = false;
       viewport.anchorId = id;
+      viewport.estimated = false;
       viewport.anchorDelta = 0;
       viewport.readingAnchor = null;
       aimWindow(viewport);
@@ -1020,7 +1061,7 @@ export function createChatScrollController(
         container.scrollTop +
           top -
           container.getBoundingClientRect().top -
-          readingHeight() * 0.25,
+          container.offsetHeight * 0.25,
       );
       const viewport = viewportFor(currentSessionId);
       viewport.pinned = false;

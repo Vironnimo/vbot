@@ -230,8 +230,8 @@
   gap: 8px;
 }
 
-/* Invisible, but laid out: the scroll controller loads a Run's omitted steps
-   when this marker comes near the visible area. */
+/* Measure the gap before it has feedback to show, so approaching it loads
+   the earlier steps of the Run. */
 .run-history-gap {
   min-height: 1px;
 }

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  bindWidgetState,
   changedWidgetStates,
   dismissWidgetState,
   flushWidgetStates,
@@ -132,16 +133,22 @@ describe('widget state store', () => {
     for (let index = 0; index < 205; index += 1) {
       reportWidgetState(SESSION, `w${index}`, { state: { value: index } });
     }
+    const scoped = `${SESSION}::generation`;
+    bindWidgetState(SESSION, scoped, 'w204');
     flushWidgetStates();
 
     vi.resetModules();
     const reloaded = await import('../widgetStates.svelte.js');
 
-    expect(reloaded.storedWidgetState(SESSION, 'w204')).toEqual({
+    expect(reloaded.storedWidgetState(scoped, 'w204')).toEqual({
       value: 204,
     });
+    expect(reloaded.storedWidgetState(SESSION, 'w204')).toBeNull();
+    expect(reloaded.pendingWidgetStates(scoped)).toEqual([
+      { widget_id: 'w204', state: { value: 204 } },
+    ]);
     expect(reloaded.storedWidgetState(SESSION, 'w4')).toBeNull();
-    expect(reloaded.changedWidgetStates(SESSION)).toHaveLength(200);
+    expect(reloaded.changedWidgetStates(SESSION)).toHaveLength(199);
   });
 
   it('keeps working in memory when storage refuses writes', () => {

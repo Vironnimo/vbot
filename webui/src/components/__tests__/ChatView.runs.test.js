@@ -274,9 +274,13 @@ describe('ChatView Runs', () => {
       items: [messageItem(next)],
     });
     flushSync();
-    expect(editor.isConnected).toBe(true);
+    // The replacement owns its own rows immediately, even while the
+    // previous Session's edit is waiting for acknowledgement.
+    expect(editor.isConnected).toBe(false);
+    expect(document.body.textContent).toContain('Replacement');
     pending.resolve(runningRun('old'));
-    await waitForText('Replacement');
+    await settle();
+    expect(document.body.textContent).toContain('Replacement');
     expect(document.querySelector('.message-edit-form')).toBeNull();
     expect(subscribeRunEventsMock).not.toHaveBeenCalled();
   });

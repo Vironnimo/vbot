@@ -52,6 +52,7 @@
     // Key of the displayed Session: per-Session scroll memory and follow
     // requests.
     sessionKey = '',
+    historyGeneration = '',
     searchTarget = null,
     // The displayed Session's current Run; while it runs, its Tool rows offer
     // the server-advertised Move to background action.
@@ -63,10 +64,6 @@
     readOnly = false,
     transientCards = [],
     submittedTurnScrollKey = 0,
-    // Height of the floating composer stack overlaying this timeline's
-    // bottom; the bottom padding reserves space for it so the newest
-    // content scrolls clear of the composer.
-    bottomOverlayHeight = 0,
     // Explicit navigation through a Sub-Agent row starts that Session as a
     // live tail even when its ordinary per-Session viewport was saved higher
     // in History. Passive restoration does not send this request.
@@ -106,6 +103,7 @@
     historyLoaded = true,
     onLoadOlder = async () => false,
     onLoadRunHistory = async () => false,
+    runHistoryError = () => '',
     // Reads the complete arguments and result of a Tool row: { runId, toolId }.
     onLoadToolCall = null,
     // Reports the scroller's real scrollbar width (0 with overlay
@@ -232,8 +230,7 @@
   let transientCardIds = $derived(
     transientCards.map((card) => card.id).join(','),
   );
-  let sessionScrollKey = $derived(sessionKey ?? '');
-  let renderedSessionScrollKey = null;
+  let sessionScrollKey = $state(null);
   let handledFollowSessionRequestId = 0;
   // Owns follow/reading modes, per-Session viewports, programmatic writes,
   // and user-scroll classification. Created once the scroll container binds.
@@ -325,7 +322,6 @@
     if (!controller) {
       controller = createChatScrollController(container, {
         content: timelineContent,
-        bottomInset: () => bottomOverlayHeight,
         onViewChanged: syncJumpToLatestVisibility,
         onWindowChanged: () => {
           windowVersion += 1;
@@ -340,11 +336,12 @@
       controllerReady = true;
       windowVersion += 1;
     }
-    const key = sessionScrollKey;
-    if (key !== renderedSessionScrollKey) {
-      renderedSessionScrollKey = key;
+    const key = viewState.setSession(sessionKey, historyGeneration);
+    if (key !== untrack(() => sessionScrollKey)) {
+      sessionScrollKey = key;
+      subAgentMenu = null;
+      lightboxImage = null;
       controller.sessionChanged(key);
-      viewState.setSession(key);
     }
   });
 
@@ -387,6 +384,8 @@
   });
 
   $effect(() => {
+    // A Fork can share the Run id but has a different window.
+    sessionScrollKey;
     const id = runningRowId;
     if (!controllerReady || !id) {
       return undefined;
@@ -408,16 +407,18 @@
     if (
       requestId <= handledFollowSessionRequestId ||
       !targetSessionKey ||
-      targetSessionKey !== sessionScrollKey
+      targetSessionKey !== sessionKey
     ) {
       return;
     }
     handledFollowSessionRequestId = requestId;
+    const scope = sessionScrollKey;
     // Overrides whatever passive restore was prepared for this session:
     // an explicit Sub-Agent visit always opens at the bottom, following.
     // Deferred so the read sees the controller even when this effect runs
     // ahead of its creation during mount.
     tick().then(() => {
+      if (scope !== sessionScrollKey) return;
       controller?.forceFollowOnNextRestore();
       controller?.contentChanged();
     });
@@ -430,7 +431,10 @@
   $effect(() => {
     if (submittedTurnScrollKey > lastSubmittedTurnScrollKey) {
       lastSubmittedTurnScrollKey = submittedTurnScrollKey;
-      tick().then(() => controller?.pinToBottom());
+      const scope = sessionScrollKey;
+      tick().then(() => {
+        if (scope === sessionScrollKey) controller?.pinToBottom();
+      });
     }
   });
 
@@ -447,7 +451,6 @@
     historyLoaded;
     hasOlderHistory;
     loadingOlderHistory;
-    bottomOverlayHeight;
     tick().then(() => controller?.contentChanged());
   });
 
@@ -598,9 +601,14 @@
   }
 
   export async function revealSearchHit(destination, current) {
+    const scope = sessionScrollKey;
     await tick();
-    if (!current() || !controller) return false;
-    const found = locateSearchHit(timelineItems, destination.hit);
+    if (!current() || !controller || scope !== sessionScrollKey) return false;
+    const found = locateSearchHit(
+      timelineItems,
+      destination.hit,
+      destination.itemId,
+    );
     if (!found) return false;
     const { row, child, message } = found;
     if (child && workingMode === 'compact') {
@@ -613,7 +621,7 @@
     }
     if (message.role === 'user') {
       // Steer renders its own message entry inside the Run.
-      const key = child ? message.id : row.id;
+      const key = child?.id ?? row.id;
       viewState.setOpen(`user-text:${key}`, true);
       userContentBlocks(message).forEach((block, index) =>
         viewState.setOpen(
@@ -624,13 +632,13 @@
     }
     controller.revealRow(row.id);
     await tick();
-    if (!current()) return false;
+    if (!current() || !controller || scope !== sessionScrollKey) return false;
     const rowElement = Array.from(
       timelineContent.querySelectorAll('[data-timeline-item-id]'),
     ).find((el) => el.dataset.timelineItemId === row.id);
     const element = Array.from(
       rowElement?.querySelectorAll('[data-search-message]') ?? [],
-    ).find((el) => el.dataset.searchMessage === message.id);
+    ).find((el) => el.dataset.searchMessage === (child?.id ?? row.id));
     if (!rowElement) return false;
     // A contribution can hide the built-in Markdown body. Its timeline
     // row is still a valid destination for this persisted message.
@@ -688,6 +696,27 @@
   }
 </script>
 
+{#snippet historyGap(gap)}
+  {@const error = runHistoryError(gap)}
+  <div
+    class="run-history-gap"
+    aria-hidden={error ? undefined : 'true'}
+    data-history-gap={gap.run_id}
+    data-history-gap-before={gap.before}
+  >
+    {#if error}
+      <Banner variant="error" role="alert">
+        <span>{error}</span>
+        <Button
+          variant="tertiary"
+          onClick={() => controller?.retryRunHistory(gap)}
+          >{t('common.retry')}</Button
+        >
+      </Banner>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet timelineContribution()}
   {#if olderHistoryError && hasOlderHistory}
     <Banner variant="error" role="alert">
@@ -724,24 +753,27 @@
       </EmptyState>
     {/if}
   {:else}
-    {#each transientCardGroups.leading as card (card.id)}
-      {@render transientCard(card)}
-    {/each}
-    {#each renderEntries as entry (entry.key)}
-      {#if entry.spacer}
-        <div
-          class="timeline-spacer"
-          data-timeline-spacer
-          aria-hidden="true"
-          style:height={`${entry.height}px`}
-        ></div>
-      {:else}
-        {@render timelineRow(entry.item, entry.index)}
-      {/if}
-    {/each}
-    {#each transientCardGroups.trailing as card (card.id)}
-      {@render transientCard(card)}
-    {/each}
+    <!-- A Fork inherits the row ids, never an editor or Widget frame. -->
+    {#key sessionScrollKey}
+      {#each transientCardGroups.leading as card (card.id)}
+        {@render transientCard(card)}
+      {/each}
+      {#each renderEntries as entry (entry.key)}
+        {#if entry.spacer}
+          <div
+            class="timeline-spacer"
+            data-timeline-spacer
+            aria-hidden="true"
+            style:height={`${entry.height}px`}
+          ></div>
+        {:else}
+          {@render timelineRow(entry.item, entry.index)}
+        {/if}
+      {/each}
+      {#each transientCardGroups.trailing as card (card.id)}
+        {@render transientCard(card)}
+      {/each}
+    {/key}
   {/if}
 {/snippet}
 
@@ -823,14 +855,10 @@
         {/if}
       </div>
     {:else if item.type === 'history_gap'}
-      <div
-        class="run-history-gap"
-        aria-hidden="true"
-        data-history-gap={item.run_id}
-        data-history-gap-before={item.before}
-      ></div>
+      {@render historyGap(item)}
     {:else if item.type === 'assistant_run'}
       <ChatAssistantRun
+        {historyGap}
         {uiContext}
         {item}
         {agentName}

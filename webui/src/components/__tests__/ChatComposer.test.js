@@ -596,14 +596,32 @@ describe('ChatComposer', () => {
       const onSendMessage = vi.fn().mockResolvedValue(true);
       composer.mount({ onSendMessage });
       const input = composerInput();
+      const field = input.parentElement;
+      let height = 22;
+      vi.spyOn(field, 'getBoundingClientRect').mockImplementation(() => ({
+        height,
+      }));
       Object.defineProperty(input, 'scrollHeight', {
         configurable: true,
-        get: () => 144,
+        get() {
+          // The chat must never gain the space temporarily vacated by a
+          // tall draft during the browser's intermediate layout.
+          if (height > 22) {
+            expect(field.style.minHeight).toBe('144px');
+            return input.style.height === 'auto' ? height : 22;
+          }
+          return 144;
+        },
       });
 
       typeInComposer('line one\nline two\nline three');
       expect(input.style.height).toBe('144px');
+      height = 144;
+      typeInComposer('line');
+      expect(input.style.height).toBe('22px');
+      expect(field.style.minHeight).toBe('');
       typeInComposer('');
+      height = 22;
       expect(input.style.height).toBe('');
 
       typeInComposer('line one\nline two\nline three');

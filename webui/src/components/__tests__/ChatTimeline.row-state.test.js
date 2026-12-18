@@ -3,14 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   flushSync,
+  mockScrollGeometry,
   setupChatTimelineSuite,
   timelineSession,
   waitForCondition,
 } from './ChatTimeline.support.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import { createChatState } from '../../lib/chatState.js';
+import { createSessionSearch } from '../../lib/chatState/sessionSearch.svelte.js';
 import {
   assistantRun,
+  messageItem,
+  outputItem,
   reasoningItem,
   toolItem,
 } from './timelineItems.support.js';
@@ -63,7 +67,7 @@ describe('ChatTimeline row state', () => {
   it('keeps expanded rows and pending row actions of each Session across remounts', async () => {
     const chatState = createChatState();
     const first = sessionWithWork('session-first', 'run-first', chatState);
-    const second = sessionWithWork('session-second', 'run-second', chatState);
+    const second = sessionWithWork('session-second', 'run-first', chatState);
     let finishCancel;
     const onCancelToolCall = vi.fn(
       () =>
@@ -115,5 +119,92 @@ describe('ChatTimeline row state', () => {
     finishCancel();
     await waitForCondition(() => rowState().cancelling === false);
     expect(onCancelToolCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals the exact occurrence of a repeated Message id in the same Run', async () => {
+    const session = timelineSession();
+    session.historyGeneration = 'first';
+    const answer = (id, history_sequence, content) =>
+      outputItem(content, {
+        id,
+        messageId: 'repeated',
+        messages: [{ id: 'repeated', role: 'assistant', history_sequence }],
+      });
+    session.timelineItems = [
+      assistantRun(
+        'one',
+        [
+          answer('first', 1, 'First answer'),
+          answer('second', 2, 'Second answer'),
+        ],
+        { status: 'completed' },
+      ),
+    ];
+    const search = createSessionSearch({});
+    search.open(session);
+    const host = timeline.render(session);
+    const geometry = mockScrollGeometry(document.querySelector('.messages'));
+    await waitForCondition(() => geometry.currentScrollTop() === 2000);
+    const [first, second] = document.querySelectorAll('[data-search-message]');
+    first.getBoundingClientRect = () => ({ top: 50 });
+    second.getBoundingClientRect = () => ({ top: 425 });
+    const hit = {
+      message_id: 'repeated',
+      role: 'assistant',
+      run_id: 'one',
+      sequence: 2,
+    };
+    expect(await search.select(hit, host.revealSearchHit)).toBe(true);
+    expect(geometry.currentScrollTop()).toBe(2300);
+    const stale = search.select(hit, host.revealSearchHit);
+    session.historyGeneration = 'replacement';
+    expect(search.isOpenFor(session)).toBe(false);
+    expect(await stale).toBe(false);
+    search.close();
+  });
+
+  it('keeps the editor through generation discovery but isolates a Fork and a replacement', () => {
+    const shared = messageItem({
+      id: 'm1',
+      role: 'user',
+      editable: true,
+      content: 'original',
+    });
+    const source = timelineSession('source');
+    source.timelineItems = [shared];
+    const fork = timelineSession('fork');
+    fork.timelineItems = [{ ...shared, inherited: true }];
+    fork.historyGeneration = 'one';
+    const props = reactiveProps({
+      sessionState: source,
+      onEditMessage: vi.fn(),
+    });
+    timeline.mount(props);
+    function edit() {
+      document.querySelector('.message-edit').click();
+      flushSync();
+      const field = document.querySelector('.message-edit-form textarea');
+      expect(field.value).toBe('original');
+      field.value = 'unsaved';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      return field;
+    }
+    const field = edit();
+    props.sessionState.historyGeneration = 'original';
+    flushSync();
+    expect(document.querySelector('.message-edit-form textarea')).toBe(field);
+    props.sessionState.historyGeneration = '';
+    flushSync();
+    expect(document.querySelector('.message-edit-form')).toBeNull();
+    edit();
+    props.sessionState = fork;
+    flushSync();
+    expect(document.querySelector('.message-edit-form')).toBeNull();
+    edit();
+    props.sessionState.historyGeneration = 'two';
+    flushSync();
+    expect(document.querySelector('.message-edit-form')).toBeNull();
+    expect(props.onEditMessage).not.toHaveBeenCalled();
   });
 });

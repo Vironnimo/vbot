@@ -27,32 +27,9 @@ export function createChatViewLayout(context) {
     };
   });
 
-  // Live height of the floating composer stack over the timeline. The
-  // surface exposes it as a CSS variable so the timeline reserves matching
-  // bottom space and content scrolls out from behind the composer. Measured
-  // with a guarded ResizeObserver instead of bind:clientHeight, which would
-  // hard-require ResizeObserver even in layout-less environments.
-  let footerOverlayHeight = $state(0);
-
-  let footerStackElement = $state(null);
-
-  // Real scrollbar width of the chat scroller; the composer stack ends
-  // before this column so the scrollbar stays visible over its full height.
+  // Keep the text edges of the composer and the Session panel aligned
+  // with the scrolling column on platforms with classic scrollbars.
   let chatScrollbarWidth = $state(0);
-
-  $effect(() => {
-    const element = footerStackElement;
-    if (!element || typeof ResizeObserver !== 'function') {
-      return undefined;
-    }
-    const observer = new ResizeObserver(() => {
-      footerOverlayHeight = element.clientHeight;
-    });
-    // The stack's top padding also adapts to the pane height. Its content
-    // can stay the same size while the covered area changes.
-    observer.observe(element, { box: 'border-box' });
-    return () => observer.disconnect();
-  });
 
   const MOBILE_CHAT_MEDIA_QUERY = '(max-width: 640px)';
 
@@ -112,15 +89,6 @@ export function createChatViewLayout(context) {
     captureComposerFocus,
     get composerFocusRequest() {
       return composerFocusRequest;
-    },
-    get footerOverlayHeight() {
-      return footerOverlayHeight;
-    },
-    get footerStackElement() {
-      return footerStackElement;
-    },
-    set footerStackElement(value) {
-      footerStackElement = value;
     },
     get chatScrollbarWidth() {
       return chatScrollbarWidth;

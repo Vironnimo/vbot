@@ -99,6 +99,14 @@
   let editedContent = $state('');
   let editSaving = $state(false);
   let messageElement = $state();
+  const editDisabled = $derived(
+    viewState.readOnly ||
+      item.message?.editable !== true ||
+      Boolean(messageEditingDisabledReason),
+  );
+  const canSubmitEdit = $derived(
+    !editDisabled && !editSaving && editedContent.trim().length > 0,
+  );
   // The user's own messages carry no author label (`labelForMessage`).
   let messageAuthor = $derived(
     item.type !== 'message'
@@ -124,6 +132,7 @@
   }
 
   function beginEditing(message) {
+    if (editDisabled) return;
     editedContent = typeof message?.content === 'string' ? message.content : '';
     editing = true;
   }
@@ -137,9 +146,7 @@
   }
 
   async function submitEdit(message) {
-    if (viewState.readOnly || editSaving || editedContent.trim().length === 0) {
-      return;
-    }
+    if (!canSubmitEdit || !messageElement?.isConnected) return;
     editSaving = true;
     try {
       const accepted = await onEditMessage(message.id, editedContent);
@@ -368,8 +375,8 @@
     </div>
     {#if item.message.external_history.kind === 'message'}
       <div
-        data-search-message={item.message.id}
-        use:searchHighlight={() => viewState.searchFor(item.message)}
+        data-search-message={item.id}
+        use:searchHighlight={() => viewState.searchFor(item.id)}
       >
         <MarkdownContent source={item.message.content} class="msg-markdown" />
       </div>
@@ -419,7 +426,7 @@
             class="chat-edit-action message-edit"
             ariaLabel={t('chat.editMessage')}
             tooltip={t('chat.editMessage')}
-            disabled={Boolean(messageEditingDisabledReason)}
+            disabled={editDisabled}
             disabledReason={messageEditingDisabledReason}
             onClick={() => beginEditing(item.message)}
           >
@@ -452,8 +459,8 @@
     </div>
     <div
       class="msg-content"
-      data-search-message={item.message.id}
-      use:searchHighlight={() => viewState.searchFor(item.message)}
+      data-search-message={item.id}
+      use:searchHighlight={() => viewState.searchFor(item.id)}
     >
       {#if editing && !viewState.readOnly}
         <div class="message-edit-form">
@@ -479,7 +486,8 @@
             <Button
               variant="primary"
               loading={editSaving}
-              disabled={editedContent.trim().length === 0}
+              disabled={!canSubmitEdit}
+              disabledReason={messageEditingDisabledReason}
               onClick={() => submitEdit(item.message)}
             >
               {t('chat.saveAndRestart')}
@@ -682,7 +690,9 @@
           {/if}
         {/if}
         {#if eventWidget}
-          <ChatWidget widget={eventWidget} />
+          {#key eventWidget.id}
+            <ChatWidget widget={eventWidget} />
+          {/key}
         {/if}
         {#if eventPortal}
           <ChatPortal portal={eventPortal} />

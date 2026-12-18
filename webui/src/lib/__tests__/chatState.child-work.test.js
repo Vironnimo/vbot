@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../api/transport.js';
-import { ensureSessionState } from '../chatState.js';
+import { ensureSessionState, loadHistory } from '../chatState.js';
 import { createChatRunStream } from '../chatRunStream.js';
 import {
   subAgentDotStatus,
@@ -678,6 +678,7 @@ describe('Sub-Agent work', () => {
         operationOverrides: { stopSubAgent, inspectSubAgentWork },
       });
       const parent = ensureSessionState(chatState, 'alpha', 'parent');
+      loadHistory(parent, [], { generation: 'original' });
       const stop = () =>
         controller.stopSubAgentWork({
           ...(toolLoaded
@@ -708,6 +709,14 @@ describe('Sub-Agent work', () => {
       );
       await expect(stop()).resolves.toBe(false);
       expect(parent.actionError).toContain('Offline');
+
+      const late = deferred();
+      stopSubAgent.mockReturnValueOnce(late.promise);
+      const stopping = stop();
+      loadHistory(parent, [], { generation: 'replacement' });
+      late.reject(new Error('former Parent Session'));
+      await stopping;
+      expect(parent.actionError).toBe('');
     },
   );
 

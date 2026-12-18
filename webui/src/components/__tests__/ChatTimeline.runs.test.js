@@ -188,7 +188,7 @@ describe('ChatTimeline Runs', () => {
     expect(document.querySelector('.message-edit')).toBeTruthy();
   });
 
-  it('marks omitted Run steps for loading without a visible action', () => {
+  it('offers a local retry for omitted Run steps only after a failed load', () => {
     const session = timelineSession('windowed');
     session.timelineItems = [
       assistantRun('one', [
@@ -202,7 +202,13 @@ describe('ChatTimeline Runs', () => {
         outputItem('Latest output'),
       ]),
     ];
-    timeline.render(session);
+    const onLoadRunHistory = vi.fn();
+    const props = reactiveProps({
+      sessionState: session,
+      onLoadRunHistory,
+      runHistoryError: () => '',
+    });
+    timeline.mount(props);
     const marker = document.querySelector('[data-history-gap]');
     expect(marker.dataset).toMatchObject({
       historyGap: 'one',
@@ -210,6 +216,17 @@ describe('ChatTimeline Runs', () => {
     });
     expect(marker.getAttribute('aria-hidden')).toBe('true');
     expect(marker.textContent).toBe('');
+    props.runHistoryError = () => 'Offline';
+    flushSync();
+    expect(marker.hasAttribute('aria-hidden')).toBe(false);
+    expect(marker.querySelector('[role="alert"]').textContent).toContain(
+      'Offline',
+    );
+    marker.querySelector('button').click();
+    expect(onLoadRunHistory).toHaveBeenCalledExactlyOnceWith({
+      run_id: 'one',
+      before: 'first-visible',
+    });
   });
 
   it.each([

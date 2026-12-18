@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  flushSync,
   setupChatTimelineSuite,
   timelineSession,
 } from './ChatTimeline.support.js';
@@ -12,6 +13,13 @@ import {
   toolItem,
 } from './timelineItems.support.js';
 import { t } from '../../lib/i18n.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
+import {
+  pendingWidgetStates,
+  reportWidgetState,
+  resetWidgetStates,
+} from '../../lib/widgetStates.svelte.js';
+import { sessionGenerationKey } from '../../lib/chatState/sessionState.js';
 
 const WIDGET = {
   id: 'w1',
@@ -75,6 +83,67 @@ describe('ChatTimeline Agent widgets', () => {
       expect(toolRow.textContent).toBe(name);
     },
   );
+
+  it('gives inherited Widgets independent frames and restores only values for this generation', () => {
+    const source = timelineSession('source');
+    source.historyGeneration = 'source-gen';
+    const fork = timelineSession('fork');
+    fork.historyGeneration = 'fork-gen';
+    const row = assistantRun('one', [showWidget()], { status: 'completed' });
+    source.timelineItems = [row];
+    fork.timelineItems = [{ ...row, inherited: true }];
+    const props = reactiveProps({ sessionState: source });
+    const stored = { size: 18 };
+    reportWidgetState(source.key, WIDGET.id, { state: stored });
+    reportWidgetState(source.key, 'not-displayed', {
+      state: { unrelated: true },
+    });
+    const frame = () => document.querySelector('.chat-widget iframe');
+    function restoredState() {
+      const source = frame().contentWindow;
+      const send = vi.spyOn(source, 'postMessage');
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source,
+          origin: 'null',
+          data: { type: 'vbot-widget-hello' },
+        }),
+      );
+      const [init] = send.mock.calls.at(-1);
+      send.mockRestore();
+      return init.state;
+    }
+    const pending = () =>
+      pendingWidgetStates(
+        sessionGenerationKey(
+          props.sessionState.key,
+          props.sessionState.historyGeneration,
+        ),
+      );
+    try {
+      timeline.mount(props);
+      const original = frame();
+      expect(restoredState()).toEqual(stored);
+      expect(pending()).toEqual([{ widget_id: WIDGET.id, state: stored }]);
+      props.sessionState = fork;
+      flushSync();
+      expect(frame()).not.toBe(original);
+      expect(restoredState()).toBeNull();
+      expect(pending()).toEqual([]);
+      props.sessionState = source;
+      flushSync();
+      expect(restoredState()).toEqual(stored);
+      expect(pending()).toEqual([{ widget_id: WIDGET.id, state: stored }]);
+      const returned = frame();
+      props.sessionState.historyGeneration = 'replacement';
+      flushSync();
+      expect(frame()).not.toBe(returned);
+      expect(restoredState()).toBeNull();
+      expect(pending()).toEqual([]);
+    } finally {
+      resetWidgetStates();
+    }
+  });
 
   it('shows no widget while its call runs', () => {
     const sessionState = timelineSession();
