@@ -910,6 +910,7 @@ async def test_native_client_owns_connect_disconnect_and_cancellation_in_one_tas
     )
     monkeypatch.setattr(sessions_module, "load_sdk", lambda: sdk)
     monkeypatch.setattr(sessions_module, "executable", lambda: "C:/synthetic/claude.exe")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude-config"))
     from core.storage import TemporaryFileManager
 
     registry = ClaudeAgentSessions(

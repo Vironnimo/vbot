@@ -463,6 +463,47 @@ def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access) -> N
     assert result["warnings"] == []
 
 
+def test_claude_discovery_skips_only_marked_provider_projects(tmp_path: Path) -> None:
+    reader = ExternalHistory()
+    projects = tmp_path / "projects"
+    for name, session_id in [
+        ("project-vbot-" + "a" * 32, "cache"),
+        ("project-vbot-" + "b" * 32, "similar"),
+        ("project", "ordinary"),
+    ]:
+        project = projects / name
+        (project / "memory").mkdir(parents=True)
+        if session_id != "similar":
+            (project / ".vbot-lease").touch()
+        (project / "memory" / "MEMORY.md").write_text(session_id, encoding="utf-8")
+        transcript = project / "chapter.jsonl"
+        transcript.write_text(
+            json.dumps(
+                {
+                    "sessionId": session_id,
+                    "type": "user",
+                    "message": {"role": "user", "content": "hi"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        if session_id == "cache":
+            with pytest.raises(ExternalHistoryError):
+                reader.read("claude-code", session_id, path=str(transcript))
+            alias = projects.parent / "PROJECTS" / name.upper() / transcript.name
+            if alias.exists():
+                with pytest.raises(ExternalHistoryError):
+                    reader.read("claude-code", session_id, path=str(alias))
+            (project / "invalid.jsonl").write_text("incomplete", encoding="utf-8")
+
+    sessions = reader.list("claude-code", path=str(tmp_path))
+    assert {item["id"] for item in sessions["items"]} == {"similar", "ordinary"}
+    assert sessions["warnings"] == []
+    memories = reader.memories("claude-code", path=str(tmp_path))
+    assert {item["content"] for item in memories["items"]} == {"similar", "ordinary"}
+    assert memories["warnings"] == []
+
+
 def test_directory_scan_keeps_sessions_after_a_subtree_cannot_be_listed(
     tmp_path: Path, deny_access
 ) -> None:

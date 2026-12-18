@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 import sys
 import uuid
@@ -18,6 +19,8 @@ from core.providers._claude_agent_auth import (
     read_cli_version,
     read_login_status,
 )
+from core.providers._claude_agent_cache import NativeCache
+from core.providers._claude_agent_checkpoint import checkpoint
 from core.providers._claude_agent_sdk import (
     SDK_POOL,
     PendingTools,
@@ -52,6 +55,10 @@ if TYPE_CHECKING:
     from core.sessions import SessionAddress
 
 IDLE_SECONDS = 300.0
+# Keep a stopped conversation through Chat's recovery window, then return
+# entirely to vBot history. Cold copies share a separate, bounded LRU.
+CACHE_SECONDS = 1800.0
+MAX_CACHED_SESSIONS = 16
 STARTUP_SECONDS = 30.0
 CONTEXT_DISCOVERY_SECONDS = 60.0
 SHUTDOWN_SECONDS = 10.0
@@ -91,6 +98,7 @@ class NativeSession:
         self._temporary_files = temporary_files
         self._prompt_file: TemporaryFileLease | None = None
         self._restore = restore if restore is not None and restore.transcript else None
+        self.prompt_uuid: str | None = None
         self._transcript: TemporaryFileLease | None = None
         if self._restore is not None and temporary_files is None:
             raise ProviderError(
@@ -221,13 +229,20 @@ class NativeSession:
 
     def _prepare_files(self) -> None:
         assert self._temporary_files is not None
-        directory = self._temporary_files.root / "providers" / "claude"
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if sys.platform == "win32":
-            restrict_to_owner(directory)
+        if self._options.cwd:
+            # The cache already owns this private directory. Never recreate
+            # or chmod it through a replacement path.
+            directory = Path(self._options.cwd)
+            if directory.resolve(strict=True) != directory:
+                raise OSError("Claude Code's working directory changed")
         else:
-            directory.chmod(0o700)
-        self._options.cwd = str(directory)
+            directory = self._temporary_files.root / "providers" / "claude"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if sys.platform == "win32":
+                restrict_to_owner(directory)
+            else:
+                directory.chmod(0o700)
+            self._options.cwd = str(directory)
         prompt = self._options.system_prompt
         if isinstance(prompt, str):
             lease = self._temporary_files.create("providers", ".txt")
@@ -259,7 +274,9 @@ class NativeSession:
         # On Windows the SDK's --resume guard blocks some valid absolute paths.
         # The generated name is safe relative to the controlled working directory.
         self._options.resume = (
-            f"../{lease.path.name}" if sys.platform == "win32" else str(lease.path.absolute())
+            Path(os.path.relpath(lease.path, directory)).as_posix()
+            if sys.platform == "win32"
+            else str(lease.path.absolute())
         )
 
     def _forget_transcript(self) -> None:
@@ -303,6 +320,13 @@ class NativeSession:
             raise ProviderError("Claude Code's local process is closed.", retryable=False)
         if not priority:
             self.begin_step()
+        if self._options.session_id and not blocks:
+            # After Tool Results, [] makes the next Assistant point to a
+            # nonexistent parent on disk. Claude persists an empty text block
+            # and omits it from the Model request in this position.
+            blocks = [{"type": "text", "text": ""}]
+        if priority and self._options.session_id:
+            self.prompt_uuid = str(uuid.uuid4())
         self.turn_done.clear()
 
         async def messages() -> AsyncIterator[JsonObject]:
@@ -313,11 +337,14 @@ class NativeSession:
             }
             if priority:
                 message["priority"] = "next"
+            if self.prompt_uuid:
+                message["uuid"] = self.prompt_uuid
             yield message
 
         await self.client.query(messages())
 
     def begin_step(self) -> None:
+        self.prompt_uuid = None
         self._visible_output = False
         self._native_failure = False
 
@@ -361,6 +388,56 @@ class NativeSession:
                 self.task.cancel()
 
 
+@dataclass(frozen=True)
+class _Resume:
+    """A point in a stopped process, valid only for the Entry's exact history."""
+
+    session_id: str
+    through: str
+    interrupted: bool
+    stamp: os.stat_result
+
+    def prompt(
+        self, cache: NativeCache, missing: list[JsonObject], pending: tuple[str, ...], plan: Restore
+    ) -> list[JsonObject] | None:
+        path = cache.transcript(self.session_id)
+        if path is None:
+            return None
+        try:
+            current = path.stat()
+            if (
+                not os.path.samestat(self.stamp, current)
+                or current.st_size != self.stamp.st_size
+                or current.st_mtime_ns != self.stamp.st_mtime_ns
+            ):
+                return None
+        except OSError:
+            return None
+        if self.interrupted:
+            # The original input (including any Steer) is already in Claude's
+            # transcript. Only an exact retry can consume it without new input.
+            return [] if not missing else None
+        if not pending:
+            if all(m.get("role") == "user" for m in missing) and plan.prompt:
+                return plan.prompt
+            return None
+        results = missing[: len(pending)]
+        if (
+            len(results) != len(pending)
+            or any(m.get("role") != "tool" for m in results)
+            or {str(m.get("tool_call_id")) for m in results} != set(pending)
+            or any(m.get("role") != "user" for m in missing[len(pending) :])
+            or not plan.transcript
+        ):
+            return None
+        # The canonical restore normally puts Results inside its transcript.
+        # A native fork ends at the last ToolUse and still needs those Results.
+        blocks = plan.transcript[-1]["content"]
+        if [b.get("tool_use_id") for b in blocks] != [m.get("tool_call_id") for m in results]:
+            return None
+        return [*blocks, *plan.prompt]
+
+
 @dataclass
 class Entry:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -369,12 +446,54 @@ class Entry:
     history: tuple[bytes, ...] = ()
     pending_ids: tuple[str, ...] = ()
     result_cost: ResultCost | None = None
+    cache: NativeCache | None = None
+    resume: _Resume | None = None
+    native_id: str = ""
+    assistant_uuid: str | None = None
     idle: asyncio.TimerHandle | None = None
     requests: int = 0
 
     async def remember(self, current: tuple[bytes, ...], state: StreamState) -> None:
-        assistant = await SDK_POOL.run(lambda: json_digest(state.assistant()))
+        def digest() -> bytes:
+            if self.resume and self.cache:
+                self.cache.retain(self.native_id)
+            return json_digest(state.assistant())
+
+        assistant = await SDK_POOL.run(digest)
         self.history = (*current, assistant)
+        self.resume = None
+
+    def save_resume(
+        self, *, interrupted: bool, prompt_uuid: str | None, result_ids: tuple[str, ...]
+    ) -> _Resume | None:
+        """Read only after the native writer has disconnected and flushed its records."""
+        cache = self.cache
+        if cache is None:
+            return None
+        if interrupted and self.resume:
+            # A failed fork cannot advance the previous confirmed boundary.
+            # Reuse the original transcript even after multiple retries.
+            cache.retain(self.resume.session_id)
+            return self.resume
+        if not result_ids and not self.assistant_uuid:
+            return None
+        path = cache.transcript(self.native_id)
+        if path is None:
+            return None
+        try:
+            through = checkpoint(
+                path,
+                session_id=self.native_id,
+                assistant_uuid=None if result_ids else self.assistant_uuid,
+                prompt_uuid=prompt_uuid if result_ids else None,
+                result_ids=result_ids,
+            )
+            if through:
+                cache.retain(self.native_id)
+                return _Resume(self.native_id, through, bool(result_ids), path.stat())
+        except OSError:
+            pass
+        return None
 
 
 class ClaudeAgentSessions:
@@ -392,6 +511,11 @@ class ClaudeAgentSessions:
     ) -> None:
         self._entries: dict[Conversation, Entry] = {}
         self._temporary: set[NativeSession] = set()
+        self._cache_root = (
+            temporary_files.root / "providers" / "claude"
+            if native_factory is NativeSession and temporary_files is not None
+            else None
+        )
         self._closing: set[asyncio.Task[None]] = set()
         if native_factory is NativeSession:
 
@@ -598,13 +722,19 @@ class ClaudeAgentSessions:
         finally:
             entry.requests -= 1
             self._capacity_changed.set()
-            if (
-                not entry.requests
-                and entry.session is None
-                and conversation is not None
-                and self._entries.get(conversation) is entry
-            ):
-                self._entries.pop(conversation)
+            if conversation is not None:
+                self._settle_idle(conversation, entry)
+
+    def _settle_idle(self, conversation: Conversation, entry: Entry) -> None:
+        # A cancelled waiter can leave while retirement owns the lock, between
+        # closing the process and publishing its checkpoint. Let the last owner
+        # decide whether the conversation needs a timer or can be forgotten.
+        if entry.requests or entry.lock.locked() or self._entries.get(conversation) is not entry:
+            return
+        if entry.session is None and entry.resume is None:
+            self._entries.pop(conversation)
+        elif entry.session is None or not entry.pending_ids:
+            self._arm_idle(conversation, entry)
 
     async def stream(
         self,
@@ -617,15 +747,16 @@ class ClaudeAgentSessions:
         controls: JsonObject,
     ) -> AsyncGenerator[JsonObject]:
         async with self._admit(conversation) as entry:
-            parked = False
             complete = False
             fresh_native_turn = False
             prior_result_cost = None
+            result_ids: tuple[str, ...] = ()
+            interrupted = False
+            current: tuple[bytes, ...] = ()
             auth_epoch = self._auth_error_epoch
             try:
                 conversation_messages = messages_without_system(messages)
                 signature = b""
-                current: tuple[bytes, ...] = ()
                 if conversation is not None:
                     # Idle Sessions retain only fixed-size digests. Comparing a
                     # prefix on the Event Loop never reads the image payloads.
@@ -638,12 +769,12 @@ class ClaudeAgentSessions:
                         )
                     )
                 self._require_active(conversation, entry)
-                if entry.session and (
-                    entry.session.closed
-                    or entry.signature != signature
-                    or entry.history != current[: len(entry.history)]
+                if (entry.session or entry.resume) and (
+                    entry.signature != signature or entry.history != current[: len(entry.history)]
                 ):
                     await self._stop_entry(entry)
+                if entry.session and entry.session.closed:
+                    await self._suspend(entry)
                 if entry.session is not None:
                     missing = conversation_messages[len(entry.history) :]
                     if not missing:
@@ -654,52 +785,25 @@ class ClaudeAgentSessions:
                     previous = entry.result_cost if not entry.pending_ids else None
                     entry.result_cost = None
                     auth_epoch = self._auth_error_epoch
+                    result_ids = entry.pending_ids
                     if await self._continue_live(entry, missing, conversation):
                         prior_result_cost = previous
                     else:
                         await self._stop_entry(entry)
                 if entry.session is None:
-                    pending = PendingTools(tools)
-                    # Invalid history must not launch a process or alter native state.
-                    thinking = controls.get("thinking")
-                    plan = await SDK_POOL.run(
-                        lambda: restore(
-                            conversation_messages,
-                            tool_name=pending.native_name,
-                            reasoning=not (
-                                isinstance(thinking, dict) and thinking.get("type") == "disabled"
-                            ),
-                        )
+                    result_ids = ()
+                    prompt, fresh_native_turn = await self._start(
+                        entry, conversation, conversation_messages, model, system, tools, controls
                     )
-                    sdk = await SDK_POOL.run(load_sdk)
-                    path = await SDK_POOL.run(self._executable)
-                    self._require_active(conversation, entry)
-                    await self._make_space()
-                    self._require_active(conversation, entry)
-                    entry.session = self._factory(
-                        options(
-                            sdk,
-                            path,
-                            model=model,
-                            system=system,
-                            pending=pending,
-                            controls=controls,
-                        ),
-                        pending,
-                        sdk,
-                        restore=plan,
-                    )
-                    self._temporary.add(entry.session)
-                    await entry.session.start()
+                    assert entry.session is not None
                     entry.signature = signature
-                    entry.history = ()
-                    entry.pending_ids = ()
                     self._require_active(conversation, entry)
                     auth_epoch = self._auth_error_epoch
-                    await entry.session.send(plan.prompt)
-                    fresh_native_turn = not plan.transcript
-                    del plan
+                    await entry.session.send(prompt)
+                    del prompt
                 native = entry.session
+                assistant_uuid = None
+                interrupted = True
                 state = StreamState(
                     native.pending.names,
                     subscription=native.info.get("subscription") is True,
@@ -711,6 +815,13 @@ class ClaudeAgentSessions:
                     stream_packet_received()
                     if isinstance(native_message, Exception):
                         raise native_message
+                    if kind(native_message) == "assistant":
+                        assistant_uuid = native_message.get("uuid")
+                    elif (
+                        kind(native_message) == "stream_event"
+                        and native_message.get("event", {}).get("type") == "message_start"
+                    ):
+                        assistant_uuid = None
                     if (
                         kind(native_message) == "system"
                         and native_message.get("subtype") == "init"
@@ -736,6 +847,7 @@ class ClaudeAgentSessions:
                         and deltas
                         and deltas[-1]["type"] == "finish"
                     ):
+                        interrupted = False
                         # AssistantMessages are content blocks, not API-message boundaries.
                         # Settle every sibling Call and final Usage before yielding finish.
                         if deltas[-1]["reason"] == "tool_calls":
@@ -744,8 +856,8 @@ class ClaudeAgentSessions:
                             entry.pending_ids = tuple(str(call["id"]) for call in state.calls)
                             if conversation is not None:
                                 await entry.remember(current, state)
+                                entry.assistant_uuid = assistant_uuid
                             self._require_active(conversation, entry)
-                            parked = True
                             complete = True
                             self._confirm_auth(auth_epoch, native)
                         for delta in deltas:
@@ -755,6 +867,8 @@ class ClaudeAgentSessions:
                         # Consumers can close at finish: publish settled state before yielding it.
                         if conversation is not None:
                             await entry.remember(current, state)
+                            entry.assistant_uuid = assistant_uuid
+                            entry.pending_ids = ()
                         self._require_active(conversation, entry)
                         entry.result_cost = state.result_cost
                         complete = True
@@ -764,6 +878,7 @@ class ClaudeAgentSessions:
                     if kind(native_message) == "result":
                         return
             except ProviderAuthError:
+                interrupted = False
                 failed = entry.session
                 verified = failed is not None and failed.info.get("connected") is True
                 if verified:
@@ -771,11 +886,114 @@ class ClaudeAgentSessions:
                 if self._on_auth_error is not None:
                     self._on_auth_error(verified)
                 raise
+            except ProviderError as error:
+                interrupted = interrupted and error.retryable
+                raise
             finally:
-                if not complete or conversation is None:
+                if (
+                    interrupted
+                    and not complete
+                    and entry.cache is not None
+                    and conversation is not None
+                    and self._entries.get(conversation) is entry
+                ):
+                    if result_ids:
+                        # Only a live MCP handoff has already consumed Results
+                        # and steering in a provider-specific representation.
+                        # A normal user prompt replays once after the previous
+                        # confirmed Assistant, preserving its exact text.
+                        entry.history = current
+                        entry.pending_ids = ()
+                    await finish_despite_cancel(
+                        self._suspend(entry, interrupted=True, result_ids=result_ids)
+                    )
+                elif not complete or conversation is None:
                     await finish_despite_cancel(self._stop_entry(entry))
-                elif not parked and conversation is not None:
-                    self._arm_idle(conversation, entry)
+
+    async def _start(
+        self,
+        entry: Entry,
+        conversation: Conversation | None,
+        messages: list[JsonObject],
+        model: str,
+        system: str,
+        tools: list[JsonObject],
+        controls: JsonObject,
+    ) -> tuple[list[JsonObject], bool]:
+        pending = PendingTools(tools)
+        # Validate the canonical history even on a cache hit. Tool Results and
+        # new media must pass the same conversion before either kind of resume.
+        thinking = controls.get("thinking")
+        plan = await SDK_POOL.run(
+            lambda: restore(
+                messages,
+                tool_name=pending.native_name,
+                reasoning=not (isinstance(thinking, dict) and thinking.get("type") == "disabled"),
+            )
+        )
+        sdk = await SDK_POOL.run(load_sdk)
+        path = await SDK_POOL.run(self._executable)
+        self._require_active(conversation, entry)
+        prompt = None
+        if entry.resume and entry.cache:
+            prompt = await SDK_POOL.run(
+                entry.resume.prompt,
+                entry.cache,
+                messages[len(entry.history) :],
+                entry.pending_ids,
+                plan,
+            )
+            if prompt is None:
+                await self._stop_entry(entry)
+        if conversation is not None and entry.cache is None and self._cache_root is not None:
+            await settle_before_cancelling(self._open_cache(entry, self._cache_root))
+        while True:
+            config = options(
+                sdk, path, model=model, system=system, pending=pending, controls=controls
+            )
+            if entry.cache:
+                config.cwd = str(entry.cache.cwd)
+                config.extra_args.pop("no-session-persistence")
+                entry.native_id = config.session_id = str(uuid.uuid4())
+                # Fork through a known UUID, never append after a synthetic
+                # interruption or keep writing into the temporary import file.
+                config.fork_session = bool(plan.transcript or entry.resume)
+                if entry.resume:
+                    config.resume = entry.resume.session_id
+                    config.resume_session_at = entry.resume.through
+            self._require_active(conversation, entry)
+            await self._make_space()
+            self._require_active(conversation, entry)
+            native = self._factory(config, pending, sdk, restore=None if entry.resume else plan)
+            entry.session = native
+            self._temporary.add(native)
+            try:
+                await native.start()
+            except ProviderAuthError:
+                raise
+            except ProviderError:
+                if not entry.cache:
+                    raise
+                # Startup has not sent any Model input. A rejected native
+                # transcript is safe to replace once, before the first query.
+                await self._stop_entry(entry)
+                pending = PendingTools(tools)
+                prompt = None
+                continue
+            if prompt is not None:
+                return prompt, False
+            return plan.prompt, not plan.transcript
+
+    @staticmethod
+    async def _open_cache(entry: Entry, root: Path) -> None:
+        def create() -> NativeCache | None:
+            try:
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError:
+                return None
+            return NativeCache.create(root)
+
+        entry.cache = await SDK_POOL.run(create)
 
     def _confirm_auth(self, auth_epoch: int, native: NativeSession) -> None:
         # A concurrent Step can finish after a newer rejection while using its old login.
@@ -830,37 +1048,69 @@ class ClaudeAgentSessions:
 
     async def release(self, conversation: Conversation) -> None:
         entry = self._entries.get(conversation)
-        if entry is None or entry.requests:
+        if entry is None or entry.requests or entry.session is None:
             return
         if entry.pending_ids:
-            await self._remove(conversation)
+            await settle_before_cancelling(self._retire(conversation, entry))
         else:
             self._arm_idle(conversation, entry)
+
+    async def _retire(self, conversation: Conversation, entry: Entry) -> None:
+        """Free a native process slot without throwing away a reusable transcript."""
+        # Admission can already be held for process eviction. A new request
+        # owning this Entry may itself be waiting for admission.
+        if entry.requests:
+            return
+        try:
+            async with entry.lock:
+                if (
+                    entry.requests
+                    or self._entries.get(conversation) is not entry
+                    or not entry.session
+                ):
+                    return
+                await self._suspend(entry)
+        finally:
+            self._settle_idle(conversation, entry)
 
     def _arm_idle(self, conversation: Conversation, entry: Entry) -> None:
         if entry.idle:
             entry.idle.cancel()
 
         def expire() -> None:
-            timer = entry.idle
-
             async def remove_idle() -> None:
-                async with entry.lock:
-                    if (
-                        entry.idle is not timer
-                        or entry.requests
-                        or entry.pending_ids
-                        or self._entries.get(conversation) is not entry
-                    ):
-                        return
-                    self._entries.pop(conversation)
-                    await self._stop_entry(entry)
+                if (
+                    entry.idle is not timer
+                    or entry.requests
+                    or self._entries.get(conversation) is not entry
+                ):
+                    return
+                if entry.session:
+                    await self._retire(conversation, entry)
+                else:
+                    await self._remove(conversation)
 
             task = asyncio.create_task(remove_idle(), name="claude-agent-idle")
             self._closing.add(task)
             task.add_done_callback(self._closing.discard)
 
-        entry.idle = asyncio.get_running_loop().call_later(IDLE_SECONDS, expire)
+        delay = IDLE_SECONDS if entry.session else CACHE_SECONDS
+        timer = entry.idle = asyncio.get_running_loop().call_later(delay, expire)
+        if entry.session is None:
+            cold = [
+                key
+                for key, item in self._entries.items()
+                if item.session is None
+                and item.resume
+                and not item.requests
+                and not item.lock.locked()
+                and item is not entry
+            ]
+            for key in cold[: max(0, len(cold) + 1 - MAX_CACHED_SESSIONS)]:
+                expired = self._entries.pop(key)
+                cleanup = asyncio.create_task(self._stop_entry(expired), name="claude-cache-expire")
+                self._closing.add(cleanup)
+                cleanup.add_done_callback(self._closing.discard)
 
     async def _make_space(self, *, wait: bool = True) -> None:
         if not wait and self._admission.locked():
@@ -884,7 +1134,9 @@ class ClaudeAgentSessions:
                             None,
                         )
                         if candidate is not None:
-                            await self._remove(candidate)
+                            await settle_before_cancelling(
+                                self._retire(candidate, self._entries[candidate])
+                            )
                             continue
                         if not wait:
                             raise ClaudeAgentBusyError()
@@ -892,6 +1144,30 @@ class ClaudeAgentSessions:
                         await self._capacity_changed.wait()
         except TimeoutError as error:
             raise ClaudeAgentBusyError() from error
+
+    async def _suspend(
+        self, entry: Entry, *, interrupted: bool = False, result_ids: tuple[str, ...] = ()
+    ) -> None:
+        if entry.idle:
+            entry.idle.cancel()
+            entry.idle = None
+        native, entry.session = entry.session, None
+        entry.result_cost = None
+        try:
+            if native:
+                await self._stop_native(native)
+                if entry.cache is not None:
+                    entry.resume = await SDK_POOL.run(
+                        entry.save_resume,
+                        interrupted=interrupted,
+                        prompt_uuid=native.prompt_uuid,
+                        result_ids=result_ids,
+                    )
+                    if entry.resume is not None:
+                        return
+        finally:
+            if entry.resume is None:
+                await self._stop_entry(entry)
 
     async def _stop_entry(self, entry: Entry) -> None:
         if entry.idle:
@@ -901,8 +1177,16 @@ class ClaudeAgentSessions:
         entry.history = ()
         entry.pending_ids = ()
         entry.result_cost = None
-        if native:
-            await self._stop_native(native)
+        entry.resume = None
+        entry.native_id = ""
+        entry.assistant_uuid = None
+        cache, entry.cache = entry.cache, None
+        try:
+            if native:
+                await self._stop_native(native)
+        finally:
+            if cache:
+                await settle_before_cancelling(SDK_POOL.run(cache.close))
 
     async def _stop_native(self, native: NativeSession) -> None:
         try:
@@ -924,7 +1208,7 @@ class ClaudeAgentSessions:
 
         for key in list(self._entries):
             if SessionAddress(key.project_id, key.agent_id, key.session_id) in sessions:
-                await self._remove(key)
+                await settle_before_cancelling(self._remove(key))
 
     async def aclose(self) -> None:
         self._closed = True
@@ -957,6 +1241,9 @@ class ClaudeAgentSessions:
                 entry.idle.cancel()
         for native in self._temporary:
             native.abort()
+        for entry in self._entries.values():
+            if entry.cache is not None:
+                entry.cache.close()
         self._entries.clear()
 
 

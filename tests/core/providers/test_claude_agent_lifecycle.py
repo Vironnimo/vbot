@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
+from uuid import uuid4
 
 import claude_agent_sdk as sdk
 import pytest
@@ -30,6 +31,195 @@ from tests.core.providers.claude_agent_test_support import (
 from tests.core.providers.claude_agent_test_support import (
     native_registry as native_registry,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["retry", "direct", "edit", "missing", "changed", "rejected", "parked", "expire"]
+)
+async def test_native_cache_only_resumes_the_confirmed_vbot_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.delenv("CLAUDE_CODE_PROJECT_DIR_NAME", raising=False)
+    monkeypatch.setattr(sessions_module, "executable", lambda: "synthetic")
+    starts: list[Any] = []
+    prompts: list[list[dict]] = []
+    first, assistant, steer = str(uuid4()), str(uuid4()), str(uuid4())
+    closed = asyncio.Event()
+    stopping, release_stop = asyncio.Event(), asyncio.Event()
+
+    class Client:
+        def __init__(self, options: Any) -> None:
+            self.options = options
+            self.queue: asyncio.Queue[dict] = asyncio.Queue()
+
+        async def connect(self) -> None:
+            starts.append(self.options)
+            if case == "rejected" and len(starts) == 2:
+                raise sdk.ResultError("Invalid checkpoint", exit_code=1)
+
+        async def get_server_info(self) -> dict:
+            return {"claude_code_version": "2.1.336", "account": {"subscriptionType": "pro"}}
+
+        async def disconnect(self) -> None:
+            pass
+
+        async def receive_messages(self) -> Any:
+            while True:
+                yield await self.queue.get()
+
+        async def interrupt(self) -> None:
+            if case == "parked":
+                stopping.set()
+                await release_stop.wait()
+            await self.queue.put({"type": "result", "subtype": "success"})
+
+        async def query(self, messages: Any) -> None:
+            [incoming] = [message async for message in messages]
+            prompts.append(incoming["message"]["content"])
+            if len(starts) > 1:
+                await self.queue.put({"type": "result", "subtype": "success"})
+                return
+            project = config / "projects" / sdk.project_key_for_directory(self.options.cwd)
+            session_id = self.options.session_id
+            tool = {"type": "tool_use", "name": "mcp__vbot__echo", "id": "call", "input": {}}
+            block = {"type": "text", "text": "ok"} if case == "direct" else tool
+            answer = {"role": "assistant", "content": [block]}
+            request = {"type": "api-request", "querySource": "sdk"}
+            rows: list[dict[str, Any]] = []
+            parent: str | None = None
+
+            def append(kind: str, uid: str, **fields: Any) -> None:
+                nonlocal parent
+                rows.append({"type": kind, "uuid": uid, "parentUuid": parent, **fields})
+                parent = uid
+
+            append("user", first, message={"role": "user", "content": prompts[0]})
+            rows.append(request)
+            append("assistant", assistant, message=answer)
+            if len(prompts) == 1:
+                await self.queue.put({"type": "assistant", "uuid": assistant, "message": answer})
+                if case == "direct":
+                    await self.queue.put({"type": "result", "subtype": "success"})
+                else:
+                    for event in [
+                        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+                        {"type": "message_stop"},
+                    ]:
+                        await self.queue.put({"type": "stream_event", "event": event})
+            else:
+                if case == "direct":
+                    append("user", str(uuid4()), message=incoming["message"])
+                else:
+                    append(
+                        "user",
+                        str(uuid4()),
+                        message={
+                            "role": "user",
+                            "content": [{"type": "tool_result", "tool_use_id": "call"}],
+                        },
+                    )
+                    append(
+                        "attachment",
+                        steer,
+                        attachment={"type": "queued_command", "source_uuid": incoming["uuid"]},
+                    )
+                rows.append(request)
+                append("user", str(uuid4()), message={"role": "user", "content": "interrupted"})
+                await self.queue.put({"type": "stream_event", "event": {"type": "ping"}})
+            (project / f"{session_id}.jsonl").write_text(
+                "".join(
+                    json.dumps(dict(row, sessionId=session_id, isSidechain=False)) + "\n"
+                    for row in rows
+                ),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr(sdk, "ClaudeSDKClient", Client)
+    sessions = ClaudeAgentSessions(temporary_files=TemporaryFileManager(tmp_path))
+    client = adapter(sessions)
+    context = client.request_context_kwargs(agent_id="a", session_id="s")
+    kwargs = dict(context, tools=TOOLS)
+    history = list(MESSAGES)
+    if case == "expire":
+        monkeypatch.setattr(sessions_module, "CACHE_SECONDS", 0)
+        close = sessions_module.NativeCache.close
+
+        def observe_close(cache: sessions_module.NativeCache) -> None:
+            close(cache)
+            loop.call_soon_threadsafe(closed.set)
+
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(sessions_module.NativeCache, "close", observe_close)
+    try:
+        await collect(client, history, **kwargs)
+        if case == "parked":
+            retiring = asyncio.create_task(client.aclose())
+            try:
+                await stopping.wait()
+                # A cancelled lock waiter cannot orphan the retiring process's cache.
+                waiter = asyncio.create_task(
+                    collect(adapter(sessions), history, **kwargs), eager_start=True
+                )
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+            finally:
+                release_stop.set()
+                await retiring
+        if case == "direct":
+            history += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]
+        else:
+            history += [
+                {
+                    "role": "assistant",
+                    "tool_calls": [{"id": "call", "name": "echo", "arguments": {}}],
+                },
+                {"role": "tool", "tool_call_id": "call", "content": "done"},
+                {"role": "user", "content": "steer"},
+            ]
+        if case != "parked":
+            stream = client.stream(history, model_id="opus", **kwargs)
+            assert await anext(stream) == {"type": "heartbeat"}
+            await stream.aclose()
+        if case == "expire":
+            async with asyncio.timeout(1):
+                await closed.wait()
+            assert not list((config / "projects").iterdir())
+            return
+        [file] = (config / "projects").glob("*/*.jsonl")
+        if case == "edit":
+            history[-1] = {"role": "user", "content": "edited"}
+        if case == "missing":
+            file.unlink()
+        if case == "changed":
+            file.write_bytes(b"modified after retirement")
+        await collect(client, history, **kwargs)
+        assert len(prompts) == (2 if case == "parked" else 3)
+        if case in ("edit", "missing", "changed"):
+            assert starts[1].resume != starts[0].session_id and not file.exists()
+        else:
+            assert starts[1].resume == starts[0].session_id and starts[1].fork_session
+            assert starts[1].resume_session_at == (
+                assistant if case in ("direct", "parked") else steer
+            )
+        if case == "rejected":
+            assert (
+                len(starts) == 3 and starts[2].resume != starts[0].session_id and not file.exists()
+            )
+        if case == "parked":
+            assert [block["type"] for block in prompts[-1]] == ["tool_result", "text"]
+            assert prompts[-1][0]["tool_use_id"] == "call" and prompts[-1][1]["text"] == "steer"
+        elif case == "retry":
+            assert prompts[-1] == [{"type": "text", "text": ""}]
+        else:
+            assert prompts[-1] == [{"type": "text", "text": history[-1]["content"]}]
+    finally:
+        await sessions.aclose()
+    assert not list((config / "projects").iterdir())
 
 
 @pytest.mark.asyncio
