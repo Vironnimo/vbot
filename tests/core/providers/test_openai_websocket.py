@@ -58,6 +58,7 @@ from .openai_test_support import (
     FakeCodexWebSocket,
     FakeCodexWebSocketConnector,
     RotatingTokenGetter,
+    WebSocketClock,
     bundled_model_lookup,
     codex_adapter,
     codex_sse_response,
@@ -199,16 +200,6 @@ async def _stream(
                 }
             )
     return {**turn, "content": "".join(content) or None, "reasoning": "".join(reasoning)}
-
-
-class _Clock:
-    """A controlled monotonic clock for socket ages and SSE windows."""
-
-    def __init__(self) -> None:
-        self.now = 1_000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 # ---------------------------------------------------------------------------
@@ -945,23 +936,24 @@ async def test_failed_learning_attempts_keep_the_combined_usage_on_error(
 async def test_a_codex_websocket_failure_before_events_reconnects_then_continues(
     failure_point: str,
 ) -> None:
-    """A transport failure before any Provider event resends the request once, in full,
-    on a fresh socket; that socket's continuation serves the next request."""
+    """A fresh socket receives the full request and serves the next continuation."""
 
+    clock = WebSocketClock()
+    pool = ResponsesTransports(clock=clock, sleep=clock.sleep)
     replacement = FakeCodexWebSocket([_final_turn("resp_2"), _final_turn("resp_3")])
     if failure_point == "send":
         first = FakeCodexWebSocket([_tool_call_turn("resp_1"), [OSError("socket dropped")]])
         connections: list[FakeCodexWebSocket | BaseException] = [first, replacement]
     else:
         first = FakeCodexWebSocket([_tool_call_turn("resp_1")])
-        connections = [first, OSError("connection refused"), replacement]
+        connections = [first, OSError("refused"), OSError("still down"), replacement]
     connector = FakeCodexWebSocketConnector(connections)
-    adapter = codex_adapter(responses_websocket_connect=connector)
+    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=pool)
 
     turn = await _send(adapter, tools=CODEX_TOOLS)
     messages = _messages_with_tool_result(turn)
     if failure_point == "connect":
-        # The backend closed the idle socket; opening its replacement fails once.
+        # The backend closed the idle socket; the first two handshakes fail.
         await first.close()
     second = await _send(adapter, messages, tools=CODEX_TOOLS)
     with respx.mock:  # never SSE
@@ -970,12 +962,14 @@ async def test_a_codex_websocket_failure_before_events_reconnects_then_continues
         )
 
     assert first.closed is True
+    assert clock.waits == ([1.0] if failure_point == "send" else [1.0, 3.0])
     retried, continued = replacement.sent_payloads
     assert "previous_response_id" not in retried
     assert _input_kinds(retried) == _FULL_CONTEXT_INPUT_KINDS
     assert continued["previous_response_id"] == "resp_2"
     assert _input_kinds(continued) == ["user"]
     await adapter.aclose()
+    await pool.aclose()
 
 
 @pytest.mark.asyncio
@@ -992,19 +986,31 @@ async def test_codex_websocket_failure_after_event_propagates_and_next_attempt_r
         ]
     )
     replacement = FakeCodexWebSocket([_final_turn("resp_1")])
-    connector = FakeCodexWebSocketConnector([websocket, replacement])
-    adapter = codex_adapter(responses_websocket_connect=connector)
+    healthy = FakeCodexWebSocket([_tool_call_turn("other_1"), _final_turn("other_2")])
+    connector = FakeCodexWebSocketConnector([healthy, websocket, replacement])
+    clock = WebSocketClock()
+    pool = ResponsesTransports(clock=clock, sleep=clock.sleep)
+    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=pool)
 
     with respx.mock:  # never SSE
+        turn = await _send(adapter, conversation_id="other", tools=CODEX_TOOLS)
         with pytest.raises(NetworkError):
             await _send(adapter)
         assert websocket.closed is True
-
+        # A healthy Session keeps its socket without affecting the reconnect deadline.
+        await _send(
+            adapter, _messages_with_tool_result(turn), conversation_id="other", tools=CODEX_TOOLS
+        )
+        assert healthy.sent_payloads[1]["previous_response_id"] == "other_1"
+        assert clock.waits == []
+        clock.now += 0.75  # Chat already waited before retrying.
         assert (await _send(adapter))["content"] == "Done"
 
-    assert len(connector.calls) == 2
+    assert clock.waits == [0.25]
+    assert len(connector.calls) == 3
     assert replacement.sent_payloads[0]["input"] == websocket.sent_payloads[0]["input"]
     await adapter.aclose()
+    await pool.aclose()
 
 
 def _handshake_refused(status_code: int) -> InvalidStatus:
@@ -1014,7 +1020,7 @@ def _handshake_refused(status_code: int) -> InvalidStatus:
 @pytest.mark.parametrize(
     ("failures", "sse_window"),
     [
-        pytest.param([OSError("refused"), OSError("refused")], True, id="repeated-failures"),
+        pytest.param([OSError("refused") for _ in range(3)], True, id="repeated-failures"),
         pytest.param([_handshake_refused(426)], True, id="upgrade-required"),
         pytest.param([_handshake_refused(401)], False, id="credentials-refused"),
     ],
@@ -1023,16 +1029,15 @@ def _handshake_refused(status_code: int) -> InvalidStatus:
 async def test_failed_codex_websockets_fall_back_to_sse_for_a_bounded_time(
     failures: list[BaseException], sse_window: bool
 ) -> None:
-    """Two consecutive failures or HTTP 426 send the Connection's requests over SSE
+    """Exhausted reconnects or HTTP 426 send the Connection's requests over SSE
     for a while; refused credentials send only this request, whose SSE path owns
     credential recovery."""
 
-    clock = _Clock()
+    clock = WebSocketClock()
     websocket = FakeCodexWebSocket([_final_turn("resp_ws")])
     connector = FakeCodexWebSocketConnector([*failures, websocket])
-    adapter = codex_adapter(
-        responses_websocket_connect=connector, responses_transports=ResponsesTransports(clock=clock)
-    )
+    pool = ResponsesTransports(clock=clock, sleep=clock.sleep)
+    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=pool)
 
     _start_chat(adapter)
     with respx.mock:
@@ -1053,11 +1058,13 @@ async def test_failed_codex_websockets_fall_back_to_sse_for_a_bounded_time(
             clock.now += RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS
         assert (await _send(adapter))["content"] == "Done"
 
+    assert clock.waits == ([1.0, 3.0] if len(failures) == 3 else [])
     assert len(connector.calls) == len(failures) + 1
     assert connector.calls[-1][1]["additional_headers"][header] == "from-sse"
     assert websocket.sent_payloads[0]["client_metadata"] == {header: "from-sse"}
     assert len(websocket.sent_payloads) == 1
     await adapter.aclose()
+    await pool.aclose()
 
 
 @pytest.mark.asyncio
@@ -1634,7 +1641,7 @@ async def test_a_stale_session_socket_is_replaced_by_a_fresh_one(staleness: str)
     """A socket idle too long, near the backend's connection age limit or closed by
     the backend is never reused; the next request goes in full on a new socket."""
 
-    clock = _Clock()
+    clock = WebSocketClock()
     transports = ResponsesTransports(
         idle_seconds=2 * RESPONSES_SOCKET_MAX_AGE_SECONDS
         if staleness == "too-old"

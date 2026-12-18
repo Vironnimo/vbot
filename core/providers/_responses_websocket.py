@@ -92,9 +92,11 @@ RESPONSES_SOCKET_MAX_AGE_SECONDS = 55 * 60
 """The backend ends a connection after 60 minutes
 (``websocket_connection_limit_reached``); an older socket is never reused."""
 
-RESPONSES_WEBSOCKET_FAILURE_LIMIT = 2
-"""Consecutive WebSocket transport failures on one Connection before its
-requests use SSE for ``RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS``."""
+RESPONSES_WEBSOCKET_RETRY_DELAYS = (1.0, 3.0)
+"""Seconds from each transport failure until the next fresh handshake."""
+
+RESPONSES_WEBSOCKET_FAILURE_WINDOW_SECONDS = 5.0
+"""Group failures of concurrent exchanges without consuming reconnect attempts."""
 
 RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS = 10 * 60
 """How long a Connection whose WebSocket failed (or answered HTTP 426) uses SSE."""
@@ -332,6 +334,18 @@ class _PooledSocket:
         return len(continuation.items)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _WebSocketRetry:
+    """Shared by all exchanges starting in the same reconnect round."""
+
+    failed_at: float
+    attempt: int
+
+    @property
+    def ready_at(self) -> float:
+        return self.failed_at + RESPONSES_WEBSOCKET_RETRY_DELAYS[self.attempt - 1]
+
+
 class ResponsesTransports:
     """Runtime-wide Responses transport state that outlives one Run's Adapter.
 
@@ -339,9 +353,7 @@ class ResponsesTransports:
     share one; a completed exchange returns its socket with the continuation
     it established. An idle socket closes after ``idle_seconds``; at most
     ``max_sockets`` stay open (``RESPONSES_MAX_OPEN_SOCKETS``). Per Connection it
-    remembers consecutive WebSocket failures (after
-    ``RESPONSES_WEBSOCKET_FAILURE_LIMIT`` the Connection uses SSE for
-    ``RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS``), the smallest message the
+    remembers WebSocket reconnects and SSE fallback, the smallest message the
     backend closed a socket on as too big, and whether it rejected a
     compressed request body. Correctness never depends on the explicit
     closing calls: a socket is reused only on its route and handshake.
@@ -353,17 +365,19 @@ class ResponsesTransports:
         idle_seconds: float = RESPONSES_SOCKET_IDLE_SECONDS,
         max_sockets: int = RESPONSES_MAX_OPEN_SOCKETS,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._idle_seconds = idle_seconds
         self._max_sockets = max_sockets
         self._clock = clock
+        self._sleep = sleep
         self._idle: dict[_SocketKey, list[_PooledSocket]] = {}
         self._opening: set[_OpeningSocket] = set()
         self._in_use: set[_PooledSocket] = set()
         self._closing: dict[asyncio.Task[None], _SocketKey] = {}
         self._preconnecting: dict[asyncio.Task[_PooledSocket | None], _SocketKey] = {}
         self._connection_tokens: dict[ResponsesConnectionKey, object] = {}
-        self._failures: dict[ResponsesConnectionKey, int] = {}
+        self._reconnects: dict[ResponsesConnectionKey, _WebSocketRetry] = {}
         self._websocket_retry_at: dict[ResponsesConnectionKey, float] = {}
         self._message_limits: dict[ResponsesConnectionKey, int] = {}
 
@@ -386,18 +400,52 @@ class ResponsesTransports:
     def is_current_connection(self, connection: ResponsesConnectionKey, token: object) -> bool:
         return self._connection_tokens.get(connection) is token
 
-    def record_websocket_failure(self, connection: ResponsesConnectionKey) -> bool:
-        """Count one transport failure; return whether the Connection now uses SSE."""
-        failures = self._failures.get(connection, 0) + 1
-        if failures < RESPONSES_WEBSOCKET_FAILURE_LIMIT:
-            self._failures[connection] = failures
-            return False
-        self.mark_websocket_unavailable(connection)
-        return True
+    async def wait_for_websocket(
+        self, connection: ResponsesConnectionKey, token: object
+    ) -> _WebSocketRetry | None:
+        """Honor the Connection's deadline across concurrent requests and Chat retries."""
+        while True:
+            if not self.is_current_connection(connection, token):
+                raise ProviderError(
+                    "Responses WebSocket Connection changed before retry", retryable=True
+                )
+            if not self.websocket_available(connection):
+                raise _ResponsesWebSocketTransportError(
+                    "Responses WebSocket unavailable during reconnect", events_received=False
+                )
+            retry = self._reconnects.get(connection)
+            if retry is None:
+                return None
+            remaining = retry.ready_at - self._clock()
+            if remaining <= 0:
+                return retry
+            await self._sleep(remaining)
+
+    def record_websocket_failure(
+        self, connection: ResponsesConnectionKey, tried: _WebSocketRetry | None
+    ) -> bool:
+        """Only a failed fresh attempt can advance the shared reconnect round."""
+        if not self.websocket_available(connection):
+            return True
+        current = self._reconnects.get(connection)
+        now = self._clock()
+        if current is not None and tried is current:
+            # Even a fast failure counts: this socket opened *after* the outage.
+            if current.attempt == len(RESPONSES_WEBSOCKET_RETRY_DELAYS):
+                self.mark_websocket_unavailable(connection)
+                return True
+            self._reconnects[connection] = _WebSocketRetry(now, current.attempt + 1)
+        elif (
+            current is None or now - current.failed_at > RESPONSES_WEBSOCKET_FAILURE_WINDOW_SECONDS
+        ):
+            self._reconnects[connection] = _WebSocketRetry(now, 1)
+        return False
 
     def mark_websocket_unavailable(self, connection: ResponsesConnectionKey) -> None:
         """Send ``connection``'s requests over SSE for the retry window."""
-        self._failures.pop(connection, None)
+        if not self.websocket_available(connection):
+            return
+        self._reconnects.pop(connection, None)
         self._websocket_retry_at[connection] = (
             self._clock() + RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS
         )
@@ -407,9 +455,12 @@ class ResponsesTransports:
             RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS // 60,
         )
 
-    def record_websocket_success(self, connection: ResponsesConnectionKey) -> None:
-        """A completed exchange ends a run of consecutive failures."""
-        self._failures.pop(connection, None)
+    def record_websocket_success(
+        self, connection: ResponsesConnectionKey, tried: _WebSocketRetry | None
+    ) -> None:
+        """An older exchange cannot clear a newer outage."""
+        if tried is not None and tried is self._reconnects.get(connection):
+            del self._reconnects[connection]
 
     def websocket_message_limit(self, connection: ResponsesConnectionKey) -> int | None:
         """The smallest ``response.create`` text, in bytes, ``connection`` refused as too big."""
@@ -436,6 +487,8 @@ class ResponsesTransports:
 
     def can_preconnect(self, key: _SocketKey) -> bool:
         """Only speculate for a cold Session with space in the pool."""
+        if key[0] in self._reconnects or not self.websocket_available(key[0]):
+            return False
         self._prune_stale()
         busy = len(self._opening) + len(self._in_use)
         return (
@@ -628,10 +681,10 @@ class ResponsesTransports:
         def matches(connection: ResponsesConnectionKey) -> bool:
             return connection[0] == provider_id and connection_id in {None, connection[1]}
 
-        for connection in [*self._connection_tokens, *self._failures, *self._websocket_retry_at]:
+        for connection in [*self._connection_tokens, *self._reconnects, *self._websocket_retry_at]:
             if matches(connection):
                 self._connection_tokens.pop(connection, None)
-                self._failures.pop(connection, None)
+                self._reconnects.pop(connection, None)
                 self._websocket_retry_at.pop(connection, None)
         await self._close_matching(lambda key: matches(key[0]))
 
@@ -1122,22 +1175,31 @@ class ResponsesWebSocket:
     ) -> AsyncGenerator[dict[str, Any]]:
         """Stream ``payload``'s response, continuing the Session's socket where it can.
 
-        A lost checkpoint, a connection limit or a transport failure can
-        retry once in full on a fresh socket. A transport error with neither
-        events nor uncertain delivery permits HTTP fallback. On Go, a
+        A lost checkpoint or a connection limit allows one immediate restart.
+        Transport errors use the Connection's delayed retries. Only errors with
+        neither events nor uncertain delivery permit a replay or HTTP fallback. On Go, a
         disconnected socket after dispatch alone cannot prove non-delivery.
         """
 
         url = self._websocket_url()
         key = (self._connection, route[0])
         handshake = _handshake_fingerprint(url, headers)
-        fresh = False
+        restarted = False
+        retries = 0
         token = self._transports.connection_token(self._connection)
         # Only final Provider snapshots can prove what previous_response_id
         # restores. The decoder also retains incomplete/modified snapshots.
         output_items: dict[int | None, dict[str, Any] | None] = {}
         while True:
+            retry = None
             try:
+                pooled = await self._take_socket(
+                    key, route, headers, handshake, digest, token, restarted=restarted
+                )
+                # A different Session may still have a live continuation. Only
+                # new handshakes wait for or consume a reconnect attempt.
+                if pooled is None:
+                    retry = await self._transports.wait_for_websocket(self._connection, token)
                 async with aclosing(
                     self._exchange(
                         payload,
@@ -1148,8 +1210,7 @@ class ResponsesWebSocket:
                         headers=headers,
                         route=route,
                         handshake=handshake,
-                        fresh=fresh,
-                        token=token,
+                        pooled=pooled,
                         state=state,
                         output_items=output_items,
                     )
@@ -1162,7 +1223,7 @@ class ResponsesWebSocket:
                         "Responses WebSocket Connection changed during the exchange",
                         retryable=True,
                     ) from None
-                if fresh:
+                if restarted or retry is not None:
                     raise ProviderError(
                         f"Responses WebSocket failed on a fresh connection: {missing.code}",
                         retryable=True,
@@ -1181,34 +1242,36 @@ class ResponsesWebSocket:
                 if error.handshake_status in _AUTH_HANDSHAKE_STATUSES:
                     # The SSE request owns credential recovery.
                     raise
-                unavailable = self._transports.record_websocket_failure(self._connection)
-                if error.events_received or error.delivery_uncertain or unavailable or fresh:
+                unavailable = self._transports.record_websocket_failure(self._connection, retry)
+                if (
+                    error.events_received
+                    or error.delivery_uncertain
+                    or unavailable
+                    or retries >= len(RESPONSES_WEBSOCKET_RETRY_DELAYS)
+                ):
                     raise
+                # Bound this request even if parallel successes reset the Connection.
+                retries += 1
             else:
                 if self._transports.is_current_connection(self._connection, token):
-                    self._transports.record_websocket_success(self._connection)
+                    self._transports.record_websocket_success(self._connection, retry)
                 return
             request_attempt_restarted()
-            fresh = True
+            restarted = True
             output_items.clear()
 
-    async def _exchange(
+    async def _take_socket(
         self,
-        payload: dict[str, Any],
-        *,
-        digest: ResponsesRequestDigest,
-        image_upload: ImageUploadCheck | None,
-        url: str,
         key: _SocketKey,
-        headers: dict[str, str],
         route: ResponsesWebSocketRoute,
+        headers: dict[str, str],
         handshake: str,
-        fresh: bool,
+        digest: ResponsesRequestDigest,
         token: object,
-        state: ResponsesStreamState,
-        output_items: dict[int | None, dict[str, Any] | None],
-    ) -> AsyncGenerator[dict[str, Any]]:
-        if not fresh and self._preconnect is not None:
+        *,
+        restarted: bool,
+    ) -> _PooledSocket | None:
+        if not restarted and self._preconnect is not None:
             if digest.full_frame_too_big:
                 # The speculative handshake cannot provide a continuation.
                 self._transports.discard_preconnect(self._preconnect)
@@ -1222,7 +1285,7 @@ class ResponsesWebSocket:
                 )
         pooled = (
             None
-            if fresh
+            if restarted
             else self._transports.take(
                 key, route=self._pooled_route(route, headers), handshake=handshake, digest=digest
             )
@@ -1235,6 +1298,23 @@ class ResponsesWebSocket:
                 events_received=False,
                 message_too_big=True,
             )
+        return pooled
+
+    async def _exchange(
+        self,
+        payload: dict[str, Any],
+        *,
+        digest: ResponsesRequestDigest,
+        image_upload: ImageUploadCheck | None,
+        url: str,
+        key: _SocketKey,
+        headers: dict[str, str],
+        route: ResponsesWebSocketRoute,
+        handshake: str,
+        pooled: _PooledSocket | None,
+        state: ResponsesStreamState,
+        output_items: dict[int | None, dict[str, Any] | None],
+    ) -> AsyncGenerator[dict[str, Any]]:
         turn = self._turn_state_for(route[0], route[2])
         state.on_metadata_headers = turn.capture if turn is not None else None
         if pooled is None:

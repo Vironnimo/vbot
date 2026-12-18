@@ -29,7 +29,7 @@ from core.providers.wire_observations import WireObservations
 from core.providers.wire_profiles import WireProfiles, bundled_wire_profile_files
 
 from .adapter_test_support import request_json
-from .openai_test_support import FakeCodexWebSocket, FakeCodexWebSocketConnector
+from .openai_test_support import FakeCodexWebSocket, FakeCodexWebSocketConnector, WebSocketClock
 from .opencode_go_test_support import (
     API_KEY,
     CHAT_MODEL,
@@ -798,6 +798,61 @@ async def test_go_chat_reuses_the_exact_responses_checkpoint_across_runs() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("gap", "wait"), [(0.031, 0.969), (5.0, 0.0), (5.1, 1.0)])
+async def test_go_concurrent_stream_losses_share_websocket_reconnects(
+    gap: float, wait: float
+) -> None:
+    """A burst across Sessions costs one outage. Only a failed reconnect advances it."""
+    clock = WebSocketClock()
+    pool = ResponsesTransports(clock=clock, sleep=clock.sleep)
+    partial = {"type": "response.reasoning_summary_text.delta", "delta": "Thinking"}
+    sockets = [FakeCodexWebSocket([[partial, OSError("lost")]]) for _ in range(4)]
+    recovered = FakeCodexWebSocket(
+        [[{"type": "response.completed", "response": RESPONSES_COMPLETED}]]
+    )
+    connector = FakeCodexWebSocketConnector([*sockets, recovered])
+    adapter = OpenCodeGoAdapter(
+        go_config(),
+        API_KEY,
+        model_lookup=catalog_lookup,
+        responses_transports=pool,
+        responses_websocket_connect=connector,
+    )
+    try:
+        with respx.mock:  # No HTTP while reconnecting.
+            sessions = [
+                adapter.request_context_kwargs(
+                    agent_id="agent", session_id=session, session_generation_id="generation"
+                )
+                for session in ("first", "second")
+            ]
+            # Both streams drop during Reasoning. Chat retries both and that
+            # first reconnect round fails concurrently too.
+            for delay in (gap, 0.031):
+                first, second = [
+                    adapter.stream(HELLO, model_id=RESPONSES_MODEL, **context)
+                    for context in sessions
+                ]
+                assert (await anext(first))["type"] == "reasoning_delta"
+                assert (await anext(second))["type"] == "reasoning_delta"
+                with pytest.raises(NetworkError):
+                    await anext(first)
+                clock.now += delay
+                with pytest.raises(NetworkError):
+                    await anext(second)
+
+            assert len(connector.calls) == 4
+            assert clock.waits == pytest.approx([wait] if wait else [])
+            retry = adapter.stream(HELLO, model_id=RESPONSES_MODEL, **sessions[0])
+            assert [delta["type"] async for delta in retry][-1] == "finish"
+            assert len(connector.calls) == 5
+            assert clock.waits[-1] == pytest.approx(3.0 - 0.031)
+    finally:
+        await adapter.aclose()
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure", ["handshake", "oversize", "disconnected", "exhausted", "started"]
 )
@@ -822,9 +877,10 @@ async def test_go_responses_http_fallback_only_for_known_non_delivery(
             ]
         )
     connector = FakeCodexWebSocketConnector(
-        [OSError("unavailable"), OSError("unavailable")] if failure == "handshake" else [socket]
+        [OSError("unavailable") for _ in range(3)] if failure == "handshake" else [socket]
     )
-    pool = ResponsesTransports()
+    clock = WebSocketClock()
+    pool = ResponsesTransports(clock=clock, sleep=clock.sleep)
     adapter = OpenCodeGoAdapter(
         go_config(),
         API_KEY,
@@ -861,6 +917,9 @@ async def test_go_responses_http_fallback_only_for_known_non_delivery(
                 assert (await call)[-1]["type"] == "finish"
                 if failure == "oversize":
                     assert not connector.calls
+                else:
+                    assert len(connector.calls) == 3
+                    assert clock.waits == [1.0, 3.0]
                 assert route.call_count == 1
                 assert (
                     route.calls.last.request.headers[OPENCODE_SESSION_HEADER]
