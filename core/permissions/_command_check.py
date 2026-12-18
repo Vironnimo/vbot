@@ -760,12 +760,12 @@ class CommandChecker:
             for text in texts:
                 for match in _HOST_PORT.finditer(text):
                     if match.group(2) == wanted and boundary.is_server_host(match.group(1)):
-                        return _server_refusal(boundary, command)
+                        return _server_refusal(boundary, command, plan)
                 value = text.rpartition("=")[2]
                 hosts = hosts or boundary.is_server_host(value)
                 ports = ports or value.rpartition(":")[2].lstrip("0") == wanted
             if hosts and ports:
-                return _server_refusal(boundary, command)
+                return _server_refusal(boundary, command, plan)
         return None
 
     @staticmethod
@@ -845,13 +845,25 @@ def _work_tree_top(boundary: PermissionBoundary, folder: Path) -> tuple[Path, bo
         current = current.parent
 
 
-def _server_refusal(boundary: PermissionBoundary, command: SimpleCommand) -> PermissionRefusal:
+def _server_refusal(
+    boundary: PermissionBoundary, command: SimpleCommand, plan: CommandPlan
+) -> PermissionRefusal:
+    hint = None
+    if any(
+        item.kind == "inline_code" and item.source == command.source for item in plan.unresolved
+    ):
+        hint = (
+            "Inline code cannot be checked. If the address is only an example, use a "
+            "placeholder URL with a Tool or shell command whose access can be checked. "
+            "If the task needs access to the vBot server, tell the user."
+        )
     return boundary.refusal(
         "command",
         _shown(command.source),
         "protected_location",
         location="vbot_server",
         detail="the command contains the protected vBot server address",
+        hint=hint,
     )
 
 

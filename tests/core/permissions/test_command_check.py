@@ -362,6 +362,8 @@ async def test_reviewed_instance_cli_only_grants_the_bare_command(
         ("echo 1 | python --version", None),
         ("node --import tools/setup.mjs --eval='1'", "unanalyzable"),
         ("node -p '1 + 1'", "unanalyzable"),
+        (f'''node -e "new URL('http://localhost:{PORT}/')"''', "protected_location"),
+        (f"curl http://localhost:{PORT}/; node -e '1'", "protected_location"),
         ("node --input-type=module <<< '1'", "unanalyzable"),
         ("node -- - < data", "unanalyzable"),
         ("echo 1 | node --check", None),
@@ -398,6 +400,10 @@ async def test_restricted_commands_refuse_unchecked_inline_code_and_startup_hook
     )
 
     assert (decision.refusals[0].reason if decision.refusals else None) == reason
+    if reason == "protected_location":
+        refusal = decision.refusals[0]
+        assert refusal.location == "vbot_server"
+        assert bool(refusal.hint) is command.startswith("node -e")
     if command.startswith("node tools/build.js"):
         assert checked and ("read", tmp_path / "tools/build.js") in {
             (access.kind, access.path) for access in checked.paths
