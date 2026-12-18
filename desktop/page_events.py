@@ -38,8 +38,8 @@ in order from one queue. Producers never block:
 - Voice status: at most one snapshot waits; a newer one replaces it at the
   tail so intervening events keep their sequence order;
 - Session requests: at most one waits; a newer one replaces it where it waits;
-- update status and dictation state: at most one of each waits, like the Voice
-  status;
+- update status, dictation state and Quick Chat: at most one of each waits,
+  like the Voice status;
 - restart requests: at most one waits; a later one while it waits is dropped.
 
 A page without handlers (the connection screen) ignores the events.
@@ -341,15 +341,17 @@ class PageEventDispatcher:
     def request_restart(self, on_result: Callable[[bool], None]) -> None:
         """Ask the page to restart; ``on_result`` learns whether the page took it.
 
-        Runs ``on_result`` on the delivery thread. Without an attached window, or
-        when the page does not answer, the request counts as not taken.
+        Runs ``on_result`` on the delivery thread, or on the caller if the thread
+        cannot start. A failed delivery counts as not taken.
         """
         with self._condition:
             if self._closed or self._pending_restart is not None:
                 return
             request = _RestartRequest(on_result)
             self._pending_restart = request
-            self._enqueue_locked(request)
+            if self._enqueue_locked(request):
+                return
+        self._deliver_restart(None, request)
 
     def publish_status(self, status: Mapping[str, Any], *, origin: str | None) -> None:
         """Queue a Voice status snapshot, replacing one that still waits."""
@@ -386,29 +388,40 @@ class PageEventDispatcher:
             if self._closed:
                 return
             self._closed = True
-            self._queue.clear()
-            self._pending_status = None
-            if self._pending_open and self._pending_open.handled.set_running_or_notify_cancel():
-                self._pending_open.handled.set_result(False)
-            self._pending_open = None
-            self._pending_quick_chat = None
-            self._pending_update = None
-            self._pending_computer_sharing = None
-            self._pending_dictation = None
-            self._pending_restart = None
+            self._discard_pending_locked()
             self._condition.notify_all()
             thread = self._thread
         if wait and thread is not None:
             thread.join(_CLOSE_TIMEOUT_SECONDS)
 
-    def _enqueue_locked(self, item: _Push) -> None:
+    def _discard_pending_locked(self) -> None:
+        self._queue.clear()
+        self._live_count = self._event_count = 0
+        self._pending_status = None
+        if self._pending_open and self._pending_open.handled.set_running_or_notify_cancel():
+            self._pending_open.handled.set_result(False)
+        self._pending_open = None
+        self._pending_quick_chat = None
+        self._pending_update = None
+        self._pending_computer_sharing = None
+        self._pending_dictation = None
+        self._pending_restart = None
+
+    def _enqueue_locked(self, item: _Push) -> bool:
         self._queue.append(item)
         if self._thread is None:
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._run, name="vbot-desktop-page-events", daemon=True
             )
-            self._thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                self._discard_pending_locked()
+                logger.warning("Desktop page delivery could not start", exc_info=True)
+                return False
+            self._thread = thread
         self._condition.notify()
+        return True
 
     def _run(self) -> None:
         while True:
