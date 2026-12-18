@@ -1147,6 +1147,99 @@ def test_stream_backfills_visible_reasoning_from_completed_items(
     ]
 
 
+@pytest.mark.parametrize("summary_first", [True, False])
+def test_mirrored_live_reasoning_is_shown_once_per_item(summary_first: bool) -> None:
+    channels = ["response.reasoning_summary_text.delta", "response.reasoning_text.delta"]
+    if not summary_first:
+        channels.reverse()
+    output = []
+    lines: list[str] = []
+    for index in (0, 1):
+        item = {
+            **_SUMMARY_ITEM,
+            "id": f"rs_{index}",
+            "content": [{"type": "reasoning_text", "text": "Need docs lookup."}],
+        }
+        output.append(item)
+        for name, text in [
+            (channels[0], "Need"),
+            (channels[1], "Need docs"),
+            (channels[0], " docs lookup."),
+            (channels[1], " lookup."),
+        ]:
+            lines.append(sse_event(name, {"output_index": index, "delta": text}))
+        lines.append(
+            sse_event(
+                "response.reasoning_summary_text.done",
+                {"output_index": index, "text": "Need docs lookup."},
+            )
+        )
+        lines.append(sse_event("response.output_item.done", {"output_index": index, "item": item}))
+    lines.append(_completed({"output": output}))
+    visible = [d["text"] for d in decode_responses_sse(lines) if d["type"] == "reasoning_delta"]
+    assert "".join(visible) == "Need docs lookup.\n\nNeed docs lookup."
+
+
+@pytest.mark.parametrize(
+    ("suffix", "output", "expected"),
+    [
+        (" logs", [], "Need docsNeed logs"),
+        (" docs lookup.", [], "Need docs lookup."),
+        (" docs lookup.", [_SUMMARY_ITEM], "Need docs lookup."),
+        (
+            " docs lookup.",
+            [{**_SUMMARY_ITEM, "summary": [{"type": "summary_text", "text": "Need docs"}]}],
+            "Need docs lookup.",
+        ),
+    ],
+)
+def test_live_reasoning_survives_a_shared_prefix_and_partial_output(
+    suffix: str, output: list[dict[str, Any]], expected: str
+) -> None:
+    lines = [
+        sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs"}),
+        sse_event("response.reasoning_text.delta", {"delta": "Need"}),
+        sse_event("response.reasoning_text.delta", {"delta": suffix}),
+    ]
+    if output:
+        lines.append(sse_event("response.output_item.done", {"item": output[0]}))
+    lines.append(_completed({"output": output}))
+    visible = [d["text"] for d in decode_responses_sse(lines) if d["type"] == "reasoning_delta"]
+    assert "".join(visible) == expected
+
+
+def test_only_matching_parts_of_a_summary_are_mirrored() -> None:
+    item = {
+        **_SUMMARY_ITEM,
+        "summary": [*_SUMMARY_ITEM["summary"], {"type": "summary_text", "text": "Check facts."}],
+        "content": [{"type": "reasoning_text", "text": "Need docs lookup."}],
+    }
+    lines = [
+        sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs lookup."}),
+        sse_event("response.reasoning_text.delta", {"delta": "Need docs lookup."}),
+        sse_event(
+            "response.reasoning_summary_text.delta", {"summary_index": 1, "delta": "Check facts."}
+        ),
+        _completed({"output": [item]}),
+    ]
+    expected = "Need docs lookup.\n\nCheck facts."
+    assert normalize_responses_response({"output": [item]})["reasoning"] == expected
+    assert (
+        "".join(d["text"] for d in decode_responses_sse(lines) if d["type"] == "reasoning_delta")
+        == expected
+    )
+
+
+def test_live_content_before_different_summary_is_not_repeated_at_completion() -> None:
+    lines = [
+        sse_event("response.reasoning_text.delta", {"delta": " lookup."}),
+        sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs"}),
+        _completed({"output": [_SPLIT_REASONING_ITEM]}),
+    ]
+    visible = [d["text"] for d in decode_responses_sse(lines) if d["type"] == "reasoning_delta"]
+    assert "".join(visible) == " lookup.\n\nNeed docs"
+
+
 @pytest.mark.parametrize(
     ("delta_position", "item_position"),
     [({"output_index": 4}, {}), ({}, {"output_index": 4})],
