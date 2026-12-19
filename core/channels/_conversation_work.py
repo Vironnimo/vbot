@@ -116,6 +116,8 @@ class _QueuedInboundMedia:
     # worker via the transport so the adapter's update pipeline never blocks.
     messages: tuple[Any, ...]
     message_ids: tuple[str | None, ...]
+    # One triggering post can reference a quote shared across all its files.
+    raw_message: Any | None = None
     # Some platforms deliver a user's comment and the media it introduces as separate
     # transport messages. Adapters may reunite that comment with the media before queueing.
     companion_text: str | None = None
