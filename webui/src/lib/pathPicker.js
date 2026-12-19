@@ -195,6 +195,7 @@ export function completeTypedPath(text, entry) {
  */
 export function extendPrefix(matches, prefix) {
   if (!matches.length) return prefix;
+  const typedLength = foldText(prefix).length;
   const first = matches[0].name;
   let common = foldText(first);
   for (const { name } of matches.slice(1)) {
@@ -203,6 +204,7 @@ export function extendPrefix(matches, prefix) {
     while (index < common.length && common[index] === folded[index]) {
       index += 1;
     }
+    if (index <= typedLength) return prefix;
     common = common.slice(0, index);
   }
   // A folded prefix can end inside a character (e.g. the first s of ß).
@@ -214,7 +216,7 @@ export function extendPrefix(matches, prefix) {
     extended += char;
     length = next;
   }
-  return length > foldText(prefix).length ? extended : prefix;
+  return length > typedLength ? extended : prefix;
 }
 
 /**

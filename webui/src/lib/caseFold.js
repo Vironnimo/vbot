@@ -6,5 +6,7 @@ export function foldChar(char) {
 }
 
 export function foldText(text) {
+  // Avoid allocating an array per file name in large directory listings.
+  if (/^\p{ASCII}*$/u.test(text)) return text.toLowerCase();
   return Array.from(text, foldChar).join('');
 }
