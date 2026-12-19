@@ -43,8 +43,8 @@ def _without_index_proof(monkeypatch: pytest.MonkeyPatch, sessions: ChatSessionM
 def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
     messages = {
         "phrase": ChatMessage.user("alpha\n\tbeta", timestamp=timestamp(1)),
-        "short_phrase": ChatMessage.user("ab\ncd", timestamp=timestamp(1)),
-        "term": ChatMessage.user("gamma", timestamp=timestamp(2)),
+        "short_phrase": ChatMessage.user("zab\ncdx", timestamp=timestamp(1)),
+        "term": ChatMessage.user("gamma#", timestamp=timestamp(2)),
         "lower": ChatMessage.user("Switched the agent to gpt4o today", timestamp=timestamp(3)),
         "upper": ChatMessage.user("Running GPT4O benchmark", timestamp=timestamp(4)),
         "short": ChatMessage.user("Go fast", timestamp=timestamp(5)),
@@ -82,6 +82,7 @@ def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
         ("alpha beta", "phrase", ["phrase"]),
         ("ab cd", "phrase", ["short_phrase"]),
         ("missing gamma", "any_term", ["term"]),
+        ("fast #", "any_term", ["short", "term"]),
         # Substrings inside tokens match case-insensitively.
         ("pt4", "all_terms", ["upper", "lower"]),
         # Queries below the trigram length use whole tokens.
@@ -98,6 +99,7 @@ def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
         "phrase",
         "short-phrase",
         "any-term",
+        "symbol-alternative",
         "substring",
         "short-token",
         "phrase-whitespace",

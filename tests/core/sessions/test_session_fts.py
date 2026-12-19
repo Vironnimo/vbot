@@ -88,10 +88,12 @@ def test_timeline_any_term_keeps_matches_of_each_alternative(
     assert result.method == method
 
 
-@pytest.mark.parametrize("query", ["alpha beta", "ab cd"])
-def test_fts_phrase_matches_across_line_breaks(manager: ChatSessionManager, query: str) -> None:
+@pytest.mark.parametrize(("query", "method"), [("alpha beta", "fts"), ("ab cd", "scan")])
+def test_fts_phrase_matches_across_line_breaks(
+    manager: ChatSessionManager, query: str, method: str
+) -> None:
     session = manager.create("agent", session_id="phrase")
-    match = ChatMessage.user(query.replace(" ", "\n\t"))
+    match = ChatMessage.user("z" + query.replace(" ", "\n\t") + "x")
     reversed_words = ChatMessage.user(" ".join(reversed(query.split())))
     session.append_many([match, reversed_words])
     _ready(manager)
@@ -100,7 +102,7 @@ def test_fts_phrase_matches_across_line_breaks(manager: ChatSessionManager, quer
         query, project_id=None, agent_id="agent", roles=("user",), match_mode="phrase"
     )
     assert [hit.message_id for hit in result.hits] == [match.id]
-    assert result.method == "fts"
+    assert result.method == method
 
 
 @pytest.mark.parametrize("use_fts", [True, False])
@@ -177,30 +179,40 @@ def test_fts_and_canonical_search_apply_explicit_result_bounds(
 
 
 @pytest.mark.parametrize(
-    ("query", "mode", "expected"),
+    ("query", "mode", "method", "expected"),
     [
-        ("DB", "all_terms", {"mixed", "short"}),
-        ("DB migration", "all_terms", {"mixed"}),
-        ("DB migration", "any_term", {"mixed", "short", "long"}),
-        ("db STRASS", "all_terms", {"short"}),
+        ("DB", "all_terms", "fts", {"mixed", "short"}),
+        ("DB migration", "all_terms", "fts", {"mixed"}),
+        ("DB migration", "any_term", "fts", {"mixed", "short", "long"}),
+        ("db STRASS", "all_terms", "fts", {"short"}),
+        ("#", "all_terms", "scan", {"short", "symbol"}),
+        ("DB #", "all_terms", "fts", {"short"}),
+        ("DB #", "any_term", "scan", {"mixed", "short", "symbol"}),
     ],
 )
 def test_short_fts_terms_keep_their_own_word_boundaries(
-    manager: ChatSessionManager, query: str, mode: str, expected: set[str]
+    manager: ChatSessionManager, query: str, mode: str, method: str, expected: set[str]
 ) -> None:
     for owner, text in (
         ("mixed", "DB migrations"),
-        ("short", "DB Straße"),
+        ("short", "DB Straße#"),
+        ("symbol", "C#"),
         ("long", "ADB premigrations"),
         ("other", "ADB"),
     ):
         manager.create("agent", session_id=owner).append(ChatMessage.user(text))
+
+    def search():
+        return manager.search_messages(
+            query, match_mode=mode, roles=("user", "assistant"), project_id=None, agent_id="agent"
+        )
+
+    before = search()
     _ready(manager)
-    result = manager.search_messages(
-        query, match_mode=mode, roles=("user", "assistant"), project_id=None, agent_id="agent"
-    )
-    assert result.method == "fts"
-    assert {hit.address.session_id for hit in result.hits} == expected
+    after = search()
+    assert (before.method, after.method) == ("scan", method)
+    for result in (before, after):
+        assert {hit.address.session_id for hit in result.hits} == expected
 
 
 def test_healthy_fts_null_result_does_not_fall_back_to_canonical_scan(

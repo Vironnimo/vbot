@@ -38,7 +38,7 @@ When the vector deletion trigger is missing on open, Recall restores it and remo
 
 Waiting character estimates use the expression index for ordinary text. SQLite counts only up to the first NUL in a text value, so a partial index identifies the exceptional rows. The estimate reads their remaining characters once per distinct waiting text.
 
-FTS5 ends a MATCH expression at an embedded NUL. For such queries SQLite filters the eligible Passages for NUL before ranking, then the shared literal check verifies the full query. With `any_term`, ordinary terms still use both applicable FTS indexes. NUL-only candidates tie on score and sort newest first.
+Queries without sufficient index coverage (`sessions/search.md` -> `search_messages`) check eligible Passages newest first. FTS5 ends a MATCH expression at an embedded NUL. When only NUL-bearing matches require a scan, SQLite filters the eligible Passages for NUL before ranking, then the shared literal check verifies the full query. With `any_term`, ordinary terms still use both applicable FTS indexes. NUL-only candidates tie on score and sort newest first.
 
 The index accepts the vec0 dimension range of 1 through 8192. An unsupported dimension leaves the pin intact. Searches fall back to keywords and the indexer backs off as for any unusable embedding response.
 
