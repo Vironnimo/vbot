@@ -360,7 +360,9 @@ async def test_automation_retry_preserves_the_original_fire_and_delivery(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["app_to_chat", "thread", "agent", "failure", "schedule"])
+@pytest.mark.parametrize(
+    "change", ["app_to_chat", "thread", "agent", "failure", "schedule", "rename", "rename_failure"]
+)
 async def test_delivery_edits_apply_to_the_next_run(tmp_path: Path, change: str) -> None:
     service, trigger = make_service(tmp_path)
     chats = FakeChats()
@@ -370,7 +372,7 @@ async def test_delivery_edits_apply_to_the_next_run(tmp_path: Path, change: str)
         prompt="Check the weather",
         schedule_type="interval",
         interval_seconds=60,
-        remaining_runs=1 if change == "failure" else None,
+        remaining_runs=1 if change in {"failure", "rename_failure"} else None,
         delivery=CronDelivery(kind="app") if change == "app_to_chat" else _CHAT,
     )
 
@@ -380,6 +382,9 @@ async def test_delivery_edits_apply_to_the_next_run(tmp_path: Path, change: str)
         elif change == "agent":
             chats.owners["tg-main"] = "agent-two"
             await service.update_job(job.id, agent_id="agent-two")
+        elif change in {"rename", "rename_failure"}:
+            chats.owners["tg-main"] = "agent-two"
+            await service.retarget_agent_async(job.id, "agent-two")
         elif change == "schedule":
             await service.update_job(job.id, interval_seconds=120)
         else:
@@ -389,23 +394,27 @@ async def test_delivery_edits_apply_to_the_next_run(tmp_path: Path, change: str)
                     kind="chat", channel_id="tg-main", platform_target="chat-42", thread_id="8"
                 ),
             )
-        if change == "failure":
+        if change in {"failure", "rename_failure"}:
             raise RuntimeError("model unavailable")
         return SimpleNamespace(content="first")
 
     trigger.trigger_run.return_value = SimpleNamespace(id="one", session_id="s", wait=finish)
     await service._execution._trigger_job_run(job)
     updated = service.get_job(job.id)
-    if change == "failure":
-        assert updated.status == "failed" and not updated.notifications
+    if change in {"failure", "rename_failure"}:
+        assert updated.status == "failed"
+        assert [n.agent_id for n in updated.notifications] == (
+            ["agent-two"] if change == "rename_failure" else []
+        )
         return
     assert updated.last_result and updated.last_result.text == "first"
-    assert len(updated.notifications) == (1 if change == "schedule" else 0)
+    delivers = change in {"schedule", "rename"}
+    assert len(updated.notifications) == int(delivers)
     scripted_runs(trigger, (RunStatus.COMPLETED, "second"))
     await service._execution._trigger_job_run(updated)
     await service._notifications.flush()
     assert chats.sent == (
-        ([("tg-main", "first", "chat-42", "7")] if change == "schedule" else [])
+        ([("tg-main", "first", "chat-42", "7")] if delivers else [])
         + [("tg-main", "second", "chat-42", "8" if change == "thread" else "7")]
     )
 

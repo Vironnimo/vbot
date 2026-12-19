@@ -73,7 +73,7 @@ class CronNotifications:
             *job.notifications,
             CronNotification(
                 id=uuid4().hex,
-                agent_id=target.agent_id,
+                agent_id=job.agent_id,
                 channel_id=delivery.channel_id,
                 platform_target=delivery.platform_target,
                 whatsapp_route=delivery.whatsapp_route,

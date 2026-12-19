@@ -238,8 +238,8 @@ class ProgramTasks:
             # observer. Record the outcome before clearing the claim so retry is idempotent.
             status = RunStatus(record.run_status)
             # A pending claim is reconciled under the edit lock before any edit.
-            target = delivery.DeliveryTarget(
-                record.address.agent_id, record.address.project_id, job.delivery
+            target = delivery.DeliveryTarget.for_task(
+                job, record.address.agent_id, record.address.project_id
             )
             final_message = None
             if status == RunStatus.COMPLETED and record.live:
@@ -450,9 +450,7 @@ class ProgramTasks:
             return
         job_id = run.schedule_id
         admitted = self._owner._jobs.get(job_id)
-        target = delivery.DeliveryTarget(
-            run.agent_id, run.project_id, admitted.delivery if admitted is not None else None
-        )
+        target = delivery.DeliveryTarget.for_task(admitted, run.agent_id, run.project_id)
         decides_activity = delivery.completion_activity(lambda: self._owner._jobs.get(job_id))
         final_result: object | None = None
 

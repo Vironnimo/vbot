@@ -109,16 +109,22 @@ class CronFailureAlert:
 
 @dataclass(frozen=True, slots=True)
 class DeliveryTarget:
-    """The Agent address and complete destination chosen for one Run."""
+    """The Agent binding and complete destination chosen for one Run."""
 
-    agent_id: str
-    project_id: str | None
+    agent: object
     delivery: CronDelivery | None
 
     @classmethod
     def capture(cls, job: CronJob) -> DeliveryTarget:
         # CronDelivery is immutable and includes the private WhatsApp route.
-        return cls(job.agent_id, job.project_id, job.delivery)
+        return cls(job._delivery_agent, job.delivery)
+
+    @classmethod
+    def for_task(cls, job: CronJob | None, agent_id: str, project_id: str | None) -> DeliveryTarget:
+        # A queued or recovered input can still name a previous Agent.
+        if job is None or (job.agent_id, job.project_id) != (agent_id, project_id):
+            return cls(None, None)
+        return cls.capture(job)
 
 
 def delivery_kind(job: CronJob) -> str:
