@@ -34,6 +34,7 @@ describe('application timezone preferences', () => {
   });
 
   it.each([
+    ['UTC', '0099-06-15T07:30:00Z', 0, '07'],
     ['Europe/Berlin', '2026-03-29T00:59:59.987Z', 3_600_000, '01'],
     ['Europe/Berlin', '2026-03-29T01:00:00.987Z', 7_200_000, '03'],
     ['Asia/Kathmandu', '2026-03-29T01:00:00.987Z', 20_700_000, '06'],

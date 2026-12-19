@@ -10,6 +10,7 @@
 // date) and keeps any other rule unchanged as custom text.
 
 import { addDaysToKey, isDayKey } from './calendarView.js';
+import { daysInMonth, utcMilliseconds } from './dateTimeFields.js';
 import { timeZoneOffsetMilliseconds as zoneOffset } from './dateTimePrefs.svelte.js';
 
 export const WEEKDAY_CODES = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
@@ -506,8 +507,7 @@ function monthlyWeekdayChoice(byDay, startDayKey) {
 
 function inLastWeek(dayKey) {
   const [year, month] = dayKey.split('-').map(Number);
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return dayOfMonth(dayKey) + 7 > daysInMonth;
+  return dayOfMonth(dayKey) + 7 > daysInMonth(year, month);
 }
 
 function dayOfMonth(dayKey) {
@@ -530,7 +530,7 @@ function naiveWallMilliseconds(naive) {
   const [year, month, day, hour, minute, second] = match
     .slice(1)
     .map((part) => Number(part ?? 0));
-  return Date.UTC(year, month - 1, day, hour, minute, second);
+  return utcMilliseconds(year, month - 1, day, hour, minute, second);
 }
 
 function unchangedEndpoint(values, name) {

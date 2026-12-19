@@ -76,14 +76,19 @@ describe('DateField', () => {
       (cell) => cell.getAttribute('aria-label') === label,
     );
 
-  it('shows its date in the app language', () => {
-    const input = render();
+  it.each([
+    ['2026-09-23', 'Wed, Sep 23, 2026'],
+    ['0099-06-15', 'Mon, Jun 15, 0099'],
+  ])('shows %s in the app language', (value, display) => {
+    const input = render({ value });
 
-    expect(spaced(input.value)).toBe('Wed, Sep 23, 2026');
+    expect(spaced(input.value)).toBe(display);
     expect(input.getAttribute('aria-label')).toBe('Start date');
   });
 
   it.each([
+    ['0099-06-15', '0099-06-15'],
+    ['Mon, Jun 15, 0099', '0099-06-15'],
     ['10/4', '2026-10-04'],
     ['10/4/27', '2027-10-04'],
     ['Oct 4', '2026-10-04'],
