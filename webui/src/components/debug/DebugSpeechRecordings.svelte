@@ -16,6 +16,7 @@
   let enabled = $derived(settings?.debug?.enabled === true);
   let limit = $derived(settings?.debug?.speech_recording_limit ?? 10);
   let recordings = $state([]);
+  let unreadable = $state(0);
   let opened = $state([]);
   let error = $state('');
   let loading = $state(false);
@@ -39,6 +40,7 @@
     const token = ++request;
     if (!capture) {
       recordings = [];
+      unreadable = 0;
       error = '';
       loading = false;
       return;
@@ -52,6 +54,7 @@
           (result) => {
             if (disposed || token !== request) return;
             recordings = result.recordings;
+            unreadable = result.unreadable_count ?? 0;
             opened = opened.filter((id) =>
               recordings.some((record) => record.recording_id === id),
             );
@@ -80,6 +83,7 @@
       await debugSpeechClear();
       if (disposed) return;
       recordings = [];
+      unreadable = 0;
       opened = [];
       showConfirm = false;
     } catch (failure) {
@@ -104,6 +108,8 @@
   function recordingsSummary() {
     if (!enabled) return t('debug.speech.disabled');
     if (loading && recordings.length === 0) return t('common.loading');
+    if (error || unreadable)
+      return t('debug.speech.shown', { count: recordings.length });
     if (recordings.length === 0) return t('debug.speech.empty');
     return recordings.length === 1
       ? t('debug.speech.countOne')
@@ -115,10 +121,10 @@
      disclosure row per recording, newest first (webui/design.md ->
      Configuration page design requirement). What the recordings hold is the
      section's "?". -->
-{#if enabled && error}
+{#if enabled && (error || unreadable)}
   <Banner variant="warn" role="alert">
-    {error}
-    <Button variant="secondary" onClick={() => retry++}
+    {error || t('debug.speech.unreadable', { count: unreadable })}
+    <Button variant="secondary" disabled={loading} onClick={() => retry++}
       >{t('common.retry')}</Button
     >
   </Banner>

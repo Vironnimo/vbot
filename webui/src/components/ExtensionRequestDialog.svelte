@@ -24,10 +24,9 @@
 
   const componentId = $props.id();
   let { selected, error = $bindable(''), onClose, onAnswered } = $props();
+  const timeZone = untrack(() => dateTimePrefs.timeZone);
   let drafts = $state(
-    untrack(() =>
-      initialInputDrafts(selected, { timeZone: dateTimePrefs.timeZone }),
-    ),
+    untrack(() => initialInputDrafts(selected, { timeZone })),
   );
   let errors = $state({});
   let offsets = $state({});
@@ -74,7 +73,7 @@
     return [
       field.description,
       field.format === 'date-time'
-        ? t('extensions.inputTimeZone', { zone: dateTimePrefs.timeZone })
+        ? t('extensions.inputTimeZone', { zone: timeZone })
         : '',
     ]
       .filter(Boolean)
@@ -86,7 +85,7 @@
     if (!request) return;
     if (action === 'accept' && request.kind === 'elicitation' && !opensPage) {
       errors = validateInput(request, drafts, {
-        timeZone: dateTimePrefs.timeZone,
+        timeZone,
         offsets,
       });
       if (Object.values(errors).some(Boolean)) return;
@@ -95,7 +94,7 @@
     error = '';
     try {
       const response = inputResponse(request, drafts, action, {
-        timeZone: dateTimePrefs.timeZone,
+        timeZone,
         offsets,
       });
       await extensionOperation(request.extension, request.response_operation, {
@@ -274,7 +273,7 @@
                     {@const choice = dateTimeChoice(
                       input,
                       drafts[input.key],
-                      dateTimePrefs.timeZone,
+                      timeZone,
                       offsets[input.key],
                     )}
                     <div class="extension-input__date-time">

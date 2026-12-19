@@ -303,6 +303,47 @@ describe('calendar event form', () => {
 
   it.each([
     ['a missing title', { title: ' ' }, {}, 'title'],
+    [
+      'a date before the Calendar range',
+      { start_date: '0099-06-15', end_date: '0099-06-15' },
+      {},
+      'year',
+    ],
+    [
+      'the first local day even when the UTC date is earlier',
+      {
+        start_date: '1000-01-01',
+        end_date: '1000-01-01',
+        start_time: '00:00',
+        timezone: 'Europe/Berlin',
+      },
+      {},
+      '',
+    ],
+    [
+      'a timed end beyond the Calendar range',
+      { start_date: '9000-12-31', end_date: '9001-01-01' },
+      {},
+      'year',
+    ],
+    [
+      'an exclusive all-day end beyond the Calendar range',
+      { all_day: true, start_date: '9000-12-31', end_date: '9000-12-31' },
+      {},
+      'allDayEnd',
+    ],
+    [
+      'a last-day reminder without an end',
+      { kind: 'reminder', all_day: true, start_date: '9000-12-31' },
+      {},
+      '',
+    ],
+    [
+      'a title-only edit of a distant occurrence',
+      { start_date: '9001-01-01', end_date: '9001-01-01' },
+      { repeats: false, baseline: emptyEventForm('9001-01-01') },
+      '',
+    ],
     ['an end before the start', { end_time: '08:00' }, {}, 'end'],
     [
       'the recurrence limits',

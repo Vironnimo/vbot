@@ -98,19 +98,44 @@ it('ignores obsolete list replies and allows retrying a failed read', async () =
   props.debugTracesRefreshToken = 1;
   api.debugSpeechList.mockResolvedValue({
     recordings: [record('stt_new', 'new transcript')],
+    unreadable_count: 2,
   });
   await settle();
-  finishOld({ recordings: [record('stt_old', 'old transcript')] });
+  finishOld({
+    recordings: [record('stt_old', 'old transcript')],
+    unreadable_count: 0,
+  });
   await settle();
   expect(document.body.textContent).toContain('new transcript');
   expect(document.body.textContent).not.toContain('old transcript');
+  expect(document.querySelector('[role="alert"]').textContent).toContain(
+    t('debug.speech.unreadable', { count: 2 }),
+  );
+  api.debugSpeechList.mockResolvedValueOnce({
+    recordings: [],
+    unreadable_count: 1,
+  });
+  button(t('common.retry')).click();
+  await settle();
+  expect(document.body.textContent).not.toContain(t('debug.speech.empty'));
+  expect(document.querySelector('[role="alert"]').textContent).toContain(
+    t('debug.speech.unreadable', { count: 1 }),
+  );
   api.debugSpeechList.mockRejectedValueOnce(new Error('read sentinel'));
   props.debugTracesRefreshToken = 2;
   await settle();
-  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]').textContent).toContain(
+    'read sentinel',
+  );
+  expect(document.body.textContent).not.toContain(t('debug.speech.empty'));
+  api.debugSpeechList.mockResolvedValueOnce({
+    recordings: [],
+    unreadable_count: 0,
+  });
   button(t('common.retry')).click();
   await settle();
   expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(document.body.textContent).toContain(t('debug.speech.empty'));
 });
 
 it('can clear retained recordings while capture is disabled and retries a failed clear', async () => {
