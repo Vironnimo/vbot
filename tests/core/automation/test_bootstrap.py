@@ -72,9 +72,20 @@ def make_service(trigger: StubTriggerService, data_root: Path, startup_id: str) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("restart", [False, True])
-@pytest.mark.parametrize("rename", [False, True])
-async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path, restart, rename):
+@pytest.mark.parametrize(
+    ("restart", "rename"),
+    [
+        (False, None),
+        (True, None),
+        (False, "result"),
+        (True, "result"),
+        (False, "resume"),
+        (True, "claim"),
+    ],
+)
+async def test_system_result_claims_its_once_run_only_after_the_outcome(
+    tmp_path, monkeypatch, restart, rename
+):
     trigger = StubTriggerService()
     waiting, finished = asyncio.Event(), asyncio.Event()
 
@@ -109,14 +120,39 @@ async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path
         service.startup.activate()
         await waiting.wait()
         assert not trigger.calls
-    if rename:
+    if rename == "result":
         await service.retarget_agent_async(created.id, "renamed")
+    elif rename == "resume":
+        release = service._scheduler.hold_for_resume(created.id)
+        wait = service._scheduler.wait_for_resumes
+        resuming = asyncio.Event()
+
+        async def wait_for_retry(job_id):
+            resuming.set()
+            await wait(job_id)
+
+        monkeypatch.setattr(service._scheduler, "wait_for_resumes", wait_for_retry)
+        finished.set()
+        await resuming.wait()
+        await service.retarget_agent_async(created.id, "renamed")
+        release()
+    elif rename == "claim":
+        save = service.startup._save
+
+        async def rename_after_save():
+            await save()
+            await service.retarget_agent_async(created.id, "renamed")
+
+        monkeypatch.setattr(service.startup, "_save", rename_after_save)
     finished.set()
     await service.startup.wait_until_idle()
     [call] = trigger.calls
     target = "renamed" if rename else "main"
     assert call["internal"] and call["session_id"] == "pinned"
     assert call["agent_id"] == target and call["prompt"] == f"settled-result:{target}"
+    [claimed] = service.reference_jobs()
+    assert claimed.last_started_startup_id == service.startup.startup_id
+    assert claimed.last_work_id and claimed.last_work_id == call["work_id"]
     await service.aclose()
     later = make_service(trigger, tmp_path, "later")
     later.startup.activate()
