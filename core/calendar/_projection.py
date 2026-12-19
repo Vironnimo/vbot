@@ -52,8 +52,10 @@ class CalendarProjection:
         timezone: tzinfo,
         *,
         load_error: CalendarStorageError | str | None = None,
+        skipped_events: bool = False,
     ) -> None:
         self._events = {event.id: _clone_event(event) for event in events}
+        self._skipped_events = skipped_events
         self._timezone = timezone
         self._storage_load_error = (
             CalendarStorageError(load_error) if isinstance(load_error, str) else load_error
@@ -63,6 +65,12 @@ class CalendarProjection:
         """A snapshot retains the catalog availability observed when it was captured."""
         if self._storage_load_error is not None and not allow_degraded:
             raise type(self._storage_load_error)(str(self._storage_load_error))
+
+    @property
+    def catalog_incomplete(self) -> bool:
+        """Whether stored entries may be missing, independent of any window cap."""
+        self._ensure_events_loaded(allow_degraded=True)
+        return self._storage_load_error is not None or self._skipped_events
 
     def system_timezone_name(self) -> str:
         """Return the calendar's configured canonical IANA timezone name."""
@@ -114,10 +122,9 @@ class CalendarProjection:
             or max_per_event < 1
         ):
             raise CalendarValidationError("max_per_event must be a positive integer")
-        self._ensure_events_loaded(allow_degraded=True)
+        incomplete = self.catalog_incomplete
         window_start, window_end = _checked_window(window_start_utc, window_end_utc)
         occurrences: list[EventOccurrence] = []
-        incomplete = self._storage_load_error is not None
         for event in self._events.values():
             items = self._iter_event_window(event, window_start, window_end)
             occurrences.extend(islice(items, max_per_event))
@@ -202,6 +209,10 @@ class CalendarProjection:
         window_start, window_end = _checked_window(window_start_utc, window_end_utc)
         reference_now = _as_utc(now_utc) if now_utc is not None else datetime.now(UTC)
         self._ensure_events_loaded()
+        if self._skipped_events:
+            raise CalendarStorageError(
+                "Cannot determine free time with unreadable calendar entries"
+            )
         duration = timedelta(minutes=duration_minutes)
         cursor = _round_up_to_minutes(max(window_start, reference_now), FIND_FREE_ROUNDING_MINUTES)
         if cursor is None or window_end - cursor < duration:

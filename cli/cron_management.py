@@ -354,6 +354,16 @@ def cron_events(
         return _cron_error(
             instance, "The server returned no valid Calendar occurrence list.", as_json
         )
+    reason = payload.data.get("calendar_incomplete_reason")
+    if reason == "storage":
+        guidance = "Some calendar data could not be read. Check calendar storage on this server."
+    elif reason == "limit":
+        guidance = "The calendar preview limit was reached. Use a smaller date range."
+    else:
+        guidance = (
+            "Try a smaller date range for preview limits. "
+            "If data is unavailable, check storage on this server."
+        )
     if all_rows and (
         payload.data.get("calendar_incomplete") is not False
         or (as_json and payload.data.get("cron_incomplete") is not False)
@@ -361,7 +371,7 @@ def cron_events(
         return _cron_error(
             instance,
             "The server did not confirm a complete projection for this window. "
-            "Use a smaller date range, or omit --all to inspect the available data.",
+            f"{guidance} Omit --all to inspect the available data.",
             as_json,
             partial=payload.data,
         )
@@ -384,7 +394,7 @@ def cron_events(
             )
         )
     if payload.data.get("calendar_incomplete"):
-        lines.append("Note: Some occurrences could not be shown. Try a smaller window.")
+        lines.append(f"Note: Some occurrences could not be shown. {guidance}")
     return _report_page(instance, ("events", start, end), lines, rows, cursor, limit, all_rows)
 
 

@@ -60,6 +60,10 @@ _TRANSIENT_WINDOWS_ERRORS = frozenset({5, 32, 33})
 _ACCESS_DENIED = 5
 
 
+class AtomicWriteSyncError(OSError):
+    """The target was published, but flushing its directory entries failed."""
+
+
 def temporary_path(data_dir: Path, target_path: Path) -> Path:
     """Return a unique canonical temp path for an atomic replace."""
 
@@ -225,7 +229,10 @@ def _atomic_write(
         else:
             os.link(temp_path, target_path)
             temp_path.unlink()
-        _fsync_replace_directories(temp_path, target_path)
+        try:
+            _fsync_replace_directories(temp_path, target_path)
+        except OSError as error:
+            raise AtomicWriteSyncError(error.errno, str(error), target_path) from error
     except BaseException:
         # A streamed writer can fail outside the OS layer; never leave its temp.
         remove_temporary_file(temp_path)

@@ -60,8 +60,10 @@ from core.calendar._time import (
 from core.calendar.errors import (
     CalendarEventNotFoundError,
     CalendarPendingRecoveryError,
+    CalendarReadError,
     CalendarServiceError,
     CalendarStorageError,
+    CalendarSyncError,
     CalendarValidationError,
 )
 from core.calendar.event_jobs import BoundJob, EventJobs
@@ -78,6 +80,7 @@ from core.json_documents import (
     has_retained_id,
     write_json_document,
 )
+from core.utils.atomic import AtomicWriteSyncError
 from core.utils.file_status import exists_strict
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
@@ -138,6 +141,7 @@ class CalendarService(CalendarProjection):
         self._timezone = _resolve_zone(tz) if isinstance(tz, str) else (tz or _default_timezone())
         self._events: dict[str, CalendarEvent] = {}
         self._invalid_event_entries: list[Any] = []
+        self._skipped_events = False
         self._claimed_occurrences: dict[str, tuple[str, str]] = {}
         self._storage_load_error: CalendarStorageError | None = None
         self._events_loaded = False
@@ -284,7 +288,10 @@ class CalendarService(CalendarProjection):
         """Capture committed events and timezone without sharing mutable records."""
         self._ensure_events_loaded(allow_degraded=True)
         return CalendarProjection(
-            self._events.values(), self._timezone, load_error=self._storage_load_error
+            self._events.values(),
+            self._timezone,
+            load_error=self._storage_load_error,
+            skipped_events=self._skipped_events,
         )
 
     async def create_event_async(self, **fields: Any) -> CalendarEvent:
@@ -335,6 +342,8 @@ class CalendarService(CalendarProjection):
                         raise
                     try:
                         await self._commit_events({**self._events, event.id: event})
+                    except CalendarSyncError:
+                        raise
                     except CalendarStorageError:
                         if not await self._recover_bound_event(event):
                             raise
@@ -462,6 +471,8 @@ class CalendarService(CalendarProjection):
                 await change_reminders(_clone_event(candidate), prepare)
                 if previous != candidate:
                     await self._commit_events({**self._events, candidate.id: candidate})
+            except CalendarSyncError:
+                raise
             except Exception:
                 if not staged or not await self._recover_bound_event(candidate):
                     raise
@@ -489,7 +500,14 @@ class CalendarService(CalendarProjection):
     async def _delete_event(self, event_id: str, *, actor: str) -> tuple[BoundJob, ...]:
         """Finish the admitted deletion through its bound jobs before honoring cancellation."""
         remaining = {key: event for key, event in self._events.items() if key != event_id}
-        await self._commit_events(remaining)
+        try:
+            await self._commit_events(remaining)
+        except CalendarSyncError:
+            # The deletion is already visible. Retire its jobs even when the
+            # directory flush failed, as for any other published deletion.
+            if self._event_jobs is not None:
+                await self._event_jobs.event_deleted(event_id, actor=actor)
+            raise
         _LOGGER.info("Calendar event deleted (event=%s actor=%s)", event_id, actor)
         if self._event_jobs is None:
             return ()
@@ -873,6 +891,10 @@ class CalendarService(CalendarProjection):
         self._events[candidate.id] = candidate
         try:
             self._save_events()
+        except CalendarSyncError:
+            self._replace_legacy_document = False
+            self._notify_changed()
+            raise
         except Exception:
             if previous is None:
                 self._events.pop(candidate.id, None)
@@ -939,10 +961,16 @@ class CalendarService(CalendarProjection):
         # recovery found an unavailable catalog.
         self._ensure_events_loaded()
         payload = self._events_payload(events)
-        await _CALENDAR_WORKERS.run(self._write_events, payload, self._replace_legacy_document)
+        sync_error = None
+        try:
+            await _CALENDAR_WORKERS.run(self._write_events, payload, self._replace_legacy_document)
+        except CalendarSyncError as error:
+            sync_error = error
         self._replace_legacy_document = False
         self._events = events
         self._notify_changed()
+        if sync_error is not None:
+            raise sync_error
 
     def _write_events(
         self,
@@ -966,6 +994,14 @@ class CalendarService(CalendarProjection):
             )
         except JsonDocumentWriteError as error:
             raise CalendarStorageError(str(error)) from error
+        except AtomicWriteSyncError as error:
+            if pending_event is not None:
+                # Only a preparation was written. No binding was attempted.
+                raise CalendarStorageError(f"Cannot stage {self._events_path}: {error}") from error
+            raise CalendarSyncError(
+                "The calendar change was applied, but vBot could not confirm it will survive "
+                "a system crash."
+            ) from error
         except OSError as error:
             raise CalendarStorageError(f"Cannot write {self._events_path}: {error}") from error
 
@@ -975,19 +1011,7 @@ class CalendarService(CalendarProjection):
         A file that no longer loads is never overwritten; one of an earlier vBot
         version is replaced.
         """
-        self._ensure_storage_exists()
-        events = self._events_payload(self._events)
-        try:
-            write_json_document(
-                self._events_path,
-                {"events": events},
-                CALENDAR_EVENTS_FORMAT,
-                reset=self._replace_legacy_document,
-            )
-        except JsonDocumentWriteError as error:
-            raise CalendarStorageError(str(error)) from error
-        except OSError as error:
-            raise CalendarStorageError(f"Cannot write {self._events_path}: {error}") from error
+        self._write_events(self._events_payload(self._events), self._replace_legacy_document)
         self._replace_legacy_document = False
 
     def _notify_changed(self) -> None:
@@ -1057,12 +1081,18 @@ class CalendarService(CalendarProjection):
                         if not isinstance(row, dict) or row.get("id") != event.id
                     ]
                     payload.append(pending)
-                self._write_events(payload, False)
+                try:
+                    self._write_events(payload, False)
+                except CalendarSyncError as error:
+                    # This write reconciles a previous operation. The request
+                    # that triggered recovery has not applied any change.
+                    raise CalendarStorageError("Cannot finish calendar recovery") from error
                 if bound:
                     events[event.id] = event
                     recovered = True
             self._pending_binding_id = None
             self._events = events
+            self._skipped_events = bool(self._invalid_event_entries)
             self._storage_load_error = None
             self._events_loaded = True
             if recovered:
@@ -1090,7 +1120,7 @@ class CalendarService(CalendarProjection):
             if not exists_strict(self._events_path):
                 write_json_document(self._events_path, {"events": []}, CALENDAR_EVENTS_FORMAT)
         except OSError as error:
-            raise CalendarStorageError(
+            raise CalendarReadError(
                 f"Cannot initialize calendar storage at {self._calendar_dir}: {error}"
             ) from error
 

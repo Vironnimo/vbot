@@ -143,6 +143,22 @@ async def test_calendar_window_reports_an_event_cut_off(state: SimpleNamespace, 
     )
     assert len(window["occurrences"]) == 500
     assert window["calendar_incomplete"] is (count > 500)
+    assert window.get("calendar_incomplete_reason") == ("limit" if count > 500 else None)
+    assert window["cron_incomplete"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("document", ["broken", '{"format_version":2,"events":[null]}'])
+async def test_calendar_window_identifies_unavailable_storage(
+    state: SimpleNamespace, tmp_path: Path, document: str
+) -> None:
+    directory = tmp_path / "calendar"
+    directory.mkdir()
+    (directory / "events.json").write_bytes(document.encode())
+    window = await rpc_result(
+        state, "calendar.window", **{"from": "2026-11-01", "to": "2026-11-02"}
+    )
+    assert window["calendar_incomplete"] and window["calendar_incomplete_reason"] == "storage"
     assert window["cron_incomplete"] is False
 
 

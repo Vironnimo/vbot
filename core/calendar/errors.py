@@ -39,5 +39,13 @@ class CalendarStorageError(CalendarServiceError):
     """Raised when calendar storage cannot be read or written."""
 
 
+class CalendarReadError(CalendarStorageError):
+    """A filesystem failure prevented loading the calendar."""
+
+
+class CalendarSyncError(CalendarStorageError):
+    """The calendar change is visible but its durability is unconfirmed."""
+
+
 class CalendarPendingRecoveryError(CalendarStorageError):
     """A staged entry needs operator action. Its message names the entry and the recovery."""

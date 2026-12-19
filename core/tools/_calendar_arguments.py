@@ -300,6 +300,12 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         spelling(key) in _PROMPT_KEYS for key in value
     ):
         _read_reminder_minutes(value, contract)
+    # A delete must not silently discard even a zero offset or a request to
+    # clear notifications. Capture these before consuming reminder aliases.
+    has_offsets = any(
+        spelling(key) in _REMINDER_KEYS | _BEFORE_KEYS and item not in (None, "")
+        for key, item in value.items()
+    )
     minutes = value.pop("reminder_minutes", None)
     reminder = _take_reminder(value)
     if minutes is not None:
@@ -320,6 +326,12 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         normalized.pop("query", None)
     _omit_placeholders(normalized)
     action = _read_action(normalized, reminder)
+    if action == "delete" and (has_offsets or reminder is not None):
+        raise ToolContractError(
+            REFUSAL_PREFIX + "Nothing was changed. A deletion cannot also set reminders. "
+            "To delete the entry, omit the reminder fields. To change its notifications, "
+            "use update with reminder_minutes."
+        )
     if date_zones and action in {"create", "update"}:
         zone_name = _read_zone([zone_name, *date_zones], problems)
     _read_extras(normalized, action)

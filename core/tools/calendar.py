@@ -11,8 +11,10 @@ from core.automation.reminders import create_with_reminders, reminder_offsets
 from core.calendar import (
     CalendarEventNotFoundError,
     CalendarPendingRecoveryError,
+    CalendarReadError,
     CalendarServiceError,
     CalendarStorageError,
+    CalendarSyncError,
     CalendarValidationError,
     occurrence_id,
     parse_occurrence_id,
@@ -340,18 +342,25 @@ class _CalendarTool(_CalendarRead):
         except CalendarPendingRecoveryError as error:
             return tool_failure("calendar_storage_error", str(error))
         except CalendarStorageError as error:
-            # The service rolls a failed save back, and the file is replaced atomically.
             _LOGGER.warning("Calendar storage error for action=%s: %s", action, error)
-            if action in READ_ACTIONS:
+            if isinstance(error, CalendarSyncError):
+                text = f"{error} Do not repeat the change. Ask the user to check server storage."
+            elif action in READ_ACTIONS and isinstance(error, CalendarReadError):
+                return tool_failure(
+                    "calendar_storage_error",
+                    "vBot could not read the calendar on the server. Retry this read once after "
+                    "30 seconds. If it still fails, ask the user to check calendar storage.",
+                    retryable=True,
+                )
+            elif action in READ_ACTIONS:
                 text = (
-                    "vBot cannot read its calendar file on the server. Retrying will not help; "
-                    "tell the user that vBot cannot read its calendar data."
+                    "vBot cannot read all calendar entries. Ask the user to check the calendar "
+                    "data on the server before relying on availability."
                 )
             else:
                 text = (
-                    "Nothing was changed: vBot cannot read or write its calendar file on the "
-                    "server. Retrying will not help; tell the user that vBot cannot save its "
-                    "calendar data."
+                    "Nothing was changed. vBot cannot read or write the calendar. "
+                    "Ask the user to check calendar storage on the server."
                 )
             return tool_failure("calendar_storage_error", text)
         except CronConversionRequiredError as error:
