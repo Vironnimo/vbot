@@ -1092,6 +1092,41 @@ describe('OnboardingView', () => {
     },
   );
 
+  it('asks the user to review a Model save interrupted by a refresh and allows retry', async () => {
+    server.state.connected = true;
+    const props = reactiveProps({ modelsRefreshToken: 0 });
+    mountedComponent = mount(OnboardingView, { target: document.body, props });
+    await continueToModels();
+    const start = () => byText('button', t('onboarding.model.start'));
+    await waitFor(() => expect(start().disabled).toBe(false));
+
+    const agent = Promise.withResolvers();
+    const settings = Promise.withResolvers();
+    rpcMock
+      .mockClear()
+      .mockReturnValueOnce(agent.promise)
+      .mockReturnValueOnce(settings.promise);
+    start().click();
+    await waitFor(() =>
+      expect(rpcMock).toHaveBeenLastCalledWith('agent.get', { id: 'main' }),
+    );
+    props.modelsRefreshToken += 1;
+    await waitFor(() =>
+      expect(rpcMock).toHaveBeenLastCalledWith('settings.get'),
+    );
+    agent.resolve(mainAgent());
+    await waitFor(() =>
+      expect(document.querySelector('[role="alert"]')).toBeTruthy(),
+    );
+    expect(server.state.lastAgentUpdate).toBeNull();
+    expect(server.state.setup.status).toBe('pending');
+    settings.resolve(settingsPayload(true));
+    await waitFor(() => expect(start().disabled).toBe(false));
+    start().click();
+    await waitFor(() => expect(server.state.setup.status).toBe('completed'));
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('switches between connected Providers in the Model step and clears the old selection', async () => {
     server.state.connected = true;
     rpcMock.mockImplementation(async (method, params) => {

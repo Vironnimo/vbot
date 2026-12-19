@@ -507,8 +507,11 @@
     assignError = '';
     try {
       const current = await getAgent(agentId);
-      if (disposed || !canSaveModel || model !== selectedModelValue)
+      if (disposed) return false;
+      if (!canSaveModel || model !== selectedModelValue) {
+        assignError = t('onboarding.model.reviewSelection');
         return false;
+      }
       const baseline = createAgentFormValues(current);
       const result = normalizeAgentForm(
         { ...baseline, model },
