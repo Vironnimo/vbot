@@ -13,7 +13,11 @@ import respx
 
 from core.model_tasks.image_types import ImageInput
 from core.model_tasks.music_providers import MUSIC_REQUEST_TIMEOUT_SECONDS, ProviderMusicClient
-from core.model_tasks.video_providers import ProviderVideoClient, VideoJobUnfinishedError
+from core.model_tasks.video_providers import (
+    ProviderVideoClient,
+    VideoJobEndedError,
+    VideoJobUnfinishedError,
+)
 from core.providers.errors import (
     NetworkError,
     ProviderContentRefusedError,
@@ -733,6 +737,10 @@ async def test_google_video_outcomes_never_resubmit_the_interaction(
         assert caught.value.reason == outcome
     else:
         assert outcome in str(caught.value) and not caught.value.retryable
+    if outcome is ProviderUsageLimitError:
+        with pytest.raises(VideoJobEndedError) as recovered:
+            await _google_video_client().collect_existing("int-1", GOOGLE_BASE)
+        assert "RESOURCE_EXHAUSTED" in str(recovered.value)
     assert create.call_count == 1
 
 

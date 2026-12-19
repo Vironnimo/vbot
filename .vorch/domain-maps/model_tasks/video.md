@@ -43,7 +43,8 @@ The receipt records the digest and selected filename before publication. On anot
 | `The video request was accepted. vBot will collect it and send the result to this Session. No further call is needed.` | A second generation can incur a second charge. The result tells the Agent who will collect the existing job and where it will arrive. |
 | `Video job <receipt>: Video saved to "<path>"` | Identifies the completed job and its local file for the original Session. The path is quoted as data. |
 | `The Provider returned a video vBot could not read. Provider job ID: "<job>"` | A completed interaction contains immutable missing or unreadable inline data. The reference lets the user identify it at the Provider. |
-| `The Provider no longer has a video to collect.` | Settles the pending result after a definitive Provider failure. |
+| `No video was saved. The Provider reported: "<reason>"` | A definitive failure or refusal explains why the pending result cannot arrive. Quoting the Provider detail as data (at most 500 characters) keeps quota, rendering and safety failures distinguishable without treating the reason as instructions. |
+| `The Provider no longer has a video to collect.` | A missing job ends collection without exposing a raw HTTP error body. |
 | `The destination or its permissions changed. Provider job ID: "<job>"` | Explains why delivery ended and preserves the Provider reference without exposing an inaccessible path. If access changes during final delivery only the destination change is reported. |
 
 ## Google route
