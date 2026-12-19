@@ -61,6 +61,9 @@ _CONTENT_PARAMETERS = {
     "add-content": frozenset({"encoding", "nonewline", "asbytestream"}),
     "get-childitem": frozenset({"directory", "file", "attributes", "hidden", "readonly", "system"}),
 }
+_FILE_TEXT_PARAMETERS = frozenset(
+    {"path", "literalpath", "raw", "encoding", "totalcount", "first", "head", "tail", "last"}
+)
 
 
 def prepare(analysis: Analysis, context: Context, script: Script) -> None:
@@ -276,7 +279,15 @@ def cmdlet(
         if lowered == "start-bitstransfer"
         else raw.words[1:]
     )
-    analysis.emit(context, name, arguments, raw)
+    literal_data = None
+    if lowered == "select-string" and not binding.errors:
+        # The helper serializes bound values separately from the command words.
+        # Only exempt a unique match, so an identical path keeps its checks.
+        pattern = binding.bound.get("Pattern")
+        matches = [word for word in arguments if (word.argument or word) == pattern]
+        if len(matches) == 1:
+            literal_data = {id(matches[0])}
+    analysis.emit(context, name, arguments, raw, literal_data=literal_data)
     if lowered in ("set-location", "push-location"):
         target = first_bound(binding, "Path", "LiteralPath")
         mode = "push" if lowered == "push-location" else "set"
@@ -386,9 +397,7 @@ def file_text_output(
         raw.has_redirections
         or not sources
         or any(
-            word.parameter
-            and word.parameter.lower() not in {"path", "literalpath", "raw", "encoding"}
-            or word.splat
+            word.splat or word.parameter and word.parameter.lower() not in _FILE_TEXT_PARAMETERS
             for word in raw.words[1:]
         )
     ):
