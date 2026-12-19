@@ -41,7 +41,10 @@ def _file(path: Path) -> os.stat_result:
 
 def _projects() -> Path:
     # Changing CLAUDE_CONFIG_DIR would also change the location of .claude.json.
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    except RuntimeError as error:
+        raise OSError("Claude Code's home directory is unavailable") from error
     if not config.is_absolute() or not unicodedata.is_normalized("NFC", str(config)):
         raise OSError("Ambiguous Claude Code config directory")
     _directory(config)

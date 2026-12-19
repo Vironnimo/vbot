@@ -117,3 +117,8 @@ def test_cache_falls_back_on_unsafe_or_ambiguous_paths(
     link_directory(projects, foreign)
     assert NativeCache.create(directory) is None
     assert not list(foreign.iterdir())
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.setattr("os.path.expanduser", lambda path: path)
+    assert NativeCache.create(directory) is None
+    NativeCache.sweep(directory)

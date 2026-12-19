@@ -55,20 +55,23 @@ def executable(configured_path: str | None = None) -> str:
     from core.utils.file_status import is_file_strict
 
     explicit = os.environ.get("VBOT_CLAUDE_PATH") or configured_path
-    selected = (
-        str(Path(explicit).expanduser())
-        if explicit
-        else shutil.which("claude.exe" if os.name == "nt" else "claude")
-    )
-    if explicit and not is_file_strict(Path(explicit).expanduser()):
+    program = "claude.exe" if os.name == "nt" else "claude"
+    try:
+        selected = str(Path(explicit).expanduser()) if explicit else shutil.which(program)
+        if not selected:
+            native = Path.home() / ".local" / "bin" / program
+            if is_file_strict(native):
+                selected = str(native)
+    except RuntimeError as error:
+        raise ProviderAuthError(
+            "The server's home directory is unavailable. Set an absolute Claude Code "
+            "executable path in Settings or VBOT_CLAUDE_PATH."
+        ) from error
+    if explicit and selected and not is_file_strict(Path(selected)):
         raise ProviderAuthError(
             "The configured Claude Code executable is unavailable. "
             "Correct its path in Settings or VBOT_CLAUDE_PATH."
         )
-    if not selected:
-        native = Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude")
-        if is_file_strict(native):
-            selected = str(native)
     if not selected:
         raise ProviderAuthError(
             "Claude Code was not found on PATH or in ~/.local/bin on the vBot server. "
