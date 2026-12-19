@@ -1,7 +1,6 @@
 // Vite plugin that stamps a production build with its WebUI build identity
-// (contract: src/lib/webuiBuild.js). The id hashes the names of every emitted
-// file; Vite puts a content hash into each name, so the id changes exactly
-// when the output does, and an unchanged rebuild keeps it.
+// (contract: src/lib/webuiBuild.js). Vite hashes emitted chunk and asset
+// names. The page has a fixed name, so include its unstamped contents.
 import { createHash } from 'node:crypto';
 
 import {
@@ -25,11 +24,11 @@ export function webuiBuildIdentity() {
         for (const fileName of Object.keys(bundle).sort()) {
           if (fileName !== PAGE) hash.update(`${fileName}\n`);
         }
-        const id = hash.digest('hex').slice(0, 16);
         const html =
           typeof page.source === 'string'
             ? page.source
             : new TextDecoder().decode(page.source);
+        const id = hash.update(html).digest('hex').slice(0, 16);
         page.source = html.replace(
           '</head>',
           `  <meta name="${WEBUI_BUILD_META_NAME}" content="${id}" />\n  </head>`,

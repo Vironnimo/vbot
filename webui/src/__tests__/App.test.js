@@ -1037,6 +1037,12 @@ describe('App', () => {
       flushSync();
       expect(document.querySelector(OUTDATED_NOTICE)).toBeTruthy();
 
+      getServedWebuiBuildMock.mockRejectedValueOnce(new Error('unavailable'));
+      connection.onEvent({ type: 'connection_ready', active_runs: [] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      flushSync();
+      expect(document.querySelector(OUTDATED_NOTICE)).toBeTruthy();
+
       // Closed, it stays away until the next connection.
       document.querySelector(`${OUTDATED_NOTICE} .toast-close`).click();
       flushSync();
@@ -1271,11 +1277,19 @@ describe('App', () => {
       });
     const notice = () =>
       document.querySelector('[data-toast-id="application-updated"]');
-    hello('1.0.9');
+    hello('1.0.7');
     await waitForCondition(() =>
-      expect(localStorage.getItem('vbot.lastSeenRelease')).toBe('1.0.9'),
+      expect(localStorage.getItem('vbot.lastSeenRelease')).toBe('1.0.7'),
     );
     expect(notice()).toBeNull();
+    hello('1.0.8');
+    await waitForCondition(() =>
+      expect(notice()?.textContent).toContain('1.0.8'),
+    );
+    // Another tab received the new version before this page.
+    localStorage.setItem('vbot.lastSeenRelease', '1.0.9');
+    hello('1.0.9');
+    await waitForCondition(() => expect(notice()).toBeNull());
     hello('1.0.11');
     await waitForCondition(() =>
       expect(notice()?.textContent).toContain('1.0.11'),

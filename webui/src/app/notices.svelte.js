@@ -145,6 +145,8 @@ export function createAppNotices(context) {
     sawVersion(version) {
       const previous = rememberRunningVersion(version);
       if (previous) updated = { after: previous, until: version };
+      // Another tab can already have announced this release.
+      else if (version && updated?.until !== version) updated = null;
     },
   };
 }

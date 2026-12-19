@@ -1,5 +1,6 @@
 import {
   ApiClientError,
+  RPC_ERROR_HTTP,
   RPC_ERROR_NETWORK,
   buildHttpUrl,
   rpc,
@@ -10,6 +11,7 @@ import {
   requirePositiveInteger,
   requireMemoryScope,
 } from './transport.js';
+import { reportRefusedHttpResponse } from './accessLoss.js';
 import { providerAccountPayload } from '../providerAccount.js';
 import { trackSettingsResponse } from '../settingsResponseOrder.js';
 import { WEBUI_BUILD_FILE, servedWebuiBuild } from '../webuiBuild.js';
@@ -330,12 +332,27 @@ export async function getServedWebuiBuild(options = {}) {
       { cause: error },
     );
   }
-  if (!response.ok) return null;
+  if (response.status === 404 || response.status === 410) return null;
+  if (!response.ok) {
+    await reportRefusedHttpResponse(response);
+    throw new ApiClientError(
+      RPC_ERROR_HTTP,
+      'The served WebUI build could not be read',
+      {
+        status: response.status,
+      },
+    );
+  }
   try {
     return servedWebuiBuild(await response.json());
-  } catch {
+  } catch (error) {
     // The server answers an unknown path with the page itself.
-    return null;
+    if (error?.name === 'SyntaxError') return null;
+    throw new ApiClientError(
+      RPC_ERROR_NETWORK,
+      'The served WebUI build could not be read',
+      { cause: error },
+    );
   }
 }
 
