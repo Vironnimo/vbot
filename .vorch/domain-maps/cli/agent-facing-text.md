@@ -80,6 +80,7 @@ Session preferences and message search:
 |---|---|
 | `List Runs that overlap an exact time interval`, interval flags and the truncated count | Identifies a Run that started before a Provider limit interval and continued into it. The total distinguishes the latest returned runs from all matches. |
 | Log read's `--query` and invalid older-page cursor error | Finds a message, logger or traceback across page boundaries. A stalled or invalid cursor cannot confirm the search reached the start of the file. |
+| `config-backup list` help and `references/data-store.md` name the next older readable backup, the comparison id and unreadable manifests | Retention and failed reads can change the baseline. A difference between two retained backups cannot identify the original operation. |
 | `Oversized log entries were split.` and the unfiltered `--all` read | A fragment cannot prove its original level or a query crossing the split. Zero filtered matches therefore cannot exclude a hit. |
 | `RPC result missing Settings document` | A broken response cannot confirm an empty configuration. |
 | Statistics `period show/start/clear` help and `Shared measurement period started at ...` | Identifies the server-wide start point and reports its effective time, so the caller can see the effect on other clients. |

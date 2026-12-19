@@ -928,6 +928,54 @@ def _settings(timezone: str) -> str:
     return json.dumps({"format_version": 1, "timezone": timezone}) + "\n"
 
 
+def test_config_backup_list_identifies_the_baseline_across_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = _instance(tmp_path)
+    write_bootstrap_marker(tmp_path)
+    monkeypatch.setattr(config_backups, "CONFIG_BACKUP_KEEP_LATEST", 2)
+
+    def capture(hour: int, minute: int) -> str:
+        when = datetime(2026, 12, 19, hour, minute, tzinfo=UTC)
+        backup = capture_config_backup(tmp_path, reason="test", now=when)
+        assert backup is not None
+        return backup.backup_id
+
+    settings = tmp_path / "settings.json"
+    settings.write_text(_settings("UTC"), encoding="utf-8")
+    first = capture(12, 59)
+    settings.write_text(_settings("Europe/Berlin"), encoding="utf-8")
+    second = capture(13, 1)
+    prompt = tmp_path / "prompts" / "demo.md"
+    prompt.parent.mkdir()
+    prompt.write_text("demo", encoding="utf-8")
+    third = capture(13, 2)
+
+    def check(baseline: str, unreadable: list[str]) -> None:
+        result = data_store_management.data_store_config_backup_list(instance)
+        assert result.ok
+        listing = json.loads(result.message)
+        assert listing["unreadable_backup_ids"] == unreadable
+        rows = {item["backup_id"]: item for item in listing["config_backups"]}
+        assert rows[third]["compared_to"] == baseline
+        assert rows[third]["changed"] == (
+            ["prompts/demo.md"] if baseline == second else ["prompts/demo.md", "settings.json"]
+        )
+        assert rows[first]["compared_to"] is None and rows[first]["changed"] == []
+
+    check(second, [])
+    manifest = config_backups.config_backup_root(tmp_path) / "backups" / f"{second}.json"
+    original = manifest.read_bytes()
+    manifest.write_bytes(b"{")
+    check(first, [second])
+    manifest.write_bytes(original)
+    check(second, [])
+    prompt.write_text("updated", encoding="utf-8")
+    capture(13, 3)
+    assert not manifest.exists()
+    check(first, [])
+
+
 def test_config_backup_restore_stops_restores_and_restarts_the_running_server(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -958,7 +1006,6 @@ def test_config_backup_restore_stops_restores_and_restarts_the_running_server(
 
     listed = json.loads(data_store_management.data_store_config_backup_list(instance).message)
     assert [item["backup_id"] for item in listed["config_backups"]] == [backup.backup_id]
-    assert listed["config_backups"][0]["changed"] == ["settings.json"]
     shown = json.loads(
         data_store_management.data_store_config_backup_show(instance, backup.backup_id).message
     )

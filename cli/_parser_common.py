@@ -330,7 +330,7 @@ DATA_STORE_SECRETS_HELP = {
 
 
 DATA_STORE_CONFIG_BACKUP_HELP = {
-    "list": "List configuration backups, newest first, with the files each one changed",
+    "list": "Compare each configuration backup with the next older readable backup",
     "show": "Show one configuration backup's files compared with the current ones",
     "restore": (
         "Restore named files, or every file, of one configuration backup; the state it "
