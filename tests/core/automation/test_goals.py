@@ -376,7 +376,9 @@ async def test_running_background_work_holds_the_next_automatic_turn(
     assert harness.goal()["status"] == "complete"
 
 
-@pytest.mark.parametrize("unreadable", ["pending-work", "reply-surface"])
+@pytest.mark.parametrize(
+    "unreadable", ["pending-work", "reply-surface", "goal", "goal-failure", "goal-replaced"]
+)
 async def test_unavailable_session_input_keeps_the_goal_fallback(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch, unreadable: str
 ) -> None:
@@ -398,6 +400,20 @@ async def test_unavailable_session_input_keeps_the_goal_fallback(
 
     if unreadable == "pending-work":
         monkeypatch.setattr(harness.goals, "_work_pending", unavailable)
+    elif unreadable.startswith("goal"):
+        read = harness.sessions.metadata_value_async
+
+        async def read_once(address: SessionAddress, key: str) -> Any:
+            monkeypatch.setattr(harness.sessions, "metadata_value_async", read)
+            raise DatabaseUnavailableError("Session database busy")
+
+        monkeypatch.setattr(harness.sessions, "metadata_value_async", read_once)
+        if unreadable != "goal":
+
+            async def fail(_run: Run) -> None:
+                raise RuntimeError("provider down")
+
+            harness.loop.turns = [fail]
     else:
         session = harness.sessions.get(_ADDRESS)
         surface = ReplySurface.channel(
@@ -420,10 +436,26 @@ async def test_unavailable_session_input_keeps_the_goal_fallback(
     await harness.settle()
     assert len(harness.loop.started) == 1
     harness.loop.turns = [_marks(harness.goals, "complete")]
-    release.set()
     deferred = harness.goals._deferred[_ADDRESS]  # noqa: SLF001
+    if unreadable == "goal-replaced":
+        await harness.command("Review the budget")
+        release.set()
+        await harness.settle()
+        assert deferred.cancelled()
+        assert harness.goal()["objective"] == "Review the budget"
+        assert harness.goal()["status"] == "complete"
+        return
+    if unreadable == "goal-failure":
+        await harness.user_run()
+        await harness.settle()
+    release.set()
     await deferred
     await harness.settle()
+    if unreadable == "goal-failure":
+        assert harness.goal()["pause_reason"] == "run_failed"
+        assert len(harness.loop.started) == 1
+        return
+    assert len(harness.loop.started) == 2
     assert harness.loop.started[-1] == (
         goal_continuation_text({"objective": "Finish the report", "turns": 1}),
         RunKind.SYSTEM,
