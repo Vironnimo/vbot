@@ -40,6 +40,8 @@ from core.channels.mail import (
     mailbox_account_key,
 )
 from core.channels.state import ChannelStateStore
+from core.chat import CommandDispatcher
+from core.runs import ChatRunManager
 from tests.core.channels.channels_test_support import wait_until
 from tests.core.channels.engine_test_support import channel_state
 
@@ -149,6 +151,9 @@ class FakeEngine:
 
     def attach(self, transport: object) -> None:
         pass
+
+    def is_command(self, text: str) -> bool:
+        return CommandDispatcher(ChatRunManager()).prepare(text) is not None
 
     async def handle_inbound_text(self, facts: ConversationFacts, text: str) -> bool:
         self.inbound.append((facts, text, 0))
@@ -403,7 +408,8 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
             sender="Shop <News@Shop.example.org>",
             message_id="<n1@shop.example.org>",
             subject="Your invoice",
-            html="<h1>Invoice</h1><p>Total <b>12 EUR</b></p>",
+            html="<style>" + ".item{color: red}" * 1200 + "</style>"
+            "<script>hidden</script><h1>Invoice</h1><p>Total <b>12 EUR</b></p>",
             attachment=report,
             headers={"Cc": "Other <Other@Example.com>"},
         )
@@ -545,13 +551,25 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
 
 
 @pytest.mark.asyncio
-async def test_a_mail_that_starts_with_a_command_reaches_the_conversation_without_its_subject(
+@pytest.mark.parametrize(
+    ("body", "attachment"),
+    [
+        ("/new", None),
+        ("/new\n\n> quoted", None),
+        ("/report/current.csv", None),
+        ("/report/current.csv", ("report.pdf", b"%PDF-1.7")),
+    ],
+)
+async def test_only_a_recognized_command_skips_the_mail_subject(
     harness: Harness,
+    body: str,
+    attachment: tuple[str, bytes] | None,
 ) -> None:
-    await harness.deliver(make_mail(subject="Re: Plan", text="/new\n\n> quoted"))
+    await harness.deliver(make_mail(subject="Re: Plan", text=body, attachment=attachment))
 
-    [(_facts, text, _media)] = harness.engine.inbound
-    assert text == "/new\n\n> quoted"
+    [(_facts, text, media)] = harness.engine.inbound
+    assert text == (body if body == "/new" else f"Subject: Re: Plan\n\n{body}")
+    assert media == int(attachment is not None)
 
 
 @pytest.mark.asyncio
@@ -627,7 +645,7 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
 
     await harness.adapter.send_text(_ME, "Done.", reply_to_message_id="<m1@example.com>")
     await harness.adapter.send(
-        "## **Weekly** report\nAll green.",
+        "## **Weekly** report run_logs.csv _cost_ ~10 * 2\nAll green.",
         "Anna <You@Mail.Example.com>",
         files=[FileData(filename="a.txt", data=b"hi", media_type="text/plain")],
     )
@@ -644,7 +662,7 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
     assert str(reply["Message-ID"]).endswith("@example.com>")
     assert (report["To"], report["Subject"], report["In-Reply-To"]) == (
         "you@mail.example.com",
-        "Weekly report",
+        "Weekly report run_logs.csv cost ~10 * 2",
         None,
     )
     assert [part.get_filename() for part in report.iter_attachments()] == ["a.txt"]

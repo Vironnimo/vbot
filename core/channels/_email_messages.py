@@ -33,7 +33,8 @@ _PROPERTY = re.compile(
 )
 _MARKDOWN_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MARKDOWN_LEAD = re.compile(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
-_MARKDOWN_MARKS = re.compile(r"[*_`~]+")
+# Strip paired delimiters only, leaving file names, estimates and arithmetic intact.
+_MARKDOWN_MARKS = re.compile(r"(?<![\w\\])(\*{1,3}|_{1,3}|`{1,3}|~~)(\S(?:.*?\S)?)\1(?!\w)")
 _TEXT_CUT_MARK = "\n\n[Cut: the mail is longer.]"
 
 
@@ -255,12 +256,12 @@ def is_automatic(message: Message, sender: str) -> bool:
     return not sender or sender.partition("@")[0] in _BOUNCE_LOCAL_PARTS
 
 
-def conversation_text(mail: ParsedMail) -> str:
+def conversation_text(mail: ParsedMail, *, is_command: bool) -> str:
     """The text a conversation receives: the subject line, a blank line, the body.
 
     A body that starts with a Command (``/new``) stays alone, so the Command runs.
     """
-    if mail.text.lstrip().startswith("/"):
+    if is_command:
         return mail.text.strip()
     subject = mail.subject or "(no subject)"
     return f"Subject: {subject}\n\n{mail.text}".rstrip()
@@ -278,7 +279,7 @@ def subject_from_text(text: str | None) -> str:
     """A subject from the first non-empty line, without Markdown markers."""
     for line in (text or "").splitlines():
         plain = _MARKDOWN_LINK.sub(r"\1", line)
-        plain = _MARKDOWN_MARKS.sub("", _MARKDOWN_LEAD.sub("", plain)).strip()
+        plain = _MARKDOWN_MARKS.sub(r"\2", _MARKDOWN_LEAD.sub("", plain)).strip()
         if not plain:
             continue
         if len(plain) <= _SUBJECT_MAX_CHARS:
@@ -396,14 +397,17 @@ def _part_text(part: Message) -> str:
 
 
 def _html_text(html: str) -> str:
-    from markdownify import markdownify
+    from bs4 import BeautifulSoup
+    from markdownify import MarkdownConverter
+
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all(["script", "style"]):
+        tag.decompose()
 
     try:
-        return str(markdownify(html, strip=["img", "script", "style"], heading_style="ATX"))
+        return str(MarkdownConverter(strip=["img"], heading_style="ATX").convert_soup(soup))
     except Exception:
-        from bs4 import BeautifulSoup
-
-        return BeautifulSoup(html, "html.parser").get_text("\n")
+        return soup.get_text("\n")
 
 
 def _attachments(message: Message) -> list[ParsedAttachment]:

@@ -398,7 +398,7 @@ class EmailChannelAdapter(ChannelAdapter):
             message_id=mail.message_id,
             thread_id=mail.message_id,
         )
-        text = conversation_text(mail)
+        text = conversation_text(mail, is_command=self._engine.is_command(mail.text))
         if mail.attachments:
             admitted = await self._engine.handle_inbound_media(
                 facts,
