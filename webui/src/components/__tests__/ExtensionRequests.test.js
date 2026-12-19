@@ -347,9 +347,6 @@ describe('Extension requests', () => {
     expect(whenTime.getAttribute('aria-label')).toBe(
       t('extensions.inputTimeOfDay', { field: 'When' }),
     );
-    expect(dialog.textContent).toContain(
-      t('extensions.inputTimeZone', { zone: 'Europe/Berlin' }),
-    );
     type(dialog, 'Email', 'not-an-address');
     type(dialog, 'Count', '9');
     for (const tag of ['Alpha', 'Beta', 'Gamma']) check(dialog, tag);
@@ -377,6 +374,12 @@ describe('Extension requests', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
     }
+    // A settings change elsewhere must not reinterpret a pending answer.
+    setApplicationTimeZone('UTC');
+    flushSync();
+    expect(dialog.textContent).toContain(
+      t('extensions.inputTimeZone', { zone: 'Europe/Berlin' }),
+    );
     choose(dialog, 'When', 'UTC+01:00');
     button(SEND).click();
     await vi.waitFor(closed);
