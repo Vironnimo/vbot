@@ -50,7 +50,7 @@ One `DesktopBridge` instance (`desktop/bridge.py`) is pywebview's `js_api` and s
 
 ### Page pushes
 
-`desktop/page_events.py` (`PageEventDispatcher`) is the only path from Python into the loaded page: window events (`vbot-desktop-*`) dispatched through `Window.evaluate_js`. `evaluate_js` blocks until the page answers and deadlocks on the GUI thread, so one daemon thread (`vbot-desktop-page-events`) delivers every push in order; producers never block, and the queue is bounded per kind. Event list and bounds: `desktop/bridge.md` -> Page pushes.
+`desktop/page_events.py` (`PageEventDispatcher`) is the only path for window events from Python into the loaded page (`vbot-desktop-*`, `vbot-quick-chat`). Each window has its own bounded queue and daemon thread so producers never wait on the page. `Window.evaluate_js` blocks and deadlocks on the GUI thread. Origin-bound pushes use `Window.run_js` to check the destination directly. Events and bounds in `desktop/bridge.md` -> Page pushes.
 
 ## Conventions
 

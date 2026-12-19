@@ -1,5 +1,4 @@
-"""Pushes from the Desktop into the loaded page: Live voice requests, Voice updates,
-requests to open a Session, application update restarts, and Desktop dictation.
+"""Pushes from the Desktop into the loaded page.
 
 The main window and Quick Chat use separate dispatchers:
 
@@ -24,6 +23,7 @@ The main window and Quick Chat use separate dispatchers:
 - ``vbot-desktop-dictation``, ``detail`` ``{recording}``: whether a Desktop
   dictation records from the microphone right now (see :mod:`desktop.dictation`),
   so the page can hold a Live voice call meanwhile.
+- ``vbot-desktop-computer-sharing``: public sharing status for a granted origin.
 - ``vbot-quick-chat`` (popup only): visibility and pending image ids, never pixels.
 
 ``Window.evaluate_js`` blocks until the page answers and deadlocks on the GUI
@@ -35,11 +35,10 @@ in order from one queue. Producers never block:
   delivery is dropped, so a call never starts long after the user asked;
 - Voice events: at most :data:`MAX_PENDING_VOICE_EVENTS` wait; the oldest is
   dropped (the page notices the sequence gap and reads the status again);
-- Voice status: at most one snapshot waits; a newer one replaces it at the
-  tail so intervening events keep their sequence order;
-- Session requests: at most one waits; a newer one replaces it where it waits;
-- update status, dictation state and Quick Chat: at most one of each waits,
-  like the Voice status;
+- Voice status and Quick Chat: at most one snapshot of each waits. A newer
+  one replaces it at the tail so intervening events keep their sequence order.
+- Session requests, update status, dictation state and computer sharing:
+  at most one of each waits. A newer one replaces it in place.
 - restart requests: at most one waits; a later one while it waits is dropped.
 
 A page without handlers (the connection screen) ignores the events.
@@ -219,8 +218,7 @@ _Push = (
 
 
 class PageEventDispatcher:
-    """Deliver Live voice requests, Voice pushes, Session requests, update restarts and
-    the Desktop dictation state.
+    """Deliver page events for a single window.
 
     Delivery runs off the GUI thread. Implements the Voice event sink
     (``publish_status`` / ``publish_event``).

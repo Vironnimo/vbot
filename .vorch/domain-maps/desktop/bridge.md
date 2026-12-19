@@ -35,11 +35,18 @@ Read when adding or changing a Desktop bridge method, a capability, the page pol
 
 ## Page pushes
 
-Computer sharing adds `vbot-desktop-computer-sharing`, carrying one coalesced public status snapshot (`desktop/computer-sharing.md`). A granted origin receives the push through a direct origin-checked script. Voice events and status, Live starts and Session handoffs likewise carry their producing server origin through the queue; a handoff replaced while waiting also replaces its destination.
+Each `PageEventDispatcher` starts a daemon thread (`vbot-desktop-page-events`) on its first push. It delivers in queue order. Origin-bound pushes use `Window.run_js` to check the producing server's origin in the destination document. Other pushes use `Window.evaluate_js`.
 
-The Quick Chat popup has its own dispatcher. `vbot-quick-chat` carries an origin-bound snapshot with visibility and pending image ids, never pixels. At most one snapshot waits. Each new snapshot replaces the waiting one at the tail. Closing the popup discards pending pushes without waiting on the GUI thread (`desktop/quick-chat.md`).
+The main window bounds waiting pushes by kind.
 
-`desktop/page_events.py` (`PageEventDispatcher`) dispatches window events through `Window.evaluate_js`: `vbot-desktop-live` (cancelable Live voice requests, `desktop/live-voice.md`), `vbot-desktop-voice` (Voice status snapshots and events, `desktop/voice.md` -> Events and push), `vbot-desktop-dictation` (`detail` `{recording}`: whether a dictation records, so the page holds a Live voice call, `desktop/dictation.md`), `vbot-desktop-open-session` (cancelable, `detail` `{agent, session}`: open that Session, from a handed-over `--open-session`; the WebUI acknowledges with `preventDefault()`, see `webui/app-shell.md` -> Startup and availability), `vbot-desktop-update` (update restart status) and `vbot-desktop-restart` (cancelable restart request after an update; the result reaches the restart as handled or not) - both `desktop/update-restart.md`. One daemon thread (`vbot-desktop-page-events`, started with the first push) delivers every push in order; producers never block, and the queue is bounded (at most 4 Live requests, one waiting Voice status, one waiting dictation state, and one waiting update status, one waiting Session request replaced by a newer one, one waiting restart request, 64 events). Pushes before `attach_window` are dropped. Delivery failures log one warning per failure streak; `close()` discards waiting pushes. A page without handlers (the connection screen) ignores the events.
+- Up to 4 cancelable `vbot-desktop-live` requests and 64 `vbot-desktop-voice` events wait. Both are origin-bound. A new Voice status replaces the single waiting snapshot at the tail so intervening events stay in order (`desktop/live-voice.md`, `desktop/voice.md` -> Events and push).
+- One cancelable `vbot-desktop-open-session` handoff waits, including requests from `--open-session`. A newer one replaces it in place, including the origin and `{agent, session}` destination. The WebUI acknowledges the request with `preventDefault()` (`webui/app-shell.md` -> Startup and availability).
+- Computer sharing, dictation and update status each keep one waiting snapshot, replaced in place. `vbot-desktop-computer-sharing` carries public status only to a granted origin (`desktop/computer-sharing.md`). `vbot-desktop-dictation` carries `{recording}` so the page can hold Live voice (`desktop/dictation.md`). `vbot-desktop-update` reports restart status.
+- One cancelable `vbot-desktop-restart` request waits. Later requests are dropped until delivery. The result tells the restart controller whether the page handled it (`desktop/update-restart.md`).
+
+The Quick Chat popup has its own dispatcher. `vbot-quick-chat` carries an origin-bound snapshot with visibility and pending image ids, never pixels. Each new snapshot replaces the single waiting one at the tail. Closing the popup discards pending pushes without waiting on the GUI thread (`desktop/quick-chat.md`).
+
+Delivery without an attached window drops the push. A page without handlers (the Connection screen) ignores events. Delivery failures log one warning per streak. `close()` discards waiting pushes.
 
 ## Tests
 
