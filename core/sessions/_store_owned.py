@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from core.chat.errors import ChatSessionError
 from core.runs import RunExecutionOwner
@@ -255,8 +256,13 @@ TEMPORARY_GROUP_TITLE_MAX_CHARACTERS = 120
 
 
 def set_temporary_group_title(
-    connection: sqlite3.Connection, *, owner_name: str, group_id: str, title: str
-) -> None:
+    connection: sqlite3.Connection,
+    *,
+    owner_name: str,
+    group_id: str,
+    title: str,
+    expected_revision: str | None = None,
+) -> str | None:
     """Replace one owner group's display title; it describes, never authorizes."""
     if not all(isinstance(value, str) and value for value in (owner_name, group_id)):
         raise ChatSessionError("temporary group identity is invalid")
@@ -269,11 +275,21 @@ def set_temporary_group_title(
         or len(title) > TEMPORARY_GROUP_TITLE_MAX_CHARACTERS
     ):
         raise ChatSessionError("temporary group title is invalid")
+    revision = uuid4().hex
+    if expected_revision is not None:
+        # A late response cannot recreate a deleted group title either.
+        changed = connection.execute(
+            "UPDATE temporary_group_titles SET title = ?, revision = ? "
+            "WHERE owner_name = ? AND group_id = ? AND revision = ?",
+            (title, revision, owner_name, group_id, expected_revision),
+        )
+        return revision if changed.rowcount else None
     connection.execute(
-        "INSERT INTO temporary_group_titles (owner_name, group_id, title) VALUES (?, ?, ?) "
-        "ON CONFLICT (owner_name, group_id) DO UPDATE SET title = excluded.title",
-        (owner_name, group_id, title),
+        "INSERT INTO temporary_group_titles (owner_name, group_id, title, revision) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (owner_name, group_id) DO UPDATE SET title = excluded.title, revision = excluded.revision",
+        (owner_name, group_id, title, revision),
     )
+    return revision
 
 
 def temporary_group_titles(

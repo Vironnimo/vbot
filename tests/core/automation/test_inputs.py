@@ -97,6 +97,34 @@ async def harness(tmp_path, adapter=None):
 
 
 @pytest.mark.asyncio
+async def test_program_receipt_and_additional_delivery_agree_on_silent_answers(tmp_path):
+    shown = "Answer [SILENT] when idle."
+    answers = ["[silent]", "Nothing new.\n[SILENT]", shown]
+    async with harness(tmp_path, StubAdapter([{"content": text} for text in answers])) as (
+        _runtime,
+        service,
+        _store,
+        _loop,
+    ):
+        chats = FakeChats(owners={"tg-main": "coder"})
+        service.set_chat_delivery(chats)
+        job = await service.create_job(
+            name="Check",
+            agent_id="coder",
+            schedule_type="task",
+            working_project_id=None,
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat"),
+        )
+        for i, expected in enumerate(["", "", shown]):
+            await service.tasks.submit(job.id, {"prompt": "Check"}, request_id=str(i))
+            receipt = await service.tasks.wait(job.id, str(i), 2)
+            assert receipt["status"] == "completed" and receipt["content"] == expected
+            assert service.get_job(job.id).last_run_silent is (not expected)
+        await service._notifications.flush()
+        assert [text for _, text, *_ in chats.sent] == [shown]
+
+
+@pytest.mark.asyncio
 async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defaults(
     tmp_path, monkeypatch
 ):

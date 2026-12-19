@@ -185,6 +185,7 @@ class GoalService:
         self._changed_callbacks: list[Callable[[SessionAddress, bool], None]] = []
         # Automatic Runs: only they count against the limit and must make progress.
         self._deferred: dict[SessionAddress, asyncio.Task[None]] = {}
+        self._pending_decisions: dict[SessionAddress, Run] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
@@ -304,6 +305,7 @@ class GoalService:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._deferred.clear()
+        self._pending_decisions.clear()
 
     # -- Queries -----------------------------------------------------------------
 
@@ -418,10 +420,18 @@ class GoalService:
         if paused:
             self._paused(target, "takeover", recorded=True)
 
-    async def _pause(self, address: SessionAddress, reason: PauseReason) -> bool:
+    async def _pause(
+        self,
+        address: SessionAddress,
+        reason: PauseReason,
+        *,
+        expected: dict[str, Any] | None = None,
+    ) -> bool:
         """Pause an open goal, write its note and announce the change."""
         async with self._lock(address):
-            previous = await self._sessions.run_async(self._pause_metadata, address, reason)
+            previous = await self._sessions.run_async(
+                self._pause_metadata, address, reason, expected
+            )
         return await self._record_pause(address, reason, previous)
 
     async def _record_pause(
@@ -470,13 +480,15 @@ class GoalService:
         return True
 
     def _pause_metadata(
-        self, address: SessionAddress, reason: PauseReason
+        self, address: SessionAddress, reason: PauseReason, expected: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         """Pause an open goal in metadata; returns the goal before, or ``None``. Blocking."""
         previous: dict[str, Any] | None = None
 
         def mutate(metadata: dict[str, Any]) -> None:
             nonlocal previous
+            if expected is not None and metadata.get(SESSION_GOAL_META_KEY) != expected:
+                return
             previous = _pause_goal_metadata(metadata, reason)
 
         self._sessions.mutate_metadata(address, mutate)
@@ -595,6 +607,7 @@ class GoalService:
             run = await self._activate_command_goal(
                 address, context, resumed, ChatMessage.note(GOAL_RESUMED_TEXT, goal_event=event)
             )
+            self._cancel_deferred(address)
         if run is None:
             # The current Run continues the goal when it ends.
             recorded = await self._record(address, event)
@@ -665,21 +678,53 @@ class GoalService:
 
     def _run_started(self, run: Run) -> None:
         address = _address(run)
-        # This Run's end decides again; a pending wait is no longer needed.
-        self._cancel_deferred(address)
+        # A later message supersedes a continuation, never an outstanding failure pause.
+        pending = self._pending_decisions.get(address)
+        if pending is None or pending.status == RunStatus.COMPLETED:
+            self._cancel_deferred(address)
 
-        async def finished(status: RunStatus) -> None:
-            self._spawn(self._after_run(run, status))
+        async def finished(_status: RunStatus) -> None:
+            self._spawn(self._after_run(run))
 
         run.add_completion_observer(finished)
 
-    async def _after_run(self, run: Run, status: RunStatus) -> None:
+    async def _after_run(self, run: Run, *, retry: bool = False) -> None:
         address = _address(run)
         # Status and cancel_reason on the Run are the facts decided here.
         with contextlib.suppress(Exception):
             await run.wait()
-        await self._finish_restart_pause(address)
-        goal = await self.goal(address)
+        status = run.status
+        try:
+            await self._finish_restart_pause(address)
+            async with self._lock(address):
+                pending = self._pending_decisions.get(address)
+                if (retry or pending is not None) and pending is not run:
+                    # Superseded retry or an earlier failure still owns the pause.
+                    return
+                if pending and run.expected_session_generation_id is not None:
+                    session = await self._sessions.get_async(address)
+                    if session.generation_id != run.expected_session_generation_id:
+                        self._cancel_deferred(address)
+                        return
+                goal = await self.goal(address)
+                if retry and self._pending_decisions.get(address) is not run:
+                    return
+        except SessionNotFoundError:
+            self._cancel_deferred(address)
+            return
+        except DatabaseUnavailableError, OSError:
+            if retry and self._pending_decisions.get(address) is not run:
+                return
+            if self._work_failures.started(("goal", address), "read"):
+                _LOGGER.warning(
+                    "Goal decision deferred after a Session read failure (run=%s)", run.id
+                )
+            self._pending_decisions[address] = run
+            self._defer(address, retry_read=True)
+            return
+        if self._work_failures.ended(("goal", address)):
+            _LOGGER.info("Goal metadata recovered (run=%s)", run.id)
+        self._pending_decisions.pop(address, None)
         if goal is None or self._closed:
             return
         if _set_by_agent(run, goal):
@@ -689,10 +734,10 @@ class GoalService:
             self._notify(address, history=await self._record(address, event))
         if status == RunStatus.CANCELLED:
             if run.cancel_reason != "shutdown":
-                await self._pause(address, "stop")
+                await self._pause(address, "stop", expected=goal)
             return
         if status != RunStatus.COMPLETED:
-            await self._pause(address, "run_failed")
+            await self._pause(address, "run_failed", expected=goal)
             return
         if goal["status"] == "blocked":
             if not _reactivates(run, goal):
@@ -893,6 +938,9 @@ class GoalService:
                 # still owns it after it leaves the waiting-work index.
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
+                if ended := self._pending_decisions.get(address):
+                    await self._after_run(ended, retry=True)
+                    return
                 try:
                     goal = await self.goal(address)
                 except DatabaseUnavailableError, OSError:
@@ -914,6 +962,7 @@ class GoalService:
         self._deferred[address] = asyncio.get_running_loop().create_task(fallback())
 
     def _cancel_deferred(self, address: SessionAddress) -> None:
+        self._pending_decisions.pop(address, None)
         task = self._deferred.pop(address, None)
         if task is not None and task is not _current_task():
             task.cancel()

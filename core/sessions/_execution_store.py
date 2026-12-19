@@ -433,10 +433,16 @@ class SessionExecutionStore:
             )
         )
 
-    def set_temporary_group_title(self, *, owner_name: str, group_id: str, title: str) -> None:
-        self._store._execute_write(
+    def set_temporary_group_title(
+        self, *, owner_name: str, group_id: str, title: str, expected_revision: str | None = None
+    ) -> str | None:
+        return self._store._execute_write(
             lambda connection: _store_owned.set_temporary_group_title(
-                connection, owner_name=owner_name, group_id=group_id, title=title
+                connection,
+                owner_name=owner_name,
+                group_id=group_id,
+                title=title,
+                expected_revision=expected_revision,
             )
         )
 

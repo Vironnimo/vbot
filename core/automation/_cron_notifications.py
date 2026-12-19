@@ -92,7 +92,7 @@ class CronNotifications:
             kept = tuple(item for item in kept if item.id not in dropped)
             job.dropped_notifications += len(dropped)
             _LOGGER.warning(
-                "Cron notifications dropped unsent (job=%s dropped=%d waiting=%d)",
+                "Cron notifications dropped without confirmation (job=%s dropped=%d waiting=%d)",
                 job.id,
                 len(dropped),
                 len(kept),

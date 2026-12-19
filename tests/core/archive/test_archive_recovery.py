@@ -857,9 +857,16 @@ async def test_a_failed_agent_cleanup_keeps_the_archive_and_completes_at_the_nex
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["session", "project"])
+@pytest.mark.parametrize(
+    "kind,intervening",
+    [("session", "none"), ("project", "list"), ("session", "get"), ("session", "choose")],
+)
 async def test_failed_current_repair_keeps_committed_archive_pending_until_recovery(
-    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    world: ArchiveWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    intervening: str,
 ) -> None:
     from core.runs import RunKind
 
@@ -889,11 +896,20 @@ async def test_failed_current_repair_keeps_committed_archive_pending_until_recov
     world.service.recover()
     assert world.entry(outcome.entry_id).cleanup_pending
     monkeypatch.undo()
+    expected = "landing"
+    if intervening == "get":
+        assert world.agents.get(owner.id).current_session_id == expected
+    elif intervening == "list":
+        agents = {agent.id: agent for agent in world.agents.list()}
+        assert agents[owner.id].current_session_id == expected
+    elif intervening == "choose":
+        expected = ""
+        world.agents.update(owner.id, current_session_id=expected)
     world.service.recover()
     assert not world.entry(outcome.entry_id).cleanup_pending
-    assert world.agents.get_raw(owner.id).current_session_id == "landing"
+    assert world.agents.get_raw(owner.id).current_session_id == expected
     world.service.recover()
-    assert world.agents.get_raw(owner.id).current_session_id == "landing"
+    assert world.agents.get_raw(owner.id).current_session_id == expected
 
 
 @pytest.mark.asyncio

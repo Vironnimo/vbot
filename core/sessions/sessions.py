@@ -1255,19 +1255,26 @@ class ChatSessionManager:
             )
         )
 
-    def set_temporary_group_title(self, *, owner_name: str, group_id: str, title: str) -> None:
-        """Replace the display title of one owner's temporary execution group."""
-        self._store.execution.set_temporary_group_title(
-            owner_name=owner_name, group_id=group_id, title=title
+    def set_temporary_group_title(
+        self, *, owner_name: str, group_id: str, title: str, expected_revision: str | None = None
+    ) -> str | None:
+        """Return the new group title revision, or None if the expected one is gone."""
+        return self._store.execution.set_temporary_group_title(
+            owner_name=owner_name,
+            group_id=group_id,
+            title=title,
+            expected_revision=expected_revision,
         )
 
     async def set_temporary_group_title_async(
-        self, *, owner_name: str, group_id: str, title: str
-    ) -> None:
-        await self._store.write_async(
-            lambda: self.set_temporary_group_title(
-                owner_name=owner_name, group_id=group_id, title=title
-            )
+        self, *, owner_name: str, group_id: str, title: str, expected_revision: str | None = None
+    ) -> str | None:
+        return await self._store.write_async(
+            self.set_temporary_group_title,
+            owner_name=owner_name,
+            group_id=group_id,
+            title=title,
+            expected_revision=expected_revision,
         )
 
     def temporary_group_titles(

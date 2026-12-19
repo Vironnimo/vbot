@@ -788,6 +788,7 @@ CREATE TABLE temporary_group_titles (
   owner_name TEXT NOT NULL,
   group_id TEXT NOT NULL,
   title TEXT NOT NULL CHECK (length(title) > 0),
+  revision TEXT,
   PRIMARY KEY (owner_name, group_id)
 ) STRICT, WITHOUT ROWID;
 

@@ -1174,18 +1174,32 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("settled", "paused"), [(True, False), (False, False), (True, True)])
+@pytest.mark.parametrize(
+    ("settled", "paused", "outcome", "claim"),
+    [
+        (True, False, "failed", None),
+        (False, False, "failed", None),
+        (True, True, "failed", None),
+        (True, False, "failed", "09:59"),
+        (True, False, "success", "10:00"),
+        (True, False, "cancelled", "09:59"),
+        (True, False, "success", "10:02"),
+    ],
+)
 async def test_restart_reports_only_the_exhausted_jobs_final_run(
-    tmp_path: Path, settled: bool, paused: bool
+    tmp_path: Path, settled: bool, paused: bool, outcome: str, claim: str | None
 ) -> None:
     service, _ = make_service(tmp_path)
     job = await service.create_job(
         agent_id="agent-one",
         prompt="Finite",
-        schedule_type="interval",
-        interval_seconds=60,
-        remaining_runs=2,
+        schedule_type="once" if claim else "interval",
+        run_at=(datetime.now(UTC) + timedelta(minutes=15)).isoformat() if claim else None,
+        interval_seconds=None if claim else 60,
+        remaining_runs=1 if claim else 2,
     )
+    if claim:
+        cron_claims.write(service._once_fire_claims_dir, job, f"2030-01-10T{claim}:00+00:00")
     path = tmp_path / "cron" / "jobs.json"
     catalog = json.loads(path.read_text(encoding="utf-8"))
     catalog["jobs"][0].update(
@@ -1193,16 +1207,19 @@ async def test_restart_reports_only_the_exhausted_jobs_final_run(
         remaining_runs=0,
         last_fired_at="2030-01-10T10:00:00+00:00",
         last_completed_at=("2030-01-10T10:01:00+00:00" if settled else "2030-01-10T09:59:00+00:00"),
-        last_outcome="failed",
+        last_outcome=outcome,
+        last_run_silent=outcome == "success",
     )
     path.write_text(json.dumps(catalog), encoding="utf-8")
     restarted, trigger = make_service(tmp_path)
     await restarted.start()
     try:
         result = restarted.get_job(job.id)
-        assert (result.status, result.last_outcome) == (
-            ("failed", "failed") if settled else ("completed", "unknown")
-        )
+        known = settled and claim != "10:02"
+        assert result.last_outcome == (outcome if known else "unknown")
+        assert result.last_run_silent == (known and outcome == "success")
+        assert result.status == ("failed" if known and outcome != "success" else "completed")
+        assert not cron_claims.path_for(service._once_fire_claims_dir, job.id).exists()
         trigger.trigger_run.assert_not_awaited()
     finally:
         await restarted.aclose()
