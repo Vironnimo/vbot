@@ -52,7 +52,7 @@ MiniMax owns three Connections behind one Adapter: global and China API/Token Pl
 The MiniMax usage fetcher in `core/providers/usage.py` (see `providers/usage.md`). **Blind, best-effort** - implemented from openclaw's verified field names, not yet live-verified (no credentials in this environment):
 
 - `GET <connection.base_url>/token_plan/remains` on `minimax:api-key`, with `Authorization: Bearer <api key>`.
-- Expected body: `model_remains[]`. The fetcher picks the non-zero-total chat entry whose `model_name` starts `minimax-m` case-insensitively, derives `used_percent = (total - remaining) / total`, then projects the interval label and reset time from known candidate fields.
+- Expected body: `model_remains[]`. The fetcher picks the first chat entry with a positive total and a remaining count whose `model_name` starts `minimax-m` case-insensitively, derives `used_percent = (total - remaining) / total`, then projects the interval label and reset time from known candidate fields.
 - A body that is not a usable `model_remains` list, or has no qualifying chat model, produces snapshot error "Unsupported response shape", never a crash.
 - **Caveat:** MiniMax misnames "usage" vs "remaining"; the remaining-count key is an
   assumption pinned only by unit tests until live-verified - flagged in `.vorch/FLAGGED.md`.

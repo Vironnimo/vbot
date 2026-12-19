@@ -179,6 +179,43 @@ async def test_refresh_writes_only_a_pure_projection(tmp_path: Path, catalog_sou
         assert respx.calls.call_count == 0
 
 
+@pytest.mark.asyncio
+async def test_partial_compatible_refresh_updates_only_reported_facts(tmp_path: Path) -> None:
+    config = simple_compatible_config()
+
+    async def refresh(**fields: Any) -> Model:
+        await refresh_models(
+            config,
+            API_KEY,
+            tmp_path,
+            credential_connection=config.connections[0],
+            raw_models=[{"id": "m", **fields}],
+        )
+        return ModelRegistry.load(tmp_path).get(config.id, "m")
+
+    await refresh(
+        name="Named",
+        supports_json_mode=True,
+        supports_tools=False,
+        input_modalities=["text", "image"],
+    )
+    model = await refresh(description="Chat", display_hint="new", context_length=8192)
+    assert model.context_window == 8192
+    assert model.name == "Named"
+    assert model.capabilities.json_mode is True
+    assert model.capabilities.tools is False
+    assert model.capabilities.vision is True
+
+    model = await refresh(
+        name="Renamed", architecture={"json_mode": False, "input_modalities": ["text"]}
+    )
+    assert model.name == "Renamed"
+    assert model.capabilities.json_mode is False
+    assert model.capabilities.tools is False
+    assert model.capabilities.input_modalities == ("text",)
+    assert model.capabilities.vision is False
+
+
 _STUB_MODELS = {
     model.model_id: model
     for model in (
@@ -459,7 +496,7 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
         ),
         raw_models=[
             {"id": "shared", "context_window": 8_000},
-            {"id": "vectors"},
+            {"id": "vectors", "context_window": 4096},
             {"id": "membership"},
             {"id": "modalities"},
             {"id": "pointer"},
@@ -513,6 +550,7 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     assert registry.get(config.id, "removed").connections == (secondary.id,)
     vectors = registry.get(config.id, "vectors")
     assert vectors.name == "Vector Model"
+    assert vectors.context_window_for(primary.id) == 4096
     assert vectors.capabilities.output_modalities == ("embeddings",)
     assert vectors.capabilities.task_types == ("text_embedding",)
     assert "text_embedding" in vectors.capabilities.task_options

@@ -6,6 +6,7 @@
 import { t } from './i18n.js';
 import {
   formatCost,
+  formatCreditBalance,
   formatDateTime,
   formatInteger,
 } from './statisticsView/formatting.js';
@@ -339,7 +340,7 @@ export function formatUsageDelta(value, locale = 'en') {
 }
 
 // A Provider amount in its unit: USD as money with cents, any other unit
-// (requests, interactions, Provider credits) as a whole number.
+// (requests, interactions) as a whole number.
 export function formatUsageAmount(value, unit, locale = 'en') {
   return unit === 'USD'
     ? formatCost(value, locale)
@@ -389,7 +390,7 @@ export function usageCreditsText(credits, locale = 'en') {
         balance: formatUsageAmount(credits.balance, credits.unit, locale),
       })
     : t('statistics.limits.credits', {
-        balance: formatInteger(credits.balance, locale),
+        balance: formatCreditBalance(credits.balance, locale),
       });
 }
 

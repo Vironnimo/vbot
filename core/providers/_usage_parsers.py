@@ -94,11 +94,11 @@ def _primary_window_label(seconds: Any) -> str:
 def _secondary_window_label(seconds: Any) -> str:
     if not _is_positive_number(seconds):
         return _SECONDARY_FALLBACK_LABEL
-    if seconds >= _WEEK_SECONDS:
+    if seconds == _WEEK_SECONDS:
         return "Week"
-    if seconds >= _DAY_SECONDS:
+    if seconds == _DAY_SECONDS:
         return "Day"
-    return f"{round(seconds / 3600)}h"
+    return _primary_window_label(seconds)
 
 
 def _parse_copilot_usage(
@@ -310,14 +310,7 @@ def _parse_minimax_usage(
     model_remains = body.get("model_remains") if isinstance(body, Mapping) else None
     if not isinstance(model_remains, list):
         raise UsageFetchError("Unsupported response shape")
-    entry = _pick_minimax_model(model_remains)
-    if entry is None:
-        raise UsageFetchError("Unsupported response shape")
-
-    total = _first_number(entry, _MINIMAX_TOTAL_KEYS)
-    remaining = _first_number(entry, _MINIMAX_REMAINING_KEYS)
-    if total is None or total <= 0 or remaining is None:
-        raise UsageFetchError("Unsupported response shape")
+    entry, total, remaining = _pick_minimax_model(model_remains)
 
     window = UsageWindow(
         label=_minimax_window_label(entry),
@@ -338,8 +331,8 @@ def _parse_minimax_usage(
     )
 
 
-def _pick_minimax_model(model_remains: list[Any]) -> Mapping[str, Any] | None:
-    """Return the chat-model entry (``MiniMax-M*``) with a non-zero total."""
+def _pick_minimax_model(model_remains: list[Any]) -> tuple[Mapping[str, Any], float, float]:
+    """Read both counters from the first complete chat-model entry."""
 
     for entry in model_remains:
         if not isinstance(entry, Mapping):
@@ -350,9 +343,10 @@ def _pick_minimax_model(model_remains: list[Any]) -> Mapping[str, Any] | None:
         if not model_name.lower().startswith(_MINIMAX_CHAT_MODEL_PREFIX):
             continue
         total = _first_number(entry, _MINIMAX_TOTAL_KEYS)
-        if total is not None and total > 0:
-            return entry
-    return None
+        remaining = _first_number(entry, _MINIMAX_REMAINING_KEYS)
+        if total is not None and total > 0 and remaining is not None:
+            return entry, total, remaining
+    raise UsageFetchError("Unsupported response shape")
 
 
 def _minimax_window_label(entry: Mapping[str, Any]) -> str:

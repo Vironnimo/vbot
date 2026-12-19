@@ -47,6 +47,15 @@ export function formatDecimal(value, locale = 'en') {
     : numberFormat(locale, { maximumFractionDigits: 1 }).format(number);
 }
 
+/** Provider credits can be fractional. Keep tiny balances distinct from zero. */
+export function formatCreditBalance(value, locale = 'en') {
+  const amount = finite(value);
+  if (amount === null) return EM_DASH;
+  const format = numberFormat(locale, { maximumFractionDigits: 6 });
+  if (amount > 0 && amount < 0.000001) return `<${format.format(0.000001)}`;
+  return format.format(amount);
+}
+
 /** Tokens in compact form (950, 12K, 1.2M, 5.3B); a dash when unknown. */
 export function formatTokens(value, locale = 'en') {
   const number = finite(value);

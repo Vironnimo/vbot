@@ -23,7 +23,7 @@ export function isChatModel(model) {
 }
 
 // A surface keeps its catalog while any of its Model pickers is open. Reads
-// still run immediately; only the latest response can replace the visible
+// still run immediately; only the latest successful read can replace the visible
 // options, after the last picker closes. Callers without applyCatalogs keep
 // using load() as a request-ordering guard.
 export function createModelCatalogLoader({
@@ -47,7 +47,6 @@ export function createModelCatalogLoader({
     async load() {
       const currentRequestId = requestId + 1;
       requestId = currentRequestId;
-      pendingCatalogs = null;
 
       try {
         const [modelsResult, connectionsResult] = await Promise.all([

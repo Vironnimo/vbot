@@ -931,13 +931,17 @@ def _format_usage_history(data: Mapping[str, Any]) -> str:
                 lines.append("  - invalid provider entry")
                 continue
             connection = _usage_target(provider)
+            credits = _format_usage_credits(provider.get("credits"))
+            if credits is not None:
+                lines.append(f"  {connection}: {credits.strip()}")
             error = provider.get("error")
             if isinstance(error, str) and error:
                 lines.append(f"  {connection}: error: {error}")
                 continue
             windows = provider.get("windows")
             if not isinstance(windows, list) or not windows:
-                lines.append(f"  - {connection}: windows: none")
+                if credits is None:
+                    lines.append(f"  - {connection}: windows: none")
                 continue
             for window in windows:
                 lines.append(f"  {connection}: {_format_usage_window(window).strip()}")

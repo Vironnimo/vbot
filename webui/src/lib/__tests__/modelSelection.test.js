@@ -128,6 +128,9 @@ describe('createModelCatalogLoader', () => {
     await loader.load();
     listModels.mockResolvedValue({ models: [{ id: 'latest' }] });
     await loader.load();
+    const failure = new Error('catalog unavailable');
+    listModels.mockRejectedValueOnce(failure);
+    await expect(loader.load()).rejects.toBe(failure);
     loader.trackPickerOpen(false);
     expect(applyCatalogs).not.toHaveBeenCalled();
     loader.trackPickerOpen(false);

@@ -48,8 +48,10 @@ def test_catalog_entry_maps_standard_fields_to_model() -> None:
     raw_model = {
         "id": "gpt-4.1",
         "name": "GPT-4.1",
+        "context_length": 0,
         "context_window": 1047576,
-        "max_output_tokens": 32768,
+        "max_output_tokens": -1,
+        "max_completion_tokens": 32768,
         "supported_parameters": ["response_format", "reasoning_effort"],
         "input_modalities": ["text", "image"],
         "output_modalities": ["text", "image"],

@@ -333,6 +333,7 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
             "output": ["text"],
         },
         "limit": {"context": 32768, "input": 24576, "output": 8192},
+        "cost": {"text": {"input": {"price": 1}, "output": {"price": 2}}},
     }
     catalog = ModelsDevCatalog(
         {
@@ -345,6 +346,7 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
                             "id": "future-chat",
                             "provider": {"npm": "@ai-sdk/anthropic"},
                             "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
+                            "cost": {"input": 9, "output": 10},
                             "limit": {"context": 200000},
                             "reasoning": False,
                             "tool_call": True,
@@ -386,6 +388,9 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
     registry = ModelRegistry.load(resources_dir)
     future = registry.get("opencode-go", "future-chat")
     assert future.name == "Future Chat"
+    assert future.pricing is not None
+    assert future.pricing.source == "opencode-go:future-chat"
+    assert (future.pricing.rates.input, future.pricing.rates.output) == (1, 2)
     assert (future.context_window, future.max_output_tokens) == (32768, 8192)
     assert future.capabilities.input_modalities == ("text", "image", "audio")
     assert "speech_to_text" in future.capabilities.task_types

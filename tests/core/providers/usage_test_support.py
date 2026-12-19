@@ -298,6 +298,7 @@ MINIMAX_BODY: dict[str, Any] = {
     "plan": "Token Plan",
     "model_remains": [
         {"model_name": "MiniMax-Text-01", "current_interval_total_count": 0},
+        {"model_name": "MiniMax-M1", "current_interval_total_count": 700},
         {
             "model_name": "MiniMax-M2",
             "current_interval_total_count": 1000,
