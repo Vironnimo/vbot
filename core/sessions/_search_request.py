@@ -51,16 +51,6 @@ class SessionSearchRequest:
     def literal_query(self) -> LiteralSearchQuery:
         return LiteralSearchQuery(self.query, self.match_mode)
 
-    @cached_property
-    def timeline_index_query(self) -> LiteralSearchQuery:
-        # Timeline queries match substrings even for short terms. For an OR,
-        # an unindexable alternative therefore requires a scan of this Session.
-        words = self.literal_query.compact.casefold().split()
-        anchors = [term for term in words if len(term) >= 3]
-        if self.match_mode == "any_term" and len(anchors) != len(words):
-            anchors = []
-        return LiteralSearchQuery(" ".join(anchors), self.match_mode)
-
     @property
     def empty(self) -> bool:
         return (

@@ -165,17 +165,14 @@ def search(
     )
 
     if use_fts and index is not None:
-        has_trigram = conversation and index.has_trigram
-        query = request.timeline_index_query if request.timeline_only else literal
-        parts = query.index_expressions(FTS_TABLE, FTS_TRIGRAM_TABLE if has_trigram else None)
-        if request.timeline_only and (not has_trigram or not parts):
-            fallback_reason = "timeline_substring"
-        elif (
-            conversation
-            and not has_trigram
-            and any(len(term) >= 3 for term in literal.compact.casefold().split())
+        parts = literal.index_expressions(
+            None if request.timeline_only else FTS_TABLE,
+            FTS_TRIGRAM_TABLE if conversation else None,
+        )
+        if not parts or (
+            not index.has_trigram and any(table == FTS_TRIGRAM_TABLE for table, _ in parts)
         ):
-            fallback_reason = "fts_unavailable"
+            fallback_reason = "timeline_substring" if request.timeline_only else "fts_unavailable"
         else:
             hits, complete = check.run(
                 _fts_candidates(connection, parts, search_filter, request.order, request.match_mode)

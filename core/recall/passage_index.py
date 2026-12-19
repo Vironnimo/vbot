@@ -931,7 +931,7 @@ def literal_query(request: RecallSearchRequest) -> LiteralQuery | None:
         literal = LiteralSearchQuery(" ".join(terms), request.match_mode)
     parts = literal.index_expressions(_TOKEN_TABLE, _TRIGRAM_TABLE)
     if not parts:
-        return None
+        return LiteralQuery((), "substring_scan_newest") if literal.compact else None
     ranking = TRIGRAM_RANKING if parts[0][0] == _TRIGRAM_TABLE else _TOKEN_RANKING
     return LiteralQuery(parts, ranking, scan_nul=scan_nul)
 
@@ -958,12 +958,13 @@ def _matching_passages(
     selects = []
     parameters: list[Any] = []
     scope = [f"p.passage_ref IN ({VIEWED_BY_SESSIONS})", *bounds]
-    if query.scan_nul:
-        # Filter before materializing the ranked set. The shared source check
-        # below still verifies the complete query, including the NUL itself.
+    if query.scan_nul or not query.parts:
+        # A scan covers alternatives that have no FTS anchor. Only restrict
+        # it to NUL-bearing rows when every unindexed match requires a NUL.
+        nul_filter = " AND instr(p.text, char(0)) > 0" if query.scan_nul else ""
         selects.append(
             "SELECT p.passage_ref, 0.0 AS score FROM passages AS p "
-            f"WHERE {' AND '.join(scope)} AND instr(p.text, char(0)) > 0"
+            f"WHERE {' AND '.join(scope)}{nul_filter}"
         )
         parameters.extend((refs_parameter(refs), *bound_parameters))
     for table, expression in query.parts:

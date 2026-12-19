@@ -140,24 +140,32 @@ class LiteralSearchQuery:
 
     def index_expressions(
         self,
-        token_table: str,
+        token_table: str | None,
         trigram_table: str | None,
     ) -> tuple[tuple[str, str], ...]:
-        """One MATCH per index: long substrings and short whole tokens.
+        """One MATCH per index, or no arms when candidates require a scan.
 
-        A phrase uses its long words as anchors, then the source check enforces
-        the phrase including whitespace. With only the word index available,
-        all terms are token candidates as on SQLite builds without trigrams.
+        Timeline search uses trigrams only. Diagnostic roles have only
+        token postings. A phrase can start and end inside words, so only
+        trigrams can anchor it. The source check enforces whitespace and order.
         """
-        words = self.compact.casefold().split()
-        long = [term for term in words if len(term) >= 3] if trigram_table else []
-        short = [term for term in words if len(term) < 3] if long else words
+        substrings = []
+        tokens = []
+        for word in self.compact.casefold().split():
+            if trigram_table and len(word) >= 3:
+                substrings.append(word)
+            elif token_table and self.match_mode != "phrase" and any(c.isalnum() for c in word):
+                # unicode61 can supply candidates for C# but has no token for #.
+                tokens.append(word)
+            elif self.match_mode == "any_term" or not trigram_table:
+                # No other term is required for OR. Token-only searches have
+                # no substring anchors to narrow a scan either.
+                return ()
         parts = []
-        if long and trigram_table:
-            parts.append((trigram_table, self._expression(long)))
-        if short and (not long or self.match_mode != "phrase"):
-            expression = self._expression(short if self.match_mode != "phrase" else [self.compact])
-            parts.append((token_table, expression))
+        if substrings and trigram_table:
+            parts.append((trigram_table, self._expression(substrings)))
+        if tokens and token_table:
+            parts.append((token_table, self._expression(tokens)))
         return tuple(parts)
 
     def _expression(self, values: list[str]) -> str:
