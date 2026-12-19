@@ -669,6 +669,8 @@ class AutoResumeCoordinator:
             target = cron_delivery.DeliveryTarget.capture(job)
             if latest := _current_fire(cron, run):
                 latest.last_run_id, latest.last_session_id = run.id, run.session_id
+                if latest.schedule_type == "task":
+                    cron.tasks.resume_started(latest, run)
             watcher = self._track(
                 self._observe_cron_resume(cron, run, target),
                 name=f"auto-resume-cron:{run.id}",
@@ -684,21 +686,26 @@ class AutoResumeCoordinator:
     async def _observe_cron_resume(
         self, cron: CronService, run: Run, target: cron_delivery.DeliveryTarget
     ) -> None:
+        result = None
+        failure: Exception | None = None
         try:
             result = await run.wait()
         except asyncio.CancelledError:
+            cron.tasks.observe_outcome(run, None)
             raise
         except RunCancelledError as error:
             if run.cancel_reason in {"shutdown", "update"}:
+                cron.tasks.observe_outcome(run, None)
                 return
-            if latest := _current_fire(cron, run):
-                await cron._execution.record_failure(latest, RunStatus.CANCELLED, error, target)
-            return
+            failure = error
         except Exception as error:
-            if latest := _current_fire(cron, run):
-                await cron._execution.record_failure(latest, run.status, error, target)
-            return
-        if latest := _current_fire(cron, run):
+            failure = error
+        latest = _current_fire(cron, run)
+        cron.tasks.observe_outcome(run, latest)
+        if failure is not None:
+            if latest is not None:
+                await cron._execution.record_failure(latest, run.status, failure, target)
+        elif latest is not None:
             await cron._execution.record_success(latest, result, run.id, run.session_id, target)
         else:
             # A manual retry or a reconfigured fire cannot alter the job's

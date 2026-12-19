@@ -445,6 +445,22 @@ class ProgramTasks:
         if self._queue_check is not None:
             await self._queue_check
 
+    def resume_started(self, job: CronJob, run: Run) -> None:
+        # Startup can already have settled the budget from the interrupted
+        # receipt. The admitted continuation still owns that fire and its alert.
+        if job.remaining_runs == 0 and job.status in {"completed", "failed"}:
+            job.status = "active"
+        self._unobserved_runs.add(run.id)
+
+    def observe_outcome(self, run: Run, job: CronJob | None) -> None:
+        self._unobserved_runs.discard(run.id)
+        if job is not None and job.schedule_type == "task":
+            # A different submission may have started since this Run did.
+            job.last_run_id = run.id
+            job.last_fired_at = run.created_at
+            if run.auto_resume_of is not None:
+                job.last_session_id = run.session_id
+
     def run_started(self, run: Run) -> None:
         if not run.schedule_id or not run.accessor_input_id:
             return
@@ -470,12 +486,10 @@ class ProgramTasks:
         self._unobserved_runs.add(run.id)
 
         async def finished(status: RunStatus) -> None:
-            self._unobserved_runs.discard(run.id)
             job = self._owner._jobs.get(job_id)
+            self.observe_outcome(run, job)
             if job is None or job.schedule_type != "task":
                 return
-            job.last_run_id = run.id
-            job.last_fired_at = run.created_at
             if status == RunStatus.COMPLETED:
                 await self._owner._execution.record_success(
                     job, final_result, run.id, run.session_id, target

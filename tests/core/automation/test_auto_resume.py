@@ -44,7 +44,7 @@ from core.sessions import (
 from core.sessions._types import SessionRunCompletion
 from core.subagents.links import link_session
 from core.utils.timestamps import format_canonical_timestamp
-from tests.core.automation.cron_test_support import FakeChats, make_service
+from tests.core.automation.cron_test_support import FakeChats, make_service, secret_store
 
 
 def _ts(offset_seconds: float = 0.0) -> str:
@@ -80,6 +80,7 @@ def _admit_and_finish(
     work_id: str | None = None,
     schedule_id: str | None = None,
     schedule_scope: str | None = None,
+    accessor_input_id: str | None = None,
     run_overrides: AgentOverrides | None = None,
     parent_source: RunContinuationSource | None = None,
     auto_resume_of: str | None = None,
@@ -102,6 +103,7 @@ def _admit_and_finish(
             work_id=work_id,
             schedule_id=schedule_id,
             schedule_scope=schedule_scope,
+            accessor_input_id=accessor_input_id,
             run_overrides=run_overrides,
             parent_source=parent_source,
             auto_resume_of=auto_resume_of,
@@ -341,6 +343,8 @@ class _FakeChatLoop:
                 hook()
             if isinstance(self._result, asyncio.Future):
                 return await self._result
+            if callable(self._result):
+                return await self._result(_run)
             return self._result or ChatMessage.assistant(model="fake/model", content="Resumed done")
 
         return await self._run_manager.start(
@@ -966,6 +970,100 @@ async def test_cron_resume_preserves_job_settings_and_records_completion(
         await coordinator.aclose()
         await trigger_service.aclose()
         await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [True, False])
+async def test_resumed_program_tasks_settle_in_finish_order_without_moving_receipts(
+    tmp_path: Path, failed: bool
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    outcomes: dict[str, asyncio.Future[ChatMessage]] = {}
+
+    async def finish(run: Run) -> ChatMessage:
+        outcomes[run.id] = asyncio.get_running_loop().create_future()
+        return await outcomes[run.id]
+
+    chat = _FakeChatLoop(manager, result=finish)
+    triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat,  # type: ignore[arg-type]
+        trigger_service=triggers,
+        startup_id="recovery",
+    )
+    chats = FakeChats()
+    cron, _ = make_service(tmp_path, sessions=sessions)
+    cron.set_chat_delivery(chats)
+    cron.set_webhook_secrets(secret_store(tmp_path))
+    try:
+        job = await cron.create_job(
+            name="Program",
+            agent_id="agent-one",
+            schedule_type="task",
+            remaining_runs=2,
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat"),
+        )
+        for request in ("first", "second"):
+            address = SessionAddress(None, job.agent_id, request)
+            generation = _create_session(sessions, address)
+            await sessions.accept_accessor_input_async(
+                address,
+                request,
+                request_hash=request,
+                queue_id=request,
+                payload={"automation_id": job.id},
+                expected_generation_id=generation,
+            )
+            _admit_and_finish(
+                sessions,
+                address,
+                run_id=f"old_{request}",
+                run_kind="cron",
+                schedule_id=job.id,
+                schedule_scope=job.approval_scope(),
+                accessor_input_id=request,
+                status="running",
+            )
+        cron._jobs[job.id].remaining_runs = 0
+        await cron._save_jobs_async()
+        sessions.recover_interrupted_runs()
+        coordinator.prepare(enabled=True)
+        coordinator.set_cron_service(cron)
+        await cron.start()
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        last_admitted = cron.get_job(job.id).last_run_id
+        assert last_admitted is not None and len(outcomes) == 2
+        outcomes.pop(last_admitted).set_result(
+            ChatMessage.assistant(content="[SILENT]", model="fake/model")
+        )
+        await asyncio.wait(tuple(coordinator._watchers), return_when=asyncio.FIRST_COMPLETED)
+        assert cron.get_job(job.id).status == "active" and not chats.sent
+        [(last_finished, result)] = outcomes.items()
+        if failed:
+            result.set_exception(RuntimeError("resumed failure"))
+        else:
+            result.set_result(ChatMessage.assistant(content="resumed answer", model="fake/model"))
+        await asyncio.gather(*tuple(coordinator._watchers))
+        await cron._notifications.flush()
+        final = cron.get_job(job.id)
+        assert final.last_run_id == last_finished and final.remaining_runs == 0
+        assert final.status == ("failed" if failed else "completed")
+        assert final.last_error == ("resumed failure" if failed else None)
+        [(_, message, _, _)] = chats.sent
+        assert ("resumed failure" if failed else "resumed answer") in message
+        for request in ("first", "second"):
+            receipt = await sessions.lookup_accessor_input_async(request)
+            assert receipt is not None and receipt.run_id == f"old_{request}"
+            assert receipt.run_status == "interrupted"
+    finally:
+        await coordinator.aclose()
+        await cron.aclose()
+        await triggers.aclose()
+        await manager.aclose()
         sessions.close()
 
 
