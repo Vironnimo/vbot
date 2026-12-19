@@ -376,8 +376,7 @@
     };
   }
 
-  // A closed group shows what its Agents do: running wins over waiting, and
-  // waiting over unread.
+  // A closed group gives approvals priority over running, waiting and unread.
   function groupActivity(entries) {
     const unreadCount = entries.reduce(
       (sum, entry) => sum + entry.unreadCount,
