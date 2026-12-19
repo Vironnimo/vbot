@@ -6,11 +6,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from core.chat._run_permissions import require_ssh_prompt_access
-from core.projects import (
-    resolve_prompt_project,
-    resolve_skill_scope,
-    runtime_agent_body,
-)
+from core.projects import resolve_prompt_project, runtime_agent_body
 from core.prompts import ProjectPromptContext, PromptError, SystemPromptManager
 from core.sessions import SessionAddress
 from core.tools.on_demand import on_demand_tools
@@ -20,6 +16,7 @@ from core.utils.ssh_authority import require_ssh_work
 from core.utils.tokens import estimate_json_tokens, estimate_tokens
 from core.utils.workers import BoundedWorkerPool
 from server.file_delivery import PREVIEW_URL_PREFIX
+from server.rpc._chat_reads import _chat_skill_registry
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST, RpcError
@@ -322,13 +319,6 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
             if prompt_project is not None
             else None
         )
-        # Skill scope mirrors the chat loop through the shared policy: an identity
-        # preview working in a Project sees its skills like the run would, and the
-        # private-skill layer applies to identity previews only (a project-qualified
-        # preview renders a config agent, whose slug must not resolve a same-named
-        # identity agent's private home).
-        skill_project_id, identity_agent_id = resolve_skill_scope(project_id, prompt_project, agent)
-
         prompt_manager = state.runtime.system_prompts
         working_project_context = (
             await prompt_manager.render_working_project_context_async(agent, project_context)
@@ -336,9 +326,7 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
             else None
         )
         skill_registry = await _PROMPT_RPC_WORKERS.run(
-            state.runtime.skills_for,
-            skill_project_id,
-            identity_agent_id,
+            _chat_skill_registry, state.runtime, project_id, prompt_project, agent
         )
         # The provider tool-definition array occupies model context alongside the
         # prompt text but is not part of it — report it separately so the preview

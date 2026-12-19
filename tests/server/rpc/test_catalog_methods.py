@@ -6,16 +6,17 @@ import asyncio
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 
 from core.chat import CommandDispatcher, CommandOutcome
 from core.chat.content_blocks import FileBlock
 from core.computers.ssh import SshDirectory
-from core.projects import AgentResolver, build_project
+from core.projects import AgentResolver, build_project, format_agent_address
 from core.runs import ChatRunManager
 from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingProject
+from core.skills import SKILL_ORIGIN_GLOBAL, SkillMetadata, SkillRegistry, project_skill_origin
 from core.tools import ToolRegistry, tool_success
 from core.tools.load_tools import register_load_tools_tool
 from server.rpc.catalog_methods import _list_commands, _list_files
@@ -30,28 +31,25 @@ from tests.server.rpc.chat_methods_test_support import (
 from tests.server.rpc_test_support import StubAdapter, make_state, rpc_result
 
 
-class _Skill:
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.description = f"{name} description"
+class _Registry(SkillRegistry):
+    """Track where availability is checked on a mixed Project and global pool."""
 
-
-class _Registry:
-    """Minimal skill registry: wildcard exposes all, else exact-name matches."""
-
-    def __init__(self, names: list[str]) -> None:
-        self._skills = {name: _Skill(name) for name in names}
+    def __init__(self, names: list[str], project_names: list[str] | None = None) -> None:
+        origins = dict.fromkeys(names, SKILL_ORIGIN_GLOBAL)
+        origins.update(dict.fromkeys(project_names or [], project_skill_origin("vBot")))
+        super().__init__(
+            {
+                name: SkillMetadata(name, f"{name} description", Path(name), origin=origin)
+                for name, origin in origins.items()
+            }
+        )
         self.filter_threads: list[threading.Thread] = []
 
-    def filter_allowed(self, allowed_skills: list[str]) -> list[_Skill]:
+    @override
+    def filter_allowed(self, allowed_skills: list[str]) -> list[SkillMetadata]:
         # Real availability checks probe PATH for binary requirements.
         self.filter_threads.append(threading.current_thread())
-        if "*" in allowed_skills:
-            return list(self._skills.values())
-        return [skill for name, skill in self._skills.items() if name in allowed_skills]
-
-    def list_all(self) -> list[_Skill]:
-        return list(self._skills.values())
+        return super().filter_allowed(allowed_skills)
 
 
 class _SessionProjects:
@@ -101,7 +99,7 @@ def _state(
     a Session to the Agent whose Skills it works on (a Librarian Session);
     ``session_projects`` names the Project each existing Session works in."""
     global_registry = _Registry(global_names)
-    project_registry = _Registry(project_names or [])
+    project_registry = _Registry(global_names, project_names)
     agent_registries = {
         agent_id: _Registry(names) for agent_id, names in (agent_skills or {}).items()
     }
@@ -179,7 +177,9 @@ async def test_identity_agent_address_filters_by_agent_allowed_skills() -> None:
     assert _skill_names(result) == ["debugging"]
 
 
-def _create_workspace_less_participant(runtime: Any, cwd: Path) -> SessionAddress:
+def _create_workspace_less_participant(
+    runtime: Any, cwd: Path, project_id: str | None = None
+) -> SessionAddress:
     from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
     from core.tools.availability import ToolAccess
     from tests.server.rpc.project_methods_test_support import _openai_configured
@@ -197,7 +197,7 @@ def _create_workspace_less_participant(runtime: Any, cwd: Path) -> SessionAddres
         owner_name="demo",
         group_id="group",
         participant_id="writer",
-        project_id=None,
+        project_id=project_id,
         config=TemporaryAgentConfig(
             name="Writer",
             model="openai/gpt-5.2",
@@ -230,8 +230,13 @@ async def test_command_catalog_remains_available_with_an_unusable_session_model(
         address = "coder"
         session = runtime.sessions.create(address)
     else:
-        bound = _create_workspace_less_participant(runtime, tmp_path)
-        address = bound.agent_id
+        # A participant working in a Project keeps the owner's global selection.
+        if kind == "participant":
+            runtime.projects.create("vbot", "vBot", _make_repo(tmp_path, "vbot"))
+        bound = _create_workspace_less_participant(
+            runtime, tmp_path, "vbot" if kind == "participant" else None
+        )
+        address = format_agent_address(bound.agent_id, bound.project_id)
         session = (
             runtime.sessions.get(bound)
             if kind == "participant"
@@ -272,12 +277,12 @@ async def test_a_librarian_session_suggests_the_skills_it_maintains() -> None:
 
 @pytest.mark.asyncio
 async def test_project_agent_address_uses_project_registry() -> None:
-    # An ``agent@project`` address resolves against the project's own registry, so
-    # the suggestions are the project skills (not the global pool).
+    # A name admitted before a Project package disappeared must not suggest
+    # its global replacement.
     state = _state(
-        global_names=["bundled-only"],
+        global_names=["replaced"],
         project_names=["proj-a", "proj-b"],
-        agent_allowed=["*"],
+        agent_allowed=["proj-a", "proj-b", "replaced"],
     )
 
     result = await _list_commands(state, {"agent_id": "builder@vbot"})
@@ -288,14 +293,24 @@ async def test_project_agent_address_uses_project_registry() -> None:
 @pytest.mark.parametrize(
     ("default_project", "params", "expected"),
     [
-        pytest.param("vbot", {}, ["project-skill"], id="draft-in-the-default-project"),
+        pytest.param(
+            "vbot", {}, ["global-skill", "project-skill"], id="draft-in-the-default-project"
+        ),
         pytest.param(
             "vbot", {"working_project_id": None}, ["global-skill"], id="draft-in-the-workspace"
         ),
         pytest.param(
-            None, {"working_project_id": "vbot"}, ["project-skill"], id="draft-in-a-project"
+            None,
+            {"working_project_id": "vbot"},
+            ["global-skill", "project-skill"],
+            id="draft-in-a-project",
         ),
-        pytest.param(None, {"session_id": "in-vbot"}, ["project-skill"], id="session-in-a-project"),
+        pytest.param(
+            None,
+            {"session_id": "in-vbot"},
+            ["global-skill", "project-skill"],
+            id="session-in-a-project",
+        ),
         pytest.param(
             "vbot", {"session_id": "in-workspace"}, ["global-skill"], id="session-in-workspace"
         ),
