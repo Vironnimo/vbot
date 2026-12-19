@@ -709,13 +709,19 @@ def _checked_entry_id(
             prefix + f"old_text {_quote(old_text)} matched {matched}. "
             "Omit entry_id and copy old_text from the entry you intend to change.",
         )
-    if action == "replace" and (not isinstance(content, str) or not content.strip()):
+    if entries.count(text) > 1:
+        hint = (
+            "Multiple entries have this exact text. "
+            "Ask the user to edit the intended copy in Memory."
+        )
+    elif action == "replace" and (not isinstance(content, str) or not content.strip()):
         hint = (
             "Omit entry_id, copy old_text from the intended entry, "
             "and supply the complete replacement content."
         )
     else:
-        example = _call(action, scope, text, content, project_id=project_id)
+        # A leading "- " in the stored text belongs to the entry, not the list.
+        example = _call(action, scope, f"- {_quote(text)}", content, project_id=project_id)
         hint = f"If that is the entry you mean, call memory with {example}."
     raise _MemoryRefusalError("invalid_arguments", prefix + hint)
 

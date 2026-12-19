@@ -716,11 +716,7 @@ def test_entry_id_from_older_results_is_refused_with_the_entry_text(workspace: P
     missing = one(workspace, {"action": "remove", "scope": "agent", "entry_id": 9})
     unscoped = one(workspace, {"action": "remove", "entry_id": 2})
 
-    assert (
-        '{"action": "remove", "scope": "agent", "old_text": '
-        '"The staging host is reachable only over the VPN."}'
-        in failure(positional, "invalid_arguments")
-    )
+    assert AGENT.splitlines()[1][2:] in failure(positional, "invalid_arguments")
     assert "entry_id 9" in failure(missing, "invalid_arguments")
     malformed, incomplete = run(
         workspace,
@@ -734,6 +730,24 @@ def test_entry_id_from_older_results_is_refused_with_the_entry_text(workspace: P
     )
     assert "# User Profile" in failure(unscoped, "invalid_arguments")
     assert files(workspace) == (AGENT, USER)
+
+
+@pytest.mark.parametrize("action", ["remove", "replace"])
+def test_entry_id_correction_targets_the_rendered_entry(workspace: Path, action: str) -> None:
+    memory = workspace / "MEMORY.md"
+    memory.write_bytes(b"- - Blue note\n- Blue note\n")
+    call: JsonObject = {"action": action, "scope": "agent", "entry_id": 1}
+    if action == "replace":
+        call["content"] = "Updated"
+    message = failure(one(workspace, call), "invalid_arguments")
+    assert files(workspace)[0] == "- - Blue note\n- Blue note\n"
+    correction, _ = json.JSONDecoder().raw_decode(message[message.index("{") :])
+    content(one(workspace, correction))
+    expected = "- Updated\n" if action == "replace" else ""
+    assert files(workspace) == (expected + "- Blue note\n", USER)
+
+    memory.write_bytes(b"- Blue note\n- Blue note\n")
+    assert '{"action":' not in failure(one(workspace, call), "invalid_arguments")
 
 
 def test_entry_id_agreeing_with_old_text_executes(workspace: Path) -> None:
