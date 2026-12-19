@@ -499,6 +499,41 @@ def test_run_toast_respects_its_setting_and_the_read_acknowledgement(
             id="out-of-order-completion-after-failure",
         ),
         pytest.param(
+            [
+                _WORKING,
+                _run_event(terminal_sequence=10),
+                _run_event("run_cancelled", run_id="run_2", terminal_sequence=20),
+                _IDLE,
+            ],
+            [],
+            id="newer-cancellation-supersedes-success",
+        ),
+        pytest.param(
+            [
+                _WORKING,
+                _run_event(
+                    "run_cancelled",
+                    run_id="run_2",
+                    terminal_sequence=20,
+                    notification_allowed=False,
+                ),
+                _run_event(terminal_sequence=10),
+                _IDLE,
+            ],
+            [],
+            id="out-of-order-completion-after-quiet-cancellation",
+        ),
+        pytest.param(
+            [
+                _WORKING,
+                _run_event(terminal_sequence=10),
+                _run_event("run_cancelled", run_id="run_2", terminal_sequence=5),
+                _IDLE,
+            ],
+            [("run:run_1", "Fix login\nFinished after 12m 5s")],
+            id="older-cancellation-keeps-success",
+        ),
+        pytest.param(
             [_WORKING, _run_event(), _IDLE],
             [("run:run_1", "Fix login\nFinished after 12m 5s")],
             id="shown-once-idle",
@@ -750,13 +785,24 @@ def test_notification_policy_is_checked_at_completion_and_again_before_showing_a
 @pytest.mark.asyncio
 async def test_activation_notifies_once_after_reading_notification_preferences(enabled):
     sink = _Sink()
+    server = _server({"update_result": enabled})
+    ready = False
+
+    async def rpc(method: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        return await server(method, params) if ready else None
+
     notifier = Notifier(
         sink,
-        _server({"update_result": enabled}),
+        rpc,
         owns_server=True,
         update_active=lambda: False,
         updated_version="1.2.3",
     )
+    notifier.status_changed(_REFUSED)
+    notifier.status_changed(_CONNECTED)
+    await _settle()
+    assert sink.shown == []
+    ready = True
     for _ in range(2):
         notifier.status_changed(_CONNECTED)
         await _settle()
