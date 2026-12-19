@@ -16,6 +16,8 @@ def _capabilities(**overrides: Any) -> dict[str, Any]:
     capabilities = {
         "hooks": {},
         "tools": [],
+        "commands": [],
+        "interaction_handlers": [],
         "recall_backends": [],
         "startup": False,
         "shutdown": False,
@@ -50,6 +52,11 @@ def _extensions_payload() -> list[dict[str, Any]]:
             capabilities=_capabilities(
                 hooks={"tool_call": 1},
                 tools=[{"name": "word_count", "ready": True}],
+                commands=[
+                    {"name": "paint", "registered": True},
+                    {"name": "erase", "registered": False},
+                ],
+                interaction_handlers=["palette-click:"],
                 startup=True,
             ),
         ),
@@ -122,6 +129,9 @@ def _schema_payload(*extra_fields: dict[str, Any]) -> dict[str, Any]:
                 "Guards dangerous bash",
                 "tool_call(1)",
                 "word_count",
+                "/paint (registered=yes)",
+                "/erase (registered=no)",
+                "palette-click:",
                 "broken",
                 "failed",
                 "import failed: boom",
@@ -172,6 +182,11 @@ def test_extensions_list_prints_each_extension_state(
     assert rpc.calls == [("extensions.list", {})]
     for text in shown:
         assert text in out
+    code, out, _err = run_cli("extensions", "list", "--limit", "1", "--json")
+    assert code == 0
+    [first] = json.loads(out)["result"]["extensions"]
+    assert first["capabilities"] == extensions[0]["capabilities"]
+    assert "config" not in first
 
 
 def test_extensions_list_marks_tools_waiting_for_configuration(
