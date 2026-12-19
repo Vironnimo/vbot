@@ -140,6 +140,7 @@ class CronScheduler:
                 job.status == "paused" and job.remaining_runs == 0 and job.last_fired_at
             ):
                 continue
+            claimed_at = None
             if job.schedule_type == "once":
                 assert job.run_at is not None
                 try:
@@ -157,21 +158,8 @@ class CronScheduler:
                     held_job_ids.add(job.id)
                     continue
                 if claimed_at is not None:
-                    _LOGGER.warning(
-                        "Marking claimed once job as completed (id=%s claimed_at=%s)",
-                        job.id,
-                        claimed_at,
-                    )
-                    job.status = "completed"
-                    job.remaining_runs = 0
-                    job.last_fired_at = claimed_at
-                    job.last_outcome = "unknown"
-                    job.last_error = "vBot restarted after this once job was claimed"
-                    job.last_run_silent = False
-                    needs_save = True
                     once_claims_to_remove.append(job.id)
-                    continue
-            if job.remaining_runs == 0:
+            if job.remaining_runs == 0 or claimed_at is not None:
                 if job.schedule_type == "task":
                     # Chat may still own several queued or running program requests.
                     continue
@@ -185,19 +173,35 @@ class CronScheduler:
                 # The final outcome and terminal status can be separate saves.
                 # An older finish belongs to the preceding Run.
                 final_settled = (
-                    job.last_outcome in {"success", "failed", "cancelled"}
+                    job.remaining_runs == 0
+                    and job.last_outcome in {"success", "failed", "cancelled"}
                     and job.last_completed_at is not None
                     and job.last_fired_at is not None
                     and datetime.fromisoformat(job.last_completed_at)
                     >= datetime.fromisoformat(job.last_fired_at)
+                    and (
+                        claimed_at is None
+                        or datetime.fromisoformat(job.last_fired_at)
+                        >= datetime.fromisoformat(claimed_at)
+                    )
                 )
+                job.remaining_runs = 0
                 job.status = (
                     "failed" if final_settled and job.last_outcome != "success" else "completed"
                 )
                 if not final_settled:
                     job.last_outcome = "unknown"
-                    job.last_error = "vBot restarted after the final Run was admitted"
                     job.last_run_silent = False
+                    if claimed_at is not None:
+                        _LOGGER.warning(
+                            "Marking claimed once job as completed (id=%s claimed_at=%s)",
+                            job.id,
+                            claimed_at,
+                        )
+                        job.last_fired_at = claimed_at
+                        job.last_error = "vBot restarted after this once job was claimed"
+                    else:
+                        job.last_error = "vBot restarted after the final Run was admitted"
                 needs_save = True
                 continue
 
