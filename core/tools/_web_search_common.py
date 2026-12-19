@@ -239,6 +239,10 @@ def split_site_operators(
     return " ".join(words), _unique(included), _unique(excluded), paths
 
 
+def _within_domain(host: str, domain: str) -> bool:
+    return host == domain or host.endswith(f".{domain}")
+
+
 def _intersect_domains(first: list[str], second: list[str]) -> list[str]:
     """A global filter and an inline filter both apply, including subdomains."""
     return _unique(
@@ -247,7 +251,7 @@ def _intersect_domains(first: list[str], second: list[str]) -> list[str]:
             for left in first
             for right in second
             for narrower, broader in ((left, right), (right, left))
-            if narrower == broader or narrower.endswith(f".{broader}")
+            if _within_domain(narrower, broader)
         ]
     )
 
@@ -263,10 +267,7 @@ def _url_matches_domains(url: str, domains: list[str]) -> bool:
     canonical_hostname, error = _canonicalize_domain(hostname)
     if error is not None or canonical_hostname is None:
         return False
-    return any(
-        canonical_hostname == domain or canonical_hostname.endswith(f".{domain}")
-        for domain in domains
-    )
+    return any(_within_domain(canonical_hostname, domain) for domain in domains)
 
 
 def _clean_snippet(raw: Any) -> str:
@@ -368,17 +369,15 @@ class WebSearchRequest:
             else:
                 domains = domains or inline_domains
             exclude = _unique([*exclude, *inline_exclude])
-        both = [domain for domain in domains if domain in exclude]
-        if both:
+        if domains and all(any(_within_domain(host, site) for site in exclude) for host in domains):
             return (
                 query,
                 domains,
                 exclude,
                 paths,
-                (
-                    f"{both[0]} is both required and excluded. Keep it in domains or in "
-                    "exclude_domains, not both."
-                ),
+                "No search was run. The exclusions cover every requested site, including "
+                "subdomains. Adjust domains, exclude_domains or the site filters in query "
+                "to allow at least one site.",
             )
         return query, domains, exclude, paths, None
 

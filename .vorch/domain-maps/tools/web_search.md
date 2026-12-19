@@ -31,6 +31,7 @@ In `code_mode`, Python receives the same numbered results in `content` with the 
 | `Use separate calls for branches with different sites.` | Keeps each topic paired with its sites instead of suggesting a broader global union (F5). |
 | `For a global restriction, pass sites in domains or exclude_domains; use site:host/path for a URL path.` | Gives the supported form after an unrepresentable Boolean expression. |
 | `No search was run. domains and the query's site conditions require different sites.` | Explicit and inline global scopes both apply; disjoint constraints must not become a union (F3). |
+| `The exclusions cover every requested site, including subdomains.` / `Adjust domains, exclude_domains or the site filters in query to allow at least one site.` | Excluding a parent host rules out its children too. Refuse before search only if no requested host remains reachable. |
 | `Keep the intended sites in domains and remove the site conditions from query.` | Requests the missing scope decision instead of choosing one constraint (F5). |
 | On-demand summary: `Search the web.` | Names the job for Tool selection. |
 | `Search the web for links and short snippets, not full page content.` | States the content boundary: search never fetches the linked pages. |
@@ -44,6 +45,7 @@ In `code_mode`, Python receives the same numbered results in `content` with the 
 | page: `Result page, starting at 1.` | Brave, Serper and SearXNG page their results. DuckDuckGo slices a single response locally. |
 | `No search was run. <provider> only returns page 1. Narrow the query and omit page.` | Tavily, Exa, Firecrawl and Perplexity cannot return a later page. The Tool rejects the call before it contacts a service or looks up credentials. |
 | recency: `Request a publication window. Omit for results of any age.` | Distinguishes the age filter from a sort order without guaranteeing all engines enforce it. A negative duration is invalid. |
+| Standard invalid recency error for ranges | Spelling repair keeps separators between digits so "1-2 days" cannot become twelve days. |
 | `The search requested the past <window>, the shortest available window covering the requested period. Check result dates.` | A wider period can include older pages. A provider without an age filter returns only its own unfiltered-results notice. |
 | `<field> needs a valid hostname such as example.com.` | A malformed address needs a correctable Tool error instead of a URL parser exception. |
 | `<provider> returned an unreadable search response. Try again later.` | JSON search APIs return an object. A scalar or list response is not evidence that there are no matches. |
