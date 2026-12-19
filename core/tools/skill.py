@@ -283,6 +283,14 @@ def similar_skill_names(name: str, names: Iterable[str]) -> list[str]:
     return [candidate for _, candidate in sorted(scored)[:_SUGGESTION_LIMIT]]
 
 
+def _relative_skill_address(text: str) -> str:
+    address = text.lstrip(_SKILL_NAME_MARKS)
+    for prefix in (".agents/skills/", "skills/"):
+        if address.startswith(prefix):
+            return address.removeprefix(prefix)
+    return address
+
+
 def _resolve_skill_address(
     requested: str, registry: SkillRegistry, names: Collection[str]
 ) -> tuple[str, str | None] | None:
@@ -325,7 +333,7 @@ def _resolve_skill_address(
             _, name, relative = max(matches)
             return name, relative if relative != "." else None
         return None
-    segments = [segment for segment in text.lstrip(_SKILL_NAME_MARKS).split("/") if segment]
+    segments = [segment for segment in _relative_skill_address(text).split("/") if segment]
     for index, segment in enumerate(segments):
         matched = exact(segment)
         if matched is not None:
@@ -798,11 +806,7 @@ def _not_found_message(
         address
     ).drive:
         return f"{lead} Use the Skill name and a file_path relative to its package."
-    address = address.lstrip(_SKILL_NAME_MARKS)
-    for prefix in (".agents/skills/", "skills/"):
-        if address.startswith(prefix):
-            address = address.removeprefix(prefix)
-            break
+    address = _relative_skill_address(address)
     subject, _, named_file = address.partition("/")
     if named_file:
         if file_path and file_path not in (requested, named_file):

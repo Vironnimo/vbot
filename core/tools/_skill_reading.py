@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import re
 from collections.abc import Callable, Iterator, Sequence
 from difflib import SequenceMatcher
@@ -256,7 +257,9 @@ def load_skill_file(
     if not is_file_strict(candidate):
         if not is_dir_strict(candidate):
             raise ValueError(
-                _missing_file_message(skill_name, skill_directory, normalized, start, limit)
+                _missing_file_message(
+                    skill_name, skill_directory, normalized, start, limit, resource_directory
+                )
             )
 
         files = [
@@ -418,7 +421,12 @@ def _file_choices(files: Sequence[str]) -> str:
 
 
 def _missing_file_message(
-    skill_name: str, directory: Path, file_path: str, position: ReadPosition, limit: int | None
+    skill_name: str,
+    directory: Path,
+    file_path: str,
+    position: ReadPosition,
+    limit: int | None,
+    resource_directory: str | None,
 ) -> str:
     lead = f"Skill '{skill_name}' file not found: {file_path}."
     candidates = scan_skill_resources(directory)
@@ -449,8 +457,22 @@ def _missing_file_message(
             )
     suggestions = [entry[-1] for entry in sorted(scored)[:3]]
     if len(suggestions) == 1:
-        call = skill_read_call(skill_name, suggestions[0], position_argument(position), limit)
-        return f"{lead} Did you mean '{suggestions[0]}'? Read it with {call}."
+        suggestion = suggestions[0]
+        lead += f" Did you mean '{suggestion}'?"
+        media_type, encoding = mimetypes.guess_file_type(suggestion)
+        if (
+            encoding
+            or media_type in ("application/pdf", "application/zip", "application/octet-stream")
+            or (
+                media_type
+                and media_type.startswith(("audio/", "video/", "font/", "image/"))
+                and media_type != "image/svg+xml"
+            )
+        ):
+            base = resource_directory or directory.as_posix()
+            return f"{lead} Use the asset at '{base}/{suggestion}' as directed by the Skill."
+        call = skill_read_call(skill_name, suggestion, position_argument(position), limit)
+        return f"{lead} For UTF-8 text, read it with {call}."
     if suggestions:
         return (
             f"{lead} Similar files: {', '.join(suggestions)}. Use one as file_path with this name."

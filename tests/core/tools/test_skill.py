@@ -577,6 +577,19 @@ def test_skill_arguments_from_another_harness_are_noted(tmp_path: Path) -> None:
     )
 
 
+def test_a_skill_named_skills_does_not_shadow_relative_package_addresses(tmp_path: Path) -> None:
+    root = debugging_skills(tmp_path)
+    write_skill(root, "skills", "---\nname: skills\ndescription: Skill writing.\n---\nGuide.")
+    tool = SkillTool(tmp_path, SkillRegistry.load(root))
+    for name in ("skills/debugging", ".agents/skills/debugging"):
+        recorder = ActivationRecorder()
+        result = tool.call({"name": name}, activation_hook=recorder)
+        assert result["ok"] and list(recorder.activations) == ["debugging"]
+    assert tool.call({"name": "skills"})["data"]["content"] == "Guide."
+    read = tool.call({"name": "skills", "file_path": "SKILL.md"})
+    assert "name: skills" in read["data"]["content"]
+
+
 def test_contradictory_skill_addresses_are_refused(tmp_path: Path) -> None:
     tool = debugging_tool(tmp_path)
 
@@ -679,6 +692,11 @@ def test_missing_file_suggests_a_readable_path_without_reading_it(tmp_path: Path
     listing = tool.call({"name": "debugging", "file_path": "references"})["error"]["message"]
     assert "directory" in listing and "references/guide.md" in listing
     assert "scripts/run.py" not in listing
+    asset = Path(debugging_directory(tmp_path)) / "assets/diagram.png"
+    asset.write_bytes(b"\x89PNG\r\n\x1a\n")
+    binary = tool.call({"name": "debugging", "file_path": "assets/diagra.png"})
+    assert asset.as_posix() in binary["error"]["message"]
+    assert "skill(" not in binary["error"]["message"]
     missing = tool.call({"name": "debugging", "file_path": "references/access.md"})["error"][
         "message"
     ]
