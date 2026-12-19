@@ -8,6 +8,8 @@ Storage: `<data_dir>/calendar/events.json`, an atomic Generation 1 document with
 
 Series IDs need an underscore so their occurrence IDs round-trip through `parse_occurrence_id`. An event ID cannot itself be an occurrence ID, including one exposed by a stored series without an underscore. Loading and `doctor config` check the whole catalog, including staged records, independent of row order. Invalid committed records stay on disk but out of the active calendar. A valid series stays available. A stored record claiming one of its occurrences blocks edits and deletion of that occurrence until repair, including equivalent spellings with zero seconds.
 
+After a final file replacement, a directory sync failure still publishes the new catalog, notifies subscribers and retires jobs of a deleted event. The caller gets `CalendarSyncError` because durability is unconfirmed. Writing a pending record alone never publishes the change.
+
 ## Load retries
 
 Async catalog loads retry unreadable Calendar storage at most every 30 seconds. The last read error keeps mutations blocked until the entire document can be validated.

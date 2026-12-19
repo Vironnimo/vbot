@@ -697,6 +697,34 @@ def test_a_calendar_that_cannot_be_saved_changes_nothing(
     assert [event.to_dict() for event in reloaded] == before
 
 
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_calendar_keeps_published_changes_when_directory_sync_fails(
+    tool: CalendarTool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    event_id = _standup(tool)
+    _bind_job(tool, event_id)
+    observed: list[list[str]] = []
+    tool.service.add_changed_callback(lambda: observed.append([e.title for e in tool.events()]))
+
+    def fail_sync(_temp: Path, target: Path) -> None:
+        if target == tmp_path / "calendar" / "events.json":
+            raise OSError("directory flush failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("core.utils.atomic._fsync_replace_directories", fail_sync)
+        change = {"title": "Moved"} if action == "update" else {}
+        result, text = tool.call({"action": action, "id": event_id, **change})
+
+    assert result["error"]["code"] == "calendar_storage_error"
+    assert not result["error"].get("retryable") and str(tmp_path) not in text
+    expected = ["Moved"] if action == "update" else []
+    assert observed == [expected]
+    assert bool(tool.cron.list_jobs()) == (action == "update")
+    assert [event.title for event in calendar_tool(tmp_path).events()] == expected
+    tool.succeeded({"action": "create", "title": "Other", "start": "2032-01-10"})
+    assert sorted(event.title for event in calendar_tool(tmp_path).events()) == [*expected, "Other"]
+
+
 @pytest.mark.parametrize("failure", ["write", "older-catalog", "newer-catalog"])
 def test_failed_notification_storage_does_not_leave_the_requested_reminder(
     tool: CalendarTool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str

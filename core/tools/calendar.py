@@ -13,6 +13,7 @@ from core.calendar import (
     CalendarPendingRecoveryError,
     CalendarServiceError,
     CalendarStorageError,
+    CalendarSyncError,
     CalendarValidationError,
     occurrence_id,
     parse_occurrence_id,
@@ -340,9 +341,10 @@ class _CalendarTool(_CalendarRead):
         except CalendarPendingRecoveryError as error:
             return tool_failure("calendar_storage_error", str(error))
         except CalendarStorageError as error:
-            # The service rolls a failed save back, and the file is replaced atomically.
             _LOGGER.warning("Calendar storage error for action=%s: %s", action, error)
-            if action in READ_ACTIONS:
+            if isinstance(error, CalendarSyncError):
+                text = f"{error} Do not repeat the change. Ask the user to check server storage."
+            elif action in READ_ACTIONS:
                 text = (
                     "vBot cannot read its calendar file on the server. Retrying will not help; "
                     "tell the user that vBot cannot read its calendar data."

@@ -39,5 +39,9 @@ class CalendarStorageError(CalendarServiceError):
     """Raised when calendar storage cannot be read or written."""
 
 
+class CalendarSyncError(CalendarStorageError):
+    """The calendar change is visible but its durability is unconfirmed."""
+
+
 class CalendarPendingRecoveryError(CalendarStorageError):
     """A staged entry needs operator action. Its message names the entry and the recovery."""

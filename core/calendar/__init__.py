@@ -7,6 +7,7 @@ from core.calendar.errors import (
     CalendarPendingRecoveryError,
     CalendarServiceError,
     CalendarStorageError,
+    CalendarSyncError,
     CalendarValidationError,
     EventJobTargetMissingError,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "CalendarService",
     "CalendarServiceError",
     "CalendarStorageError",
+    "CalendarSyncError",
     "CalendarValidationError",
     "EventJobTargetMissingError",
     "EventJobs",
