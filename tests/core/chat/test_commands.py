@@ -28,7 +28,7 @@ from core.chat.commands import (
 from core.chat.content_blocks import MediaBlock, TextBlock
 from core.chat.status_report import STATUS_PLACEHOLDER
 from core.projects import AgentOverrides, AgentResolver, ModelConfigurationError, ProjectStore
-from core.runs import ChatRunManager, Run, RunCancelledError
+from core.runs import ChatRunManager, Run, RunCancelledError, RunStatus
 from core.sessions import ChatSessionManager, SessionAddress
 from tests.core.chat.commands_test_support import (
     _execute,
@@ -193,6 +193,31 @@ async def test_stop_cancels_the_active_run_only_when_executed() -> None:
     with pytest.raises(RunCancelledError):
         await run.wait()
 
+    # The outcome freezes before the Run leaves the active Session.
+    finishing = asyncio.Event()
+    release.clear()
+
+    async def finalize(_status: RunStatus) -> None:
+        finishing.set()
+        await release.wait()
+
+    async def complete(run: Run) -> str:
+        run.add_completion_finalizer(finalize)
+        return "done"
+
+    settled = await manager.start(
+        SessionAddress(project_id=None, agent_id="coder", session_id="session-one"), complete
+    )
+    await finishing.wait()
+    late = await _execute(dispatcher, "/stop")
+    release.set()
+    assert await settled.wait() == "done"
+    assert not settled.cancel_requested
+    idle = await _execute(dispatcher, "/stop")
+    assert late.feedback and idle.feedback
+    assert idle.feedback.kind == late.feedback.kind == "notice"
+    assert len({result.feedback.text, late.feedback.text, idle.feedback.text}) == 3
+
 
 @pytest.mark.asyncio
 async def test_stop_all_hands_the_session_to_stop_all_and_other_arguments_stop_nothing() -> None:
@@ -232,13 +257,6 @@ async def test_stop_all_hands_the_session_to_stop_all_and_other_arguments_stop_n
     assert run.cancel_requested is False
     release.set()
     assert await run.wait() == "done"
-
-
-def test_stop_without_an_active_run_still_replies_with_a_notice() -> None:
-    result = _execute_sync(CommandDispatcher(ChatRunManager()), "/stop")
-
-    assert result.feedback is not None
-    assert (result.feedback.kind, bool(result.feedback.text)) == ("notice", True)
 
 
 def test_help_lists_the_current_commands_as_detail() -> None:

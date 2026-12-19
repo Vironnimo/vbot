@@ -950,7 +950,7 @@ class CommandDispatcher:
                 text += " The goal is paused; resume it with /goal resume."
             return _notice("stop", text)
         try:
-            self._chat_runs.cancel_by_session(
+            run = self._chat_runs.cancel_by_session(
                 context.agent_id,
                 context.session_id,
                 project_id=context.project_id,
@@ -962,11 +962,14 @@ class CommandDispatcher:
             if await self._pause_goal_for_stop(address):
                 return _notice("stop", "Goal paused. Resume it with /goal resume.")
             return _notice("stop", "No active run to cancel.")
+        text = (
+            "Run cancellation requested."
+            if run.cancel_requested
+            else "The run is already finishing and can no longer be cancelled."
+        )
         if await self._pause_goal_for_stop(address):
-            return _notice(
-                "stop", "Run cancelled. The goal is paused; resume it with /goal resume."
-            )
-        return _notice("stop", "Run cancelled.")
+            text += " Goal paused. Resume it with /goal resume."
+        return _notice("stop", text)
 
     async def stop_all(self, address: SessionAddress) -> tuple[int, bool]:
         """Stop the work tree and pause the user's Session Goal, if open."""
