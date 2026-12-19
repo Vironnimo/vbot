@@ -75,6 +75,7 @@ def log_read(
     page_end = before
     following: int | None = None
     matched = 0
+    fragmented = False
     while True:
         params: dict[str, object] = {"file": file_name}
         if before is not None:
@@ -101,6 +102,8 @@ def log_read(
                 False, "The server returned an invalid cursor for older log entries.", instance
             )
 
+        if any(isinstance(entry, dict) and entry.get("fragment") for entry in entries):
+            fragmented = True
         matches = [entry for entry in entries if _matches_entry(entry, level, needle)]
         matched += len(matches)
         for entry in reversed(matches):
@@ -145,16 +148,27 @@ def log_read(
         if paged
         else f"showing {len(selected)} of {total} matching entries; --limit 0 reads all",
     ]
-    lines.extend(reversed(rendered) if rendered else ["no entries"])
+    warning = (
+        "Oversized log entries were split. Filters can miss matches. "
+        "Read with --all and no filters to inspect all fragments."
+    )
+    if fragmented:
+        lines.append(warning)
+    if rendered:
+        lines.extend(reversed(rendered))
+    elif not fragmented:
+        lines.append("no entries")
     if following is not None:
         lines.append(next_line(following))
     return CommandResult(
         ok=True,
         message="\n".join(lines),
         instance=instance,
+        attention=(warning,) if fragmented else (),
         data={
             "file": file_name,
             "entries": selected,
+            **({"fragmented": True} if fragmented else {}),
             "next_before": following,
             "next_command": next_command,
         },

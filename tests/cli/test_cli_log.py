@@ -124,3 +124,16 @@ def test_log_read_rejects_a_stalled_cursor(rpc: FakeRpc, run_cli: RunCli) -> Non
     rpc.reply("log.read", {"entries": [], "next_before": 42})
     code, out, _ = run_cli("log", "read", "test.log", "--level", "error")
     assert code == 1 and "cursor" in out and len(rpc.calls) == 2
+
+
+def test_log_read_discloses_filters_across_split_entries(rpc: FakeRpc, run_cli: RunCli) -> None:
+    tail = {"offset": 68, "level": "unknown", "message": "marker", "fragment": True}
+    head = {"offset": 0, "level": "error", "message": "large"}
+    rpc.reply("log.read", {"entries": [tail], "next_before": 68})
+    rpc.reply("log.read", {"entries": [head], "next_before": None})
+    code, out, _ = run_cli(
+        "log", "read", "test.log", "--level", "error", "--query", "marker", "--json"
+    )
+    report = json.loads(out)
+    assert code == 0 and report["warnings"] and report["result"]["fragmented"]
+    assert not report["result"]["entries"]
