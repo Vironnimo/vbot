@@ -305,6 +305,29 @@ describe('calendar event form', () => {
     ['a missing title', { title: ' ' }, {}, 'title'],
     ['an end before the start', { end_time: '08:00' }, {}, 'end'],
     [
+      'the recurrence limits',
+      {
+        freq: 'daily',
+        interval: '1000',
+        end_mode: 'count',
+        end_count: '10000',
+      },
+      {},
+      '',
+    ],
+    [
+      'an excessive interval',
+      { freq: 'daily', interval: '1001' },
+      {},
+      'recurrence',
+    ],
+    [
+      'an excessive count',
+      { freq: 'daily', end_mode: 'count', end_count: '10001' },
+      {},
+      'recurrence',
+    ],
+    [
       'an incomplete repetition',
       { freq: 'daily', interval: '0' },
       {},

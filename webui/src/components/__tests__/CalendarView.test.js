@@ -641,12 +641,30 @@ describe('CalendarView', () => {
         }
         flushSync();
         typeInto('calendar-form-title-input', 'First draft');
+        const checkDelivery = operation === 'create' && transition === 'edited';
+        const createFields = () => [
+          document.querySelector('input[name="calendar-entry-kind"]'),
+          document.getElementById('calendar-form-notify'),
+          document.getElementById('calendar-reminder-target'),
+          document.getElementById('calendar-reminder-minutes'),
+        ];
+        if (checkDelivery) {
+          document.getElementById('calendar-form-notify').click();
+          await waitForCondition(() =>
+            document
+              .getElementById('calendar-reminder-target')
+              ?.textContent.includes('Main'),
+          );
+        }
         button(
           t(operation === 'update' ? 'common.save' : 'calendar.form.create'),
         ).click();
         await waitForCondition(
           () => rpcCalls(`calendar.${operation}`).length === 1,
         );
+        if (checkDelivery) {
+          for (const field of createFields()) expect(field.disabled).toBe(true);
+        }
         if (transition === 'replaced') {
           button(t('common.cancel')).click();
           flushSync();
@@ -675,6 +693,11 @@ describe('CalendarView', () => {
             document.body.textContent.includes('previous-draft-failed'),
           ).toBe(outcome === 'failure');
           const retryCreates = operation === 'create' && outcome === 'failure';
+          if (retryCreates) {
+            for (const field of createFields())
+              expect(field.disabled).toBe(false);
+            typeInto('calendar-reminder-minutes', '30');
+          }
           const save = button(
             t(retryCreates ? 'calendar.form.create' : 'common.save'),
           );
@@ -687,6 +710,8 @@ describe('CalendarView', () => {
             retryCreates ? 'calendar.create' : 'calendar.update',
           );
           expect(writes.at(-1)).toMatchObject({ title: 'New draft' });
+          if (retryCreates)
+            expect(writes.at(-1).reminder_minutes).toEqual([30]);
           if (outcome === 'success') {
             expect(writes.at(-1)).toEqual({ id: 'evt-1', title: 'New draft' });
             if (operation === 'create')

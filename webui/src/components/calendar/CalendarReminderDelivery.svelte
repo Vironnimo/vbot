@@ -11,7 +11,7 @@
   import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
 
-  let { values, onTarget, onOffset } = $props();
+  let { values, disabled, onTarget, onOffset } = $props();
   let options = $state([]);
   let loadError = $state('');
 
@@ -23,7 +23,10 @@
     catalog.load().then((result) => {
       if (!result) return;
       options = buildAgentTargetOptions(result.agents, result.projectTeams);
-      if (!options.some((option) => option.value === values.target))
+      if (
+        !disabled &&
+        !options.some((option) => option.value === values.target)
+      )
         onTarget(options[0]?.value ?? '');
       if (
         result.agentError ||
@@ -43,11 +46,12 @@
   >
     <Dropdown
       id="calendar-reminder-target"
+      {disabled}
       value={values.target}
       {options}
       placeholder={t('calendar.jobs.chooseAgent')}
       ariaLabel={t('calendar.form.reminderAgent')}
-      onValueChange={onTarget}
+      onValueChange={(next) => !disabled && onTarget(next)}
     />
   </FormField>
   {#if values.kind !== 'reminder'}
@@ -57,6 +61,7 @@
     >
       <TextField
         id="calendar-reminder-minutes"
+        {disabled}
         type="number"
         min="0"
         max="44640"

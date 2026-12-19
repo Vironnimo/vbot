@@ -13,6 +13,15 @@ import { addDaysToKey, isDayKey } from './calendarView.js';
 import { timeZoneOffsetMilliseconds as zoneOffset } from './dateTimePrefs.svelte.js';
 
 export const WEEKDAY_CODES = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
+// The structured editor accepts the same ranges as core/calendar/recurrence.py.
+export const MAX_RRULE_INTERVAL = 1000;
+export const MAX_RRULE_COUNT = 10000;
+
+export function validRecurrenceNumber(value, max) {
+  const number = positiveWhole(value);
+  return number > 0 && number <= max;
+}
+
 const FREQUENCIES = {
   DAILY: 'daily',
   WEEKLY: 'weekly',
@@ -180,10 +189,13 @@ export function eventFormProblem(values, { repeats = true } = {}) {
   if (values.freq === 'custom') {
     return values.custom_rrule.trim() ? '' : 'recurrence';
   }
-  if (!positiveWhole(values.interval)) {
+  if (!validRecurrenceNumber(values.interval, MAX_RRULE_INTERVAL)) {
     return 'recurrence';
   }
-  if (values.end_mode === 'count' && !positiveWhole(values.end_count)) {
+  if (
+    values.end_mode === 'count' &&
+    !validRecurrenceNumber(values.end_count, MAX_RRULE_COUNT)
+  ) {
     return 'recurrence';
   }
   if (
