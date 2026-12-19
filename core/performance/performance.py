@@ -118,12 +118,12 @@ class _Sink:
             self.dropped = 0
             self.drop_warned = False
 
-    def observe(self, metric: str, ms: float) -> bool:
+    def observe(self, metric: str, ms: float, started: float | None = None) -> bool:
         if not self.metrics.observe(metric, ms):
             self.drop()
             return False
         recording = self.recording
-        if recording is not None:
+        if recording is not None and (started is None or started >= recording.started_perf):
             recording.observe(metric, ms)
         return True
 
@@ -202,7 +202,9 @@ class Measurement:
 
     def __exit__(self, *_exc_info: object) -> None:
         ended = perf_counter()
-        accepted = self._keep and _SINK.observe(self._metric, (ended - self._started) * 1000.0)
+        accepted = self._keep and _SINK.observe(
+            self._metric, (ended - self._started) * 1000.0, self._started
+        )
         span = self._span
         if span is not None:
             self._span = None
@@ -333,7 +335,7 @@ def record_span(
     """
     end = perf_counter() if ended is None else ended
     ms = (end - started) * 1000.0
-    if not _SINK.observe(metric, ms) or track is None or ms < min_span_ms:
+    if not _SINK.observe(metric, ms, started) or track is None or ms < min_span_ms:
         return
     recording = _SINK.recording
     if recording is not None:

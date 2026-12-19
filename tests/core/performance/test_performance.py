@@ -240,25 +240,39 @@ async def test_recording_requests_are_validated(tmp_path: Path, kwargs: dict) ->
 
 
 @pytest.mark.asyncio
-async def test_spans_are_emitted_only_within_one_recording(tmp_path: Path) -> None:
+async def test_spans_are_emitted_only_within_one_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = _service(tmp_path)
+    now = 100.0
+    monkeypatch.setattr(performance_module, "perf_counter", lambda: now)
     before = measure("test.before", track="t")
     before.__enter__()
+    now += 1
     service.start_recording()
+    now += 1
     before.__exit__(None, None, None)
     across = measure("test.across", track="t")
     across.__enter__()
     with measure("test.inside", track="t"):
         pass
+    record_span("test.late", 90.0, ended=98.0, track="t")
+    record_span("test.overlap", 100.0, ended=101.5)
+    record_span("test.boundary", 101.0, ended=101.5, track="t")
     first = await service.stop_recording()
+    now += 1
     service.start_recording()
     across.__exit__(None, None, None)
-    record_span("test.untracked", time.perf_counter())
+    record_span("test.untracked", now)
     second = await service.stop_recording()
 
-    assert [span["name"] for span in _complete_spans(first)] == ["test.inside"]
+    assert [span["name"] for span in _complete_spans(first)] == ["test.inside", "test.boundary"]
+    assert set(first["summary"]["metrics"]) == {"test.inside", "test.boundary"}
     assert _complete_spans(second) == []
-    assert "test.across" in (await _metrics(service))
+    assert set(second["summary"]["metrics"]) == {"test.untracked"}
+    process_metrics = await _metrics(service)
+    assert process_metrics["test.late"]["sum_ms"] == 8000
+    assert {"test.before", "test.across", "test.overlap"} <= process_metrics.keys()
     await service.aclose()
 
 
