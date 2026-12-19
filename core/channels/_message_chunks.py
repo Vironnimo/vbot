@@ -76,6 +76,9 @@ def _next_chunk(
         fence = _open_fence(body) if code_fences else None
         closing = "\n" + fence.marker if fence is not None else ""
         if measure(closing) <= reserve:
+            if fence is not None:
+                # The boundary can be a literal field or line separator in code.
+                resume = cut
             return body + closing, rest[resume:], fence
         reserve = measure(closing)
 
