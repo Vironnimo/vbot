@@ -66,9 +66,7 @@ def sign_packages(directory: Path, platform: str, *, public_key: str) -> None:
     for archive in archives:
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").digest()
-        archive.with_suffix(".zip.sig").write_text(
-            base64.b64encode(key.sign(digest)).decode("ascii") + "\n", encoding="ascii"
-        )
+        archive.with_suffix(".zip.sig").write_bytes(base64.b64encode(key.sign(digest)) + b"\n")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

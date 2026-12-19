@@ -704,11 +704,17 @@ describe('Sub-Agent work', () => {
       });
       expect(inspectSubAgentWork).toHaveBeenCalledTimes(2);
 
+      inspectSubAgentWork.mockRejectedValueOnce(new Error('Read failed'));
+      await expect(stop()).resolves.toBe(true);
+      expect(parent.actionError).toContain('Read failed');
+
       stopSubAgent.mockRejectedValueOnce(
         new ApiClientError('internal', 'Offline'),
       );
+      inspectSubAgentWork.mockRejectedValueOnce(new Error('Read failed'));
       await expect(stop()).resolves.toBe(false);
       expect(parent.actionError).toContain('Offline');
+      expect(parent.actionError).not.toContain('Read failed');
 
       const late = deferred();
       stopSubAgent.mockReturnValueOnce(late.promise);

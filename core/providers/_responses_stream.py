@@ -65,18 +65,37 @@ class _ReasoningPart:
     """A gateway may stream the very same part as both summary and content."""
 
     summary_first: bool
+    defer_content: bool = False
     first: StringIO = field(default_factory=StringIO)
     other: StringIO = field(default_factory=StringIO)
     separate: bool = False
 
     @property
     def mirrored(self) -> bool:
-        return not self.separate and self.first.tell() == self.other.tell() > 0
+        return bool(self.first.tell()) and self.first.getvalue() == self.other.getvalue()
 
     def displayed(self, text: str) -> bool:
-        return self.first.getvalue().startswith(text) or (
-            self.separate and text == self.other.getvalue()
-        )
+        return text == self.first.getvalue() or (self.separate and text == self.other.getvalue())
+
+    def resolve_content(self, text: str) -> str:
+        """Return the newly confirmed content when a snapshot rules out a mirror."""
+        if not self.summary_first or not self.other.tell() or self.displayed(text):
+            return ""
+        if not text.startswith(self.other.getvalue()):
+            return ""
+        suffix = text[self.other.tell() :]
+        self.other.write(suffix)
+        unseen = suffix if self.separate else text
+        self.separate = True
+        return unseen
+
+    def missing_text(self) -> str:
+        """Recover text withheld as a potential mirror if the final item is partial."""
+        first = self.first.getvalue()
+        other = self.other.getvalue()
+        if self.separate or first.startswith(other):
+            return ""
+        return other.removeprefix(first)
 
     def append(self, text: str, *, summary: bool, snapshot: bool) -> list[tuple[bool, str]]:
         first = summary == self.summary_first
@@ -88,6 +107,8 @@ class _ReasoningPart:
         if not text:
             return []
         parts.write(text)
+        if self.defer_content:
+            return [(summary, text)] if summary else []
         # Stream the first channel immediately. Chunk boundaries can differ,
         # so withhold the other only while their common prefix still matches.
         if self.separate or not self.other.tell():
@@ -427,11 +448,20 @@ def _reasoning_delta(
     part = state.reasoning_parts.get(key)
     separator = ""
     if part is None:
-        # A mirrored section can start on either channel. Preserve the
-        # paragraph boundary even when the next plain delta arrives first.
-        if state.reasoning_parts and next(reversed(state.reasoning_parts.values())).mirrored:
-            separator = "\n\n"
-        part = state.reasoning_parts[key] = _ReasoningPart(summary)
+        defer_content = False
+        if state.reasoning_parts:
+            previous = next(reversed(state.reasoning_parts))
+            prior = state.reasoning_parts[previous]
+            if previous[0] == key[0]:
+                # Another content part can mirror a later summary or follow
+                # an unresolved prefix. Keep it behind earlier content until
+                # the snapshot establishes the order and paragraph breaks.
+                defer_content = prior.summary_first or prior.mirrored
+            elif prior.mirrored:
+                separator = "\n\n"
+        part = state.reasoning_parts[key] = _ReasoningPart(
+            summary_first=summary or defer_content, defer_content=defer_content
+        )
     deltas: list[dict[str, Any]] = []
     for is_summary, fragment in part.append(text, summary=summary, snapshot=snapshot):
         if is_summary:
@@ -490,62 +520,109 @@ def _summary_delta(
     ]
 
 
-def _reasoning_already_displayed(state: ResponsesStreamState) -> bool:
+def _reasoning_already_displayed(
+    state: ResponsesStreamState, items: Mapping[int, Mapping[str, Any]]
+) -> bool:
     """A snapshot can list summary first even when the content arrived first."""
-    for index, item in state.output_items_by_index.items():
-        if item.get("type") != "reasoning":
-            continue
+    for index, item in items.items():
         if item.get("text"):
             return False
         for fields in _reasoning_item_parts(item):
             for position, text in fields.items():
-                part = state.reasoning_parts.get((index, position))
+                key = (index, position)
+                section = state.summary_sections.get(key)
+                if section and text == section[1].getvalue():
+                    continue
+                part = state.reasoning_parts.get(key)
                 if not part or not part.displayed(text):
                     return False
     return True
 
 
 def _snapshot_reasoning_deltas(
-    state: ResponsesStreamState, *, terminal: bool = False
+    state: ResponsesStreamState,
+    *,
+    before_completion: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Complete both plain and summary text in the order of the output items."""
-    full, sections = _reasoning_text(sorted(state.output_items_by_index.items()))
+    items = {
+        index: item
+        for index, item in state.output_items_by_index.items()
+        if item.get("type") == "reasoning"
+    }
+    # A gateway can compact the output or omit the index on one side.
+    # Match the sole reasoning item without changing native replay indices.
+    observed = {index for index, _ in state.reasoning_parts}
+    if len(items) == len(observed) == 1 and observed != items.keys():
+        index = next(iter(observed))
+        item = next(iter(items.values()))
+        prior = (before_completion or {}).get(index, {})
+        if not prior.get("id") or not item.get("id") or item["id"] == prior["id"]:
+            items = {index: item}
+    full, sections = _reasoning_text(sorted(items.items()))
     emitted = state.emitted_reasoning_text
     deltas: list[dict[str, Any]] = []
 
     def append_plain(text: str) -> None:
         emitted.write(text)
         delta: dict[str, Any] = {"type": "reasoning_delta", "text": text}
-        if terminal:
+        if before_completion is not None:
             delta["streamed"] = False
         deltas.append(delta)
 
-    if terminal:
-        # A stream can finish with empty or partial output. If the second
-        # channel had more text than the first, don't lose its unseen tail.
-        for (index, position), part in state.reasoning_parts.items():
-            if part.separate or part.other.tell() <= part.first.tell():
-                continue
-            fields = _reasoning_item_parts(state.output_items_by_index.get(index, {}))
-            longer = part.other.getvalue()
-            if any(channel.get(position, "").startswith(longer) for channel in fields):
-                continue
-            append_plain(longer[part.first.tell() :])
-    if not full or emitted.getvalue().startswith(full) or _reasoning_already_displayed(state):
-        return deltas
     # An item snapshot can mirror already streamed plain text as a summary.
     # Match the visible prefix, independent of sparse or missing output indices.
     # If a snapshot omits earlier output, keep the per-section and overlap fallback.
-    aligned = full.startswith(emitted.getvalue())
-    for (index, section), (start, text) in sections.items():
-        if aligned:
-            if start < emitted.tell() and (index, section) not in state.summary_sections:
+    if (
+        full
+        and not emitted.getvalue().startswith(full)
+        and not _reasoning_already_displayed(state, items)
+    ):
+        aligned = full.startswith(emitted.getvalue())
+        for key, (start, text) in sections.items():
+            if aligned:
+                if start < emitted.tell() and key not in state.summary_sections:
+                    continue
+                if start > emitted.tell():
+                    append_plain(full[emitted.tell() : start])
+            elif (part := state.reasoning_parts.get(key)) and part.displayed(text):
                 continue
-            if start > emitted.tell():
-                append_plain(full[emitted.tell() : start])
-        deltas.extend(_summary_delta((index, section), text, state, snapshot=True))
-    if suffix := _text_backfill_delta(full, emitted.getvalue()):
-        append_plain(suffix)
+            deltas.extend(_summary_delta(key, text, state, snapshot=True))
+        # If earlier content streamed before a later summary, the snapshot
+        # is no longer a prefix extension. Resolve held parts by identity:
+        # in that order a flat text overlap cannot find the missing content.
+        for index, item in items.items():
+            summary, content = _reasoning_item_parts(item)
+            for position, text in content.items():
+                part = state.reasoning_parts.get((index, position))
+                if part is None or text == summary.get(position):
+                    continue
+                unseen = part.resolve_content(text)
+                if unseen and not aligned:
+                    append_plain(unseen)
+        # A shorter summary can be backfilled after already streamed content.
+        # In that case the shared prefix does not indicate missing content.
+        if (aligned or not _reasoning_already_displayed(state, items)) and (
+            suffix := _text_backfill_delta(full, emitted.getvalue())
+        ):
+            append_plain(suffix)
+    if before_completion is not None:
+        # A partial terminal snapshot may omit content already shown by
+        # output_item.done. Only recover text absent from both snapshots.
+        channels: dict[int, list[dict[int, str]]] = {}
+        for (index, position), part in state.reasoning_parts.items():
+            if not (missing := part.missing_text()):
+                continue
+            if index not in channels:
+                channels[index] = [
+                    channel
+                    for snapshot in (items, before_completion)
+                    for channel in _reasoning_item_parts(snapshot.get(index, {}))
+                ]
+            held = part.other.getvalue()
+            if any(channel.get(position, "").startswith(held) for channel in channels[index]):
+                continue
+            append_plain(missing)
     return deltas
 
 
@@ -730,11 +807,12 @@ def _completed_event_deltas(
         if not completed_output_items or candidate_text == emitted:
             output_items = candidate
             content = candidate_text
+    before_completion = state.output_items_by_index
     if completed_output_items:
         state.output_items_by_index = {
             output_index: dict(item) for output_index, item in enumerate(output_items)
         }
-    deltas.extend(_snapshot_reasoning_deltas(state, terminal=True))
+    deltas.extend(_snapshot_reasoning_deltas(state, before_completion=before_completion))
     # With empty terminal output, retained items can cover just a prefix
     # followed by delta-only text. A repeated prefix is already accounted for.
     if (

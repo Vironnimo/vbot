@@ -41,9 +41,9 @@ def test_signing_covers_archive_bytes_with_the_installers_key(
 
     for name in archives:
         archive = tmp_path / name
-        signature = base64.b64decode(
-            archive.with_suffix(".zip.sig").read_bytes().strip(), validate=True
-        )
+        encoded = archive.with_suffix(".zip.sig").read_bytes()
+        assert encoded.endswith(b"\n")
+        signature = base64.b64decode(encoded.removesuffix(b"\n"), validate=True)
         key.public_key().verify(signature, hashlib.sha256(archive.read_bytes()).digest())
     assert unchanged.read_bytes() == b"identity is forwarded unchanged"
 

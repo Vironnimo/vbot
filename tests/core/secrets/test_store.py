@@ -109,11 +109,11 @@ def test_entries_round_trip_sealed_in_an_owner_only_document(
         assert value not in raw
         assert value not in caplog.text
     if sys.platform == "win32":
-        from tests.core.utils.test_atomic import _windows_dacl
+        from tests.windows_acl import windows_dacl
 
         assert re.fullmatch(
             r"D:P(AI)?\(A;;FA;;;(?:S-1-5-[0-9-]+|LA)\)\(A;;FA;;;SY\)",
-            _windows_dacl(store.path),
+            windows_dacl(store.path),
         )
     else:
         assert stat.S_IMODE(store.path.stat().st_mode) == 0o600

@@ -30,6 +30,13 @@ def test_executable_selection_honors_explicit_sources_then_native_install(
     assert module.executable() == str(native)
     with pytest.raises(ProviderAuthError):
         module.executable(str(tmp_path / "missing.exe"))
+    with monkeypatch.context() as missing_home:
+        missing_home.setattr(os.path, "expanduser", lambda path: path)
+        with pytest.raises(ProviderAuthError):
+            module.executable()
+        with pytest.raises(ProviderAuthError):
+            module.executable("~/claude")
+        assert module.executable(str(configured)) == str(configured)
 
     # The child starts in a private cwd, so discovered and configured paths
     # must keep the server-side meaning of a relative executable location.

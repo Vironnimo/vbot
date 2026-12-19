@@ -1737,6 +1737,11 @@ class CronService:
             candidate,
             validate_references=validate_references and changed_fields != ["notification_policy"],
         )
+        if not rename and (candidate.agent_id, candidate.project_id) != (
+            job.agent_id,
+            job.project_id,
+        ):
+            candidate._delivery_agent = object()
         if watch_changed:
             self._check_watch_available(candidate)
         if (
@@ -2281,7 +2286,9 @@ class CronService:
 
     @staticmethod
     def _clone_job(job: CronJob) -> CronJob:
-        return CronJob.from_dict(job.to_dict())
+        clone = CronJob.from_dict(job.to_dict())
+        clone._delivery_agent = job._delivery_agent
+        return clone
 
 
 def _take_back_edit(live: CronJob, *, before: CronJob, edited: CronJob) -> None:

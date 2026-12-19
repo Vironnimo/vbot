@@ -238,8 +238,8 @@ class ProgramTasks:
             # observer. Record the outcome before clearing the claim so retry is idempotent.
             status = RunStatus(record.run_status)
             # A pending claim is reconciled under the edit lock before any edit.
-            target = delivery.DeliveryTarget(
-                record.address.agent_id, record.address.project_id, job.delivery
+            target = delivery.DeliveryTarget.for_task(
+                job, record.address.agent_id, record.address.project_id
             )
             final_message = None
             if status == RunStatus.COMPLETED and record.live:
@@ -445,14 +445,37 @@ class ProgramTasks:
         if self._queue_check is not None:
             await self._queue_check
 
+    def resume_started(self, job: CronJob, run: Run) -> None:
+        # Startup can already have settled the budget from the interrupted
+        # receipt. The admitted continuation still owns that fire and its alert.
+        if job.remaining_runs == 0 and job.status in {"completed", "failed"}:
+            job.status = "active"
+            job.last_error = None
+        self._unobserved_runs.add(run.id)
+
+    async def settle_after_edit(self, job_id: str) -> None:
+        # A reconfigured Automation cannot inherit the fire's result or alert.
+        # Its accepted requests still own the exhausted budget.
+        async with self._owner._edits:
+            job = self._owner._jobs.get(job_id)
+            if job is not None and job.schedule_type == "task" and job.remaining_runs == 0:
+                await self._owner._execution._finalize_exhausted_job(job_id)
+
+    def observe_outcome(self, run: Run, job: CronJob | None) -> None:
+        self._unobserved_runs.discard(run.id)
+        if job is not None and job.schedule_type == "task":
+            # A different submission may have started since this Run did.
+            job.last_run_id = run.id
+            job.last_fired_at = run.created_at
+            if run.auto_resume_of is not None:
+                job.last_session_id = run.session_id
+
     def run_started(self, run: Run) -> None:
         if not run.schedule_id or not run.accessor_input_id:
             return
         job_id = run.schedule_id
         admitted = self._owner._jobs.get(job_id)
-        target = delivery.DeliveryTarget(
-            run.agent_id, run.project_id, admitted.delivery if admitted is not None else None
-        )
+        target = delivery.DeliveryTarget.for_task(admitted, run.agent_id, run.project_id)
         decides_activity = delivery.completion_activity(lambda: self._owner._jobs.get(job_id))
         final_result: object | None = None
 
@@ -472,12 +495,10 @@ class ProgramTasks:
         self._unobserved_runs.add(run.id)
 
         async def finished(status: RunStatus) -> None:
-            self._unobserved_runs.discard(run.id)
             job = self._owner._jobs.get(job_id)
+            self.observe_outcome(run, job)
             if job is None or job.schedule_type != "task":
                 return
-            job.last_run_id = run.id
-            job.last_fired_at = run.created_at
             if status == RunStatus.COMPLETED:
                 await self._owner._execution.record_success(
                     job, final_result, run.id, run.session_id, target

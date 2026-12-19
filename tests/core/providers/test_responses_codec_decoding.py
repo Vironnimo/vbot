@@ -1208,36 +1208,119 @@ def test_live_reasoning_survives_a_shared_prefix_and_partial_output(
     assert "".join(visible) == expected
 
 
-def test_only_matching_parts_of_a_summary_are_mirrored() -> None:
+@pytest.mark.parametrize(
+    ("summary", "content", "expected"),
+    [
+        (["A", "B"], ["A"], "A\n\nB"),
+        (["A"], ["A", "B"], "AB"),
+        (["A"], ["AB", "C"], "AABC"),
+        (["AB"], ["A"], "ABA"),
+        (["A", "B"], ["AB", "C"], "A\n\nBABC"),
+    ],
+)
+def test_only_matching_parts_of_a_summary_are_mirrored(
+    summary: list[str], content: list[str], expected: str
+) -> None:
     item = {
         **_SUMMARY_ITEM,
-        "summary": [*_SUMMARY_ITEM["summary"], {"type": "summary_text", "text": "Check facts."}],
-        "content": [{"type": "reasoning_text", "text": "Need docs lookup."}],
+        "summary": [{"type": "summary_text", "text": text} for text in summary],
+        "content": [{"type": "reasoning_text", "text": text} for text in content],
     }
     lines = [
-        sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs lookup."}),
-        sse_event("response.reasoning_text.delta", {"delta": "Need docs lookup."}),
-        sse_event(
-            "response.reasoning_summary_text.delta", {"summary_index": 1, "delta": "Check facts."}
+        sse_event("response.reasoning_summary_text.delta", {"delta": summary[0]}),
+        sse_event("response.reasoning_summary_text.done", {"text": summary[0]}),
+        *(
+            sse_event("response.reasoning_text.delta", {"content_index": i, "delta": text})
+            for i, text in enumerate(content)
         ),
+        *(
+            sse_event("response.reasoning_summary_text.delta", {"summary_index": i, "delta": text})
+            for i, text in enumerate(summary[1:], 1)
+        ),
+        sse_event("response.output_item.done", {"item": item}),
+        # A partial completion must not release the deferred content a second time.
+        _completed({"output": [{**item, "content": []}]}),
+    ]
+    state = ResponsesStreamState()
+    deltas = decode_responses_sse(lines, state)
+    assert normalize_responses_response({"output": [item]})["reasoning"] == expected
+    assert "".join(d["text"] for d in deltas if d["type"] == "reasoning_delta") == expected
+    assert state.normalized_response()["reasoning"] == expected
+
+
+@pytest.mark.parametrize(
+    ("events", "expected", "partial"),
+    [
+        (
+            [("summary", "A"), ("content", "C"), ("content", "D"), ("summary", "B")],
+            "AC\n\nBD",
+            False,
+        ),
+        (
+            [("summary", "A"), ("content", "C"), ("summary", "B"), ("content", "D")],
+            "AC\n\nBD",
+            False,
+        ),
+        (
+            [("summary", "A"), ("content", "C"), ("content", "BD"), ("summary", "B")],
+            "AC\n\nBBD",
+            True,
+        ),
+        (
+            [
+                ("content", "A"),
+                ("content", "B"),
+                ("summary", "A"),
+                ("summary", "B"),
+                ("content", "C"),
+            ],
+            "ABC",
+            False,
+        ),
+    ],
+)
+def test_snapshot_recovers_each_part_once_when_live_order_differs(
+    events: list[tuple[str, str]], expected: str, partial: bool
+) -> None:
+    parts: dict[str, list[dict[str, str]]] = {"content": [], "summary": []}
+    lines = []
+    for channel, text in events:
+        summary = channel == "summary"
+        event = (
+            "response.reasoning_summary_text.delta" if summary else "response.reasoning_text.delta"
+        )
+        lines.append(sse_event(event, {f"{channel}_index": len(parts[channel]), "delta": text}))
+        parts[channel].append(
+            {"type": "summary_text" if summary else "reasoning_text", "text": text}
+        )
+    item = {**_SUMMARY_ITEM, **parts}
+    lines.append(sse_event("response.output_item.done", {"item": item}))
+    lines.append(_completed({"output": [{**item, "content": []} if partial else item]}))
+    state = ResponsesStreamState()
+    deltas = decode_responses_sse(lines, state)
+    assert "".join(d["text"] for d in deltas if d["type"] == "reasoning_delta") == expected
+    assert state.normalized_response()["reasoning"] == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "position"),
+    [(" lookup.", {}), ("Need docs lookup.", {}), ("Need docs lookup.", {"output_index": 4})],
+)
+def test_live_content_before_different_summary_is_not_repeated_at_completion(
+    content: str, position: dict[str, int]
+) -> None:
+    item = {**_SPLIT_REASONING_ITEM, "content": [{"type": "reasoning_text", "text": content}]}
+    lines = [
+        sse_event("response.reasoning_text.delta", {**position, "delta": content}),
+        sse_event("response.reasoning_summary_text.delta", {**position, "delta": "Need docs"}),
         _completed({"output": [item]}),
     ]
-    expected = "Need docs lookup.\n\nCheck facts."
-    assert normalize_responses_response({"output": [item]})["reasoning"] == expected
-    assert (
-        "".join(d["text"] for d in decode_responses_sse(lines) if d["type"] == "reasoning_delta")
-        == expected
-    )
-
-
-def test_live_content_before_different_summary_is_not_repeated_at_completion() -> None:
-    lines = [
-        sse_event("response.reasoning_text.delta", {"delta": " lookup."}),
-        sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs"}),
-        _completed({"output": [_SPLIT_REASONING_ITEM]}),
+    state = ResponsesStreamState()
+    visible = [
+        d["text"] for d in decode_responses_sse(lines, state) if d["type"] == "reasoning_delta"
     ]
-    visible = [d["text"] for d in decode_responses_sse(lines) if d["type"] == "reasoning_delta"]
-    assert "".join(visible) == " lookup.\n\nNeed docs"
+    assert "".join(visible) == content + "\n\nNeed docs"
+    assert state.normalized_response()["reasoning_summary"] == ["Need docs"]
 
 
 @pytest.mark.parametrize(

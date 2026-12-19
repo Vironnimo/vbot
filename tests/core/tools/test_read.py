@@ -37,6 +37,7 @@ from core.tools import (
     tool_failure_for_exception,
 )
 from core.tools.file_state import StaleReason
+from core.tools.model_names import SHELL_MODEL_NAME
 from tests.core.tools.file_state_test_support import held_by_another_program
 from tests.core.tools.read_test_support import (
     FakeAttachmentStore,
@@ -237,13 +238,11 @@ async def test_a_missing_file_without_similar_names_names_the_listing_call(tmp_p
 
     in_existing = await read(tmp_path, {"path": "docs/alpha.txt"})
     in_missing = await read(tmp_path, {"path": "gone/alpha.txt"})
+    nested = await read(tmp_path, {"path": "docs/missing/deep/alpha.txt"})
 
-    assert failure(in_existing, "file_not_found") == (
-        'File not found: docs/alpha.txt. read(path="docs") lists its directory.'
-    )
-    assert failure(in_missing, "file_not_found") == (
-        "File not found: gone/alpha.txt. Its directory gone does not exist."
-    )
+    assert 'read(path="docs")' in failure(in_existing, "file_not_found")
+    assert 'read(path=".")' in failure(in_missing, "file_not_found")
+    assert 'read(path="docs")' in failure(nested, "file_not_found")
 
 
 @pytest.mark.asyncio
@@ -423,6 +422,10 @@ async def test_approval_is_limited_to_the_prepared_read(tmp_path: Path) -> None:
     sibling = replace(make_context(work, cwd=work), permissions=boundary)
     with pytest.raises(PermissionDenied):
         await read_registry().dispatch(sibling, {"path": str(target)})
+    # Approving a missing path grants no listing of its nearest existing directory.
+    missing = outside / "missing" / "alpha.txt"
+    result = await read_registry().dispatch(ctx, {"path": str(missing)})
+    assert "read(path=" not in failure(result, "file_not_found")
 
 
 @pytest.mark.asyncio
@@ -1338,17 +1341,26 @@ async def test_documents_are_read_as_their_extracted_text(
 
 
 @pytest.mark.asyncio
-async def test_python_reads_all_extracted_rows_and_obeys_explicit_ranges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_spreadsheet_rows_remain_available_to_paging_search_and_python(
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(read_extract_module, "_MAX_ROWS_PER_SHEET", 1)
-    (tmp_path / "people.xlsx").write_bytes(xlsx_bytes())
+    extra = "".join(f'<row><c r="A{n}"><v>{n}</v></c></row>' for n in range(3, 5002))
+    (tmp_path / "people.xlsx").write_bytes(xlsx_bytes(extra_rows=extra))
+    # One header line precedes the rows. The last row used to disappear after row 5000.
+    first = await read(tmp_path, {"path": "people.xlsx", "offset": 5001, "limit": 1})
+    assert "5000" in content(first)
+    last = await read(tmp_path, {"path": "people.xlsx", "offset": first["data"]["next_offset"]})
+    assert content(last).endswith("\n5001")
+    assert "next_offset" not in last["data"]
+    assert content(await read(tmp_path, {"path": "people.xlsx", "offset": -1})) == content(last)
+    found = await read(tmp_path, {"path": "people.xlsx", "pattern": "5001"})
+    assert "5002| 5001" in content(found)
     script = replace(make_context(tmp_path), programmatic=True)
     result = await read(tmp_path, {"path": "people.xlsx"}, context=script)
-    assert result["data"] == {"content": f"# Sheet: People\n{_SHEET}"}
+    expected = "\n".join(str(n) for n in range(3, 5002))
+    assert result["data"] == {"content": f"# Sheet: People\n{_SHEET}\n{expected}"}
     result = await read(tmp_path, {"path": "people.xlsx", "offset": 2, "limit": 1}, context=script)
     assert result["data"] == {"content": "Name\tAge\n", "next_offset": 3}
-    assert "[truncated]" in content(await read(tmp_path, {"path": "people.xlsx"}))
 
 
 def _locked_pdf() -> bytes:
@@ -1418,8 +1430,16 @@ async def test_documents_whose_text_cannot_be_extracted_fail(
         # Small files whose content expands beyond the budget during extraction.
         ("packed.docx", docx_bytes("<w:p><w:r><w:t>" + "x" * 8192 + "</w:t></w:r></w:p>"), 64),
         ("packed.pdf", pdf_bytes(["x" * 4096], compressed=True), 64),
+        # The XML itself fits. Expanding sparse rows to column 256 exceeds the budget.
+        (
+            "sparse.xlsx",
+            xlsx_bytes(
+                extra_rows="".join(f'<row><c r="IV{n}"><v>1</v></c></row>' for n in range(3, 30))
+            ),
+            64,
+        ),
     ],
-    ids=["docx_file", "docx_content", "pdf_stream"],
+    ids=["docx_file", "docx_content", "pdf_stream", "xlsx_rows"],
 )
 async def test_documents_beyond_the_extraction_budget_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, raw: bytes, headroom: int | None
@@ -1446,7 +1466,7 @@ async def test_text_binary_and_video_reads_never_load_the_whole_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tmp_path.joinpath("large.txt").write_text("first\n" + "x" * 200_000, encoding="utf-8")
-    tmp_path.joinpath("data.bin").write_bytes(b"\x7fELF\x00payload")
+    tmp_path.joinpath("data.bin").write_bytes(b"abc\x00def")
     tmp_path.joinpath("clip.mp4").write_bytes(_MP4)
 
     def unexpected_full_read(_resolved: Path, _max_bytes: int) -> bytes:
@@ -1467,3 +1487,8 @@ async def test_text_binary_and_video_reads_never_load_the_whole_file(
     assert binary == binary_notice("data.bin")
     assert binary_without_shell == binary_notice("data.bin", shell=False)
     assert video.startswith("[clip.mp4 is a video")
+    search = {"path": "data.bin", "pattern": "abc"}
+    error = failure(await read(tmp_path, search), "invalid_arguments")
+    assert SHELL_MODEL_NAME in error and "text/plain" not in error
+    restricted = failure(await read(tmp_path, search, context=without_shell), "invalid_arguments")
+    assert SHELL_MODEL_NAME not in restricted

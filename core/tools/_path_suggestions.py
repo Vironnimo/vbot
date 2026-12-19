@@ -21,6 +21,7 @@ from core.permissions import PermissionBoundary
 from core.tools._refused_notes import similar_note
 from core.tools.model_names import model_tool_name
 from core.utils.edit_distance import edit_distance
+from core.utils.file_status import is_dir_strict
 from core.utils.paths import display_path
 
 # Bound directory scans separately from the more expensive sibling spelling checks.
@@ -125,20 +126,30 @@ def similar_entries(
     return [entry for _, _, entry in candidates[:limit]]
 
 
-def refused_similar(missing: Path, permissions: PermissionBoundary) -> list[Path]:
+def _first_missing(missing: Path, permissions: PermissionBoundary) -> Path | None:
+    """Find the first missing component without probing beyond a refused directory."""
+    first = missing
+    for folder in missing.parents:
+        if not _readable(permissions, folder):
+            return None
+        try:
+            if is_dir_strict(folder):
+                return first
+        except OSError:
+            return None
+        first = folder
+    return None
+
+
+def refused_similar(first: Path, permissions: PermissionBoundary) -> list[Path]:
     """Entries the rules refuse to read whose names are close to the first missing part.
 
     Only entries of the deepest existing folder, and only when the rules let
     the Session read that folder: their names are what a listing of it names
     too, never what lies inside a refused folder. Best match first.
     """
-    if not permissions.restricted:
-        return []
-    first = missing
-    while first.parent != first and not first.parent.exists():
-        first = first.parent
     folder = first.parent
-    if folder == first or not _readable(permissions, folder):
+    if not permissions.restricted or not _readable(permissions, folder):
         return []
     try:
         scan = _nearby_entries(first)
@@ -275,28 +286,33 @@ def missing_file_message(
     """
     label = display_path(missing, cwd=cwd)
     suggestions = corrected_paths(missing, cwd, permissions=permissions)
-    refused = refused_note(missing, cwd, permissions, also=bool(suggestions))
+    first = _first_missing(missing, permissions)
+    refused = refused_note(first, cwd, permissions, also=bool(suggestions)) if first else ""
     if suggestions:
         similar = ", ".join(display_path(candidate, cwd=cwd) for candidate in suggestions)
         message = f"File not found: {label} (similar: {similar}).{refused}"
         return f"{message} {elsewhere}" if elsewhere else message
     if elsewhere:
         return f"{label} is not a file.{refused} {elsewhere}"
-    parent = missing.parent
-    shown = display_path(parent, cwd=cwd)
-    if not _readable(permissions, parent):
+    if first is None:
         return f"File not found: {label}."
-    if parent.is_dir():
-        if not can_read:
-            return f"File not found: {label}.{refused} Check the file name in {shown}."
-        call = f"{model_tool_name('read')}(path={json.dumps(shown, ensure_ascii=False)})"
+    shown = display_path(first.parent, cwd=cwd)
+    if not can_read:
+        part = "file" if first == missing else "directory"
+        return f"File not found: {label}.{refused} Check the {part} name in {shown}."
+    call = f"{model_tool_name('read')}(path={json.dumps(shown, ensure_ascii=False)})"
+    if first == missing:
         return f"File not found: {label}.{refused} {call} lists its directory."
-    return f"File not found: {label}. Its directory {shown} does not exist.{refused}"
+    directory = display_path(first, cwd=cwd)
+    return (
+        f"File not found: {label}. The directory {directory} is missing.{refused} "
+        f"Check the directory name with {call}."
+    )
 
 
-def refused_note(missing: Path, cwd: Path, permissions: PermissionBoundary, *, also: bool) -> str:
-    """The sentence naming refused entries similar to ``missing``, with a leading space, or ""."""
-    refused = refused_similar(missing, permissions)
+def refused_note(first: Path, cwd: Path, permissions: PermissionBoundary, *, also: bool) -> str:
+    """The sentence naming refused entries similar to ``first``, with a leading space, or ""."""
+    refused = refused_similar(first, permissions)
     if not refused:
         return ""
     return " " + similar_note([display_path(path, cwd=cwd) for path in refused], also=also)

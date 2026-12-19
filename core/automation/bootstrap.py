@@ -166,15 +166,18 @@ class StartupTriggers:
         await self._owner._save_jobs_async()
         self._owner._notify_changed()
 
+    async def _prompt(self, job: CronJob) -> str:
+        if job.system_owned and self._system_continuation is not None:
+            return await self._system_continuation(job)
+        return job.prompt
+
     async def _run_job(self, job_id: str, *, newly_armed: bool = False) -> None:
         while (job := self._owner._jobs.get(job_id)) is not None:
             if not self._eligible(job, newly_armed=newly_armed):
                 return
             # A shutdown during preparation leaves the durable job unclaimed for
             # the next startup. Neither the edit lock nor a Run slot is held here.
-            prompt = job.prompt
-            if job.system_owned and self._system_continuation is not None:
-                prompt = await self._system_continuation(job)
+            prompt = await self._prompt(job)
             async with self._owner._run_slots:
                 async with self._owner._edits:
                     if self._owner._jobs.get(job_id) is not job:
@@ -187,6 +190,8 @@ class StartupTriggers:
                 try:
                     # A manual retry may have started while this group waited for a slot.
                     await self._owner._scheduler.wait_for_resumes(job_id)
+                    if self._owner._jobs.get(job_id) is not job:
+                        continue
                     await self._fire(job, prompt)
                     return
                 finally:
@@ -204,9 +209,19 @@ class StartupTriggers:
         destination = delivery.DeliveryTarget.capture(job)
         try:
             await self._save()
+            # A rename can also finish while the claim saves or the directory is
+            # verified. It carries the existing claim, so never issue a second one.
+            while True:
+                current = self._owner._jobs[job.id]
+                if current is not job:
+                    job = current
+                    prompt = await self._prompt(job)
+                with ssh_work_scope(job.ssh_target or False):
+                    target = await self._owner.session_for_run(job)
+                    await self._owner.verify_run_directory(job, target)
+                if self._owner._jobs[job.id] is job:
+                    break
             with ssh_work_scope(job.ssh_target or False):
-                target = await self._owner.session_for_run(job)
-                await self._owner.verify_run_directory(job, target)
                 run = await self._owner._trigger_service.trigger_run(
                     job.agent_id,
                     prompt,

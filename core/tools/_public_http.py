@@ -277,6 +277,14 @@ class _RedirectTargetBlockedError(Exception):
     reported as a blocked address rather than as an argument problem.
     """
 
+    def __init__(self, url: str, reason: ValueError) -> None:
+        target = (
+            reason.redirect_target
+            if isinstance(reason, _BlockedUrlError)
+            else "an invalid or unsupported address"
+        )
+        super().__init__(f"{failure_url(url)} redirected to {target}. Try another source.")
+
 
 class _RedirectTargetUnreachableError(Exception):
     """Raised when a server redirects to a host name that does not resolve.
@@ -296,6 +304,10 @@ class _InvalidUrlError(ValueError):
 
 class _BlockedUrlError(ValueError):
     """The address is valid but the public-URL policy refuses it."""
+
+    def __init__(self, message: str, redirect_target: str) -> None:
+        super().__init__(message)
+        self.redirect_target = redirect_target
 
 
 class _HostNotFoundError(ValueError):
@@ -697,10 +709,22 @@ def _host_not_found(host: str) -> str:
     return f'Host "{host}" was not found (DNS lookup failed). Check the address for typos.'
 
 
-def _private_address(host: str) -> str:
-    return (
+def failure_url(url: str) -> str:
+    """Identify a failed request without repeating credentials or signed queries."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "the requested URL"
+    return parsed._replace(
+        netloc=parsed.netloc.rpartition("@")[2], params="", query="", fragment=""
+    ).geturl()
+
+
+def _private_address(host: str) -> _BlockedUrlError:
+    return _BlockedUrlError(
         f"{host} is a private or local network address; only public internet addresses "
-        "can be fetched."
+        "can be fetched.",
+        f"the private or local address {host}",
     )
 
 
@@ -729,19 +753,19 @@ async def _validate_public_target(
         )
 
     if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
-        raise _BlockedUrlError(_private_address(normalized_host))
+        raise _private_address(normalized_host)
 
     literal_address = _parse_ip_literal(normalized_host)
     if literal_address is not None:
         if _is_blocked_ip(literal_address):
             # Name the address as the URL wrote it; an IPv4-mapped one compares as IPv4.
-            raise _BlockedUrlError(_private_address((host or "").strip().strip("[]").lower()))
+            raise _private_address((host or "").strip().strip("[]").lower())
         return str(literal_address), (str(literal_address),)
 
     resolved_addresses = await _resolve_host_addresses(normalized_host, port)
     for resolved in resolved_addresses:
         if _is_blocked_ip(resolved):
-            raise _BlockedUrlError(_private_address(normalized_host))
+            raise _private_address(normalized_host)
     return normalized_host, tuple(map(str, resolved_addresses))
 
 
@@ -756,7 +780,9 @@ def _url_parts(url: str) -> tuple[str, str | None, int]:
     try:
         parsed = urlparse(url)
         if parsed.username or parsed.password:
-            raise _BlockedUrlError(_CREDENTIALS_BLOCKED)
+            raise _BlockedUrlError(
+                _CREDENTIALS_BLOCKED, "an address containing a user name or password"
+            )
         return (
             parsed.scheme,
             parsed.hostname,
@@ -965,17 +991,15 @@ async def _fetch_with_retry(
         except _HostNotFoundError as error:
             if redirect_count > 0:
                 raise _RedirectTargetUnreachableError(
-                    f"{url} redirected to {host}, which could not be found (DNS lookup "
-                    f"failed), so {_article(what)} cannot be reached there. Sites send "
+                    f"{failure_url(url)} redirected to {host}, which could not be found "
+                    f"(DNS lookup failed), so {_article(what)} cannot be reached there. Sites send "
                     "automated requests to such addresses to turn them away. Try another "
                     "source."
                 ) from error
             raise
         except ValueError as error:
             if redirect_count > 0:
-                raise _RedirectTargetBlockedError(
-                    f"{url} redirected to an address that is not followed. {error}"
-                ) from error
+                raise _RedirectTargetBlockedError(url, error) from error
             raise
         # curl must parse exactly the host that was validated, including IDNA
         # and trailing-dot normalization. Otherwise RESOLVE misses its cache key
@@ -1009,7 +1033,10 @@ async def _fetch_with_retry(
                 f"{_article(what)}. Try another source or a more direct address."
             )
 
-        current_url = urljoin(current_url, location)
+        try:
+            current_url = urljoin(current_url, location)
+        except ValueError as error:
+            raise _RedirectTargetBlockedError(url, error) from error
 
     raise RuntimeError("unreachable retry loop state")
 
@@ -1340,6 +1367,7 @@ __all__ = [
     "PublicFetchError",
     "PublicResponse",
     "check_public_url",
+    "failure_url",
     "fetch_public",
     "hop_refusal",
     "resolve_public_address",

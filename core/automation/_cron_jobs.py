@@ -867,6 +867,9 @@ class CronJob:
     ssh_target: SshDirectory | None = None
     # Retain the container even when only future fields remain after known settings clear.
     _run_overrides_unknown: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Process-local identity shared by snapshots of the same Agent binding.
+    # An Agent rename keeps it, an edit assigning another Agent replaces it.
+    _delivery_agent: object = field(default_factory=object, repr=False, compare=False)
 
     def notification_activity(self, runs: dict[str, Any]) -> dict[str, Any]:
         unread = int(runs.get("unread_count", 0))

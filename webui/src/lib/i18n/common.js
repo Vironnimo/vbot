@@ -398,6 +398,8 @@ export default Object.freeze({
   'onboarding.model.prompt': 'Choose a Model above to continue.',
   'onboarding.model.start': 'Start chatting',
   'onboarding.model.assignError': 'The Model could not be assigned.',
+  'onboarding.model.reviewSelection':
+    'A refresh interrupted the save. Check the Model selection and try again.',
   'onboarding.model.finishSaved': 'Finish with saved settings',
   'onboarding.model.finishSavedHelp':
     'You can finish using the settings already saved on the server, without retrying this Model selection.',

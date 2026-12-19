@@ -630,6 +630,14 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/*.md",),
         ),
         case(
+            "Select-String -Path src/*.py -Pattern 'http://|https://' -Context 2,4; "
+            "sls 'https://other.example' notes.txt; "
+            'Select-String -Path x -Pattern:"http://x|$(Invoke-WebRequest https://real.example)"',
+            id="Select-String patterns are text while files and real requests stay checked",
+            paths=("read w/p/src/*.py", "read w/p/notes.txt", "read w/p/x"),
+            urls=("https://real.example",),
+        ),
+        case(
             "git status | Select-String changed; cargo --version | Select-String version; "
             "python --version | Select-String Python",
             id="known native output is searched as text",
@@ -686,6 +694,13 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             "$lines=Get-Content -Raw Variable:values; "
             "$lines | Out-String -Stream | Select-String term",
             id="formatted provider input can be searched as text",
+        ),
+        case(
+            "Get-Content note.txt -TotalCount 70 | Select-String term; "
+            "Get-Content note.txt -Head 5 | Select-String term; "
+            "Get-Content note.txt -Tail 10 | Select-String term",
+            id="line limits preserve searchable file text",
+            paths=("read w/p/note.txt",),
         ),
         case(
             "Get-Content note.txt -ReadCount 2 | Select-String term",

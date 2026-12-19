@@ -117,12 +117,21 @@ class SessionExecutionStore:
         """Open receipts and the latest settled Run, in one database snapshot."""
 
         def read(connection: sqlite3.Connection) -> tuple[bool, str | None, str | None]:
+            # Auto-Resume continues the fire but leaves the program's receipt
+            # on its original Run. Follow only those chains in the same Session
+            # generation, excluding manual retries and scheduled follow-ups.
             row = connection.execute(
-                "WITH started AS ("
-                " SELECT r.run_key, r.run_id, r.status, r.completed_at"
+                "WITH RECURSIVE scheduled AS MATERIALIZED ("
+                " SELECT r.run_key, r.session_key, r.run_id, r.status, r.completed_at,"
+                " r.auto_resume_of"
                 " FROM run_notifications n JOIN runs r ON r.run_key = n.run_key"
-                " JOIN session_accessor_inputs i ON i.run_key = r.run_key"
-                " WHERE n.schedule_id = ?"
+                " WHERE n.schedule_id = ? AND r.run_kind = 'cron'"
+                "), started AS ("
+                " SELECT s.* FROM scheduled s"
+                " JOIN session_accessor_inputs i ON i.run_key = s.run_key"
+                " UNION ALL"
+                " SELECT s.* FROM scheduled s JOIN started p ON s.session_key = p.session_key"
+                " AND s.auto_resume_of = p.run_id AND s.run_key > p.run_key"
                 "), latest AS ("
                 " SELECT run_id, status FROM started WHERE status != 'running'"
                 " ORDER BY completed_at DESC, run_key DESC LIMIT 1"

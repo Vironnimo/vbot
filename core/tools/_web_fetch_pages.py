@@ -7,6 +7,7 @@ import math
 import re
 import time
 from bisect import bisect_right
+from collections.abc import Collection
 from itertools import chain
 from operator import itemgetter
 from typing import Any
@@ -389,6 +390,14 @@ def _markdown_url(snapshot: dict[str, Any]) -> str | None:
     return None if snapshot.get("source") in _PLAIN_SOURCES else snapshot["url"]
 
 
+def _find_guidance(queries: Collection[str]) -> str:
+    if any(looks_like_pattern(query) for query in queries):
+        return "find treats regular expressions as literal text. Try one word from the pattern."
+    if any(len(query.split()) > 1 for query in queries):
+        return "Try one distinctive word or number from a phrase."
+    return "Try another word or spelling."
+
+
 def _find_terms(
     snapshot: dict[str, Any],
     text: str,
@@ -459,7 +468,10 @@ def _find_terms(
 
     searched = _search_scope(snapshot, text, scope, offset)
     if not windows and not more:
-        return {"content": f"No match {searched} for any of {', '.join(map(_call, streams))}."}
+        message = f"No match {searched} for any of {', '.join(map(_call, streams))}."
+        if max_tokens is not None:
+            message += f" Formatting is ignored. {_find_guidance(streams)}"
+        return {"content": message}
     data = {"shown": f"Matches {searched}:\n" + "\n".join(counts)}
     if more:
         data["more"] = "Continue each search from its first unshown match:\n" + "\n".join(more)
@@ -538,20 +550,10 @@ def _find_text(
             if scope == "page" and snapshot["page"] != snapshot["content"]
             else ""
         )
-        if looks_like_pattern(find):
-            narrower = (
-                "find takes literal text, not a regular expression; search for one word from it."
-            )
-        elif any(len(query.split()) > 1 for query in queries):
-            narrower = (
-                "To find differing wording, search for one distinctive word or number from it."
-            )
-        else:
-            narrower = "Try another word or spelling."
         return {
             "content": (
                 f"No word-for-word match for {searched_for} {searched} ({len(text)} "
-                f"characters{sections}); formatting is ignored. {narrower}"
+                f"characters{sections}). Formatting is ignored. {_find_guidance(queries)}"
             )
         }
     count = f"{len(spans)} passage{'s' if len(spans) != 1 else ''}"

@@ -123,9 +123,9 @@ async def _post(
             if not 200 <= response.status_code < 300:
                 status = response.status_code
                 hint = (
-                    "Check the API key."
+                    "The user can check the API key source in Settings > Tools > Web page reading."
                     if status in {401, 403}
-                    else "Check the service quota and account."
+                    else "The user can check the service plan and quota."
                     if status in {402, 429}
                     else "Try another source or try later."
                 )

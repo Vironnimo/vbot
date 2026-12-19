@@ -203,6 +203,7 @@ async def test_conflicting_output_switches_are_refused_before_fetching(
         ({"url": PAGE, "find": []}, None),
         ({"url": PAGE, "find": ["price", ""]}, None),
         ({"url": PAGE, "find": [f"term{i}" for i in range(13)]}, None),
+        ({"urls": [PAGE, PAGE, PAGE + "x" * 8192]}, None),
     ],
 )
 async def test_calls_outside_the_contract_are_refused_before_fetching(

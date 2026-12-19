@@ -28,6 +28,7 @@ from core.prompts import (
     SystemPromptManager,
 )
 from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingProject
+from core.skills import SKILL_ORIGIN_BUNDLED, SkillMetadata, SkillRegistry, project_skill_origin
 from core.tools import ToolAccess, ToolRegistry
 from core.tools.load_tools import register_load_tools_tool
 from core.tools.tools import ToolPromptBlockRegistry
@@ -805,7 +806,7 @@ async def test_preview_project_config_agent_renders_its_body_in_the_working_proj
         model="openai/gpt-5",
         temperature=None,
         tool_access=ToolAccess(mode="all"),
-        allowed_skills=["*"],
+        allowed_skills=["project-skill", "replaced"],
         tools={},
         body="Imported reviewer body",
         source_path=repo / ".opencode" / "agents" / "reviewer.md",
@@ -815,9 +816,22 @@ async def test_preview_project_config_agent_renders_its_body_in_the_working_proj
     memory_workspace = tmp_path / "projects" / "vbot"
     memory_workspace.mkdir(parents=True)
     (memory_workspace / "MEMORY.md").write_text("- PROJECT_ONLY_SENTINEL", encoding="utf-8")
+    tools = ToolRegistry()
+    tools.register("skill", "Test Skill lookup", {"type": "object"}, lambda *_: {})
+    skills = SkillRegistry(
+        {
+            "project-skill": SkillMetadata(
+                "project-skill", "PROJECT_SKILL_SENTINEL", repo, origin=project_skill_origin("vBot")
+            ),
+            "replaced": SkillMetadata(
+                "replaced", "BUNDLED_REPLACEMENT", tmp_path, origin=SKILL_ORIGIN_BUNDLED
+            ),
+        }
+    )
     state = _preview_state(
-        _manager(tmp_path, agents=[]),
+        _manager(tmp_path, agents=[], tools=tools),
         agent,
+        skills_for=lambda *_: skills,
         projects=SimpleNamespace(
             get=lambda _project_id: project,
             memory_workspace=lambda _project_id: memory_workspace,
@@ -840,6 +854,8 @@ async def test_preview_project_config_agent_renders_its_body_in_the_working_proj
     assert f"Root {tmp_path / 'app'}" not in result["text"]
     assert f"Data {tmp_path / 'data'}" not in result["text"]
     assert "PROJECT_ONLY_SENTINEL" in result["text"]
+    assert "PROJECT_SKILL_SENTINEL" in result["text"]
+    assert "BUNDLED_REPLACEMENT" not in result["text"]
     assert result["text"].count("<memory>") == 1
 
 

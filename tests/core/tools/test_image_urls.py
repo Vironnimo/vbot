@@ -324,11 +324,8 @@ async def test_a_redirect_to_a_private_address_is_not_followed(workspace: Path, 
     result = await call(["https://example.com/cat.png"])
 
     assert result["error"]["code"] == "blocked_url"
-    assert result["error"]["message"] == (
-        "https://example.com/cat.png redirected to an address that is not followed. "
-        "192.168.1.10 is a private or local network address; only public internet addresses "
-        "can be fetched."
-    )
+    assert "https://example.com/cat.png" in result["error"]["message"]
+    assert "192.168.1.10" in result["error"]["message"]
     assert [url for url, _ in web.requested] == ["https://example.com/cat.png"]
 
 

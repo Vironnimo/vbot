@@ -252,7 +252,7 @@ def _prepare_cached_runtime(
             shutil.rmtree(stale)
     copy_runtime(source, partial / "runtime", app_source=app_source, shape=shape)
     remove_bytecode_caches(partial / "runtime")
-    (partial / "key").write_text(key, encoding="ascii")
+    (partial / "key").write_text(key, encoding="ascii", newline="\n")
     partial.rename(entry)
     _copy_tree(cached_runtime, destination)
 
@@ -274,7 +274,7 @@ def _sign_with_packaged_runtime(
         "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey;"
         "key=Ed25519PrivateKey.from_private_bytes(base64.b64decode(os.environ[sys.argv[3]],"
         "validate=True));digest=hashlib.file_digest(open(sys.argv[1],'rb'),'sha256').digest();"
-        "open(sys.argv[2],'w',encoding='ascii').write(base64.b64encode(key.sign(digest)).decode()+'\\n');"
+        "open(sys.argv[2],'wb').write(base64.b64encode(key.sign(digest))+b'\\n');"
         "print(base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw,"
         "serialization.PublicFormat.Raw)).decode())"
     )
@@ -367,7 +367,9 @@ def build(args: argparse.Namespace) -> Path:
     write_release_identity(
         artifacts, manifest, split_packages=not args.update_parts_only and len(archives) > 1
     )
-    (artifacts / "release-public-key.txt").write_text(public_key + "\n", encoding="ascii")
+    (artifacts / "release-public-key.txt").write_text(
+        public_key + "\n", encoding="ascii", newline="\n"
+    )
     return package
 
 

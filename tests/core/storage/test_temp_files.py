@@ -206,6 +206,10 @@ def test_leases_and_sweep_never_follow_redirected_directories(
     link_directory(link, outside)
 
     lease.finish()
+    if redirected in {"artifacts", "temp"}:
+        with pytest.raises(OSError):
+            manager.provider_root()
+        assert not (operator_file.parent.parent / "providers").exists()
     with pytest.raises(OSError):
         manager.reopen(lease.path)
     if redirected != "bash":

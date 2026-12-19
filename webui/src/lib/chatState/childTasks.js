@@ -395,8 +395,9 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         statuses[`workGeneration:${workId}`] ||
         (await refreshSubAgent(request))?.generation_id;
       if (!generationId || !current()) return false;
+      let result;
       try {
-        const result = await operations.stopSubAgent({
+        result = await operations.stopSubAgent({
           ...workAddress(request),
           expected_generation_id: generationId,
           scope,
@@ -406,8 +407,16 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         return result.stopped > 0;
       } finally {
         // The Run may have finished or another task may be waiting, even
-        // when the response to the stop was lost.
-        await refreshSubAgent(request, { afterStop: true });
+        // when the response to the stop was lost. Keep the stop outcome
+        // (including its original error) if inspection fails too.
+        await refreshSubAgent(request, { afterStop: true }).catch((error) => {
+          if (!result || !current()) return;
+          const prefix =
+            result.stopped > 0
+              ? t('chat.subAgentStoppedRefreshError')
+              : t('chat.subAgentUnchangedRefreshError');
+          sessionState.actionError = `${prefix} ${errorMessage(error)}`;
+        });
       }
     } catch (error) {
       if (!current()) return false;

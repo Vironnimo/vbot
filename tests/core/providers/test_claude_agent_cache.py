@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,6 +40,28 @@ def test_native_fork_keeps_one_transcript_until_release(roots: tuple[Path, Path]
         result = project / _FIRST / "tool-results" / "toolu_probe1.json"
         result.parent.mkdir(parents=True)
         result.write_bytes(b"large result")
+        folders = (directory, cache.cwd, project)
+        if sys.platform == "win32":
+            from tests.windows_acl import windows_dacl
+
+            for folder in folders:
+                assert re.fullmatch(
+                    r"D:P(AI)?\(A;OICI;FA;;;(?:S-1-5-[0-9-]+|LA)\)\(A;OICI;FA;;;SY\)",
+                    windows_dacl(folder),
+                )
+            assert re.fullmatch(
+                r"D:P(AI)?\(A;;FA;;;(?:S-1-5-[0-9-]+|LA)\)\(A;;FA;;;SY\)",
+                windows_dacl(project / ".vbot-lease"),
+            )
+            for path in (first, result):
+                assert re.fullmatch(
+                    r"D:(AI)?\(A;ID;FA;;;(?:S-1-5-[0-9-]+|LA)\)\(A;ID;FA;;;SY\)",
+                    windows_dacl(path),
+                )
+        else:
+            for folder in folders:
+                assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+            assert stat.S_IMODE((project / ".vbot-lease").stat().st_mode) == 0o600
         cache.retain(_FORK)
         assert cache.transcript(_FIRST) == first
         assert cache.transcript(f"../{project.name}/{_FIRST}") is None
@@ -117,3 +142,8 @@ def test_cache_falls_back_on_unsafe_or_ambiguous_paths(
     link_directory(projects, foreign)
     assert NativeCache.create(directory) is None
     assert not list(foreign.iterdir())
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.setattr("os.path.expanduser", lambda path: path)
+    assert NativeCache.create(directory) is None
+    NativeCache.sweep(directory)

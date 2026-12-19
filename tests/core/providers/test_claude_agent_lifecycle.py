@@ -31,6 +31,7 @@ from tests.core.providers.claude_agent_test_support import (
 from tests.core.providers.claude_agent_test_support import (
     native_registry as native_registry,
 )
+from tests.directory_links import link_directory
 
 
 @pytest.mark.asyncio
@@ -356,10 +357,13 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         async def disconnect(self) -> None:
             assert asyncio.current_task() is owner[0]
 
-    manager = TemporaryFileManager(tmp_path / "temporary &!%^")
-    project = (
-        config / "projects" / sdk.project_key_for_directory(manager.root / "providers" / "claude")
-    )
+    data = tmp_path / "temporary &!%^"
+    data.mkdir()
+    link_directory(tmp_path / "alias", data)
+    monkeypatch.chdir(tmp_path)
+    manager = TemporaryFileManager("alias")
+    providers = data / "artifacts" / "temp" / "providers"
+    project = config / "projects" / sdk.project_key_for_directory(providers / "claude")
     project.mkdir(parents=True)
     existing = project / "user-owned.jsonl"
     existing.write_text("unrelated Claude history", encoding="utf-8")
@@ -386,6 +390,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         configured = native.client.options
         assert configured.system_prompt["type"] == "file"
         prompt_file = Path(configured.system_prompt["path"])
+        assert prompt_file.parent == providers
         command = SubprocessCLITransport(prompt="", options=configured)._build_command()
         assert f"--system-prompt-file={prompt_file}" in command
         assert not any(
@@ -397,7 +402,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         assert configured.env["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"] == "0"
         assert "CLAUDE_CONFIG_DIR" not in configured.env and configured.session_store is None
         [(transcript, text)] = loaded.items()
-        assert transcript.parent == manager.root / "providers"
+        assert transcript.parent == providers
         assert transcript.suffix == ".jsonl" and f"--resume={configured.resume}" in command
         if sys.platform == "win32":
             assert configured.resume == f"../{transcript.name}"
@@ -423,7 +428,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
             manager.sweep()
             assert prompt_file.is_file()
             cwd = Path(configured.cwd)
-            assert cwd.is_relative_to(manager.root) and not any(cwd.iterdir())
+            assert cwd == providers / "claude" and not any(cwd.iterdir())
     finally:
         await native.stop()
     assert not prompt_file.exists()

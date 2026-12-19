@@ -225,14 +225,19 @@ def _bind_source(source: RunContinuationSource, cron: CronService | None) -> Run
     )
 
 
-def _current_fire(cron: CronService, run: Run) -> CronJob | None:
+def _current_fire(
+    cron: CronService, run: Run, target: cron_delivery.DeliveryTarget
+) -> CronJob | None:
     """Only checkpoint a resumed scheduler fire against its original configuration."""
     if run.schedule_id is None or is_manual_retry(run.work_id):
         return None
     job = cron._jobs.get(run.schedule_id)
-    if job is None or job.approval_scope() != run.schedule_scope:
+    if job is None or job._delivery_agent is not target.agent:
         return None
-    return job
+    # A rename keeps the Agent binding. Compare all other settings against
+    # the admitted digest without extending that approval to a different Agent.
+    original = job if job.agent_id == run.agent_id else replace(job, agent_id=run.agent_id)
+    return job if original.approval_scope() == run.schedule_scope else None
 
 
 class AutoResumeCoordinator:
@@ -667,8 +672,10 @@ class AutoResumeCoordinator:
             # Use the detached job checked at admission, even if an edit has
             # already replaced it while Chat committed the resumed Run.
             target = cron_delivery.DeliveryTarget.capture(job)
-            if latest := _current_fire(cron, run):
+            if latest := _current_fire(cron, run, target):
                 latest.last_run_id, latest.last_session_id = run.id, run.session_id
+                if latest.schedule_type == "task":
+                    cron.tasks.resume_started(latest, run)
             watcher = self._track(
                 self._observe_cron_resume(cron, run, target),
                 name=f"auto-resume-cron:{run.id}",
@@ -684,28 +691,33 @@ class AutoResumeCoordinator:
     async def _observe_cron_resume(
         self, cron: CronService, run: Run, target: cron_delivery.DeliveryTarget
     ) -> None:
+        result = None
+        failure: Exception | None = None
         try:
             result = await run.wait()
         except asyncio.CancelledError:
+            cron.tasks.observe_outcome(run, None)
             raise
         except RunCancelledError as error:
             if run.cancel_reason in {"shutdown", "update"}:
+                cron.tasks.observe_outcome(run, None)
                 return
-            if latest := _current_fire(cron, run):
-                await cron._execution.record_failure(latest, RunStatus.CANCELLED, error, target)
-            return
+            failure = error
         except Exception as error:
-            if latest := _current_fire(cron, run):
-                await cron._execution.record_failure(latest, run.status, error, target)
-            return
-        if latest := _current_fire(cron, run):
-            await cron._execution.record_success(latest, result, run.id, run.session_id, target)
+            failure = error
+        latest = _current_fire(cron, run, target)
+        cron.tasks.observe_outcome(run, latest)
+        if latest is None:
+            if run.schedule_id and not is_manual_retry(run.work_id):
+                await cron.tasks.settle_after_edit(run.schedule_id)
+            if failure is None:
+                await cron._execution.deliver_continuation(
+                    run, cron_delivery.final_answer_text(result), target
+                )
+        elif failure is not None:
+            await cron._execution.record_failure(latest, run.status, failure, target)
         else:
-            # A manual retry or a reconfigured fire cannot alter the job's
-            # accounting. Only the original Agent and delivery govern sending.
-            await cron._execution.deliver_continuation(
-                run, cron_delivery.final_answer_text(result), target
-            )
+            await cron._execution.record_success(latest, result, run.id, run.session_id, target)
 
     async def _latest_reply_surface(self, address: SessionAddress) -> ReplySurface | None:
         try:

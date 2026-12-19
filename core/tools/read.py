@@ -473,10 +473,7 @@ def make_read_handler(
 
         media_type = sniff_media_type(probe, resolved.name)
         kind = detect_extractable_document(resolved.name, media_type)
-        if filtering and (
-            media_type.startswith(("image/", "audio/", "video/"))
-            or (kind is None and _looks_binary(probe))
-        ):
+        if filtering and media_type.startswith(("image/", "audio/", "video/")):
             return tool_failure(
                 "invalid_arguments",
                 f"pattern selects text lines, but {label} is not a text file ({media_type}). "
@@ -577,10 +574,14 @@ def make_read_handler(
             del raw
         if _looks_binary(probe):
             if filtering:
+                advice = (
+                    f"Search it with rg -a in {context.model_tool_name(BASH_TOOL_NAME)}."
+                    if context.offers(BASH_TOOL_NAME)
+                    else "To search it, use a text export."
+                )
                 return tool_failure(
                     "invalid_arguments",
-                    f"pattern selects text lines, but {label} is a binary file. "
-                    "Read it without pattern.",
+                    f"pattern selects text lines, but {label} is a binary file. {advice}",
                 )
             return _read_binary_notice(context, label)
         return read_text(command_log=False)
@@ -671,7 +672,7 @@ def _read_extracted_document(
     layer) becomes an explicit note.
     """
     try:
-        extracted = extract_document_text(raw, kind, programmatic=programmatic)
+        extracted = extract_document_text(raw, kind)
     except ExtractionLimitExceededError as error:
         return tool_failure(
             "document_too_large",

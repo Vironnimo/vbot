@@ -118,11 +118,13 @@ async def test_private_and_credential_addresses_are_blocked_without_fetching(
     [
         ("http://127.0.0.1/admin", "blocked_url"),
         ("http://100.64.0.1/admin", "blocked_url"),
+        ("https://user:private-value@example.com/", "blocked_url"),
+        ("https://[broken/?key=private-value", "blocked_url"),
         # A bot check redirects to a host that does not resolve (Swarm run 2026-10-13);
         # the Agent did not write that address, so it is not told to check it.
         ("https://validate.bot-check.invalid/?ssc=1", "redirect_unreachable"),
     ],
-    ids=["private-address", "shared-address", "unresolvable-host"],
+    ids=["private-address", "shared-address", "credentials", "malformed", "unresolvable-host"],
 )
 async def test_a_redirect_that_cannot_be_followed_says_where_it_led(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str, code: str
@@ -143,12 +145,13 @@ async def test_a_redirect_that_cannot_be_followed_says_where_it_led(
     monkeypatch.setattr(public_http, "_resolve_host_addresses", resolve_or_fail)
     install_http_get(monkeypatch, responder)
 
-    result = await fetch(tmp_path, {"url": start_url})
+    requested = f"{start_url}?signature=private-value"
+    result = await fetch(tmp_path, {"url": requested})
 
     error = assert_failure_envelope(result, code)
-    assert error["message"].startswith(f"{start_url} redirected to ")
-    assert "typo" not in error["message"]
-    assert fetched == [start_url]
+    assert start_url in error["message"]
+    assert "private-value" not in error["message"]
+    assert fetched == [requested]
 
 
 def _redirect_to_new_urls(request_url: str, calls: int) -> str:

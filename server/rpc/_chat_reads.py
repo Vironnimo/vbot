@@ -10,6 +10,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, cast
 
+from core.agents.temporary import TemporaryAgent
 from core.automation import LearningError
 from core.automation.cron import CronServiceError
 from core.chat import (
@@ -20,7 +21,14 @@ from core.chat.file_mentions import resolve_mention_root
 from core.chat.usage import with_context_window
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
 from core.computers.ssh import SshDirectory
-from core.projects import AgentResolutionError, Project, ProjectNotFoundError, format_agent_address
+from core.projects import (
+    AgentResolutionError,
+    Project,
+    ProjectNotFoundError,
+    RuntimeAgent,
+    format_agent_address,
+    resolve_skill_scope,
+)
 from core.runs import ChatRunManager, Run, RunNotFoundError
 from core.sessions import (
     ChatSession,
@@ -29,6 +37,7 @@ from core.sessions import (
     TemporarySessionBinding,
     WorkingProjectChoice,
 )
+from core.skills import SkillRegistry
 from core.subagents.links import descendants
 from core.tools.shell import (
     COMMAND_STATUS_NOTE_MARKER,
@@ -74,6 +83,17 @@ JsonObject = dict[str, Any]
 MAX_CHAT_HISTORY_LIMIT = 500
 _CHAT_RPC_WORKERS = OwnerWorkerPools[SessionAddress](name="chat-rpc", max_workers=4)
 _LOGGER = get_logger("server.rpc.chat")
+
+
+def _chat_skill_registry(
+    runtime: Any, project_id: str | None, prompt_project: Project | None, agent: RuntimeAgent
+) -> SkillRegistry:
+    """Use the Run's live Skill sources for autocomplete and prompt preview."""
+    skill_project_id, identity_agent_id = resolve_skill_scope(project_id, prompt_project, agent)
+    registry: SkillRegistry = runtime.skills_for(skill_project_id, identity_agent_id)
+    if project_id is not None and not isinstance(agent, TemporaryAgent):
+        return registry.for_project_team()
+    return registry
 
 
 def _display_mention_root(root: Path | SshDirectory) -> str:
@@ -256,9 +276,9 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     caller's values stay current; its background fields report the live
     commands only. Every read but a ``before`` one lists in
     ``subagent_background_commands`` the background commands the Session's
-    Sub-Agents still run, at every depth down to a Sub-Agent the user took over,
-    which with everything below it is left out (complete each time). A ``before``
-    page carries neither a background field nor the Compaction Policy.
+    Sub-Agents still run at every depth, regardless of reply target (complete
+    each time). A ``before`` page carries neither a background field nor the
+    Compaction Policy.
     """
     method = "chat.timeline" if timeline else "chat.history"
     _reject_unsupported(params, rpc_request_fields(method), method)
@@ -608,8 +628,7 @@ def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddre
     """The Sessions of *address*'s Sub-Agents at every depth, each with the id of
     *address*'s own Sub-Agent above it. Blocking: reads the Sub-Agent links.
 
-    The walk ends at every Sub-Agent the user took over: that Session and those
-    below it belong to the user, and the Session's Stop all leaves them running.
+    Stop all reaches every descendant even when a Sub-Agent replies to the user.
     """
     above: dict[SessionAddress, str] = {}
     # Breadth first: a Parent's Session is known before its children's.

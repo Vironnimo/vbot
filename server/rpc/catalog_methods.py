@@ -12,14 +12,13 @@ from core.projects import (
     WorkingProjectMissingError,
     project_tool_configurability_reason,
     resolve_prompt_project,
-    resolve_skill_scope,
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.tools import current_tool_readiness
 from core.tools.availability import activation_sources
 from core.tools.on_demand import always_loaded_tools
 from core.utils.workers import OwnerWorkerPools
-from server.rpc._chat_reads import _display_mention_root, _mention_root
+from server.rpc._chat_reads import _chat_skill_registry, _display_mention_root, _mention_root
 from server.rpc._session_execution import (
     optional_ssh_directory,
 )
@@ -239,10 +238,8 @@ def _agent_skill_suggestions(
 ) -> list[Any]:
     allowed_skills = getattr(agent, "allowed_skills", ["*"])
     prompt_project = resolve_prompt_project(runtime.projects, working_project_id)
-    skill_project_id, identity_agent_id = resolve_skill_scope(project_id, prompt_project, agent)
-    return _sorted_filtered_skills(
-        runtime.skills_for(skill_project_id, identity_agent_id), allowed_skills
-    )
+    registry = _chat_skill_registry(runtime, project_id, prompt_project, agent)
+    return _sorted_filtered_skills(registry, allowed_skills)
 
 
 def _unscoped_skill_suggestions(runtime: Any) -> list[Any]:
