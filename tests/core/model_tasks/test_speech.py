@@ -189,7 +189,7 @@ async def test_local_transcription_receives_original_input_without_reading_conve
             progress=None,
         )
         profile.assert_not_called()
-        record = (await diagnostics.list_async())[0]
+        record = (await diagnostics.list_async()).recordings[0]
         assert record["text"] == "hello"
         assert await diagnostics.audio_async(record["recording_id"]) == (audio, "audio/webm")
     finally:

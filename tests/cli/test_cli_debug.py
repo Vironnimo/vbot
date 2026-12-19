@@ -141,8 +141,17 @@ def test_debug_speech_lists_metadata_and_shows_the_selected_recording(
     assert [r["recording_id"] for r in json.loads(out)["result"]["recordings"]] == ["two", "one"]
     code, out, _ = run_cli("debug", "speech", "show", "one")
     assert code == 0 and json.loads(out) == recordings[1]
+    rpc.reply("debug.speech_list", {"recordings": recordings[:1], "unreadable_count": 1})
     code, out, _ = run_cli("debug", "speech", "show", "absent")
     assert code == 1 and "absent" in out
+    code, out, _ = run_cli("debug", "speech", "list", "--all", "--json")
+    report = json.loads(out)
+    assert code == 0 and report["warnings"] and report["result"]["unreadable_count"] == 1
+    assert [row["recording_id"] for row in report["result"]["recordings"]] == ["two"]
+    code, out, _ = run_cli("debug", "speech", "show", "one", "--json")
+    report = json.loads(out)
+    assert code == 1 and report["result"] == {"recording_id": "one", "unreadable_count": 1}
+    assert "debug speech show one --host" in report["error"]["message"]
 
 
 def test_debug_speech_clear_requires_explicit_confirmation(rpc: FakeRpc, run_cli: RunCli) -> None:

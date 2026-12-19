@@ -77,12 +77,13 @@ async def _debug_speech_list(state: Any, params: JsonObject) -> JsonObject:
     if params:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "debug.speech_list does not accept params")
     try:
-        recordings = await _make_speech_store(state.runtime).list_async()
+        listing = await _make_speech_store(state.runtime).list_async()
         return {
             "recordings": [
                 {**record, "audio_url": f"/api/debug/speech/{record['recording_id']}/audio"}
-                for record in recordings
-            ]
+                for record in listing.recordings
+            ],
+            "unreadable_count": listing.unreadable_count,
         }
     except SpeechDebugDisabledError as exc:
         raise RpcError(RPC_ERROR_DOMAIN, str(exc)) from exc

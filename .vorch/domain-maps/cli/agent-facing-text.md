@@ -93,6 +93,7 @@ Session preferences and message search:
 | `The server returned no Model catalog preview.` | A missing result cannot confirm a working discovery endpoint. The same command reports an upstream HTTP or decoding error with exit 1. |
 | Speech list, show and clear help and list's offset, limit and `Next:` | The list exposes compact outcomes and a reproducible next page. The id selects the complete transcript or error without reading every recording's text. |
 | `No retained speech recording has id ...` | The recording can expire between listing and inspection. The target-preserving list command returns currently retained ids. |
+| `Incomplete recording list. Unreadable metadata files: ...`, readable count and same-target retry | A missing id in a partial list does not prove that the recording expired. Inspect it again after the read failure clears. |
 | `Add --yes to permanently delete all saved speech recordings and transcripts.` and the cleared result | Names the whole deletion scope before a caller removes audio or transcript evidence. |
 
 ## Server background diagnostics
