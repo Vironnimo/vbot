@@ -659,7 +659,7 @@ def test_chat_json_reports_the_run_as_one_object(
         answer(8, "The answer."),
         {**TOOL_RUN[-2], "sequence": 9},
         *([answer(10, " [SILENT] ")] if silent else []),
-        completed(11),
+        completed(11 if silent else 10),
     )
 
     code, out, _err = run_cli("chat", "--json", "--model", MODEL, "What is vBot?")
@@ -819,6 +819,11 @@ def test_chat_reconciles_a_historical_receipt_without_new_work(
     )
     assert "[SILENT]" not in out
     assert report["truncated"] is bool(run_id and available)
+    if run_id and available and not failed_read and answer_text != "[SILENT]":
+        code, out, err = run_cli("chat", "--output", "plain", "Hello")
+        assert code == 0 and out == f"{answer_text}\n"
+        assert f"vbot session show s-new --agent renamed --run {run_id} " in err
+        assert "--port 8420" in err
 
 
 @pytest.mark.parametrize("failure", ["overrides", "submission", "retry"])
@@ -925,18 +930,22 @@ def test_chat_streams_answer_text_on_a_terminal_without_repeating_it(
     assert out == "Let me check.\n" + ("" if text.strip() == "[SILENT]" else text + "\n")
 
 
+@pytest.mark.parametrize("gap", [False, True])
 def test_chat_reconnects_to_the_run_after_the_stream_closes_early(
-    rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli
+    rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli, gap: bool
 ) -> None:
     reply_run(rpc, "s-new")
     run_stream.connection(answer(3, "Part"))
-    # The replayed event 3 is applied once; the answer continues from event 4.
-    run_stream.connection(answer(3, "Part"), answer(4, "Whole answer."), completed(5))
+    # A replayed 3 is harmless. A gap after it means Tool history can be incomplete.
+    seq = 6 if gap else 4
+    run_stream.connection(answer(3, "Part"), answer(seq, "Whole answer."), completed(seq + 1))
 
-    code, out, _err = run_cli("chat", "Hello")
+    code, out, _err = run_cli("chat", "--json", "Hello")
 
     assert code == 0
-    assert out == "Whole answer.\n"
+    report = json.loads(out)
+    assert report["message"] == "Whole answer."
+    assert report.get("events_truncated", False) is gap
     assert run_stream.queries == [
         {"after_sequence": 2, "compact_deltas": True},
         {"after_sequence": 3, "compact_deltas": True},
