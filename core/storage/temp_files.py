@@ -227,13 +227,18 @@ class TemporaryFileManager:
                 self._active[path] = self._active.get(path, 0) + 1
         return TemporaryFileLease(path=path, _manager=self)
 
-    @contextmanager
-    def provider_directory(self) -> Iterator[Path]:
-        """Lease an owner-only subprocess workspace and remove its tree on exit. Blocking."""
+    def provider_root(self) -> Path:
+        """Check the path to Provider storage before a transport creates a directory."""
         parent = self.root / "providers"
         if "providers" not in self._retention:
             raise ValueError("Temporary Provider storage is disabled")
         self._check_directory(parent, create=True)
+        return parent
+
+    @contextmanager
+    def provider_directory(self) -> Iterator[Path]:
+        """Lease an owner-only subprocess workspace and remove its tree on exit. Blocking."""
+        parent = self.provider_root()
 
         def claim(name: str) -> bool:
             candidate = parent / name

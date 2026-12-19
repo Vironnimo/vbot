@@ -236,7 +236,7 @@ class NativeSession:
             if directory.resolve(strict=True) != directory:
                 raise OSError("Claude Code's working directory changed")
         else:
-            directory = self._temporary_files.root / "providers" / "claude"
+            directory = _working_root(self._temporary_files)
             prepare_working_directory(directory)
             self._options.cwd = str(directory)
         prompt = self._options.system_prompt
@@ -245,7 +245,7 @@ class NativeSession:
             self._prompt_file = lease
             restrict_to_owner(lease.path)
             lease.path.write_text(prompt, encoding="utf-8", newline="\n")
-            self._options.system_prompt = {"type": "file", "path": str(lease.path)}
+            self._options.system_prompt = {"type": "file", "path": str(lease.path.absolute())}
 
         if self._restore is not None:
             self._write_transcript(directory)
@@ -270,7 +270,7 @@ class NativeSession:
         # On Windows the SDK's --resume guard blocks some valid absolute paths.
         # The generated name is safe relative to the controlled working directory.
         self._options.resume = (
-            Path(os.path.relpath(lease.path, directory)).as_posix()
+            Path(os.path.relpath(lease.path.resolve(strict=True), directory)).as_posix()
             if sys.platform == "win32"
             else str(lease.path.absolute())
         )
@@ -492,6 +492,12 @@ class Entry:
         return None
 
 
+def _working_root(files: TemporaryFileManager) -> Path:
+    # Storage rejects links below the configured data directory. That directory
+    # itself can be relative or a junction. Claude Code keys projects by real cwd.
+    return files.provider_root().resolve(strict=True) / "claude"
+
+
 class ClaudeAgentSessions:
     """Bound native processes across short-lived adapters, isolated by Session generation."""
 
@@ -507,11 +513,7 @@ class ClaudeAgentSessions:
     ) -> None:
         self._entries: dict[Conversation, Entry] = {}
         self._temporary: set[NativeSession] = set()
-        self._cache_root = (
-            temporary_files.root / "providers" / "claude"
-            if native_factory is NativeSession and temporary_files is not None
-            else None
-        )
+        self._cache_files = temporary_files if native_factory is NativeSession else None
         self._closing: set[asyncio.Task[None]] = set()
         if native_factory is NativeSession:
 
@@ -941,8 +943,8 @@ class ClaudeAgentSessions:
             )
             if prompt is None:
                 await self._stop_entry(entry)
-        if conversation is not None and entry.cache is None and self._cache_root is not None:
-            await settle_before_cancelling(self._open_cache(entry, self._cache_root))
+        if conversation is not None and entry.cache is None and self._cache_files is not None:
+            await settle_before_cancelling(self._open_cache(entry, self._cache_files))
         while True:
             config = options(
                 sdk, path, model=model, system=system, pending=pending, controls=controls
@@ -981,8 +983,15 @@ class ClaudeAgentSessions:
             return plan.prompt, not plan.transcript
 
     @staticmethod
-    async def _open_cache(entry: Entry, root: Path) -> None:
-        entry.cache = await SDK_POOL.run(NativeCache.create, root)
+    async def _open_cache(entry: Entry, files: TemporaryFileManager) -> None:
+        def create() -> NativeCache | None:
+            try:
+                root = _working_root(files)
+            except OSError:
+                return None
+            return NativeCache.create(root)
+
+        entry.cache = await SDK_POOL.run(create)
 
     def _confirm_auth(self, auth_epoch: int, native: NativeSession) -> None:
         # A concurrent Step can finish after a newer rejection while using its old login.
