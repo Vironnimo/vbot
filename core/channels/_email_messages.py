@@ -33,8 +33,13 @@ _PROPERTY = re.compile(
 )
 _MARKDOWN_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MARKDOWN_LEAD = re.compile(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
-# Strip paired delimiters only, leaving file names, estimates and arithmetic intact.
-_MARKDOWN_MARKS = re.compile(r"(?<![\w\\])(\*{1,3}|_{1,3}|`{1,3}|~~)(\S(?:.*?\S)?)\1(?!\w)")
+# Stop at the next identical delimiter. Searching to the end of the line for
+# every unpaired opening mark takes quadratic time on long lists of wildcards.
+_MARKDOWN_MARKS = re.compile(
+    r"(?<![\w\\])(?P<mark>\*{1,3}|_{1,3}|`{1,3}|~~)(?!\s)"
+    r"(?P<body>(?:(?!(?P=mark)).)+)"
+    r"(?<!\s)(?P=mark)(?!\w)"
+)
 _TEXT_CUT_MARK = "\n\n[Cut: the mail is longer.]"
 
 
@@ -279,7 +284,7 @@ def subject_from_text(text: str | None) -> str:
     """A subject from the first non-empty line, without Markdown markers."""
     for line in (text or "").splitlines():
         plain = _MARKDOWN_LINK.sub(r"\1", line)
-        plain = _MARKDOWN_MARKS.sub(r"\2", _MARKDOWN_LEAD.sub("", plain)).strip()
+        plain = _MARKDOWN_MARKS.sub(r"\g<body>", _MARKDOWN_LEAD.sub("", plain)).strip()
         if not plain:
             continue
         if len(plain) <= _SUBJECT_MAX_CHARS:
