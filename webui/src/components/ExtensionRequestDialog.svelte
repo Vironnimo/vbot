@@ -3,6 +3,7 @@
   import { extensionOperation } from '$lib/api.js';
   import { dateTimePrefs } from '$lib/dateTimePrefs.svelte.js';
   import {
+    dateTimeChoice,
     initialInputDrafts,
     inputFields,
     inputResponse,
@@ -29,6 +30,7 @@
     ),
   );
   let errors = $state({});
+  let offsets = $state({});
   let busy = $state(false);
   let mounted = true;
   onDestroy(() => {
@@ -51,6 +53,7 @@
   }
 
   function setWallTime(key, { date, time }) {
+    delete offsets[key];
     setDraft(key, date || time ? `${date}T${time}` : '');
   }
 
@@ -82,7 +85,10 @@
     const request = selected;
     if (!request) return;
     if (action === 'accept' && request.kind === 'elicitation' && !opensPage) {
-      errors = validateInput(request, drafts);
+      errors = validateInput(request, drafts, {
+        timeZone: dateTimePrefs.timeZone,
+        offsets,
+      });
       if (Object.values(errors).some(Boolean)) return;
     }
     busy = true;
@@ -90,6 +96,7 @@
     try {
       const response = inputResponse(request, drafts, action, {
         timeZone: dateTimePrefs.timeZone,
+        offsets,
       });
       await extensionOperation(request.extension, request.response_operation, {
         request_id: request.id,
@@ -264,6 +271,12 @@
                     />
                   {:else if input.kind === 'text' && input.format === 'date-time'}
                     {@const parts = wallTimeParts(drafts[input.key])}
+                    {@const choice = dateTimeChoice(
+                      input,
+                      drafts[input.key],
+                      dateTimePrefs.timeZone,
+                      offsets[input.key],
+                    )}
                     <div class="extension-input__date-time">
                       <DateField
                         id={field.controlId}
@@ -286,6 +299,22 @@
                         disabled={busy}
                       />
                     </div>
+                    {#if choice.choices.length > 1}
+                      <Dropdown
+                        ariaLabel={t('extensions.inputOffset', {
+                          field: input.label,
+                        })}
+                        value={choice.offset}
+                        options={choice.choices.map((value) => ({
+                          value,
+                          label: t('extensions.inputUtcOffset', {
+                            offset: value,
+                          }),
+                        }))}
+                        onValueChange={(value) => (offsets[input.key] = value)}
+                        disabled={busy}
+                      />
+                    {/if}
                   {:else}
                     <TextField
                       id={field.controlId}

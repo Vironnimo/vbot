@@ -11,7 +11,10 @@
 
 import { addDaysToKey, isDayKey } from './calendarView.js';
 import { daysInMonth, utcMilliseconds } from './dateTimeFields.js';
-import { timeZoneOffsetMilliseconds as zoneOffset } from './dateTimePrefs.svelte.js';
+import {
+  timeZoneOffsetMilliseconds as zoneOffset,
+  wallTimeInstants,
+} from './dateTimePrefs.svelte.js';
 
 export const WEEKDAY_CODES = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
 // The structured editor accepts the same ranges as core/calendar/recurrence.py.
@@ -544,22 +547,10 @@ function unchangedEndpoint(values, name) {
 
 function zoneInstant(wall, timeZone, after = -Infinity) {
   if (!Number.isFinite(wall)) return Number.NaN;
-  const day = 86400000;
-  const candidates = [
-    ...new Set(
-      [-day, 0, day].map((shift) => wall - zoneOffset(wall + shift, timeZone)),
-    ),
-  ].sort((left, right) => left - right);
+  const { matches, forward } = wallTimeInstants(wall, timeZone);
   // An overlap uses the first instant unless an end needs the second to
   // follow its start. A nonexistent wall time resolves forward by the gap.
-  const matches = candidates.filter(
-    (instant) => instant + zoneOffset(instant, timeZone) === wall,
-  );
-  return (
-    matches.find((instant) => instant > after) ??
-    matches[0] ??
-    candidates.at(-1)
-  );
+  return matches.find((instant) => instant > after) ?? matches[0] ?? forward;
 }
 
 function timedEventFields(event, systemTimeZone) {

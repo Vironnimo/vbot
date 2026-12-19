@@ -295,8 +295,11 @@ describe('Extension requests', () => {
     const dialog = await openRequest({
       message: 'test-owned-question',
       requestedSchema: {
-        required: ['color', 'tags', 'email'],
+        required: ['color', 'tags', 'email', 'empty', 'zero'],
         properties: {
+          empty: { type: 'array', items: { enum: ['A', 'B'] } },
+          zero: { type: 'array', minItems: 0, items: { enum: ['A', 'B'] } },
+          optional: { type: 'array', minItems: 1, items: { enum: ['A', 'B'] } },
           color: {
             type: 'string',
             title: 'Color',
@@ -367,13 +370,14 @@ describe('Extension requests', () => {
     check(dialog, 'Beta');
     choose(dialog, 'Size', 'Small');
     for (const [input, value] of [
-      [whenDate, '2026-07-01'],
-      [whenTime, '09:30'],
+      [whenDate, '2026-10-25'],
+      [whenTime, '02:30'],
     ]) {
       input.value = value;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
     }
+    choose(dialog, 'When', 'UTC+01:00');
     button(SEND).click();
     await vi.waitFor(closed);
     expect(operation).toHaveBeenCalledExactlyOnceWith('mcp', 'respond', {
@@ -385,7 +389,9 @@ describe('Extension requests', () => {
           size: 's',
           tags: ['a', 'c'],
           email: 'user@example.com',
-          when: '2026-07-01T09:30:00+02:00',
+          when: '2026-10-25T02:30:00+01:00',
+          empty: [],
+          zero: [],
           count: 3,
         },
       },

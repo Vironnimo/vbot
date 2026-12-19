@@ -111,6 +111,21 @@ export function timeZoneOffsetMilliseconds(instant, timeZone) {
   return wall - Math.floor(Number(instant) / 1000) * 1000;
 }
 
+// Match a local clock reading against the offsets on both sides of a
+// transition. An overlap yields two instants, a skipped time none.
+export function wallTimeInstants(wall, timeZone) {
+  const day = 86400000;
+  const candidates = [-day, 0, day]
+    .map((shift) => wall - timeZoneOffsetMilliseconds(wall + shift, timeZone))
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .sort((left, right) => left - right);
+  const matches = candidates.filter(
+    (instant) =>
+      instant + timeZoneOffsetMilliseconds(instant, timeZone) === wall,
+  );
+  return { matches, forward: candidates.at(-1) };
+}
+
 function isSupportedTimeZone(value) {
   if (typeof value !== 'string' || value.length === 0) {
     return false;

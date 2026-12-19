@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { initialInputDrafts, zonedDateTime } from '../extensionInputs.js';
+import {
+  initialInputDrafts,
+  zonedDateTime,
+  inputResponse,
+  validateInput,
+} from '../extensionInputs.js';
 
 describe('Extension input date and time', () => {
   it.each([
@@ -11,7 +16,11 @@ describe('Extension input date and time', () => {
     expect(zonedDateTime(text, timeZone)).toBe(expected);
   });
 
-  it('shows a default instant as wall time in the app time zone', () => {
+  it.each([
+    ['2026-07-01T07:30:42.250Z', '2026-07-01T09:30'],
+    ['2026-10-25T02:30:00+02:00', '2026-10-25T02:30'],
+    ['2026-10-25T02:30:00+01:00', '2026-10-25T02:30'],
+  ])('shows and preserves the exact default instant %s', (instant, wall) => {
     const request = {
       kind: 'elicitation',
       payload: {
@@ -20,14 +29,18 @@ describe('Extension input date and time', () => {
             when: {
               type: 'string',
               format: 'date-time',
-              default: '2026-07-01T07:30:00Z',
+              default: instant,
             },
           },
         },
       },
     };
-    expect(initialInputDrafts(request, { timeZone: 'Europe/Berlin' })).toEqual({
-      when: '2026-07-01T09:30',
+    const options = { timeZone: 'Europe/Berlin' };
+    const drafts = initialInputDrafts(request, options);
+    expect(drafts).toEqual({ when: wall });
+    expect(validateInput(request, drafts, options)).toEqual({});
+    expect(inputResponse(request, drafts, 'accept', options).content).toEqual({
+      when: instant,
     });
   });
 });
