@@ -201,20 +201,52 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tag", ["li", "p"])
-async def test_optional_end_tags_keep_the_same_design_labels(tmp_path: Path, tag: str) -> None:
-    for end in ("", f"</{tag}>"):
-        nested = '<button data-variant="primary">Open</button>'
-        if tag == "li":
-            nested += '<ul><li data-variant="nested">Child</ul>'
-        panels = f'<{tag} data-variant="List">{nested}{end}<{tag} data-variant="Cards">Cards{end}'
-        if tag == "li":
-            panels = f"<ul>{panels}</ul>"
+@pytest.mark.parametrize(
+    ("closing", "panels"),
+    [
+        (
+            "</li>",
+            '<ul><li data-variant="List"><ul><li data-variant="nested">Child</ul>'
+            '{end}<li data-variant="Cards">Cards{end}</ul>',
+        ),
+        (
+            "</p>",
+            '<p data-variant="List"><br/><button data-variant="primary">Open</button>'
+            '{end}<p data-variant="Cards">Cards{end}',
+        ),
+        (
+            "</p>",
+            '<div><p data-variant="List">List{end}</div>'
+            '<button data-variant="Cards">Cards</button>',
+        ),
+        (
+            "</dt>",
+            '<dl><dt data-variant="List">List{end}<dd>A'
+            '<dt data-variant="Cards">Cards{end}<dd>B</dl>',
+        ),
+        (
+            "</th>",
+            '<table><tr><th data-variant="List"><table><tr><td data-variant="nested">Child</table>'
+            '{end}<td data-variant="Cards">Cards</table>',
+        ),
+        (
+            "</td></tr>",
+            '<table><tr data-variant="List"><td>List{end}'
+            '<tr data-variant="Cards"><td>Cards{end}</table>',
+        ),
+    ],
+    ids=["list", "paragraph", "parent-end", "description-list", "table-cell", "table-row"],
+)
+async def test_optional_end_tags_keep_the_same_design_labels(
+    tmp_path: Path, closing: str, panels: str
+) -> None:
+    for end in ("", closing):
+        markup = panels.format(end=end)
         context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=_Payloads())
         result = await dispatch_as_executor(
             _registry(),
             context,
-            {"title": "Agenda", "widget_code": f"<vbot-compare>{panels}</vbot-compare>"},
+            {"title": "Agenda", "widget_code": f"<vbot-compare>{markup}</vbot-compare>"},
         )
         assert result["ok"], result
         assert '{"A": "List", "B": "Cards"}' in result["data"]["content"]
