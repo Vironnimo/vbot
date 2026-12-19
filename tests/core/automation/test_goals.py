@@ -376,6 +376,34 @@ async def test_running_background_work_holds_the_next_automatic_turn(
     assert harness.goal()["status"] == "complete"
 
 
+async def test_queued_failure_supersedes_an_unreadable_success(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    successor_started = asyncio.Event()
+    read = harness.sessions.metadata_value_async
+
+    async def read_once(address: SessionAddress, key: str) -> Any:
+        monkeypatch.setattr(harness.sessions, "metadata_value_async", read)
+        await successor_started.wait()
+        raise DatabaseUnavailableError("Session database busy")
+
+    async def fail(_run: Run) -> str:
+        successor_started.set()
+        raise RuntimeError("provider down")
+
+    async def queue_successor(_run: Run) -> None:
+        monkeypatch.setattr(harness.sessions, "metadata_value_async", read_once)
+        await harness.runs.enqueue(_ADDRESS, fail)
+
+    harness.loop.turns = [queue_successor]
+    await harness.command("Finish the report")
+    await harness.settle()
+
+    assert harness.goal()["pause_reason"] == "run_failed"
+    assert harness.goal()["turns"] == 0
+    assert _ADDRESS not in harness.goals._deferred  # noqa: SLF001
+
+
 @pytest.mark.parametrize(
     "unreadable", ["pending-work", "reply-surface", "goal", "goal-failure", "goal-replaced"]
 )
