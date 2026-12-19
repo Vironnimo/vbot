@@ -65,6 +65,11 @@ def _window_response(
     return {
         "occurrences": [_occurrence_payload(item) for item in occurrences],
         "calendar_incomplete": calendar_incomplete,
+        **(
+            {"calendar_incomplete_reason": "storage" if calendar.catalog_incomplete else "limit"}
+            if calendar_incomplete
+            else {}
+        ),
         "events": [_event_payload(event) for event in calendar.list_events()],
         "cron": [_cron_occurrence_payload(item) for item in cron_preview.occurrences],
         "cron_incomplete": cron_preview.incomplete,
