@@ -581,13 +581,23 @@ def test_a_skill_named_skills_does_not_shadow_relative_package_addresses(tmp_pat
     root = debugging_skills(tmp_path)
     write_skill(root, "skills", "---\nname: skills\ndescription: Skill writing.\n---\nGuide.")
     tool = SkillTool(tmp_path, SkillRegistry.load(root))
-    for name in ("skills/debugging", ".agents/skills/debugging"):
+    for name in (
+        "skills/debugging",
+        ".agents/skills/debugging",
+        "SKILLS/debugging",
+        ".agents/Skills/debugging",
+    ):
         recorder = ActivationRecorder()
         result = tool.call({"name": name}, activation_hook=recorder)
         assert result["ok"] and list(recorder.activations) == ["debugging"]
-    assert tool.call({"name": "skills"})["data"]["content"] == "Guide."
-    read = tool.call({"name": "skills", "file_path": "SKILL.md"})
-    assert "name: skills" in read["data"]["content"]
+    for name in ("skills", "skills/SKILL.md"):
+        assert tool.call({"name": name})["data"]["content"] == "Guide."
+    for read in (
+        tool.call({"name": "skills", "file_path": "SKILL.md"}),
+        tool.call({"file_path": "skills/SKILL.md"}),
+    ):
+        assert read["data"]["status"] == "file_loaded"
+        assert "name: skills" in read["data"]["content"]
 
 
 def test_contradictory_skill_addresses_are_refused(tmp_path: Path) -> None:
