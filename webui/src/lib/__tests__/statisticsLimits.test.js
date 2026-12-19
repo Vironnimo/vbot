@@ -51,6 +51,13 @@ describe('statisticsLimits provider usage', () => {
     expect(usageCreditsText({ enabled: true, balance: 1234, unit: null })).toBe(
       '1,234 credits',
     );
+    expect(usageCreditsText({ enabled: true, balance: 0 })).toBe('0 credits');
+    expect(usageCreditsText({ enabled: true, balance: 0.5 }, 'de')).toBe(
+      '0,5 credits',
+    );
+    expect(usageCreditsText({ enabled: true, balance: 1e-8 })).toBe(
+      '<0.000001 credits',
+    );
     expect(usageCreditsText({ enabled: true, balance: null })).toBe(
       'Credits available',
     );

@@ -23,6 +23,7 @@ describe('StatisticsView', () => {
   it('shows live usage as a strip on the Overview and in full on Limits', async () => {
     const usage = makeUsageReport();
     const [openai] = usage.providers;
+    openai.credits = { enabled: true, balance: 0.25, unit: null };
     const weekly = openai.windows[1];
     openai.windows[1] = { ...weekly, label: '168h' };
     usage.providers.push(
@@ -54,6 +55,7 @@ describe('StatisticsView', () => {
     const strip = document.querySelector('.stats-limits-strip');
     expect(strip.textContent).toContain('OpenAI');
     expect(strip.textContent).toContain('Plus');
+    expect(strip.textContent).toContain('0.25 credits');
     const table = strip.querySelector('table');
     expect(
       [...table.tHead.rows[0].cells].map((cell) => cell.textContent.trim()),
@@ -91,6 +93,7 @@ describe('StatisticsView', () => {
     expect(document.querySelector('.stats-limits-strip')).toBeNull();
 
     expect(document.body.textContent).toContain('Plus');
+    expect(document.body.textContent).toContain('0.25 credits');
     expect(document.body.textContent).toContain('5h');
     expect(document.querySelector('.stats-limit-window__reset')).toBeTruthy();
     // The error snapshot renders its message cleanly rather than crashing.
