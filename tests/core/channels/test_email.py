@@ -645,7 +645,8 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
 
     await harness.adapter.send_text(_ME, "Done.", reply_to_message_id="<m1@example.com>")
     await harness.adapter.send(
-        "## **Weekly** report run_logs.csv _cost_ ~10 * 2\nAll green.",
+        "## **Weekly** run_logs.csv **report.pdf** _cost_ ~10 * 2 "
+        "/opt/__init__.py *logs*.csv\nAll green.",
         "Anna <You@Mail.Example.com>",
         files=[FileData(filename="a.txt", data=b"hi", media_type="text/plain")],
     )
@@ -662,7 +663,7 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
     assert str(reply["Message-ID"]).endswith("@example.com>")
     assert (report["To"], report["Subject"], report["In-Reply-To"]) == (
         "you@mail.example.com",
-        "Weekly report run_logs.csv cost ~10 * 2",
+        "Weekly run_logs.csv report.pdf cost ~10 * 2 /opt/__init__.py *logs*.csv",
         None,
     )
     assert [part.get_filename() for part in report.iter_attachments()] == ["a.txt"]

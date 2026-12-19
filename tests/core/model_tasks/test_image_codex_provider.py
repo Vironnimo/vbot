@@ -170,45 +170,63 @@ def _data_url(image: ImageInput) -> str:
     return f"data:{image.media_type};base64,{base64.b64encode(image.data).decode('ascii')}"
 
 
+_RED = {
+    "id": "red",
+    "type": "image_generation_call",
+    "status": "completed",
+    "result": base64.b64encode(b"red").decode(),
+    "output_format": "png",
+    "revised_prompt": "red horse",
+}
+_BLUE = {
+    "id": "blue",
+    "type": "image_generation_call",
+    "status": "completed",
+    "result": base64.b64encode(b"blue").decode(),
+    "output_format": "webp",
+    "revised_prompt": "blue horse",
+}
+
+
 @pytest.mark.asyncio
 @respx.mock
 @pytest.mark.parametrize(
-    ("failed_index", "source"),
-    [(None, "final"), (0, "items"), (1, "both")],
+    ("streamed", "output", "failed_index"),
+    [
+        pytest.param([], [_RED, _BLUE], None, id="final"),
+        pytest.param([{**_RED, "result": "invalid base64!"}, _BLUE], [], 0, id="items"),
+        pytest.param(
+            [_BLUE, _RED],
+            [{**_RED, "result": None}, {**_BLUE, "result": "invalid base64!"}],
+            1,
+            id="final-order-and-results",
+        ),
+        pytest.param(
+            [{"type": "reasoning"}, {**_RED, "id": None}, _BLUE],
+            [
+                {"type": "reasoning"},
+                {"type": "image_generation_call", "id": "red"},
+                {"type": "image_generation_call", "result": _BLUE["result"]},
+            ],
+            None,
+            id="missing-id-and-metadata",
+        ),
+        pytest.param(
+            [_RED, _BLUE],
+            [{"type": "image_generation_call", "id": "red", "status": "failed"}, _BLUE],
+            0,
+            id="final-failure",
+        ),
+        pytest.param([_RED], [_BLUE], None, id="distinct-ids-at-same-index"),
+    ],
 )
 async def test_subscription_image_preserves_each_returned_entry(
-    failed_index: int | None, source: str
+    streamed: list[dict[str, Any]], output: list[dict[str, Any]], failed_index: int | None
 ) -> None:
-    items = [
-        {
-            "id": "red",
-            "type": "image_generation_call",
-            "status": "completed",
-            "result": base64.b64encode(b"red").decode(),
-            "output_format": "png",
-            "revised_prompt": "red horse",
-        },
-        {
-            "id": "blue",
-            "type": "image_generation_call",
-            "status": "completed",
-            "result": base64.b64encode(b"blue").decode(),
-            "output_format": "webp",
-            "revised_prompt": "blue horse",
-        },
-    ]
-    if failed_index is not None:
-        items[failed_index]["result"] = "invalid base64!"
-    body = ""
-    if source != "final":
-        streamed = list(reversed(items)) if source == "both" else items
-        body = "".join(
-            _sse_event({"type": "response.output_item.done", "item": item}) for item in streamed
-        )
-    if source != "items":
-        output = [dict(item) for item in items]
-        if source == "both":
-            output[0].pop("result")
+    body = "".join(
+        _sse_event({"type": "response.output_item.done", "item": item}) for item in streamed
+    )
+    if output:
         body += _sse_event({"type": "response.completed", "response": {"output": output}})
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).mock(
         return_value=httpx.Response(
@@ -231,7 +249,7 @@ async def test_subscription_image_preserves_each_returned_entry(
     for image in result.images:
         assert image.data == (b"red", b"blue")[image.index]
         assert image.media_type == ("image/png", "image/webp")[image.index]
-        assert image.revised_prompt == items[image.index]["revised_prompt"]
+        assert image.revised_prompt == (_RED, _BLUE)[image.index]["revised_prompt"]
 
 
 _SOURCES = (
