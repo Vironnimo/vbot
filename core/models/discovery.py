@@ -351,7 +351,10 @@ async def fetch_model_catalog(
                 normalized_models[model.model_id] = model
                 if "chat" in model.capabilities.task_types:
                     if provider_config.adapter == "openai_compatible":
-                        sparse_models[model.model_id] = (model, reported_chat_fields(raw_model))
+                        sparse_models[model.model_id] = (
+                            model,
+                            reported_chat_fields(raw_model, model),
+                        )
                     elif set(raw_model) <= _CATALOG_IDENTITY_FIELDS:
                         sparse_models[model.model_id] = (model, frozenset())
 

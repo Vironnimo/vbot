@@ -71,17 +71,17 @@ def _project_provider_models(
             data["name"] = previous["name"]
         if (
             reported is not None
-            and reported <= {"name"}
+            and reported <= {"name", "context_window", "max_output_tokens"}
             and previous
             and _keep_native_route(previous, provider_config, facts)
         ):
-            name = data["name"]
+            fresh = {key: data[key] for key in reported | {"name"}}
             data = {
                 key: copy.deepcopy(value)
                 for key, value in previous.items()
                 if key not in ("connections", "connection_context_windows")
             }
-            data["name"] = name
+            data.update(fresh)
             if facts is not None and facts.present:
                 _enrich_provider_model(data, provider_config.id, facts)
             projected[wire_id] = data
@@ -134,7 +134,7 @@ def _project_provider_models(
 def _keep_native_route(
     previous: Mapping[str, Any], provider: ProviderConfig, facts: ModelsDevModel | None
 ) -> bool:
-    """An identity-only row confirms the availability of a previously reported native route."""
+    """A row without capability signals can still confirm a previously reported native route."""
     caps = previous.get("capabilities")
     if not isinstance(caps, Mapping):
         return False

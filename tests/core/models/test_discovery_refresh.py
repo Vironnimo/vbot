@@ -496,7 +496,7 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
         ),
         raw_models=[
             {"id": "shared", "context_window": 8_000},
-            {"id": "vectors"},
+            {"id": "vectors", "context_window": 4096},
             {"id": "membership"},
             {"id": "modalities"},
             {"id": "pointer"},
@@ -550,6 +550,7 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     assert registry.get(config.id, "removed").connections == (secondary.id,)
     vectors = registry.get(config.id, "vectors")
     assert vectors.name == "Vector Model"
+    assert vectors.context_window_for(primary.id) == 4096
     assert vectors.capabilities.output_modalities == ("embeddings",)
     assert vectors.capabilities.task_types == ("text_embedding",)
     assert "text_embedding" in vectors.capabilities.task_options

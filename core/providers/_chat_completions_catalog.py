@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.providers._chat_completions_constants import (
     JSON_MODE_PARAMETER_NAMES,
     REASONING_PARAMETER_NAMES,
 )
+
+if TYPE_CHECKING:
+    from core.models.models import Model
 
 INPUT_MODALITY_KEYS = ("input_modalities", "inputModalities", "modalities")
 OUTPUT_MODALITY_KEYS = ("output_modalities", "outputModalities")
@@ -146,7 +149,7 @@ def _read_json_flag(
     )
 
 
-def reported_chat_fields(raw: Mapping[str, Any]) -> frozenset[str]:
+def reported_chat_fields(raw: Mapping[str, Any], model: Model) -> frozenset[str]:
     """Distinguish reported facts from the compatible normalizer's defaults."""
     architecture = _read_optional_mapping(raw, "architecture")
     top_provider = _read_optional_mapping(raw, "top_provider")
@@ -154,11 +157,15 @@ def reported_chat_fields(raw: Mapping[str, Any]) -> frozenset[str]:
     fields = set()
     if _read_optional_non_empty_string(raw, "name"):
         fields.add("name")
+    if model.context_window is not None:
+        fields.add("context_window")
+    if model.max_output_tokens is not None:
+        fields.add("max_output_tokens")
     if _read_tools_flag(raw, top_provider, architecture) is not None:
         fields.add("tools")
     if _read_json_flag(raw, top_provider, architecture, parameters) is not None:
         fields.add("json_mode")
-    if _supports_reasoning(raw, top_provider, architecture, parameters) is not None:
+    if model.capabilities.reasoning.supported is not None:
         fields.add("reasoning")
     if isinstance(raw.get("supported_parameters"), list):
         fields.add("supported_parameters")
