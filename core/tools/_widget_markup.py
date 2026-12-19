@@ -19,7 +19,6 @@ _THEME_PREFIXES = ("fs-", "series-")
 # Elements that hold a whole design. Several of them with data-variant outside a
 # comparison look like alternatives the host will not turn into tabs.
 _DESIGN_CONTAINERS = frozenset({"article", "div", "section"})
-_LISTS = frozenset({"ol", "ul", "menu"})
 _CLOSES_PARAGRAPH = frozenset(
     [
         "address",
@@ -55,15 +54,32 @@ _CLOSES_PARAGRAPH = frozenset(
         "ul",
     ]
 )
+# A new sibling can also close optional descendants, e.g. a new row
+# ends the previous cell and then the row. Nested containers stop this.
+_TABLE_SECTIONS = frozenset({"thead", "tbody", "tfoot"})
+_ROWS = _TABLE_SECTIONS | {"tr"}
+_IMPLIED_END = {
+    "p": _CLOSES_PARAGRAPH | _ROWS | {"li", "dt", "dd", "th", "td"},
+    "li": {"li"},
+    "dt": {"dt", "dd"},
+    "dd": {"dt", "dd"},
+    "rt": {"rt", "rp"},
+    "rp": {"rt", "rp"},
+    "option": {"option", "optgroup", "hr"},
+    "optgroup": {"optgroup", "hr"},
+    "colgroup": _ROWS | {"colgroup", "caption"},
+    "thead": _TABLE_SECTIONS,
+    "tbody": _TABLE_SECTIONS,
+    "tfoot": _TABLE_SECTIONS,
+    "tr": _ROWS,
+    "td": _ROWS | {"td", "th"},
+    "th": _ROWS | {"td", "th"},
+}
 _VOID_ELEMENTS = frozenset(
     {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
     | {"track", "wbr"}
 )
 _CHART_KEYS = ("mark", "layer", "facet", "repeat", "hconcat", "vconcat", "concat")
-
-
-def _panel_scope(panel: str, tag: str) -> bool:
-    return tag in _LISTS if panel == "li" else tag == panel
 
 
 def _invalid(line: int, detail: str) -> ToolContractError:
@@ -82,10 +98,18 @@ class _WidgetParser(HTMLParser):
         self.template_depth = 0
         self.groups: list[str] = []
         self.compare_line = 0
-        # Count nesting by matching tags, except for li, where nested lists
-        # (not consecutive items) open a deeper scope.
-        self.panel: tuple[str, int] | None = None
+        # Track the current comparison's ancestors. Index matching end tags
+        # so even unmatched closes never scan the whole nesting depth.
+        self.elements: list[str] = []
+        self.positions: dict[str, list[int]] = {}
+        self.panel_depth: int | None = None
         self.loose_designs = 0
+
+    def _close_to(self, depth: int) -> None:
+        while len(self.elements) > depth:
+            self.positions[self.elements.pop()].pop()
+        if self.panel_depth is not None and self.panel_depth >= depth:
+            self.panel_depth = None
 
     @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -121,25 +145,23 @@ class _WidgetParser(HTMLParser):
                     f'vbot-range name "{name}" would replace the theme value --{name}; '
                     "choose another name.",
                 )
-        if (self.panel == ("li", 1) and tag == "li") or (
-            self.panel == ("p", 1) and tag in _CLOSES_PARAGRAPH
-        ):
-            self.panel = None
-        if self.panel is not None:
-            panel, depth = self.panel
-            if _panel_scope(panel, tag):
-                self.panel = (panel, depth + 1)
-        elif (
-            self.active_comparison is not None
-            and tag not in {"vbot-compare", "vbot-tabs"}
-            and self.groups[-1] == "vbot-compare"
-            and "data-variant" in values
-        ):
-            label = (values["data-variant"] or "").strip()
-            _check_label(line, label, self.active_comparison)
-            self.active_comparison.append(label)
+        if self.active_comparison is not None:
+            while self.elements and tag in _IMPLIED_END.get(self.elements[-1], ()):
+                self._close_to(len(self.elements) - 1)
+            if (
+                self.panel_depth is None
+                and tag not in {"vbot-compare", "vbot-tabs"}
+                and self.groups[-1] == "vbot-compare"
+                and "data-variant" in values
+            ):
+                label = (values["data-variant"] or "").strip()
+                _check_label(line, label, self.active_comparison)
+                self.active_comparison.append(label)
+                if tag not in _VOID_ELEMENTS:
+                    self.panel_depth = len(self.elements)
             if tag not in _VOID_ELEMENTS:
-                self.panel = (tag, 1)
+                self.positions.setdefault(tag, []).append(len(self.elements))
+                self.elements.append(tag)
         if tag == "script" and "data-vega-lite" in values:
             kind = (values.get("type") or "").split(";")[0].strip().lower()
             if kind != "application/json":
@@ -161,10 +183,9 @@ class _WidgetParser(HTMLParser):
             if tag == "template":
                 self.template_depth -= 1
             return
-        if self.panel is not None:
-            panel, depth = self.panel
-            if _panel_scope(panel, tag) or (self.panel == ("li", 1) and tag == "li"):
-                self.panel = (panel, depth - 1) if depth > 1 else None
+        # A parent end tag also ends its still-open optional children.
+        if positions := self.positions.get(tag):
+            self._close_to(positions[-1])
         if tag in self.groups:
             # Like the browser, a closing tag also closes the groups opened inside it.
             while self.groups.pop() != tag:
@@ -178,7 +199,7 @@ class _WidgetParser(HTMLParser):
                         "<vbot-compare> for a single design.",
                     )
                 self.active_comparison = None
-                self.panel = None
+                self._close_to(0)
         if tag != "script" or self.block is None:
             return
         try:
