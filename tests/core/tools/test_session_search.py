@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 from typing import override
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -117,6 +117,17 @@ async def test_other_agent_same_session_id_remains_searchable(tmp_path: Path) ->
     searched = success(await search(tmp_path, {"query": "needle"}, backend, agents=agents))
     assert "Your own Agent has no earlier Sessions" not in searched["guidance"]
     assert "Otherwise try fewer or different query terms" in searched["guidance"]
+    unavailable = Mock(spec=dict)
+    unavailable.items.side_effect = OSError("roster unavailable")
+    without_hint = success(await search(tmp_path, {"query": "needle"}, backend, agents=unavailable))
+    assert without_hint["items"] == []
+    assert without_hint["searched_sessions"] == searched["searched_sessions"]
+    assert "reviewer" not in without_hint["guidance"]
+    unavailable.items.assert_called_once()
+    unresolved = await search(
+        tmp_path, {"query": "needle", "agent_id": "Rev"}, backend, agents=unavailable
+    )
+    failure(unresolved, "session_search_error")
     # Without the Skill, a search that still finds nothing ends with telling the user.
     missing = success(await search(tmp_path, {"query": "absent", "agent_id": "reviewer"}, backend))
     assert "Try fewer or different query terms" in missing["guidance"]

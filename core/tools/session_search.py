@@ -534,10 +534,16 @@ async def _search_sessions(
     )
     other_agents: str | None = None
     if not hits and other_agents_searchable and agent_roster is not None:
-        roster = await run_tool_worker(agent_roster, context.project_id)
-        other_agents = _agent_choices(
-            [agent for agent, _ in roster if agent != context.agent_id], dict(roster)
-        )
+        try:
+            roster = await run_tool_worker(agent_roster, context.project_id)
+        except Exception as error:
+            _LOGGER.warning(
+                "Could not list alternative Agents for session_search (%s)", type(error).__name__
+            )
+        else:
+            other_agents = _agent_choices(
+                [agent for agent, _ in roster if agent != context.agent_id], dict(roster)
+            )
     return await _render_search_page(
         page,
         targets,
