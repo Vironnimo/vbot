@@ -156,6 +156,9 @@ export default Object.freeze({
   'debug.speech.disabled':
     'Enable Debug mode to capture and inspect speech recordings.',
   'debug.speech.empty': 'No speech recordings captured yet.',
+  'debug.speech.shown': 'Recordings shown: {count}',
+  'debug.speech.unreadable':
+    'Some recordings could not be read. Skipped: {count}.',
   'debug.speech.recordings': 'Recordings',
   'debug.speech.countOne': '1 recording kept',
   'debug.speech.countMany': '{count} recordings kept',
