@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from cli._pagination import encode_cursor
 from cli._recovery import format_command, target_options
 from cli._server_target import CommandResult, ServerInstance
 from cli.formatting import inline_text
@@ -20,14 +22,6 @@ def read_background_status(args: argparse.Namespace, instance: ServerInstance) -
         return _failure(
             CommandResult(
                 False, "Use --limit 1-100 and --offset 0 or greater.", instance, refused=True
-            ),
-            "invalid_arguments",
-            args.json,
-        )
-    if args.area == "activity" and args.all and args.offset:
-        return _failure(
-            CommandResult(
-                False, "--all starts at the beginning. Omit --offset.", instance, refused=True
             ),
             "invalid_arguments",
             args.json,
@@ -111,7 +105,34 @@ def _activity_page(
             args.json,
         )
     total = len(activities)
-    page = activities if args.all else activities[args.offset : args.offset + args.limit]
+    target = target_options(instance)
+
+    # State changes can move a row across the page boundary. Check the entire
+    # skipped prefix, without invalidating the cursor for progress updates.
+    def cursor(index: int) -> dict[str, object]:
+        data = json.dumps((target, [item["id"] for item in activities[:index]])).encode()
+        return {"offset": index, "prefix": hashlib.blake2s(data, digest_size=16).hexdigest()}
+
+    offset = args.offset
+    if args.cursor is not None:
+        offset = args.cursor.get("offset")
+        if type(offset) is not int or not 0 < offset <= total or args.cursor != cursor(offset):
+            return _failure(
+                CommandResult(
+                    False,
+                    "The cursor no longer matches this activity list. "
+                    "Start again without --cursor or use --all for one snapshot.",
+                    instance,
+                ),
+                "stale_cursor",
+                args.json,
+            )
+    warning = (
+        "An offset in the live list can skip activities. Use the previous page's cursor or --all."
+        if args.offset
+        else None
+    )
+    page = activities if args.all else activities[offset : offset + args.limit]
     rows: list[str] = []
     if not args.json:
         size = 0
@@ -122,25 +143,35 @@ def _activity_page(
             rows.append(row)
             size += len(row) + 1
         page = page[: len(rows)]
-    end = args.offset + len(page)
+    end = offset + len(page)
     next_offset = end if end < total else None
+    next_cursor = encode_cursor(cursor(end)) if next_offset is not None else None
     if args.json:
         message = json.dumps(
-            {"activities": page, "total": total, "offset": args.offset, "next_offset": next_offset},
+            {
+                "activities": page,
+                "total": total,
+                "offset": offset,
+                "next_offset": next_offset,
+                "next_cursor": next_cursor,
+                **({"warnings": [warning]} if warning else {}),
+            },
             ensure_ascii=True,
         )
     else:
         if rows:
             heading = (
-                f"Background activities: {total}. Showing {args.offset + 1}-{end} "
+                f"Background activities: {total}. Showing {offset + 1}-{end} "
                 "(running, action required, failed, completed)."
             )
         elif total:
-            heading = f"Background activities: {total}. No entries at offset {args.offset}."
+            heading = f"Background activities: {total}. No entries at offset {offset}."
         else:
             heading = "No background activities are currently reported."
         lines = [heading, *rows]
-        if next_offset is not None:
+        if warning:
+            lines.append(warning)
+        if next_cursor is not None:
             lines.append(
                 "Next: "
                 + format_command(
@@ -150,9 +181,9 @@ def _activity_page(
                         "list",
                         "--limit",
                         str(args.limit),
-                        "--offset",
-                        str(next_offset),
-                        *target_options(instance),
+                        "--cursor",
+                        next_cursor,
+                        *target,
                     )
                 )
             )

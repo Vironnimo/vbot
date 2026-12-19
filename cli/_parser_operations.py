@@ -45,11 +45,19 @@ def add_background_status_parsers(
         parser = _add_command_parser(actions, command, description, example=f"{area} {command}")
         parser.add_argument("--json", action="store_true", help="Print the result or error as JSON")
         if area == "activity":
-            parser.add_argument("--all", action="store_true", help="Show every reported activity.")
+            position = parser.add_mutually_exclusive_group()
+            position.add_argument(
+                "--all", action="store_true", help="Show every reported activity."
+            )
+            position.add_argument(
+                "--cursor",
+                type=partial(decode_cursor, scope="activity"),
+                help="Continue from the previous page while the activity order still matches.",
+            )
             parser.add_argument(
                 "--limit", type=int, default=20, help="Activities per page, 1-100. Omit for 20."
             )
-            parser.add_argument(
+            position.add_argument(
                 "--offset",
                 type=int,
                 default=0,

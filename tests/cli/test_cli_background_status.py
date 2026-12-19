@@ -12,7 +12,7 @@ from tests.cli.cli_test_support import FakeRpc, RunCli
 def test_activity_list_pages_server_work_and_exposes_failures(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
-    activities = [
+    activities: list[dict[str, object]] = [
         {
             "id": "local_setup:small",
             "state": "running",
@@ -29,7 +29,8 @@ def test_activity_list_pages_server_work_and_exposes_failures(
     rpc.reply("activity.list", {"activities": activities})
     code, out, _ = run_cli("activity", "list", "--limit", "1")
     assert code == 0 and "local_setup:small" in out and "7/58 bytes" in out
-    assert "activity list --limit 1 --offset 1" in out and "--port 8420" in out
+    assert "activity list --limit 1 --cursor " in out and "--port 8420" in out
+    cursor = out.split("--cursor ")[1].split()[0]
     code, out, _ = run_cli("activity", "list", "--offset", "1")
     assert code == 0 and "index_unavailable" in out and r"failed\ncheck files" in out
     code, out, _ = run_cli("activity", "list", "--limit", "1", "--json")
@@ -38,6 +39,7 @@ def test_activity_list_pages_server_work_and_exposes_failures(
         "offset": 0,
         "total": 2,
         "next_offset": 1,
+        "next_cursor": cursor,
     }
     code, out, _ = run_cli("activity", "list", "--limit", "0", "--json")
     assert code == 2 and json.loads(out)["error"]["code"] == "invalid_arguments"
@@ -45,6 +47,12 @@ def test_activity_list_pages_server_work_and_exposes_failures(
     code, out, _ = run_cli("activity", "list", "--limit", "1", "--all", "--json")
     assert code == 0 and json.loads(out)["activities"] == activities
     assert json.loads(out)["next_offset"] is None
+    updated = {**activities[0], "state": "completed"}
+    rpc.reply("activity.list", {"activities": [activities[1], updated]})
+    code, out, _ = run_cli("activity", "list", "--cursor", cursor, "--json")
+    assert code == 0 and json.loads(out)["activities"] == activities[1:]
+    code, out, _ = run_cli("activity", "list", "--cursor", cursor, "--json")
+    assert code == 1 and json.loads(out)["error"]["code"] == "stale_cursor"
 
 
 def test_recall_status_reports_actual_coverage_failure_and_retry(
