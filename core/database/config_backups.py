@@ -362,15 +362,15 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _scan(data_dir: Path) -> tuple[list[ConfigBackup], int]:
-    """Every readable backup, newest first, and how many manifests could not be read."""
+def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
+    """Every readable backup, newest first, and the ids of unreadable manifests."""
     directory = config_backup_root(data_dir) / _BACKUPS_DIRECTORY
     backups: list[ConfigBackup] = []
-    unreadable = 0
+    unreadable: list[str] = []
     try:
         names = sorted(entry.name for entry in os.scandir(directory) if entry.is_file())
     except FileNotFoundError:
-        return [], 0
+        return [], []
     except OSError as exc:
         raise DatabaseUnavailableError("the configuration backups cannot be listed") from exc
     for name in names:
@@ -383,7 +383,7 @@ def _scan(data_dir: Path) -> tuple[list[ConfigBackup], int]:
         except FileNotFoundError:
             continue
         except (OSError, DatabaseCorruptError) as exc:
-            unreadable += 1
+            unreadable.append(backup_id)
             if _UNREADABLE_MANIFESTS.started((directory / name).as_posix(), str(exc)):
                 _LOGGER.warning("Configuration backup cannot be read; it is left alone: %s", exc)
             continue
@@ -394,7 +394,7 @@ def _scan(data_dir: Path) -> tuple[list[ConfigBackup], int]:
 
 def list_config_backups(data_dir: Path) -> list[ConfigBackup]:
     """Every readable configuration backup, newest first."""
-    return _scan(data_dir)[0]
+    return scan_config_backups(data_dir)[0]
 
 
 def read_config_backup(data_dir: Path, backup_id: str) -> ConfigBackup:
@@ -415,13 +415,13 @@ def read_config_backup(data_dir: Path, backup_id: str) -> ConfigBackup:
 def config_backup_summary(data_dir: Path) -> dict[str, Any]:
     """Count and newest configuration backup, for the data-store status."""
     try:
-        backups, unreadable = _scan(data_dir)
+        backups, unreadable = scan_config_backups(data_dir)
     except DatabaseUnavailableError as exc:
         return {"count": 0, "latest": None, "unreadable": 0, "reason": str(exc)}
     return {
         "count": len(backups),
         "latest": backups[0].summary() if backups else None,
-        "unreadable": unreadable,
+        "unreadable": len(unreadable),
         "reason": None,
     }
 
@@ -521,11 +521,11 @@ def _capture_config_backup_locked(
     # Stored first, so an object altered on disk is repaired even when nothing changed.
     for path, (content, _mode) in sorted(contents.items()):
         _store_object(root, files[path].sha256, content)
-    backups, unreadable = _scan(data_dir)
+    backups, unreadable = scan_config_backups(data_dir)
     moment = datetime.now(UTC) if now is None else now
     if backups and backups[0].files == files:
         # A previous capture may have published its manifest before retention failed.
-        _prune(root, backups, unreadable=unreadable, now=moment, keep=keep)
+        _prune(root, backups, unreadable=len(unreadable), now=moment, keep=keep)
         return None
     # Retention and deduplication follow capture order even after a clock
     # correction. The actual capture time still determines the calendar buckets.
@@ -549,7 +549,7 @@ def _capture_config_backup_locked(
     manifest.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(manifest, json.dumps(_manifest_payload(backup), indent=2) + "\n")
     fsync_dir(manifest.parent)
-    _prune(root, [backup, *backups], unreadable=unreadable, now=moment, keep=keep)
+    _prune(root, [backup, *backups], unreadable=len(unreadable), now=moment, keep=keep)
     _LOGGER.info(
         "Created configuration backup (backup=%s files=%d changed=%d reason=%s)",
         backup.backup_id,
@@ -884,8 +884,8 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
         rewritten += 1
     if rewritten:
         fsync_dir(directory)
-    backups, still_unreadable = _scan(data_dir)
-    complete = unreadable == 0 and still_unreadable == 0
+    backups, still_unreadable = scan_config_backups(data_dir)
+    complete = unreadable == 0 and not still_unreadable
     if complete:
         _delete_unreferenced_objects(
             root, {digest for backup in backups for digest in backup.objects()}

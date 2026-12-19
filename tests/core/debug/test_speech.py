@@ -26,7 +26,7 @@ async def test_original_upload_and_outcome_survive_reopening(
     assert capture is not None
     capture.finish("Licht an." if error is None else None, error)
     reopened = SpeechDebugStore(tmp_path, lambda: settings)
-    records = await reopened.list_async()
+    records = (await reopened.list_async()).recordings
     assert len(records) == 1
     record = records[0]
     assert record["text"] == ("Licht an." if error is None else None)
@@ -58,7 +58,7 @@ async def test_speech_metadata_write_error_keeps_a_published_pair(
     capture = store.begin(b"probe audio", "audio/wav")
     assert capture is not None
     capture.finish("test transcript", None)
-    records = await store.list_async()
+    records = (await store.list_async()).recordings
     if replacement_finished:
         (record,) = records
         assert await store.audio_async(record["recording_id"]) == (b"probe audio", "audio/wav")
@@ -83,11 +83,11 @@ async def test_debug_must_be_enabled_at_admission_and_publication_and_clear_work
     with pytest.raises(SpeechDebugDisabledError):
         await store.list_async()
     settings["enabled"] = True
-    assert await store.list_async() == []
+    assert (await store.list_async()).recordings == []
     capture = store.begin(b"retained", "audio/wav")
     assert capture is not None
     capture.finish("retained text", None)
-    record = (await store.list_async())[0]
+    record = (await store.list_async()).recordings[0]
     directory = DataDirectoryLayout(tmp_path).debug / "speech"
     partial = directory / f".{record['recording_id']}.json.{uuid4().hex}.tmp"
     partial.write_text("partial transcript")
@@ -100,7 +100,7 @@ async def test_debug_must_be_enabled_at_admission_and_publication_and_clear_work
     assert not partial.exists()
     assert unrelated.read_text() == "unrelated"
     settings["enabled"] = True
-    assert await store.list_async() == []
+    assert (await store.list_async()).recordings == []
 
 
 @pytest.mark.asyncio
@@ -116,12 +116,12 @@ async def test_retention_removes_oldest_audio_and_results_and_applies_a_smaller_
         assert capture is not None
         capture.finish(str(index), None)
         await store.list_async()
-    assert [record["text"] for record in await store.list_async()] == ["2", "1"]
+    assert [record["text"] for record in (await store.list_async()).recordings] == ["2", "1"]
     directory = DataDirectoryLayout(tmp_path).debug / "speech"
     (directory / f".stt_unfinished.json.{uuid4().hex}.tmp").write_text("partial transcript")
     settings["speech_recording_limit"] = 1
     await store.prune_async()
-    records = await store.list_async()
+    records = (await store.list_async()).recordings
     assert [record["text"] for record in records] == ["2"]
     assert len(list(directory.iterdir())) == 2
     for recording_id in ("../outside", records[0]["recording_id"].upper()):
@@ -140,7 +140,7 @@ async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
     capture = store.begin(b"keep this audio", "audio/wav")
     assert capture is not None
     capture.finish("first", None)
-    recording_id = (await store.list_async())[0]["recording_id"]
+    recording_id = (await store.list_async()).recordings[0]["recording_id"]
     directory = DataDirectoryLayout(tmp_path).debug / "speech"
     healthy = store.begin(b"healthy audio", "audio/wav")
     assert healthy is not None
@@ -150,7 +150,9 @@ async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
     capture = store.begin(b"new audio", "audio/wav")
     assert capture is not None
     capture.finish("second", None)
-    assert [record["text"] for record in await store.list_async()] == ["healthy"]
+    listing = await store.list_async()
+    assert listing.unreadable_count == 1
+    assert [record["text"] for record in listing.recordings] == ["healthy"]
     with pytest.raises(PermissionError):
         await store.prune_async()
     assert (directory / f"{recording_id}.audio").read_bytes() == b"keep this audio"

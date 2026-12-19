@@ -53,6 +53,12 @@ class SpeechDebugDisabledError(PermissionError):
 
 
 @dataclass(frozen=True)
+class SpeechDebugListing:
+    recordings: list[dict[str, Any]]
+    unreadable_count: int
+
+
+@dataclass(frozen=True)
 class SpeechDebugCapture:
     """One enabled-at-admission capture, finalized without delaying transcription."""
 
@@ -118,7 +124,7 @@ class SpeechDebugStore:
             _LOGGER.warning("Speech debug capture could not be initialized", exc_info=True)
             return None
 
-    async def list_async(self) -> list[dict[str, Any]]:
+    async def list_async(self) -> SpeechDebugListing:
         return await _TRACE_THREAD.call_async(self._inspect)
 
     async def audio_async(self, recording_id: str) -> tuple[bytes, str]:
@@ -167,9 +173,9 @@ class SpeechDebugStore:
             raise ValueError("Invalid speech debug metadata")
         return data
 
-    def _list(self, *, inspection: bool = False) -> list[dict[str, Any]]:
+    def _list(self, *, inspection: bool = False) -> SpeechDebugListing:
         if not self._check_directory():
-            return []
+            return SpeechDebugListing([], 0)
         records = []
         unreadable = 0
         for path in self._directory.iterdir():
@@ -187,13 +193,14 @@ class SpeechDebugStore:
                 _LOGGER.warning("Skipped unreadable speech debug metadata (count=%d)", unreadable)
             elif not unreadable and self._list_failures.ended("metadata"):
                 _LOGGER.info("Speech debug metadata readable again")
-        return sorted(records, key=lambda record: record["timestamp"], reverse=True)
+        records.sort(key=lambda record: record["timestamp"], reverse=True)
+        return SpeechDebugListing(records, unreadable)
 
     def _ensure_enabled(self) -> None:
         if not self._settings().get("enabled", False):
             raise SpeechDebugDisabledError("Debug mode is not enabled")
 
-    def _inspect(self) -> list[dict[str, Any]]:
+    def _inspect(self) -> SpeechDebugListing:
         self._ensure_enabled()
         return self._list(inspection=True)
 
@@ -260,7 +267,7 @@ class SpeechDebugStore:
             _LOGGER.warning("Speech debug capture could not be saved", exc_info=True)
 
     def _prune(self) -> None:
-        records = self._list()
+        records = self._list().recordings
         limit = self._settings().get("speech_recording_limit", 10)
         for record in records[limit:]:
             recording_id = record["recording_id"]

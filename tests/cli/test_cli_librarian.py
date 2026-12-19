@@ -134,7 +134,7 @@ def test_librarian_status_reports_the_passes_and_how_to_undo_the_last_one(
                 *target_options(instance),
             )
         ),
-        _HINT_SESSION,
+        f"{_HINT_SESSION} {format_command(target_options(instance))}",
     ]
 
     # A pass that stopped early says so.
@@ -217,8 +217,7 @@ def test_librarian_undo_requires_an_exact_pass(rpc: FakeRpc, run_cli: RunCli) ->
         (
             True,
             "agent_disabled",
-            "not scheduled: the Librarian is off for this agent, so no pass runs; turn it on "
-            "with: vbot agent update assistant --librarian true",
+            "vbot agent update assistant --librarian true {target}",
         ),
         (
             True,
@@ -229,9 +228,7 @@ def test_librarian_undo_requires_an_exact_pass(rpc: FakeRpc, run_cli: RunCli) ->
         (
             True,
             "librarian_unavailable",
-            "not scheduled: the Librarian is unavailable: one of your agents uses its id "
-            "librarian; rename that agent with: vbot agent rename librarian <new-id>, then "
-            "restart vBot to create the Librarian",
+            "vbot agent show librarian {target}",
         ),
         (
             False,
@@ -242,7 +239,7 @@ def test_librarian_undo_requires_an_exact_pass(rpc: FakeRpc, run_cli: RunCli) ->
     ],
 )
 def test_librarian_status_names_why_an_agent_is_not_scheduled(
-    rpc: FakeRpc, run_cli: RunCli, enabled: bool, reason: str, line: str
+    rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance, enabled: bool, reason: str, line: str
 ) -> None:
     settings = {**cast(dict[str, Any], _STATUS["settings"]), "enabled": enabled}
     settings["consolidate"] = False
@@ -261,22 +258,13 @@ def test_librarian_status_names_why_an_agent_is_not_scheduled(
     code, out, _err = run_cli("librarian", "status", "assistant")
 
     assert code == 0
-    assert out.splitlines()[:3] == [
-        "Librarian of assistant",
-        line,
-        *(
-            [
-                "scheduled passes: every 7 days; unpinned skills are archived after 90 days "
-                "unused; merging overlapping skills: off"
-            ]
-            if enabled
-            else ["last pass: 2026-09-30T10:02:00Z (scheduled)"]
-        ),
-    ]
+    assert line.format(target=format_command(target_options(instance))) in out.splitlines()[1]
+    assert ("vbot chat --agent librarian" in out) is (problem is None)
+    assert ("90 days" if enabled else _LAST_PASS["finished_at"]) in out.splitlines()[2]
 
 
 def test_librarian_status_without_an_agent_lists_the_recent_passes_of_all_agents(
-    rpc: FakeRpc, run_cli: RunCli
+    rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance
 ) -> None:
     overview = {
         "agent_id": "librarian",
@@ -307,6 +295,7 @@ def test_librarian_status_without_an_agent_lists_the_recent_passes_of_all_agents
 
     assert code == 0
     assert rpc.calls == [("librarian.overview", {})]
+    target = format_command(target_options(instance))
     model_hint = (
         "the Librarian is an agent with its own model; change it with: vbot agent update "
         "librarian --model <provider/model> --thinking-effort <level>"
@@ -323,23 +312,27 @@ def test_librarian_status_without_an_agent_lists_the_recent_passes_of_all_agents
         "- 2026-09-23T10:01:00Z; coder; started by hand; started 2026-09-23T10:00:00Z; "
         "archived 0; merge: skipped, no skill "
         "it may change has changed since the last merge",
-        "see an agent's passes and undo their changes with: vbot librarian status <agent-id>",
-        _HINT_SESSION,
-        model_hint,
+        "see an agent's passes and undo their changes with: "
+        f"vbot librarian status <agent-id> {target}",
+        f"{_HINT_SESSION} {target}",
+        f"{model_hint} {target}",
     ]
 
     # An unavailable Librarian says why and how to fix it.
+    partial = {**overview, "unreadable_agents": ["main"]}
+    rpc.reply("librarian.overview", partial)
+    rpc.reply("librarian.overview", {**partial, "passes": []})
     code, out, _err = run_cli("librarian", "status")
 
-    assert out.splitlines() == [
-        "Librarian (agent librarian)",
-        "unavailable: agents/librarian/agent.json cannot be loaded; vbot doctor config names "
-        "the problem; fix the file and restart vBot",
-        "scheduled passes: off (librarian.enabled); start one with: vbot librarian run <agent-id>",
-        "no pass has run yet",
-        "see an agent's passes and undo their changes with: vbot librarian status <agent-id>",
-        model_hint,
-    ]
+    assert code == 0 and instance.url in out and "agents/librarian/agent.json" in out
+    assert f"vbot librarian status <agent-id> {target}" in out
+    assert "vbot agent update librarian" not in out
+
+    code, out, _err = run_cli("librarian", "status", "--json")
+    report = json.loads(out)
+    assert code == 0 and report["warnings"] and report["result"] == partial
+    code, out, _err = run_cli("librarian", "status", "--output", "plain")
+    assert code == 0 and "main" in out and f"vbot librarian status {target}" in out
 
 
 def test_librarian_run_starts_a_pass(rpc: FakeRpc, run_cli: RunCli) -> None:

@@ -2,7 +2,7 @@
 
 ## Server activity and Recall
 
-Use `vbot activity list` to see background operations, their progress and any reported failure or required action. Add `--all` for every reported operation. Use `vbot recall status` for the server's conversation-search backend, semantic indexing progress and its last error. If the user wants to rebuild the search index, the WebUI offers Rebuild under Settings > Conversation search when a rebuild is available.
+Use `vbot activity list` to see background operations, their progress and any reported failure or required action. Follow `Next:` (`--cursor` with `next_cursor` in JSON) or add `--all` for every reported operation in one snapshot. Use `vbot recall status` for the server's conversation-search backend, semantic indexing progress and its last error. If the user wants to rebuild the search index, the WebUI offers Rebuild under Settings > Conversation search when a rebuild is available.
 
 ## Logs
 

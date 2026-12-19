@@ -330,10 +330,12 @@ async def test_paging_one_oversized_log_line_keeps_utf8_characters_whole(
     page = await viewer.read_file("2026-05-11")
     fragments = [page["entries"][0]["raw"]]
     while (before := page["next_before"]) is not None:
+        assert page["entries"][0]["fragment"] is True
         page = await viewer.read_file("2026-05-11", before=before)
         assert page["next_before"] is None or page["next_before"] < before
         fragments.append(page["entries"][0]["raw"])
     assert "".join(reversed(fragments)) == line
+    assert "fragment" not in page["entries"][0]
 
 
 @pytest.mark.asyncio

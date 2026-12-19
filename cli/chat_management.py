@@ -655,18 +655,24 @@ def _accepted_receipt(
     message = _text(result.data.get("content")) if result and result.ok else None
     truncated = bool(result and result.ok and result.data.get("truncated"))
     errors = [f"{name}: {payload.message}" for name, payload in reads.items() if not payload.ok]
-    next_wait = (
-        _wait_command(instance, replace(request, agent=report.agent), report.session_id, run_id)
-        if available and run_id and request.wait_seconds is not None
-        else None
-    )
+    next_command = None
+    transcript = None
+    if available and run_id:
+        canonical = replace(request, agent=report.agent)
+        if truncated:
+            transcript = _transcript_command(instance, canonical, report.session_id, run_id)
+        next_command = (
+            _wait_command(instance, canonical, report.session_id, run_id)
+            if request.wait_seconds is not None
+            else transcript
+        )
     if request.json_output:
         _print_json(
             report.json_object(
                 status="accepted",
                 run_id=run_id,
                 input_state=data.get("input_state"),
-                **({"next_command": next_wait} if next_wait else {}),
+                **({"next_command": next_command} if next_command else {}),
                 session_available=available,
                 message=message or "",
                 error="\n".join(errors) or None,
@@ -686,14 +692,17 @@ def _accepted_receipt(
         lines.append(f"Recorded input state: {inline_text(state)}.")
     if not available:
         lines.append("Its Session is no longer available.")
-    if truncated:
-        lines.append("Note: the recovered answer shows its last 6000 characters.")
     failed = next((payload for payload in reads.values() if not payload.ok), None)
     if failed is not None:
         lines.append("Message acceptance is confirmed. Some inspection requests failed:")
         lines.extend(errors)
-    if next_wait:
-        lines.append(f"Next: {next_wait}")
+    if transcript:
+        notice = f"Note: the recovered answer shows its last 6000 characters.\nNext: {transcript}"
+        lines.append(notice)
+        if failed is None and not request.json_output and output_mode.get() == "plain":
+            print(notice, file=sys.stderr, flush=True)
+    elif next_command:
+        lines.append(f"Next: {next_command}")
     elif available:
         status_command = _chat_command(
             instance, report.agent, report.session_id, "--command", "/status"
@@ -785,6 +794,12 @@ def _run_outcome(
     elif not timeline.stream_text and timeline.message:
         print(timeline.message, flush=True)
 
+    if timeline.events_truncated and not request.json_output:
+        print(
+            "Note: Some Run events are missing. Tool details and Usage can be incomplete.",
+            file=sys.stderr,
+            flush=True,
+        )
     model = timeline.model or "unknown"
     kind = "Ephemeral Session" if report.ephemeral else "Session"
     where = f"in {kind} {session_id} (Agent {request.agent}, Model {model})"
@@ -798,10 +813,6 @@ def _run_outcome(
         )
     if status == "completed":
         lines = [f"completed {where}"]
-        if timeline.events_truncated:
-            lines.append(
-                "Note: earlier Run events are no longer retained; Tool details may be incomplete."
-            )
         if report.ignored_ephemeral:
             lines.append(
                 f"Note: Session {session_id} is not ephemeral; --ephemeral applies only "
@@ -1024,7 +1035,7 @@ class _RunTimeline:
         if isinstance(sequence, int) and not isinstance(sequence, bool):
             if sequence <= self.last_sequence:
                 return self.finished
-            if not self.last_sequence and sequence > 1:
+            if sequence > self.last_sequence + 1:
                 self.events_truncated = True
             self.last_sequence = sequence
         kind = event.get("type")

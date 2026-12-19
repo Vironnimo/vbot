@@ -254,6 +254,8 @@ def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: in
                 fragment += 1
             region_start = read_start + fragment
             parsed = _parse_lines(data[fragment:], region_start, skip_leading_fragment=False)
+            if parsed:
+                parsed[0].fields["fragment"] = True
         visible = [entry.fields for entry in parsed if entry.visible]
         found = len(visible) > limit if limit > 0 else bool(parsed)
         if found or read_start == 0 or capped:

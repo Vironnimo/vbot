@@ -30,13 +30,13 @@ from core.database import (
     UnregisteredDatabase,
     canonical_database_path,
     describe_config_backup,
-    list_config_backups,
     open_database,
     read_marker,
     read_verified_manifest,
     reserve_config_backup,
     restore_config_backup,
     restore_data_snapshot,
+    scan_config_backups,
     snapshot_root,
     snapshot_summaries,
     snapshot_summary,
@@ -365,20 +365,25 @@ def data_store_config_backup_list(instance: ServerInstance) -> CommandResult:
     if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     try:
-        backups = list_config_backups(instance.data_dir)
+        backups, unreadable = scan_config_backups(instance.data_dir)
     except DatabaseError as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance)
     items = []
     for index, backup in enumerate(backups):
-        older = backups[index + 1].files if index + 1 < len(backups) else {}
+        older = backups[index + 1] if index + 1 < len(backups) else None
         item = backup.summary()
-        item["changed"] = sorted(
-            path
-            for path in backup.files.keys() | older.keys()
-            if backup.files.get(path) != older.get(path)
+        item["compared_to"] = older.backup_id if older else None
+        item["changed"] = (
+            sorted(
+                path
+                for path in backup.files.keys() | older.files.keys()
+                if backup.files.get(path) != older.files.get(path)
+            )
+            if older
+            else []
         )
         items.append(item)
-    return _json_list(instance, "config_backups", items)
+    return _json_list(instance, "config_backups", items, {"unreadable_backup_ids": unreadable})
 
 
 def data_store_config_backup_show(instance: ServerInstance, backup_id: str) -> CommandResult:

@@ -159,7 +159,7 @@ def test_desktop_transcription_preserves_native_audio_across_the_provider_wire(
                     assert (recording.samplerate, recording.channels) == (48_000, 1)
                     assert recording.buffer_read(recording.frames, dtype="int16") == pcm
 
-            (capture,) = server.portal.call(debug.list_async)
+            (capture,) = server.portal.call(debug.list_async).recordings
             response = server.get(f"/api/debug/speech/{capture['recording_id']}/audio")
             assert response.headers["content-type"] == "audio/flac"
             assert response.content == uploaded
@@ -289,7 +289,7 @@ async def test_debug_speech_audio_is_exact_and_authorization_follows_the_live_sw
     capture = store.begin(audio, media_type)
     assert capture is not None
     capture.finish("transcription sentinel", None)
-    recording_id = (await store.list_async())[0]["recording_id"]
+    recording_id = (await store.list_async()).recordings[0]["recording_id"]
     url = f"/api/debug/speech/{recording_id}/audio"
     with TestClient(create_app(runtime=runtime)) as client:
         response = client.get(url)

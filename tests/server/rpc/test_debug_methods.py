@@ -216,11 +216,17 @@ async def test_speech_list_and_clear_use_the_server_store_with_independent_reten
     record = listed["recordings"][0]
     assert record["text"] == "Licht an."
     assert record["audio_url"] == f"/api/debug/speech/{record['recording_id']}/audio"
+    metadata = DataDirectoryLayout(tmp_path).debug / "speech" / "stt_unreadable.json"
+    metadata.write_text("{", encoding="utf-8")
+    assert await rpc_result(state, "debug.speech_list") == {
+        "recordings": [record],
+        "unreadable_count": 1,
+    }
     _seed_traces(tmp_path)
     state.runtime.storage.update_settings_sections({"debug": {"enabled": False}})
     assert await rpc_result(state, "debug.speech_clear") == {"cleared": True}
     state.runtime.storage.update_settings_sections({"debug": {"enabled": True}})
-    assert await rpc_result(state, "debug.speech_list") == {"recordings": []}
+    assert await rpc_result(state, "debug.speech_list") == {"recordings": [], "unreadable_count": 0}
     assert len(DebugTraceStore(tmp_path, 50).get_traces()) == 3
 
 

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         list_config_backups,
         purge_config_backup_files,
         read_config_backup,
+        scan_config_backups,
     )
     from core.database.database import Database, open_database, open_offline_database
     from core.database.disposable import DisposableDatabase, ProjectionFailure, projection_failure
@@ -218,6 +219,7 @@ _EXPORT_MODULES = {
     "restore_data_snapshot": "core.database.recovery",
     "restore_update_snapshot": "core.database.update_rollback",
     "retire_core_databases": "core.database.recovery",
+    "scan_config_backups": "core.database.config_backups",
     "snapshot_root": "core.database.snapshots",
     "snapshot_summaries": "core.database.snapshots",
     "snapshot_summary": "core.database.snapshots",
@@ -324,6 +326,7 @@ __all__ = [
     "restore_data_snapshot",
     "restore_update_snapshot",
     "retire_core_databases",
+    "scan_config_backups",
     "snapshot_root",
     "snapshot_summaries",
     "snapshot_summary",

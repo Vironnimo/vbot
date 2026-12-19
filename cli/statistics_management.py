@@ -351,7 +351,7 @@ def _format_overview(section: Section, window: object) -> str:
             f"runs={_int(previous_runs.get('total'))}"
         )
     else:
-        lines.append("previous window: none (all-time report; pass --since to compare)")
+        lines.append("previous window: none")
 
     lines.append("")
     lines.append("by origin:")
@@ -594,7 +594,7 @@ def _format_runs(section: Section, window: object) -> str:
             f"user_duration_p90={_duration(previous_user.get('duration_p90_ms'))}"
         )
     else:
-        lines.append("previous window: none (all-time report; pass --since to compare)")
+        lines.append("previous window: none")
     cancelled = _mapping(section.get("cancelled"))
     lines.append(
         f"cancelled: runs={_int(cancelled.get('runs'))} "

@@ -102,15 +102,33 @@ def debug_speech_recordings(
     if not payload.ok:
         return payload.to_command_result()
     rows = payload.data.get("recordings")
-    if not isinstance(rows, list) or any(
-        not isinstance(row, dict) or not isinstance(row.get("recording_id"), str) for row in rows
+    unreadable = payload.data.get("unreadable_count", 0)
+    if (
+        type(unreadable) is not int
+        or unreadable < 0
+        or not isinstance(rows, list)
+        or any(
+            not isinstance(row, dict) or not isinstance(row.get("recording_id"), str)
+            for row in rows
+        )
     ):
         return CommandResult(
             ok=False, message="RPC result missing speech recordings", instance=instance
         )
     list_command = ("vbot", "debug", "speech", "list")
+    warning = f"Incomplete recording list. Unreadable metadata files: {unreadable}. Retry later."
     if recording_id is not None:
         row = next((row for row in rows if row["recording_id"] == recording_id), None)
+        if row is None and unreadable:
+            retry = format_command(
+                ("vbot", "debug", "speech", "show", recording_id, *target_options(instance))
+            )
+            return CommandResult(
+                False,
+                f"{warning}\nNext: {retry}",
+                instance,
+                data={"recording_id": recording_id, "unreadable_count": unreadable},
+            )
         if row is None:
             return CommandResult(
                 ok=False,
@@ -129,9 +147,11 @@ def debug_speech_recordings(
     selected = rows if all_rows else rows[offset : offset + limit]
     next_offset = offset + len(selected) if offset + len(selected) < len(rows) else None
     lines = [
-        f"Speech recordings: {len(rows)} retained, newest first. "
+        f"Speech recordings: {len(rows)} readable, newest first. "
         f"Showing {len(selected)} from offset {offset}."
     ]
+    if unreadable:
+        lines.append(warning)
     for row in selected:
         state = "failed" if row.get("error") is not None else "transcribed"
         lines.append(
@@ -157,6 +177,7 @@ def debug_speech_recordings(
         ok=True,
         instance=instance,
         message="\n".join(lines),
+        attention=(warning,) if unreadable else (),
         data={
             "recordings": [
                 public_fields(
@@ -165,6 +186,7 @@ def debug_speech_recordings(
                 for row in selected
             ],
             "total": len(rows),
+            "unreadable_count": unreadable,
             "offset": offset,
             "next_offset": next_offset,
         },
