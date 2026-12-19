@@ -237,6 +237,10 @@ export default Object.freeze({
   'chat.stopAllNothing': 'Nothing is running in this Session.',
   'chat.stopAllDone': 'Stopped all work in this Session.',
   'chat.stopAllError': 'Could not stop everything.',
+  'chat.subAgentStoppedRefreshError':
+    'Stopped the selected work. The Sub-Agent status could not be refreshed.',
+  'chat.subAgentUnchangedRefreshError':
+    'Nothing was stopped. The Sub-Agent status could not be refreshed.',
   'chat.moveToBackground': 'Move to background',
   'chat.compactNow': 'Compact now',
   'chat.contextCardTitle': 'Context',
