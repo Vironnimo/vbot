@@ -126,6 +126,14 @@ class SessionArchiveLedger:
             lambda connection: _store_archive.update_facts(connection, entry_key, patch)
         )
 
+    def pending_current_repair(self, agent_id: str, session_id: str) -> bool:
+        """Whether a missing personal chat still awaits its archive cleanup."""
+        return self._store._read(
+            lambda connection: _store_archive.pending_current_repair(
+                connection, agent_id, session_id
+            )
+        )
+
     def finish_cleanup(self, entry_key: int) -> None:
         self._store._execute_write(
             lambda connection: _store_archive.finish_cleanup(connection, entry_key)

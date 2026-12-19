@@ -121,7 +121,7 @@ class AgentRoster:
         for agent_path, raw_agent in loaded:
             try:
                 if raw_agent.current_session_id and raw_agent.id not in live:
-                    raw_agent = self._owner._clear_current_session(raw_agent)
+                    raw_agent = self._owner._repair_current_session(raw_agent)
                 if raw_agent.builtin is not None:
                     builtin_agents[raw_agent.id] = _apply_defaults(raw_agent, defaults)
                     continue

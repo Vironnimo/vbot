@@ -403,6 +403,24 @@ def abandon(connection: sqlite3.Connection, entry_key: int) -> None:
     )
 
 
+def pending_current_repair(connection: sqlite3.Connection, agent_id: str, session_id: str) -> bool:
+    """Only archived Sessions whose Identity Agent survives need a new current pointer."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM sessions AS s "
+            "JOIN archive_entry_sessions AS m ON m.session_key = s.session_key "
+            "JOIN archive_entries AS e ON e.entry_key = m.entry_key "
+            f"WHERE {_store_mutations.archived_identity_session('s')} "
+            "AND s.session_id = ? AND e.cleanup_pending = 1 "
+            "AND NOT EXISTS (SELECT 1 FROM sessions AS live WHERE live.state = 'live' "
+            "AND live.project_id = '' AND live.agent_id = s.agent_id AND live.session_id = s.session_id) "
+            "LIMIT 1",
+            (agent_id, session_id),
+        ).fetchone()
+        is not None
+    )
+
+
 def finish_cleanup(connection: sqlite3.Connection, entry_key: int) -> None:
     connection.execute(
         "UPDATE archive_entries SET cleanup_pending = 0 WHERE entry_key = ?", (entry_key,)

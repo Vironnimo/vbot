@@ -941,10 +941,7 @@ class AgentStore:
         remain: the Agent then opens a new Session with its next message. If the
         removed session was not the current one, the pointer is left untouched.
 
-        Reads the stored config side-effect-free (not through :meth:`get`):
-        ``get`` would clear the pointer the instant it sees it dangling at the
-        just-removed id, preempting the last-active landing this method exists
-        to provide.
+        Read the stored config before any normalization to respect a newer selection.
         """
         with self._change():
             agent_path = self._require_agent_path(agent_id)
@@ -955,11 +952,7 @@ class AgentStore:
             ) or agent.current_session_id != removed_session_id:
                 return _apply_defaults(agent, self._agent_defaults())
 
-            landing_session_id = self._session_manager().newest_session_id(agent_id) or ""
-            updated_agent = replace(
-                agent, current_session_id=landing_session_id, updated_at=utc_now_timestamp()
-            )
-            self._write_agent(updated_agent)
+            updated_agent = self._repair_current_session(agent, removed=True)
             return _apply_defaults(updated_agent, self._agent_defaults())
 
     def configuration_revision(self, agent_id: str) -> str:
@@ -1226,7 +1219,7 @@ class AgentStore:
         return [
             agent
             if agent.id in live or not agent.current_session_id
-            else self._clear_current_session(agent)
+            else self._repair_current_session(agent)
             for agent in agents
         ]
 
@@ -1252,13 +1245,22 @@ class AgentStore:
         )
         return {pointers[address] for address in live}
 
-    def _clear_current_session(self, agent: Agent) -> Agent:
-        """Clear *agent*'s dangling current-Session pointer; no Session is created."""
+    def _repair_current_session(self, agent: Agent, *, removed: bool = False) -> Agent:
+        """A read racing archive cleanup makes the same selection as the archive."""
+        sessions = self._session_manager()
+        if not removed:
+            removed = sessions.archive_ledger.pending_current_repair(
+                agent.id, agent.current_session_id
+            )
+        landing = sessions.newest_session_id(agent.id) if removed else None
         # A repair that a data snapshot defers retries after it (``_repairing_read``).
         with document_change(self._agent_path(agent.id), wait=False):
-            updated_agent = replace(agent, current_session_id="", updated_at=utc_now_timestamp())
+            updated_agent = replace(
+                agent, current_session_id=landing or "", updated_at=utc_now_timestamp()
+            )
             self._write_agent(updated_agent)
-        _LOGGER.info("Dangling current Session pointer cleared (agent=%s)", agent.id)
+        if not removed:
+            _LOGGER.info("Dangling current Session pointer cleared (agent=%s)", agent.id)
         return updated_agent
 
     def _validate_current_session(self, agent_id: str, session_id: Any) -> None:
