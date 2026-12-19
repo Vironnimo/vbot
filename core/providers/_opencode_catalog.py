@@ -186,6 +186,7 @@ def _chat_model(
     return replace(
         model,
         family=family if isinstance(family, str) and family else model.family,
+        pricing=_text_pricing(raw, provider_id, model.model_id),
         metadata={provider_id.replace("-", "_"): facts} if facts else {},
         context_window=_limit(limits.get("context")) or model.context_window,
         max_output_tokens=_limit(limits.get("output")) or model.max_output_tokens,
