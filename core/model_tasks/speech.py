@@ -622,7 +622,7 @@ def _extension_for_audio(media_type: str, fallback_format: str) -> str:
     media_type_lower = media_type.split(";", 1)[0].lower().strip()
     if media_type_lower in {"audio/mpeg", "audio/mp3"}:
         return "mp3"
-    if media_type_lower == "audio/wav":
+    if media_type_lower in {"audio/wav", "audio/x-wav"}:
         return "wav"
     if media_type_lower == "audio/aac":
         return "aac"
