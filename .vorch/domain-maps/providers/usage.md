@@ -19,7 +19,7 @@ The frozen serializable projection is:
 
 `report(connections=None)` collects every usable Account of each supported, usable Connection in resolver order. The optional filters accept a base Connection id for all its Accounts or a full `provider:connection:account` for one. Overlapping filters select a target once. The hourly collector uses the same unfiltered selection. A snapshot needs windows, enabled credits or an error. A balance alone counts as an available measurement in both the Overview and Limits.
 
-The CLI passes repeated `provider usage --connection` filters as one `connections` list. Live and historical output identify named Accounts by their full address. Live output includes used and derived remaining percentages, reset timestamps, window units, credits (USD with cents), and per-Account errors.
+The CLI passes repeated `provider usage --connection` filters as one `connections` list. Live and historical output identify named Accounts by their full address. Both show credits (USD with cents) even without a limit window, plus per-Account errors, used and remaining percentages, reset timestamps and window units when available.
 
 ## Passive observations
 

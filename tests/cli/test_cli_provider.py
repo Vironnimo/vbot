@@ -366,16 +366,36 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                         {
                             "connection": "openai:subscription",
                             "account": "work",
+                            "credits": {"enabled": True, "balance": 0.25, "unit": None},
                             "windows": [{"label": "5h", "used_percent": 42.0, "reset_at": "-"}],
+                        },
+                        {
+                            "connection": "openrouter:api-key",
+                            "credits": {"enabled": True, "balance": 14.25, "unit": "USD"},
+                            "windows": [],
                         },
                         {"connection": "broken:api-key", "error": "timeout"},
                     ],
-                }
+                },
+                {
+                    "sampled_at": "2026-08-01T11:00:00+00:00",
+                    "providers": [
+                        {
+                            "connection": "openrouter:api-key",
+                            "credits": {"enabled": True, "balance": 11.5, "unit": "USD"},
+                            "windows": [],
+                        }
+                    ],
+                },
             ],
             [
                 "- 2026-08-01T10:00:00+00:00",
+                "  openai:subscription:work: credits: 0.25 credits",
                 "  openai:subscription:work: - 5h: used=42% remaining=58% reset_at=-",
+                "  openrouter:api-key: credits: 14.25 USD",
                 "  broken:api-key: error: timeout",
+                "- 2026-08-01T11:00:00+00:00",
+                "  openrouter:api-key: credits: 11.50 USD",
             ],
             id="samples",
         ),
