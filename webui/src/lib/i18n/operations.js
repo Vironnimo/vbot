@@ -507,6 +507,7 @@ export default Object.freeze({
   'cron.card.noDelivery': 'no delivery',
   'cron.card.deliversTo': 'answers to {target}',
   'cron.card.toCaller': 'answers to the calling program',
+  'cron.card.toCallerAndTarget': 'answers to the calling program and {target}',
   'cron.detail.lastResult': 'Last result',
   'cron.delivery.waiting':
     '{count} notifications awaiting delivery. Unsent messages retry automatically.',

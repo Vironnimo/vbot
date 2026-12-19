@@ -877,10 +877,10 @@ def _format_job_row(job: object) -> str:
     status = _string_or_default(job.get("status"), "?")
     schedule = _format_schedule(job)
     raw_remaining_runs = job.get("remaining_runs")
-    if job.get("schedule_type") == "startup" and job.get("startup_mode") == "once":
-        remaining_runs = "0" if status == "completed" else "1"
-    elif isinstance(raw_remaining_runs, int):
+    if type(raw_remaining_runs) is int:
         remaining_runs = str(raw_remaining_runs)
+    elif job.get("schedule_type") == "startup" and job.get("startup_mode") == "once":
+        remaining_runs = "0" if status == "completed" else "1"
     else:
         remaining_runs = "1" if job.get("schedule_type") == "once" else "unlimited"
     next_fire_at = _string_or_default(job.get("next_fire_at"), "-")

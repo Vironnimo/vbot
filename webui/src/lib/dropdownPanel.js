@@ -11,7 +11,13 @@ const OFFSET = 4;
 // The scroll area's default cap; `computePanelPosition`'s `maxHeight` moves it.
 const MAX_HEIGHT = 240;
 const FLIP_THRESHOLD = 200;
-const STATUS_DOTS = new Set(['idle', 'running', 'waiting', 'unread']);
+const STATUS_DOTS = new Set([
+  'idle',
+  'approval',
+  'running',
+  'waiting',
+  'unread',
+]);
 
 /**
  * Optional per-option decorations shared by both Dropdown variants:

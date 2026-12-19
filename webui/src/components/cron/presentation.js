@@ -611,11 +611,10 @@ export function nextRunText(job) {
 }
 
 export function remainingRunsLabel(job) {
+  if (Number.isInteger(job?.remaining_runs)) return String(job.remaining_runs);
   if (job?.schedule_type === 'startup' && job.startup_mode === 'once')
     return job.status === 'completed' ? '0' : '1';
-  return job?.remaining_runs === null
-    ? t('cron.detail.unlimited')
-    : String(job?.remaining_runs ?? 0);
+  return job?.remaining_runs === null ? t('cron.detail.unlimited') : '0';
 }
 
 export function statusLabel(status) {
@@ -852,12 +851,15 @@ function sessionPart(job) {
 }
 
 function deliveryPart(job) {
-  if (job.schedule_type === 'task') return t('cron.card.toCaller');
+  const task = job.schedule_type === 'task';
   const kind = job.delivery?.kind;
   if (kind !== CRON_DELIVERY_APP && kind !== CRON_DELIVERY_CHAT) {
-    return t('cron.card.noDelivery');
+    return task ? t('cron.card.toCaller') : t('cron.card.noDelivery');
   }
-  return t('cron.card.deliversTo', { target: deliverySummary(job) });
+  const target = deliverySummary(job);
+  return task
+    ? t('cron.card.toCallerAndTarget', { target })
+    : t('cron.card.deliversTo', { target });
 }
 export function isTerminalJob(job) {
   return (

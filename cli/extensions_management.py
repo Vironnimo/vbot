@@ -21,6 +21,7 @@ from typing import Any
 from cli._input import _read_stdin_utf8, _read_text_file, document_file_review
 from cli._pagination import list_result
 from cli._recovery import suggest_options
+from cli.formatting import bool_text, inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
@@ -423,12 +424,13 @@ def _public_extension(row: object) -> dict[str, Any]:
     )
     if isinstance(capabilities := row.get("capabilities"), dict):
         result["capabilities"] = public_fields(
-            capabilities, "hooks", "recall_backends", "startup", "shutdown"
+            capabilities, "hooks", "recall_backends", "interaction_handlers", "startup", "shutdown"
         )
-        if isinstance(tools := capabilities.get("tools"), list):
-            result["capabilities"]["tools"] = [
-                public_fields(tool, "name", "ready") for tool in tools if isinstance(tool, dict)
-            ]
+        for key, state in (("tools", "ready"), ("commands", "registered")):
+            if isinstance(items := capabilities.get(key), list):
+                result["capabilities"][key] = [
+                    public_fields(item, "name", state) for item in items if isinstance(item, dict)
+                ]
     return result
 
 
@@ -605,6 +607,18 @@ def _format_capabilities(capabilities: object) -> str:
     tools = capabilities.get("tools")
     if isinstance(tools, list) and tools:
         parts.append(f"tools: {', '.join(_format_tool_entry(tool) for tool in tools)}")
+    commands = capabilities.get("commands")
+    if isinstance(commands, list) and commands:
+        summary = ", ".join(
+            f"/{inline_text(command.get('name'))} "
+            f"(registered={bool_text(command.get('registered'))})"
+            for command in commands
+            if isinstance(command, dict)
+        )
+        parts.append(f"commands: {summary}")
+    handlers = capabilities.get("interaction_handlers")
+    if isinstance(handlers, list) and handlers:
+        parts.append(f"interaction_handlers: {', '.join(map(inline_text, handlers))}")
     backends = capabilities.get("recall_backends")
     if isinstance(backends, list) and backends:
         parts.append(f"recall_backends: {', '.join(str(backend) for backend in backends)}")

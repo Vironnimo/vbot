@@ -380,6 +380,25 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
     ]
 
 
+def test_cron_list_keeps_the_startup_budget_after_failure(rpc: FakeRpc, run_cli: RunCli) -> None:
+    startup = {"schedule_type": "startup", "startup_mode": "once"}
+    jobs = [
+        {**startup, "id": "finished", "status": "completed", "remaining_runs": 0},
+        {**startup, "id": "admitted", "status": "failed", "remaining_runs": 0},
+        {**startup, "id": "refused", "status": "failed", "remaining_runs": 1},
+    ]
+    rpc.reply("automation.list", {"jobs": jobs})
+
+    code, out, _ = run_cli("automation", "list")
+    assert code == 0
+    counts = [int(value) for value in re.findall(r"remaining_runs=(\d+)", out)]
+    code, data, _ = run_cli("automation", "list", "--json")
+    assert code == 0
+    assert (
+        counts == [row["remaining_runs"] for row in json.loads(data)["result"]["jobs"]] == [0, 0, 1]
+    )
+
+
 def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("automation.list", {"jobs": []})
 

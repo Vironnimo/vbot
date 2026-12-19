@@ -58,7 +58,10 @@ def _saved(task_type: str, target: str, options: dict[str, Any]) -> dict[str, An
     return {"model_tasks": {task_type: {"target": target, "options": options}}}
 
 
-def test_task_model_list_prints_one_row_per_binding(rpc: FakeRpc, run_cli: RunCli) -> None:
+@pytest.mark.parametrize("output", ["human", "plain"])
+def test_task_model_list_prints_one_row_per_binding(
+    rpc: FakeRpc, run_cli: RunCli, output: str
+) -> None:
     rpc.reply(
         "task_model.settings",
         {
@@ -66,19 +69,25 @@ def test_task_model_list_prints_one_row_per_binding(rpc: FakeRpc, run_cli: RunCl
                 "text_to_speech": {
                     "target": "openai/gpt-4o-mini-tts::api-key",
                     "options": {"voice": "alloy"},
+                    "fallbacks": [
+                        {"target": "local/z", "options": {"voice": "cedar"}},
+                        {"target": "local/a", "options": {}},
+                    ],
                 },
                 "speech_to_text": {"target": "openai/gpt-4o-transcribe::api-key", "options": {}},
             }
         },
     )
 
-    code, out, _err = run_cli("task-model", "list")
+    code, out, _err = run_cli("task-model", "list", "--output", output)
 
     assert code == 0
     assert rpc.calls == [("task_model.settings", {})]
-    assert out.splitlines()[1:] == [
+    assert out.replace("\n  ", " ").splitlines()[1:] == [
         "- speech_to_text: target=openai/gpt-4o-transcribe::api-key options={}",
-        '- text_to_speech: target=openai/gpt-4o-mini-tts::api-key options={"voice": "alloy"}',
+        '- text_to_speech: target=openai/gpt-4o-mini-tts::api-key options={"voice": "alloy"} '
+        'fallback[1].target=local/z fallback[1].options={"voice": "cedar"} '
+        "fallback[2].target=local/a fallback[2].options={}",
     ]
 
 

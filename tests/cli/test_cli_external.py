@@ -152,12 +152,39 @@ def test_external_json_success_and_failure_are_one_document(
     assert json.loads(out) == {"sentinel": "東京"}
     if action == "import-memory":
         assert rpc.params(method)["expected_digest"] == "a" * 64
+        assert "entries" not in rpc.params(method)
     rpc.fail(method, "external_history_error", "Source not found")
     # FakeRpc keeps the last success until it is consumed once more.
     run_cli("external", action, *extra, "--json")
     code, out, err = run_cli("external", action, *extra, "--json")
     assert code == 1
     assert json.loads(out)["error"]["code"] == "external_history_error"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_reviewed_memory_preserves_lists_within_facts(
+    rpc: FakeRpc, run_cli: RunCli, tmp_path: Path, encoding: str
+):
+    facts = ["Remove from the packing list:\n- Guidebook\n- Spare cable", "* Keep the map"]
+    path = tmp_path / "reviewed.md"
+    path.write_text("\n \n".join(facts), encoding=encoding, newline="\r\n")
+    rpc.reply("memory.import", {"entries": []})
+    code, _, _ = run_cli(
+        "external",
+        "import-memory",
+        "hermes",
+        "--path",
+        "/source.md",
+        "--agent",
+        "coder",
+        "--scope",
+        "user",
+        "--entries-file",
+        str(path),
+        "--json",
+    )
+    assert code == 0
+    assert rpc.params("memory.import")["entries"] == facts
 
 
 def test_missing_reviewed_memory_file_has_json_error(run_cli: RunCli, tmp_path: Path):

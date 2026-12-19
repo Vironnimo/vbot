@@ -180,6 +180,9 @@ describe('ChatHeader', () => {
       document.body.querySelector('[role="listbox"]').textContent,
     ).toContain('Private');
     expect(
+      document.querySelector('[role="option"] .tab-indicator--approval'),
+    ).toBeTruthy();
+    expect(
       document.body.querySelector('[role="listbox"]').textContent,
     ).not.toContain('Helper');
   });
@@ -495,6 +498,7 @@ describe('ChatHeader', () => {
     });
 
     it.each([
+      ['approval', 'chat.agentActivity.stateApproval'],
       ['running', 'chat.agentActivity.stateRunning'],
       ['waiting', 'chat.agentActivity.stateWaiting'],
     ])(
