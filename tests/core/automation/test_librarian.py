@@ -767,9 +767,13 @@ async def test_run_refuses_clearly_and_changes_nothing(
         with pytest.raises(LibrarianStateError):
             await harness.service.run("main")
     assert len(harness.authoring.history(root)) == revisions
+    assert (await harness.service.overview())["unreadable_agents"] == ["main"]
+    with pytest.raises(LibrarianStateError):
+        await harness.service.overview(all_retained=True)
 
     # Shutdown may complete while manual admission is resolving its Agent.
     harness.write_state("main", {})
+    assert (await harness.service.overview())["unreadable_agents"] == []
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def resolve(_project_id: str | None, agent_id: str) -> Any:

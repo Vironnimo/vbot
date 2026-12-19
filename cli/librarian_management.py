@@ -26,21 +26,21 @@ _CONSOLIDATION_TEXT = {
 # Why the built-in Librarian agent is unavailable (`librarian_problem`).
 _PROBLEM_TEXT = {
     "agent_id_taken": (
-        "one of your agents uses its id librarian; rename that agent with: vbot agent rename "
-        "librarian <new-id>, then restart vBot to create the Librarian"
+        "one of your agents uses the id librarian. Inspect it before renaming it and restarting "
+        "vBot to create the Librarian. Run vbot agent show librarian {target}"
     ),
     "invalid_config": (
-        "agents/librarian/agent.json cannot be loaded; vbot doctor config names the problem; "
-        "fix the file and restart vBot"
+        "agents/librarian/agent.json cannot be loaded on {server}. "
+        "Check the file in that server's data directory and restart it after repair."
     ),
-    "missing": "it does not exist yet; restart vBot to create it",
+    "missing": "it does not exist yet. Restart vBot on {server} to create it.",
 }
 # Why an agent gets no scheduled pass (`unscheduled_reason`); status shows one reason.
 _UNSCHEDULED_TEXT = {
     "librarian_unavailable": "not scheduled: the Librarian is unavailable: {problem}",
     "agent_disabled": (
-        "not scheduled: the Librarian is off for this agent, so no pass runs; turn it on with: "
-        "vbot agent update {agent_id} --librarian true"
+        "not scheduled: the Librarian is off for this agent. To enable it, run "
+        "vbot agent update {agent_id} --librarian true {target}"
     ),
     "no_skills": (
         "not scheduled: the agent has no skills of its own, so the Librarian has nothing to curate"
@@ -65,6 +65,14 @@ _MODEL_HINT = (
 )
 
 
+def _problem_text(instance: ServerInstance, problem: str) -> str:
+    if problem not in _PROBLEM_TEXT:
+        return inline_text(problem)
+    return _PROBLEM_TEXT[problem].format(
+        target=format_command(target_options(instance)), server=inline_text(instance.url)
+    )
+
+
 def librarian_overview(instance: ServerInstance) -> CommandResult:
     """Show whether the Librarian is available and its recent passes (`librarian.overview`)."""
 
@@ -77,12 +85,15 @@ def librarian_overview(instance: ServerInstance) -> CommandResult:
         return CommandResult(
             False, "The server returned no valid Librarian pass history.", instance
         )
-    return list_result(
+    result = list_result(
         instance,
         passes,
-        lambda page: "\n".join(_format_overview({**payload.data, "passes": page})),
+        lambda page: "\n".join(_format_overview(instance, {**payload.data, "passes": page})),
         project=lambda page: {**payload.data, "passes": page},
     )
+    if result.ok and payload.data.get("unreadable_agents"):
+        return replace(result, attention=("Incomplete Librarian history",))
+    return result
 
 
 def librarian_status(instance: ServerInstance, agent_id: str) -> CommandResult:
@@ -159,43 +170,62 @@ def librarian_undo(
     return CommandResult(ok=True, message=message, instance=instance, data=payload.data)
 
 
-def _format_overview(data: Mapping[str, Any]) -> list[str]:
+def _format_overview(instance: ServerInstance, data: Mapping[str, Any]) -> list[str]:
     settings = _mapping(data.get("settings"))
+    target = format_command(target_options(instance))
     lines = ["Librarian (agent librarian)"]
     problem = data.get("problem")
     if isinstance(problem, str):
-        lines.append(f"unavailable: {_PROBLEM_TEXT.get(problem, problem)}")
+        lines.append(f"unavailable: {_problem_text(instance, problem)}")
     if settings.get("enabled"):
         lines.append(_schedule_line(settings))
+    elif problem:
+        lines.append("scheduled passes: off (librarian.enabled)")
     else:
         lines.append(
             "scheduled passes: off (librarian.enabled); start one with: "
-            "vbot librarian run <agent-id>"
+            f"vbot librarian run <agent-id> {target}"
         )
     if isinstance(data.get("running"), str):
         lines.append(f"a pass of {data['running']} is running{_running_session(data)}")
     passes = _records(data.get("passes"))
-    if not passes:
+    unreadable = data.get("unreadable_agents")
+    if unreadable:
+        lines.append(
+            "Incomplete history. Cannot read passes for "
+            + ", ".join(inline_text(agent) for agent in unreadable)
+            + f". Retry later with vbot librarian status {target}"
+        )
+    if not passes and not unreadable:
         lines.append("no pass has run yet")
-    else:
+    elif passes:
         lines.append("recent passes, newest first:")
         lines.extend(f"- {_pass_line(record, agent=True)}" for record in passes)
     lines.append(
-        "see an agent's passes and undo their changes with: vbot librarian status <agent-id>"
+        "see an agent's passes and undo their changes with: "
+        f"vbot librarian status <agent-id> {target}"
     )
-    if any(isinstance(record.get("session_id"), str) for record in passes):
-        lines.append(_SESSION_HINT)
-    lines.append(_MODEL_HINT)
+    if not problem and any(isinstance(record.get("session_id"), str) for record in passes):
+        lines.append(f"{_SESSION_HINT} {target}")
+    if not problem:
+        lines.append(f"{_MODEL_HINT} {target}")
     return lines
 
 
 def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, Any]) -> list[str]:
     settings = _mapping(data.get("settings"))
+    target = format_command(target_options(instance))
     lines = [f"Librarian of {agent_id}"]
     reason = _UNSCHEDULED_TEXT.get(str(data.get("unscheduled_reason")))
     if reason is not None:
         problem = str(data.get("librarian_problem"))
-        lines.append(reason.format(agent_id=agent_id, problem=_PROBLEM_TEXT.get(problem, problem)))
+        lines.append(
+            reason.format(
+                agent_id=format_command((agent_id,)),
+                target=target,
+                problem=_problem_text(instance, problem),
+            )
+        )
     if settings.get("enabled"):
         lines.append(_schedule_line(settings))
     if data.get("running"):
@@ -207,7 +237,7 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
     if not isinstance(last_pass, dict):
         lines.append("no pass has run yet")
         if _running_session(data):
-            lines.append(_SESSION_HINT)
+            lines.append(f"{_SESSION_HINT} {target}")
         return lines
     lines.extend(_format_pass(last_pass))
     earlier = _records(data.get("passes"))[1:]
@@ -244,7 +274,7 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
     if _running_session(data) or any(
         isinstance(record.get("session_id"), str) for record in (last_pass, *earlier)
     ):
-        lines.append(_SESSION_HINT)
+        lines.append(f"{_SESSION_HINT} {target}")
     return lines
 
 
