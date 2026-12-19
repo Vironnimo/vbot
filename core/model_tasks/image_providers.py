@@ -28,7 +28,7 @@ from core.providers._openai_constants import (
 from core.providers._opencode_catalog import opencode_api_base
 from core.providers._opencode_usage import opencode_usage
 from core.providers._responses_output import _message_output_text_parts
-from core.providers._responses_values import _response_output_items
+from core.providers._responses_values import _non_empty_string_or_none, _response_output_items
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
 from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
 from core.providers.http import parse_sse_json_data, split_stream_lines
@@ -830,6 +830,39 @@ def _parse_unified_image_response(
     )
 
 
+def _codex_output_items(snapshots: list[tuple[int, Mapping[str, Any]]]) -> list[JsonObject]:
+    # Other output kinds still count towards the positions in the full list.
+    snapshots = [
+        (index, item)
+        for index, item in snapshots
+        if item.get("type") in ("image_generation_call", "message")
+    ]
+    # Resolve known ids first. A final list can reorder streamed items, and a
+    # position can stand in for a missing id only when it names a single item.
+    positions: dict[tuple[str, str], int] = {}
+    for index, item in snapshots:
+        if item_id := _non_empty_string_or_none(item.get("id")):
+            positions[item["type"], item_id] = index
+    by_position: dict[tuple[str, int], str | None] = {}
+    for (kind, item_id), index in positions.items():
+        slot = (kind, index)
+        by_position[slot] = None if slot in by_position else item_id
+
+    output: dict[tuple[int, str, str | None], JsonObject] = {}
+    for index, item in snapshots:
+        kind = item["type"]
+        item_id = _non_empty_string_or_none(item.get("id")) or by_position.get((kind, index))
+        if item_id is not None:
+            index = positions[kind, item_id]
+        # A sparse terminal item can supply the authoritative status while
+        # omitting the bytes, metadata or carrier reply already received.
+        merged = output.setdefault((index, kind, item_id), {})
+        for key, value in item.items():
+            if key not in merged or not is_omittable_option(value):
+                merged[key] = value
+    return [output[key] for key in sorted(output, key=lambda key: key[0])]
+
+
 def _parse_openai_codex_image_response(
     sse_body: str,
     *,
@@ -837,21 +870,7 @@ def _parse_openai_codex_image_response(
     requested_output_format: Any = None,
 ) -> ImageGenerationResult:
     completed_response: Mapping[str, Any] | None = None
-    output: dict[tuple[str, str | int], tuple[int, JsonObject]] = {}
-
-    def retain(item: Mapping[str, Any], index: int) -> None:
-        # A terminal snapshot can repeat, complete or supply an entire item.
-        kind = item.get("type")
-        if kind not in ("image_generation_call", "message"):
-            return
-        item_id = item.get("id")
-        key = (kind, item_id if isinstance(item_id, str) and item_id else index)
-        previous = output.get(key)
-        data_field = "result" if kind == "image_generation_call" else "content"
-        if previous and previous[1].get(data_field) and not item.get(data_field):
-            output[key] = (index, previous[1])
-        else:
-            output[key] = (index, dict(item))
+    snapshots: list[tuple[int, Mapping[str, Any]]] = []
 
     for data in _iter_sse_data_from_text(sse_body):
         if data.strip() == "[DONE]":
@@ -864,17 +883,18 @@ def _parse_openai_codex_image_response(
             item = event.get("item")
             if isinstance(item, Mapping):
                 index = event.get("output_index")
-                retain(item, index if type(index) is int and index >= 0 else len(output))
+                if type(index) is not int or index < 0:
+                    index = len(snapshots)
+                snapshots.append((index, item))
         elif event_type == "response.completed":
             response = event.get("response")
             if isinstance(response, Mapping):
                 completed_response = response
-                for index, item in enumerate(_response_output_items(response.get("output"))):
-                    retain(item, index)
+                snapshots.extend(enumerate(_response_output_items(response.get("output"))))
 
     image_items: list[JsonObject] = []
     carrier_texts: list[str] = []
-    for _, item in sorted(output.values(), key=lambda entry: entry[0]):
+    for item in _codex_output_items(snapshots):
         if item.get("type") == "image_generation_call":
             if item.get("status") not in (None, "completed"):
                 item.pop("result", None)
