@@ -524,7 +524,7 @@ export default Object.freeze({
   'cron.delivery.rebound':
     '{count} blocked notifications assigned to the selected chat.',
   'cron.delivery.dropped':
-    '{count} older messages were dropped unsent because too many were waiting. The next sent message says so.',
+    'The queue filled up. vBot removed {count} older messages without delivery confirmation and will report this in the next message.',
   'cron.alert.unread': 'Unread alert',
   'cron.alert.at': 'Alert from {time}',
   'cron.alert.acknowledge': 'Mark as read',

@@ -1047,7 +1047,7 @@ function normalizeCronJob(job, systemTimezone = 'UTC') {
       last_delivered_at: optionalText(
         job?.delivery_progress?.last_delivered_at,
       ),
-      // Older messages dropped unsent; the next sent one names them.
+      // Older messages evicted without delivery confirmation.
       dropped: Math.max(0, Number(job?.delivery_progress?.dropped) || 0),
     },
     // The latest alert no Run reports, until the user marks it read; or null.

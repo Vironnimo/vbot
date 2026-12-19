@@ -826,7 +826,7 @@ class CronJob:
     email: CronEmailTrigger | None = None
     notifications: tuple[CronNotification, ...] = ()
     last_delivered_at: str | None = None
-    # Chat messages dropped unsent because the job held too many; the next sent one says so.
+    # Chat messages dropped without delivery confirmation when the backlog filled.
     dropped_notifications: int = 0
     # The latest alert no Run reports, until the user acknowledges it or it is resolved.
     unread_alert: CronAlert | None = None

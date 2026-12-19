@@ -301,20 +301,17 @@ def chat_message_text(text: str) -> str:
 
 
 def dropped_messages_line(count: int) -> str:
-    """The line that opens the next sent message after older ones were dropped unsent."""
-    if count == 1:
-        return "[1 earlier message of this scheduled job could not be delivered and was dropped.]"
-    return (
-        f"[{count} earlier messages of this scheduled job could not be delivered and were dropped.]"
-    )
+    """Evicted notifications include unconfirmed sends that may have arrived."""
+    messages = "1 earlier message" if count == 1 else f"{count} earlier messages"
+    return f"[Delivery of {messages} from this scheduled job was unconfirmed. Retries stopped.]"
 
 
 def channel_gone_alert(job: CronJob, channel_id: str, count: int) -> str:
     """The alert when messages for a Channel that no longer exists are given up."""
     messages = "1 message" if count == 1 else f"{count} messages"
     return (
-        f'Scheduled job "{job.name}" could not deliver {messages} because its Channel '
-        f"{channel_id} no longer exists; vBot stopped trying after "
+        f'Scheduled job "{job.name}" has no delivery confirmation for {messages}. '
+        f"Channel {channel_id} no longer exists. vBot stopped trying after "
         f"{CHANNEL_GONE_HOURS} hours. Choose another chat for the job in vBot under Automations."
     )
 
