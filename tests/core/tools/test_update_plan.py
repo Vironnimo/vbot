@@ -185,6 +185,8 @@ async def test_dialects_set_the_same_plan() -> None:
         ({"plan": {"step": "Ship", "done": "sometimes"}}, ["Step 1", "sometimes"]),
         ({"plan": {"step": "Ship", "status": "pending", "done": True}}, ["Step 1"]),
         ({"plan": {"step": "Ship", "state": "pending", "State": "done"}}, ["Step 1"]),
+        ({"plan": {"step": "Ship", "Step": "Review"}}, ["Step 1"]),
+        ({"plan": {"title": "Review", "step": "Ship"}}, ["Step 1"]),
         ({"plan": {"step": "Ship", "completed": False, "done": True}}, ["Step 1"]),
         ({"plan": {"step": "Ship", "plan": ["Review"]}}, ["plan"]),
         ({"plan": [{"step": "Read"}, {"step": "Ship", "Steps": ["Review"]}]}, ["Step 2", "plan"]),
@@ -209,6 +211,8 @@ async def test_dialects_set_the_same_plan() -> None:
         "invalid-completion-flag",
         "status-and-flag-conflict",
         "duplicate-state-conflict",
+        "duplicate-step-conflict",
+        "aliased-step-conflict",
         "completion-flags-conflict",
         "mixed-step-and-plan",
         "plan-inside-list-item",
@@ -259,7 +263,7 @@ async def test_unclear_plans_are_refused_before_any_change(
             {
                 "Todos": [
                     {"content": "Read", "state": "finished"},
-                    {"step": "Fix", "state": "active", "done": False},
+                    {"step": "Fix", "Step": " Fix ", "state": "active", "done": False},
                     {"step": "Test", "completed": True},
                     {"step": "Ship", "done": "0"},
                     {"step": "Notify", "done": True},

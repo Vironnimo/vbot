@@ -9,6 +9,8 @@
 - `phone_calendar` reuses `core.calendar.parse_when` and the live application timezone. The wire interval is half-open in UTC milliseconds with the zone supplied for local-date filtering. The extra hour in the 31-day limit accommodates a fall-back transition. Android all-day boundaries are UTC midnights. Render the inclusive last date, without applying a local offset. Timed events show local timestamps with offsets.
 - Model results label external content and give the continuation offset when more entries exist. Programmatic calls receive the structured phone result. `tests/core/tools/test_phone.py` covers the offer, dispatch, selection arguments, file safety, date boundaries and result projection. The registry tests own durable grants, revocation and isolation from Computer selection.
 
+Both result modes check the native page shape before exposing it. Contact numbers and emails are arrays of strings, file and all-day flags are booleans, and event boundaries are integer milliseconds. A malformed page fails with `phone_invalid_result` even when its container is empty.
+
 ## Agent-facing text
 
 | Text | Reason |

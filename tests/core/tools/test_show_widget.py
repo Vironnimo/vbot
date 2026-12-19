@@ -201,6 +201,26 @@ async def test_file_backed_comparison_keeps_the_shown_revision(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["li", "p"])
+async def test_optional_end_tags_keep_the_same_design_labels(tmp_path: Path, tag: str) -> None:
+    for end in ("", f"</{tag}>"):
+        nested = '<button data-variant="primary">Open</button>'
+        if tag == "li":
+            nested += '<ul><li data-variant="nested">Child</ul>'
+        panels = f'<{tag} data-variant="List">{nested}{end}<{tag} data-variant="Cards">Cards{end}'
+        if tag == "li":
+            panels = f"<ul>{panels}</ul>"
+        context = make_context(tmp_path, SHOW_WIDGET_TOOL_NAME, result_payload_hook=_Payloads())
+        result = await dispatch_as_executor(
+            _registry(),
+            context,
+            {"title": "Agenda", "widget_code": f"<vbot-compare>{panels}</vbot-compare>"},
+        )
+        assert result["ok"], result
+        assert '{"A": "List", "B": "Cards"}' in result["data"]["content"]
+
+
+@pytest.mark.asyncio
 async def test_designs_outside_a_comparison_are_reported_as_plain_markup(tmp_path: Path) -> None:
     # Sections in different parents form no comparison; the Agent learns that
     # the user sees no A/B/C tabs.

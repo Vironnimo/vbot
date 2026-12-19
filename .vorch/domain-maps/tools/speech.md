@@ -36,7 +36,7 @@ When autoplay is enabled, the service's `on_audio` callback publishes playable P
 | `The speech was generated, but saving the recording failed ... Tell the user to fix audio storage before generating it again.` | The Model succeeded; changing speech options or repeating the call cannot repair a full disk. |
 | `The recording was not sent to <platform>.` / `The terminal does not play audio.` | The Channel needs an explicit file delivery. In the TUI, Files (F8) offers the recording even without a Session file path. |
 | `To deliver it here, call telegram with action send and file_paths.` | Names the applicable send when the Model has the Telegram Tool and a local recording. |
-| `To deliver it here, give this Channel id and pass the returned path in channel_send.file_paths.` | Selects the current supported messenger Channel explicitly, including when the Agent has a separate Telegram Channel. |
+| `To deliver it here, give this Channel id and pass the returned path in channel_send.file_paths.` | Only when this platform's `channel_send` profile supports files. Access to a different messenger cannot deliver a recording to an Extension Channel. |
 | `The user can open the recording in the web chat.` | Locates the already-generated recording when the current surface has no automatic audio or applicable file delivery hint. |
 | `The CLI does not play audio. Give the user the returned server file path.` | One-shot output carries text, so it needs the available path to deliver the recording. |
 | `This SSH Session cannot access the recording's server file.` | Explains why the recording has no usable local path. |

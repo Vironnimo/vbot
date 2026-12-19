@@ -168,7 +168,9 @@ _DATE_RANGE_REFUSAL = (
 def _value_key(value: str) -> str:
     # Keeps "." and ":" ("1.5d", "qdr:m"), unlike field-name spelling.
     value = value.strip().casefold()
-    return value if value.startswith("-") else re.sub(r"[\s_-]+", "", value)
+    if value.startswith("-") or re.search(r"\d[\s_-]+\d", value):
+        return value
+    return re.sub(r"[\s_-]+", "", value)
 
 
 def recency_token(value: Any) -> str | None:

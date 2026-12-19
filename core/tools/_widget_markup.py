@@ -19,11 +19,51 @@ _THEME_PREFIXES = ("fs-", "series-")
 # Elements that hold a whole design. Several of them with data-variant outside a
 # comparison look like alternatives the host will not turn into tabs.
 _DESIGN_CONTAINERS = frozenset({"article", "div", "section"})
+_LISTS = frozenset({"ol", "ul", "menu"})
+_CLOSES_PARAGRAPH = frozenset(
+    [
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "details",
+        "div",
+        "dl",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hgroup",
+        "hr",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "search",
+        "section",
+        "table",
+        "ul",
+    ]
+)
 _VOID_ELEMENTS = frozenset(
     {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
     | {"track", "wbr"}
 )
 _CHART_KEYS = ("mark", "layer", "facet", "repeat", "hconcat", "vconcat", "concat")
+
+
+def _panel_scope(panel: str, tag: str) -> bool:
+    return tag in _LISTS if panel == "li" else tag == panel
 
 
 def _invalid(line: int, detail: str) -> ToolContractError:
@@ -42,9 +82,8 @@ class _WidgetParser(HTMLParser):
         self.template_depth = 0
         self.groups: list[str] = []
         self.compare_line = 0
-        # The open design of the active comparison: its tag and how many
-        # elements of that tag are open inside it. Attributes inside a design,
-        # such as a button's data-variant style, belong to that design.
+        # Count nesting by matching tags, except for li, where nested lists
+        # (not consecutive items) open a deeper scope.
         self.panel: tuple[str, int] | None = None
         self.loose_designs = 0
 
@@ -82,11 +121,16 @@ class _WidgetParser(HTMLParser):
                     f'vbot-range name "{name}" would replace the theme value --{name}; '
                     "choose another name.",
                 )
-        if self.panel is not None and tag == self.panel[0]:
-            self.panel = (tag, self.panel[1] + 1)
+        if (self.panel == ("li", 1) and tag == "li") or (
+            self.panel == ("p", 1) and tag in _CLOSES_PARAGRAPH
+        ):
+            self.panel = None
+        if self.panel is not None:
+            panel, depth = self.panel
+            if _panel_scope(panel, tag):
+                self.panel = (panel, depth + 1)
         elif (
-            self.panel is None
-            and self.active_comparison is not None
+            self.active_comparison is not None
             and tag not in {"vbot-compare", "vbot-tabs"}
             and self.groups[-1] == "vbot-compare"
             and "data-variant" in values
@@ -117,8 +161,10 @@ class _WidgetParser(HTMLParser):
             if tag == "template":
                 self.template_depth -= 1
             return
-        if self.panel is not None and tag == self.panel[0]:
-            self.panel = (tag, self.panel[1] - 1) if self.panel[1] > 1 else None
+        if self.panel is not None:
+            panel, depth = self.panel
+            if _panel_scope(panel, tag) or (self.panel == ("li", 1) and tag == "li"):
+                self.panel = (panel, depth - 1) if depth > 1 else None
         if tag in self.groups:
             # Like the browser, a closing tag also closes the groups opened inside it.
             while self.groups.pop() != tag:

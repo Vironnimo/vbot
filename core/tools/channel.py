@@ -129,6 +129,11 @@ _CHANNEL_PROFILE_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def channel_send_supports_files(platform: str | None) -> bool:
+    """Whether channel_send can deliver a file to this reply platform."""
+    return "file_paths" in _CHANNEL_PROFILE_FIELDS.get(platform or "", ())
+
+
 @cache
 def _repair_contract() -> ToolContract:
     return compile_tool_contract(
@@ -420,6 +425,11 @@ def _prepare_channel_send(
 
 def _validate_platform_arguments(call: JsonObject, channel_config: ChannelConfig) -> None:
     allowed_arguments = frozenset(_CHANNEL_PROFILE_FIELDS.get(channel_config.platform, ()))
+    if not allowed_arguments:
+        raise ChannelSendRefusedError(
+            f"Nothing was sent. channel_send cannot deliver to Channel {channel_config.id}. "
+            "Tell the user you could not send it."
+        )
     unsupported = sorted(name for name in call if name not in allowed_arguments)
     if channel_config.platform == "discord" and "thread_id" in unsupported:
         raise ChannelSendRefusedError(

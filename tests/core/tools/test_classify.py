@@ -249,6 +249,7 @@ class TestOtherShapes:
         "arguments",
         [
             {"state": "x", "question": "Is it spam?", "type": "noul"},
+            {"text": "x", "question": "Is it spam?", "type": "yes_no", "id": "ready"},
             {"input": "x", "type": "boolean", "prompt": "Is it spam?"},
             {"items": "x", "questions": [{"question": "Is it spam?"}], "type": "Yes/No"},
             {"text": "x", "questions": {"type": "probability", "text": "Is it spam?"}},
@@ -261,7 +262,10 @@ class TestOtherShapes:
 
         assert result["ok"] is True
         assert tool.received == [
-            ("x", [{"id": "q1", "type": "noul", "instructions": "Is it spam?"}])
+            (
+                "x",
+                [{"id": arguments.get("id", "q1"), "type": "noul", "instructions": "Is it spam?"}],
+            )
         ]
 
     @pytest.mark.asyncio
@@ -595,6 +599,20 @@ class TestRefusals:
     @pytest.mark.asyncio
     async def test_a_field_given_twice_with_different_values_offers_both(self, tmp_path):
         tool = Classify(tmp_path)
+
+        conflict, _ = await tool.call(
+            {
+                "items": ["x"],
+                "id": "ready",
+                "type": "yes_no",
+                "question": {"id": "done", "instructions": "Is it done?"},
+            }
+        )
+        assert conflict["error"]["code"] == "invalid_arguments"
+        assert tool.received == []
+        for label in ("done", "ready"):
+            suggestion = {"id": label, "type": "yes_no", "instructions": "Is it done?"}
+            assert json.dumps(suggestion, separators=(",", ":")) in conflict["error"]["message"]
 
         _result, text = await tool.call(
             {

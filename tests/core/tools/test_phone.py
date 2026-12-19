@@ -111,6 +111,40 @@ async def test_files_refuse_unsafe_effects_before_network(
     computers.call_phone.assert_not_awaited()
 
 
+@pytest.mark.parametrize("programmatic", [False, True])
+@pytest.mark.parametrize(
+    ("name", "arguments", "reply"),
+    [
+        ("phone_contacts", {"query": "Eva"}, {"contacts": {}}),
+        (
+            "phone_contacts",
+            {"query": "Eva"},
+            {"contacts": [{"name": "Eva", "phones": "123", "emails": []}]},
+        ),
+        ("phone_files", {"action": "list"}, {"files": [{"name": "a", "directory": "false"}]}),
+        (
+            "phone_calendar",
+            {"when": "2026-03-29"},
+            {"events": [{"start": 0, "end": 1, "all_day": "false", "title": ""}]},
+        ),
+    ],
+)
+async def test_malformed_pages_are_not_data_or_empty_matches(
+    tools: ToolRegistry,
+    computers: Mock,
+    programmatic: bool,
+    name: str,
+    arguments: JsonObject,
+    reply: JsonObject,
+) -> None:
+    computers.call_phone.return_value = reply
+    result = await dispatch_as_executor(
+        tools, make_context(name, programmatic=programmatic), arguments
+    )
+    assert result["error"]["code"] == "phone_invalid_result"
+    assert result["data"] is None
+
+
 async def test_unconfirmed_write_never_claims_success_or_replays(
     tools: ToolRegistry, computers: Mock
 ) -> None:
@@ -164,6 +198,9 @@ async def test_contact_search_by_name_returns_numbers_and_emails(
         tools, make_context("phone_contacts", programmatic=True), {"query": "Eva"}
     )
     assert result["data"] == {"contacts": [contact]}
+    computers.call_phone.return_value = {"contacts": []}
+    empty = await dispatch_as_executor(tools, ctx, {"query": "No match"})
+    assert empty["ok"]
     refused = await dispatch_as_executor(tools, ctx, {"query": "  "})
     assert refused["error"]["code"] == "invalid_arguments"
-    assert computers.call_phone.await_count == 2
+    assert computers.call_phone.await_count == 3

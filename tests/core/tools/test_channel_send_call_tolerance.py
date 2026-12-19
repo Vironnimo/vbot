@@ -35,6 +35,10 @@ def _channels(name: str) -> tuple[Mock, ...]:
             make_channel_config(allowed_chat_ids=[111]),
             make_channel_config(channel_id="dc-team", platform="discord", allowed_chat_ids=[9]),
         ),
+        "slack-extension": (
+            make_channel_config(allowed_chat_ids=[111]),
+            make_channel_config(channel_id="custom", platform="extension-chat"),
+        ),
         "discord": (make_channel_config(channel_id="dc-team", platform="discord"),),
         "slack-email": (
             make_channel_config(allowed_chat_ids=[111]),
@@ -517,6 +521,12 @@ def test_other_call_shapes_still_send(tmp_path: Path, arguments: Any) -> None:
         pytest.param("one", {"message": "   "}, None, id="blank-text-without-files"),
         pytest.param("one", {"action": None, "message": "Hi"}, None, id="invalid-send-action"),
         pytest.param(
+            "slack-extension",
+            {"channel_id": "custom", "file_paths": ["sample.wav"]},
+            None,
+            id="unsupported-platform",
+        ),
+        pytest.param(
             "discord",
             {"message": "Hello", "platform_target": "12345", "thread_id": "42"},
             "channel_send was not run:\n"
@@ -560,6 +570,8 @@ def test_malformed_or_unsupported_fields_are_refused(
     if channels == "slack-discord" and "buttons" not in arguments:
         correction = json.loads(refusal.split("Send: ", 1)[1])
         assert correction == {"channel_id": "dc-team", "platform_target": "42", "message": "Hello"}
+    elif channels == "slack-extension":
+        assert "custom" in refusal and "{}" not in refusal
     elif message is not None:
         assert refusal == message
     assert tool.sent() == []

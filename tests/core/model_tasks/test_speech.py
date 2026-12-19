@@ -79,6 +79,14 @@ async def test_synthesize_artifact_persists_metadata(tmp_path: Path) -> None:
     assert artifact.size_bytes == 5
     assert artifact.file_path.parent == DataDirectoryLayout(tmp_path).speech
     assert artifact.file_path.read_bytes() == b"audio"
+    assert artifact.file_path.suffix == ".mp3"
+    wav = _wav_audio_bytes()
+    with patch.object(
+        service, "synthesize", return_value=SpeechSynthesisResult(wav, "audio/x-wav", "mp3")
+    ):
+        recording = await service.synthesize_artifact("hello")
+    assert recording.file_path.suffix == ".wav"
+    assert recording.file_path.read_bytes() == wav
     read_artifact = service.get_artifact
 
     def read_on_worker(artifact_id: str) -> Any:

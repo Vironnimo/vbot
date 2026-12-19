@@ -137,6 +137,7 @@ def normalize_classify_arguments(contract: ToolContract, arguments: Any) -> Any:
             '[{"type":"yes_no","instructions":"<the question>"}].'
         )
     if isinstance(questions, list):
+        _assign_missing_ids(questions)
         normalized["questions"] = _checked(questions)
     return normalized
 
@@ -162,21 +163,22 @@ def _place_state(normalized: dict[str, Any]) -> None:
 
 def _with_loose_fields(contract: ToolContract, questions: Any, loose: dict[str, Any]) -> list[Any]:
     """Question fields written straight into the call belong to its only question."""
-    fields = {_QUESTION_ALIASES.get(key, key): value for key, value in loose.items()}
-    names = " and ".join(f'"{name}"' for name in fields)
+    fields = _question(loose)
     if questions is None:
         single: dict[str, Any] = {}
     elif isinstance(questions, list) and len(questions) == 1 and isinstance(questions[0], dict):
         single = questions[0]
-        differing = {name for name in fields if name in single and single[name] != fields[name]}
+        differing = [name for name in fields if name in single and single[name] != fields[name]]
         if differing:
-            inside = question_call(single)
-            outside = question_call(single, **{name: fields[name] for name in differing})
+            names = " and ".join(f'"{name}"' for name in differing)
+            inside = question_call({**fields, **single})
+            outside = question_call({**single, **fields})
             raise ToolContractError(
                 f"{REFUSAL_PREFIX}the call gives {names} both inside and outside its question, "
                 f"with different values. Send the question you mean: {inside} or {outside}"
             )
     else:
+        names = " and ".join(f'"{name}"' for name in fields)
         count = len(questions) if isinstance(questions, list) else 0
         raise ToolContractError(
             f"{REFUSAL_PREFIX}{names} {'is' if len(fields) == 1 else 'are'} outside "
@@ -185,7 +187,7 @@ def _with_loose_fields(contract: ToolContract, questions: Any, loose: dict[str, 
             f"{'it' if len(fields) == 1 else 'them'} inside each question "
             f"{'it applies' if len(fields) == 1 else 'they apply'} to."
         )
-    merged = contract.normalize_arguments({"questions": _question_list([{**single, **loose}])})
+    merged = contract.normalize_arguments({"questions": [_question({**single, **fields})]})
     return list(merged["questions"])
 
 
@@ -255,6 +257,11 @@ def _question_list(value: Any) -> Any:
         questions = [_question(item) for item in (value if isinstance(value, list) else [value])]
     else:
         return value
+    return questions
+
+
+def _assign_missing_ids(questions: list[Any]) -> None:
+    """Reserve explicit labels after merging any fields outside the question."""
     taken = {
         item["id"]
         for item in questions
@@ -267,7 +274,6 @@ def _question_list(value: Any) -> Any:
             while f"q{number}" in taken:
                 number += 1
             item["id"] = f"q{number}"
-    return questions
 
 
 def _question(item: Any) -> Any:

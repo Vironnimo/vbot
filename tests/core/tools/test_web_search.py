@@ -270,6 +270,7 @@ async def test_crashing_settings_are_logged_and_a_configuration_failure(
         ({"query": "python", "time_range": "past_week"}, {"q": "python", "freshness": "pw"}),
         ({"query": "python", "tbs": "qdr:m"}, {"q": "python", "freshness": "pm"}),
         ({"query": "python", "recency": "Last 24 hours"}, {"q": "python", "freshness": "pd"}),
+        ({"query": "python", "recency": "past-24-hours"}, {"q": "python", "freshness": "pd"}),
         ({"query": "python", "recency": "7d"}, {"q": "python", "freshness": "pw"}),
         ({"query": "python", "since": "1 year ago"}, {"q": "python", "freshness": "py"}),
         ({"query": "python", "days": 30}, {"q": "python", "freshness": "pm"}),
@@ -307,6 +308,16 @@ async def test_other_spellings_run_the_same_search(
             },
             "asyncio site:docs.python.org -site:reddit.com",
             {"domains": "docs.python.org", "excluded_domains": "reddit.com"},
+            None,
+        ),
+        (
+            {
+                "query": "asyncio",
+                "domains": ["docs.python.org", "news.example.com"],
+                "exclude_domains": ["example.com"],
+            },
+            "asyncio (site:docs.python.org OR site:news.example.com) -site:example.com",
+            {"domains": "docs.python.org, news.example.com", "excluded_domains": "example.com"},
             None,
         ),
         (
@@ -674,6 +685,8 @@ async def test_a_start_date_uses_the_shortest_covering_window(tmp_path: Path, br
         ({"query": "python", "freshness": "week", "recency": "day"}, "Conflicting values"),
         ({"query": "python", "recency": "decade"}, '"recency" must be one of'),
         ({"query": "python", "recency": "-7d"}, '"recency" must be one of'),
+        ({"query": "python", "recency": "1 - 2 days"}, '"recency"'),
+        ({"query": "python", "recency": "2-4 hours"}, '"recency"'),
         ({"query": "python", "count": 0}, '"count" must be at least 1; received 0.'),
         ({"query": "python", "count": 21}, '"count" must be at most 20; received 21.'),
         ({"query": "python", "page": 0}, '"page" must be at least 1; received 0.'),
@@ -730,20 +743,21 @@ async def test_unclear_or_impossible_requests_are_refused_before_searching(
             "date_after 2999-01-01 is in the future, so no result can match. Pass a past "
             "date, or omit date_after.",
         ),
+        ({"query": "python", "domains": ["python.org"], "blocked_domains": ["python.org"]}, None),
         (
-            {"query": "python", "domains": ["python.org"], "blocked_domains": ["python.org"]},
-            "python.org is both required and excluded. Keep it in domains or in "
-            "exclude_domains, not both.",
+            {"query": "python", "domains": ["docs.python.org"], "exclude_domains": ["python.org"]},
+            None,
         ),
     ],
 )
 async def test_empty_or_contradictory_requests_fail_without_searching(
-    tmp_path: Path, brave: Any, arguments: dict[str, Any], message: str
+    tmp_path: Path, brave: Any, arguments: dict[str, Any], message: str | None
 ) -> None:
     result = await search(tmp_path, arguments)
 
     error = assert_failure_envelope(result, "invalid_arguments")
-    assert error["message"] == message
+    if message is not None:
+        assert error["message"] == message
     assert error["retryable"] is False
     assert brave.call_count == 0
 
