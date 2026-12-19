@@ -130,6 +130,13 @@ describe('day keys and the month grid', () => {
 
   it('accepts only real calendar dates as day keys', () => {
     expect(isDayKey('2026-02-28')).toBe(true);
+    expect(isDayKey('0000-06-15')).toBe(false);
+    expect(isDayKey('0099-06-15')).toBe(true);
+    expect(addDaysToKey('0099-12-31', 1)).toBe('0100-01-01');
+    expect(
+      monthGridDays('0099-06-15').filter((day) => day.inMonth),
+    ).toHaveLength(30);
+    expect(stepAnchor('month', '0100-01-01', -1)).toBe('0099-12-01');
     expect(isDayKey('2026-02-30')).toBe(false);
     expect(isDayKey('2026-9-1')).toBe(false);
     expect(isDayKey('')).toBe(false);

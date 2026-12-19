@@ -1,5 +1,5 @@
 // The WebUI build identity. Every production build carries one id, derived
-// from its hashed output files: `index.html` names it in a meta tag (the
+// from its entry page and hashed output files. `index.html` names it in a meta tag (the
 // build a loaded page runs) and `build.json` beside it (the build the server
 // serves now). A page whose id differs from the served one runs outdated code,
 // typically after an update restarted the server under an open page.

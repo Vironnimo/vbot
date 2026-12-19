@@ -3,7 +3,13 @@
   // occurrence's details beside the entry that opened it, and the delete
   // question, which stacks over that card.
   import { t } from '$lib/i18n.js';
-  import { monthlyChoice, monthlyChoices } from '$lib/calendarEventForm.js';
+  import {
+    monthlyChoice,
+    monthlyChoices,
+    MAX_RRULE_INTERVAL,
+    MAX_RRULE_COUNT,
+    validRecurrenceNumber,
+  } from '$lib/calendarEventForm.js';
   import { eventById, todayKey } from '$lib/calendarView.js';
   import { weekdayNames } from '$lib/dateTimeFields.js';
   import Button from '../ui/Button.svelte';
@@ -152,6 +158,7 @@
                   <input
                     type="radio"
                     name="calendar-entry-kind"
+                    disabled={editor.submitting}
                     value={kind.value}
                     bind:group={values.kind}
                   />
@@ -292,6 +299,12 @@
                 <FormField
                   label={t('calendar.form.interval')}
                   controlId="calendar-form-interval"
+                  error={validRecurrenceNumber(
+                    values.interval,
+                    MAX_RRULE_INTERVAL,
+                  )
+                    ? ''
+                    : t('calendar.errors.range', { max: MAX_RRULE_INTERVAL })}
                 >
                   <div class="calendar-form-inline">
                     <TextField
@@ -301,6 +314,7 @@
                       value={values.interval}
                       onInput={(next) => (values.interval = next)}
                       min="1"
+                      max={MAX_RRULE_INTERVAL}
                     />
                     <span class="calendar-form-unit"
                       >{intervalUnit(values)}</span
@@ -361,6 +375,10 @@
               <FormField
                 label={t('calendar.form.ends')}
                 controlId="calendar-form-end-mode"
+                error={values.end_mode === 'count' &&
+                !validRecurrenceNumber(values.end_count, MAX_RRULE_COUNT)
+                  ? t('calendar.errors.range', { max: MAX_RRULE_COUNT })
+                  : ''}
               >
                 <div class="calendar-form-ends">
                   <Dropdown
@@ -378,6 +396,7 @@
                         value={values.end_count}
                         onInput={(next) => (values.end_count = next)}
                         min="1"
+                        max={MAX_RRULE_COUNT}
                         ariaLabel={t('calendar.form.endsCount')}
                       />
                       <span class="calendar-form-unit"
@@ -406,6 +425,7 @@
               >
                 <Toggle
                   id="calendar-form-notify"
+                  disabled={editor.submitting}
                   checked={values.notify}
                   onChange={(next) => (values.notify = next)}
                   size="sm"
@@ -415,6 +435,7 @@
             {#if values.kind === 'reminder' || values.notify}
               <CalendarReminderDelivery
                 {values}
+                disabled={editor.submitting}
                 onTarget={(next) => (values.target = next)}
                 onOffset={(next) => (values.minutes_before = next)}
               />

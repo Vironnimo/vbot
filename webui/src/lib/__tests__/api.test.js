@@ -1631,6 +1631,13 @@ describe('HTTP media transfers', () => {
 });
 
 describe('getServedWebuiBuild()', () => {
+  it('distinguishes a failed build read from an absent marker', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response('', { status: 503 }));
+    await expect(api.getServedWebuiBuild({ fetch })).rejects.toMatchObject({
+      code: RPC_ERROR_HTTP,
+      status: 503,
+    });
+  });
   it.each([
     ['the served build id', new Response('{"build_id":"b1"}'), 'b1'],
     [

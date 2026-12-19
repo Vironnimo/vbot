@@ -3,7 +3,7 @@
 // Their values are wall-clock strings without a time zone: a date is
 // "YYYY-MM-DD" and a time "HH:MM" (24-hour). What the fields show and accept
 // as typed text follows the app language (`activeLocaleTag()`), never the
-// browser's locale. Every date computation runs on Date.UTC values, so the
+// browser's locale. Every date computation runs on UTC values, so the
 // browser's own zone never shifts a day.
 
 import { activeLocaleTag } from './i18n.js';
@@ -27,17 +27,30 @@ function formatter(locale, options) {
 
 const pad = (number) => String(number).padStart(2, '0');
 
-function daysInMonth(year, month) {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+// Like Date.UTC but without remapping years 0..99 to 1900..1999.
+export function utcMilliseconds(
+  year,
+  monthIndex,
+  day,
+  hour = 0,
+  minute = 0,
+  second = 0,
+) {
+  const date = new Date(0);
+  date.setUTCFullYear(year, monthIndex, day);
+  return date.setUTCHours(hour, minute, second);
+}
+
+export function daysInMonth(year, month) {
+  return new Date(utcMilliseconds(year, month, 0)).getUTCDate();
 }
 
 function toKey(year, month, day) {
   return `${String(year).padStart(4, '0')}-${pad(month)}-${pad(day)}`;
 }
 
-function utcDate(value) {
-  const { year, month, day } = dateParts(value);
-  return new Date(Date.UTC(year, month - 1, day));
+export function utcDate(value) {
+  return new Date(`${value}T00:00:00Z`);
 }
 
 // --- Dates -----------------------------------------------------------------
@@ -52,7 +65,7 @@ export function dateParts(value) {
   const match = typeof value === 'string' ? DATE_VALUE.exec(value) : null;
   if (!match) return null;
   const [year, month, day] = match.slice(1).map(Number);
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+  if (!validDate(year, month, day)) {
     return null;
   }
   return { year, month, day };
@@ -82,18 +95,27 @@ export function addMonths(value, months) {
 
 /** Whether `value` lies within the optional inclusive bounds. */
 export function dateInRange(value, { min = '', max = '' } = {}) {
-  return (!min || value >= min) && (!max || value <= max);
+  return isDateValue(value) && (!min || value >= min) && (!max || value <= max);
 }
 
 /** The date as a field shows it: "Wed, Sep 23, 2026". */
 export function formatDateValue(value, locale = activeLocaleTag()) {
   if (!isDateValue(value)) return '';
-  return formatter(locale, {
+  const format = formatter(locale, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-  }).format(utcDate(value));
+  });
+  const date = utcDate(value);
+  // Keep the displayed year distinct from a two-digit shorthand on re-entry.
+  if (date.getUTCFullYear() < 100) {
+    return format
+      .formatToParts(date)
+      .map((part) => (part.type === 'year' ? value.slice(0, 4) : part.value))
+      .join('');
+  }
+  return format.format(date);
 }
 
 /** The full date as a picker day's accessible name. */

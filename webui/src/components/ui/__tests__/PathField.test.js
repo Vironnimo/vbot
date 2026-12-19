@@ -196,6 +196,47 @@ describe('PathField', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('keeps Unicode prefix matches on fresh and cached listings', async () => {
+    const listDirectory = fakeServer({
+      '/': { entries: [dir('Straße'), dir('Straße-West')] },
+    });
+    const input = render({ listDirectory });
+    input.focus();
+    type(input, '/STRASSE');
+    await settle();
+    expect(suggestions()).toEqual(['Straße/', 'Straße-West/']);
+    type(input, '/Straße-W');
+    await settle();
+    expect(suggestions()).toEqual(['Straße-West/']);
+    expect(listDirectory).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [100, false, '/Jobs-'],
+    [100, true, '/J'],
+    [1, true, '/J'],
+  ])(
+    'uses all %i results for Tab unless truncated (%s)',
+    async (count, truncated, expected) => {
+      const entries = Array.from({ length: count }, (_, i) =>
+        dir(`Jobs-A${String(i).padStart(3, '0')}`),
+      );
+      if (!truncated) entries.push(dir('Jobs-B'));
+      const input = render({
+        listDirectory: fakeServer({ '/': { entries, truncated } }),
+      });
+      input.focus();
+      type(input, '/J');
+      await settle();
+      press(input, 'Tab');
+      expect(props.value).toBe(expected);
+      await settle();
+      press(input, 'ArrowDown');
+      press(input, 'Tab');
+      expect(props.value).toBe('/Jobs-A000/');
+    },
+  );
+
   it('shows the end of a long path while the field has no focus', async () => {
     let reportResize;
     vi.stubGlobal(

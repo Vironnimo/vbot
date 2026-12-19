@@ -10,9 +10,22 @@
 // date) and keeps any other rule unchanged as custom text.
 
 import { addDaysToKey, isDayKey } from './calendarView.js';
-import { timeZoneOffsetMilliseconds as zoneOffset } from './dateTimePrefs.svelte.js';
+import { daysInMonth, utcMilliseconds } from './dateTimeFields.js';
+import {
+  timeZoneOffsetMilliseconds as zoneOffset,
+  wallTimeInstants,
+} from './dateTimePrefs.svelte.js';
 
 export const WEEKDAY_CODES = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
+// The structured editor accepts the same ranges as core/calendar/recurrence.py.
+export const MAX_RRULE_INTERVAL = 1000;
+export const MAX_RRULE_COUNT = 10000;
+
+export function validRecurrenceNumber(value, max) {
+  const number = positiveWhole(value);
+  return number > 0 && number <= max;
+}
+
 const FREQUENCIES = {
   DAILY: 'daily',
   WEEKLY: 'weekly',
@@ -180,10 +193,13 @@ export function eventFormProblem(values, { repeats = true } = {}) {
   if (values.freq === 'custom') {
     return values.custom_rrule.trim() ? '' : 'recurrence';
   }
-  if (!positiveWhole(values.interval)) {
+  if (!validRecurrenceNumber(values.interval, MAX_RRULE_INTERVAL)) {
     return 'recurrence';
   }
-  if (values.end_mode === 'count' && !positiveWhole(values.end_count)) {
+  if (
+    values.end_mode === 'count' &&
+    !validRecurrenceNumber(values.end_count, MAX_RRULE_COUNT)
+  ) {
     return 'recurrence';
   }
   if (
@@ -494,8 +510,7 @@ function monthlyWeekdayChoice(byDay, startDayKey) {
 
 function inLastWeek(dayKey) {
   const [year, month] = dayKey.split('-').map(Number);
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return dayOfMonth(dayKey) + 7 > daysInMonth;
+  return dayOfMonth(dayKey) + 7 > daysInMonth(year, month);
 }
 
 function dayOfMonth(dayKey) {
@@ -518,7 +533,7 @@ function naiveWallMilliseconds(naive) {
   const [year, month, day, hour, minute, second] = match
     .slice(1)
     .map((part) => Number(part ?? 0));
-  return Date.UTC(year, month - 1, day, hour, minute, second);
+  return utcMilliseconds(year, month - 1, day, hour, minute, second);
 }
 
 function unchangedEndpoint(values, name) {
@@ -532,22 +547,10 @@ function unchangedEndpoint(values, name) {
 
 function zoneInstant(wall, timeZone, after = -Infinity) {
   if (!Number.isFinite(wall)) return Number.NaN;
-  const day = 86400000;
-  const candidates = [
-    ...new Set(
-      [-day, 0, day].map((shift) => wall - zoneOffset(wall + shift, timeZone)),
-    ),
-  ].sort((left, right) => left - right);
+  const { matches, forward } = wallTimeInstants(wall, timeZone);
   // An overlap uses the first instant unless an end needs the second to
   // follow its start. A nonexistent wall time resolves forward by the gap.
-  const matches = candidates.filter(
-    (instant) => instant + zoneOffset(instant, timeZone) === wall,
-  );
-  return (
-    matches.find((instant) => instant > after) ??
-    matches[0] ??
-    candidates.at(-1)
-  );
+  return matches.find((instant) => instant > after) ?? matches[0] ?? forward;
 }
 
 function timedEventFields(event, systemTimeZone) {

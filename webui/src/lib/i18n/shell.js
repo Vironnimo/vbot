@@ -92,6 +92,8 @@ export default Object.freeze({
   'extensions.inputNumber': 'Enter a number.',
   'extensions.inputRequired': 'Enter a value.',
   'extensions.inputTimeOfDay': '{field}: time',
+  'extensions.inputOffset': '{field} UTC offset',
+  'extensions.inputUtcOffset': 'UTC{offset}',
   'extensions.inputTimeZone': 'Time in {zone}.',
   'extensions.inputTitle': 'Request from {name}',
   'extensions.inputUri':

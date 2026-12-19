@@ -149,12 +149,15 @@
   }
 
   function showMonth(step) {
-    focusDay = addMonths(shownDay, step);
+    const next = addMonths(shownDay, step);
+    if (!isDateValue(next)) return;
+    focusDay = next;
     const gridFocused = panelElement?.contains(document.activeElement);
     if (gridFocused) focusActiveDay();
   }
 
   function moveFocus(next) {
+    if (!isDateValue(next)) return;
     focusDay = next;
     focusActiveDay();
   }

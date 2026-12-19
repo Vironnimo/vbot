@@ -122,6 +122,13 @@ describe('typed text', () => {
       'project-',
     );
     expect(extendPrefix([dir('src'), dir('scripts')], 's')).toBe('s');
+    expect(extendPrefix([dir('Straße-A'), dir('STRASSE-B')], 'strasse')).toBe(
+      'Straße-',
+    );
+    expect(extendPrefix([dir('Straße'), dir('Strand')], 'str')).toBe('Stra');
+    expect(extendPrefix([dir('Straße'), dir('Strasbourg')], 'stra')).toBe(
+      'stra',
+    );
   });
 });
 
@@ -306,13 +313,14 @@ describe('createListingCache', () => {
     const cache = createListingCache(listDirectory);
     const folder = { path: 'C:/', include_files: false };
 
-    for (const prefix of ['p', 'pr', 'PRO', 'pro', 'q']) {
+    for (const prefix of ['p', 'pr', 'PRO', 'pro', 'q', 'Maß', 'MASSE']) {
       await cache.list({ ...folder, prefix });
     }
     expect(listDirectory.mock.calls.map(([params]) => params.prefix)).toEqual([
       'p',
       'pr',
       'q',
+      'Maß',
     ]);
   });
 });

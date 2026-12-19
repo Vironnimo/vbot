@@ -16,15 +16,23 @@ import {
   updateCalendarEvent,
 } from './api.js';
 import { activeLocaleTag } from './i18n.js';
+import {
+  addDays as addDaysToKey,
+  addMonths,
+  isDateValue as isDayKey,
+  monthGrid,
+  utcDate as dayKeyToUtcDate,
+  utcMilliseconds,
+} from './dateTimeFields.js';
+import { formatDateKey } from './dateTimePrefs.svelte.js';
 import { renameCronJob, trackCronRequest } from './cronView.js';
 
 export const CALENDAR_VIEWS = ['month', 'week', 'day', 'agenda'];
 const AGENDA_DAYS = 14;
-const MONTH_GRID_DAYS = 42;
 
 // ---------------------------------------------------------------------------
 // Pure day-key helpers. A day key is a calendar date "YYYY-MM-DD"; weekday of a
-// calendar date is absolute, so all grid math runs on Date.UTC values and never
+// calendar date is absolute, so all grid math runs on UTC values and never
 // touches the browser's local zone.
 // ---------------------------------------------------------------------------
 
@@ -32,26 +40,7 @@ export function todayKey(timeZone = 'UTC') {
   return dayKeyInZone(new Date().toISOString(), timeZone);
 }
 
-export function addDaysToKey(key, days) {
-  const [year, month, day] = key.split('-').map(Number);
-  const next = new Date(
-    Date.UTC(year, month - 1, day) + days * 24 * 60 * 60 * 1000,
-  );
-  return next.toISOString().slice(0, 10);
-}
-
-export function dayKeyToUtcDate(key) {
-  return new Date(`${key}T00:00:00Z`);
-}
-
-// A real calendar date in day-key form (rejects "2026-02-30").
-export function isDayKey(value) {
-  return (
-    typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    addDaysToKey(value, 0) === value
-  );
-}
+export { addDaysToKey, dayKeyToUtcDate, isDayKey };
 
 // Monday-first weekday index (0..6) of a calendar day key.
 function weekdayIndex(key) {
@@ -63,35 +52,13 @@ export function weekStartKey(key) {
   return addDaysToKey(key, -weekdayIndex(key));
 }
 
-function monthKeyOf(key) {
-  return key.slice(0, 7);
-}
-
-// The first calendar day of the six-week grid covering a month: the Monday on
-// or before the 1st. Both the rendered grid and the request window derive from
-// this, so the cells shown and the occurrences fetched can never disagree.
-function monthGridStartKey(anchorKey) {
-  const anchor = dayKeyToUtcDate(anchorKey);
-  const firstOfMonth = `${anchor.getUTCFullYear()}-${pad(anchor.getUTCMonth() + 1)}-01`;
-  return weekStartKey(firstOfMonth);
-}
-
 export function monthGridDays(anchorKey, currentDayKey = todayKey()) {
-  const anchor = dayKeyToUtcDate(anchorKey);
-  const firstOfMonth = `${anchor.getUTCFullYear()}-${pad(anchor.getUTCMonth() + 1)}-01`;
-  const gridStart = dayKeyToUtcDate(monthGridStartKey(anchorKey));
-  const days = [];
-  for (let index = 0; index < MONTH_GRID_DAYS; index += 1) {
-    const day = new Date(gridStart.getTime() + index * 24 * 60 * 60 * 1000);
-    const key = day.toISOString().slice(0, 10);
-    days.push({
-      key,
-      dayOfMonth: day.getUTCDate(),
-      inMonth: monthKeyOf(key) === monthKeyOf(firstOfMonth),
-      isToday: key === currentDayKey,
-    });
-  }
-  return days;
+  return monthGrid(anchorKey).map(({ value, day, inMonth }) => ({
+    key: value,
+    dayOfMonth: day,
+    inMonth,
+    isToday: value === currentDayKey,
+  }));
 }
 
 export function monthLabel(year, monthIndex, locale = activeLocaleTag()) {
@@ -99,7 +66,7 @@ export function monthLabel(year, monthIndex, locale = activeLocaleTag()) {
     month: 'long',
     year: 'numeric',
     timeZone: 'UTC',
-  }).format(new Date(Date.UTC(year, monthIndex, 1)));
+  }).format(new Date(utcMilliseconds(year, monthIndex, 1)));
 }
 
 export function dayHeadingLabel(key, locale = activeLocaleTag()) {
@@ -162,22 +129,7 @@ function dayKeyInZone(instantIso, timeZone) {
   if (!instantIso) {
     return '';
   }
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(instantIso));
-  // en formats as "MM/DD/YYYY" or "YYYY-MM-DD" depending on engine; parse robustly.
-  const match = parts.match(/(\d{4})-(\d{2})-(\d{2})/);
-  if (match) {
-    return `${match[1]}-${match[2]}-${match[3]}`;
-  }
-  const slash = parts.match(/(\d{2})\/(\d{2})\/(\d{4})/);
-  if (slash) {
-    return `${slash[3]}-${slash[1]}-${slash[2]}`;
-  }
-  return '';
+  return formatDateKey(new Date(instantIso), timeZone);
 }
 
 export function formatTimeInZone(
@@ -199,11 +151,8 @@ export function formatTimeInZone(
 
 export function windowForView(view, anchorKey) {
   if (view === 'month') {
-    const gridStart = monthGridStartKey(anchorKey);
-    return {
-      from: gridStart,
-      to: addDaysToKey(gridStart, MONTH_GRID_DAYS - 1),
-    };
+    const days = monthGrid(anchorKey);
+    return { from: days[0].value, to: days.at(-1).value };
   }
   if (view === 'week') {
     const start = weekStartKey(anchorKey);
@@ -218,11 +167,7 @@ export function windowForView(view, anchorKey) {
 // The anchor of the previous (-1) or next (+1) period of a view.
 export function stepAnchor(view, anchorKey, direction) {
   if (view === 'month') {
-    const anchor = dayKeyToUtcDate(anchorKey);
-    const next = new Date(
-      Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + direction, 1),
-    );
-    return `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}-01`;
+    return addMonths(`${anchorKey.slice(0, 7)}-01`, direction);
   }
   if (view === 'week') {
     return addDaysToKey(anchorKey, direction * 7);
@@ -491,8 +436,4 @@ export function createCalendarController({ state }) {
     updateEvent,
     deleteEvent,
   };
-}
-
-function pad(value) {
-  return String(value).padStart(2, '0');
 }

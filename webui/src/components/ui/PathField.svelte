@@ -215,6 +215,10 @@
       completion = {
         context,
         matches: found.slice(0, MAX_SUGGESTIONS),
+        extension:
+          listing?.truncated || found.length < 2
+            ? ''
+            : extendPrefix(found, params.prefix ?? ''),
         moreAvailable:
           found.length > MAX_SUGGESTIONS || Boolean(listing?.truncated),
       };
@@ -355,13 +359,16 @@
         // offered entries keep it in the field, even when they share no
         // longer start (Escape closes them, then Tab moves on).
         if (!showsOptions || event.shiftKey) return false;
-        if (activeIndex >= 0 || matches.length === 1) {
+        if (
+          activeIndex >= 0 ||
+          (matches.length === 1 && !currentCompletion.moreAvailable)
+        ) {
           accept(matches[Math.max(activeIndex, 0)]);
           return true;
         }
         const { parent, prefix } = splitTypedPath(value);
-        const extended = extendPrefix(matches, prefix);
-        if (extended !== prefix) {
+        const extended = currentCompletion.extension;
+        if (extended && extended !== prefix) {
           setText(`${parent}${extended}`);
           scheduleListing(`${parent}${extended}`, { immediate: true });
         }

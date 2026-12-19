@@ -242,8 +242,9 @@ export default Object.freeze({
   'calendar.errors.dateRequired':
     'Please choose when the event starts and ends.',
   'calendar.errors.endBeforeStart': 'The event must end after it starts.',
+  'calendar.errors.range': 'Enter a whole number between 1 and {max}.',
   'calendar.errors.recurrence':
-    'Please complete the repetition: Every and After need a whole number of at least 1, and the end date cannot be before the start.',
+    'Please check the repetition settings and make sure the end date is on or after the start date.',
   'calendar.errors.delete': 'The event could not be deleted.',
   'calendar.jobs.heading': 'Agent jobs',
   'calendar.jobs.help':

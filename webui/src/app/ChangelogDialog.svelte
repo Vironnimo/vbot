@@ -37,16 +37,16 @@
       .map((release) => ({ ...release, body: remaining(release) })),
   );
   const warnings = $derived(releases.filter((r) => r.before_update));
-  // Move the warning section to the front, retaining future section headings.
-  const remaining = (r) =>
-    r.markdown
-      .split(/(?=^## )/m)
-      .filter(
-        (section) =>
-          section.split('\n', 1)[0].trimEnd() !== '## Before you update',
-      )
-      .join('')
-      .trim();
+  // The publisher already identified the leading notice. Remove that exact
+  // span so an example containing a heading can never split the body again.
+  function remaining({ markdown, before_update }) {
+    if (!before_update || !markdown.startsWith('## Before you update\n'))
+      return markdown;
+    const body = markdown.slice('## Before you update\n'.length).trimStart();
+    return body.startsWith(before_update)
+      ? body.slice(before_update.length).trimStart()
+      : markdown;
+  }
 </script>
 
 {#snippet dateLabel(date)}

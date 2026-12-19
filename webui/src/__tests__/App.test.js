@@ -1037,6 +1037,12 @@ describe('App', () => {
       flushSync();
       expect(document.querySelector(OUTDATED_NOTICE)).toBeTruthy();
 
+      getServedWebuiBuildMock.mockRejectedValueOnce(new Error('unavailable'));
+      connection.onEvent({ type: 'connection_ready', active_runs: [] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      flushSync();
+      expect(document.querySelector(OUTDATED_NOTICE)).toBeTruthy();
+
       // Closed, it stays away until the next connection.
       document.querySelector(`${OUTDATED_NOTICE} .toast-close`).click();
       flushSync();
@@ -1169,13 +1175,15 @@ describe('App', () => {
   });
 
   it('announces the prepared vBot version until its notice is dismissed', async () => {
+    const example = '\n\n```md\n## Highlights\n```\n\nKeep this step.';
     const notes = ['0.4.36', '0.4.35'].map((version) => ({
       version,
       date: '2026-11-20',
-      before_update: '- Backup ' + version,
+      before_update: '- Backup ' + version + example,
       markdown:
         '## Before you update\n- Backup ' +
         version +
+        example +
         '\n## Fixes\n- Fixed ' +
         version,
     }));
@@ -1231,6 +1239,7 @@ describe('App', () => {
       content.indexOf('Fixed 0.4.36'),
     );
     expect(content.match(/Backup 0.4.36/g)).toHaveLength(1);
+    expect(content.match(/Keep this step/g)).toHaveLength(2);
     expect(content.indexOf('Fixed 0.4.36')).toBeLessThan(
       content.indexOf('Fixed 0.4.35'),
     );
@@ -1271,11 +1280,19 @@ describe('App', () => {
       });
     const notice = () =>
       document.querySelector('[data-toast-id="application-updated"]');
-    hello('1.0.9');
+    hello('1.0.7');
     await waitForCondition(() =>
-      expect(localStorage.getItem('vbot.lastSeenRelease')).toBe('1.0.9'),
+      expect(localStorage.getItem('vbot.lastSeenRelease')).toBe('1.0.7'),
     );
     expect(notice()).toBeNull();
+    hello('1.0.8');
+    await waitForCondition(() =>
+      expect(notice()?.textContent).toContain('1.0.8'),
+    );
+    // Another tab received the new version before this page.
+    localStorage.setItem('vbot.lastSeenRelease', '1.0.9');
+    hello('1.0.9');
+    await waitForCondition(() => expect(notice()).toBeNull());
     hello('1.0.11');
     await waitForCondition(() =>
       expect(notice()?.textContent).toContain('1.0.11'),

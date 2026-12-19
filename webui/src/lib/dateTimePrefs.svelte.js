@@ -1,4 +1,5 @@
 import { SvelteDate } from 'svelte/reactivity';
+import { utcMilliseconds } from './dateTimeFields.js';
 
 export const dateTimePrefs = $state({
   timeZone: 'UTC',
@@ -62,12 +63,12 @@ export function dateKeyInApplicationZone(value = new SvelteDate()) {
   return dateKey;
 }
 
-function formatDateKey(date) {
+export function formatDateKey(date, timeZone = dateTimePrefs.timeZone) {
   if (Number.isNaN(date.getTime())) {
     return '';
   }
   const parts = dateTimeFormat('en-CA', {
-    timeZone: dateTimePrefs.timeZone,
+    timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -75,7 +76,7 @@ function formatDateKey(date) {
   const values = Object.fromEntries(
     parts.map((part) => [part.type, part.value]),
   );
-  return `${values.year}-${values.month}-${values.day}`;
+  return `${values.year.padStart(4, '0')}-${values.month}-${values.day}`;
 }
 
 // Explicit-zone primitives for wall-clock editors and report windows. Callers
@@ -99,7 +100,7 @@ export function dateTimePartsInZone(value, timeZone) {
 // projection preserves the instant's subsecond precision at the caller.
 export function timeZoneOffsetMilliseconds(instant, timeZone) {
   const parts = dateTimePartsInZone(instant, timeZone);
-  const wall = Date.UTC(
+  const wall = utcMilliseconds(
     Number(parts.year),
     Number(parts.month) - 1,
     Number(parts.day),
@@ -108,6 +109,21 @@ export function timeZoneOffsetMilliseconds(instant, timeZone) {
     Number(parts.second),
   );
   return wall - Math.floor(Number(instant) / 1000) * 1000;
+}
+
+// Match a local clock reading against the offsets on both sides of a
+// transition. An overlap yields two instants, a skipped time none.
+export function wallTimeInstants(wall, timeZone) {
+  const day = 86400000;
+  const candidates = [-day, 0, day]
+    .map((shift) => wall - timeZoneOffsetMilliseconds(wall + shift, timeZone))
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .sort((left, right) => left - right);
+  const matches = candidates.filter(
+    (instant) =>
+      instant + timeZoneOffsetMilliseconds(instant, timeZone) === wall,
+  );
+  return { matches, forward: candidates.at(-1) };
 }
 
 function isSupportedTimeZone(value) {
