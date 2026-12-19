@@ -22,8 +22,9 @@ def test_prefers_paragraph_then_line_then_word_boundaries() -> None:
     assert split_message("one two three four five", 10) == ["one two", "three four", "five"]
 
 
-def test_code_fence_is_closed_and_reopened_with_its_info_string() -> None:
-    code = "\n".join(f"value_{index} = {index}" for index in range(12))
+@pytest.mark.parametrize("separator", ["\n", "\n\n", "\t", " "])
+def test_code_fence_is_closed_and_reopened_with_its_info_string(separator: str) -> None:
+    code = separator.join(f"value_{index}={index}" for index in range(14))
     message = f"Here is the script:\n\n```python\n{code}\n```\n\nDone."
 
     chunks = split_message(message, 80)
@@ -35,11 +36,13 @@ def test_code_fence_is_closed_and_reopened_with_its_info_string() -> None:
         assert chunk.endswith("\n```")
     assert chunks[0].endswith("\n```")
     assert chunks[-1].endswith("Done.")
-    # Every chunk renders balanced fences, and no code line is lost or cut.
+    # Removing just the inserted markers recovers the exact original data.
     for chunk in chunks:
         assert sum(line.startswith("```") for line in chunk.split("\n")) % 2 == 0
-    emitted = [line for chunk in chunks for line in chunk.split("\n")]
-    assert [line for line in emitted if line.startswith("value_")] == code.split("\n")
+    assert (
+        "".join(chunk.removeprefix("```python\n").removesuffix("\n```") for chunk in chunks)
+        == message
+    )
 
 
 def test_tilde_fences_keep_their_marker_length() -> None:

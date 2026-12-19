@@ -7,7 +7,7 @@ import contextlib
 import io
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import import_module
 from itertools import batched
 from typing import Any, override
@@ -257,39 +257,27 @@ class DiscordChannelAdapter(ChannelAdapter):
             blocks.extend(content_blocks_for_attachment(record))
         return blocks
 
-    async def build_quoted_message(self, raw_message: Any) -> QuotedMessageFacts | None:
-        """Fetch and download attachments from the Discord message being replied to."""
-        reference = getattr(raw_message, "reference", None)
-        if reference is None:
+    async def _fetch_reply(self, message: Any) -> Any:
+        message_id = _snowflake_string(getattr(message.reference, "message_id", None))
+        fetch_message = getattr(message.channel, "fetch_message", None)
+        if message_id is None or not callable(fetch_message):
+            return None
+        try:
+            return await fetch_message(int(message_id))
+        except Exception as error:
+            _LOGGER.debug(
+                "Discord replied-to message unavailable (channel=%s): %s",
+                self._config.id,
+                error,
+            )
             return None
 
-        replied_message = getattr(reference, "resolved", None)
-        if replied_message is None:
-            replied_message = getattr(reference, "cached_message", None)
-        if replied_message is None or _message_author_id(replied_message) is None:
-            message_id = _snowflake_string(getattr(reference, "message_id", None))
-            channel = getattr(raw_message, "channel", None)
-            fetch_message = getattr(channel, "fetch_message", None)
-            if message_id is None or not callable(fetch_message):
-                return QuotedMessageFacts(
-                    user_id=None,
-                    user_display_name=None,
-                    content=None,
-                )
-            try:
-                replied_message = await fetch_message(int(message_id))
-            except Exception as error:
-                _LOGGER.debug(
-                    "Discord replied-to message unavailable (channel=%s): %s",
-                    self._config.id,
-                    error,
-                )
-                return QuotedMessageFacts(
-                    user_id=None,
-                    user_display_name=None,
-                    content=None,
-                )
-
+    async def build_quoted_message(self, raw_message: Any) -> QuotedMessageFacts | None:
+        """Fetch and download attachments from the Discord message being replied to."""
+        reference = _local_reply(raw_message)
+        if reference is None:
+            return None
+        replied_message = _cached_reply(reference) or await self._fetch_reply(raw_message)
         user_id = _message_author_id(replied_message)
         if user_id is None:
             return QuotedMessageFacts(
@@ -354,8 +342,26 @@ class DiscordChannelAdapter(ChannelAdapter):
         if content is None and not attachments:
             return
 
-        self._remember_conversation(conversation)
         async with self._message_lock(conversation.chat_id):
+            quote_source = None
+            reference = _local_reply(message)
+            if conversation.kind == "group" and reference is not None:
+                replied = _cached_reply(reference)
+                bot_id = self._effective_bot_id()
+                if (
+                    replied is None
+                    and bot_id is not None
+                    and not self._engine.should_respond(conversation, (content,))
+                    and not (content and not attachments and self._engine.is_command(content))
+                ):
+                    # Author metadata can decide whether this reply addresses us.
+                    # Attachment bytes always wait for admission.
+                    replied = await self._fetch_reply(message)
+                if bot_id is not None and _message_author_id(replied) == bot_id:
+                    conversation = replace(conversation, is_reply_to_bot=True)
+                else:
+                    quote_source = message
+            self._remember_conversation(conversation)
             should_backfill = self._should_backfill(conversation, content)
             observed_context = await self._backfill_history(message) if should_backfill else []
 
@@ -365,18 +371,22 @@ class DiscordChannelAdapter(ChannelAdapter):
                 admitted = await self._engine.handle_inbound_media(
                     conversation,
                     tuple(_InboundAttachment(message, attachment) for attachment in attachments),
+                    quote_source=quote_source,
                     companion_text=content,
                     observed_context=observed_context,
                 )
             elif attachments:
                 admitted = await self._engine.handle_inbound_media(
-                    conversation, (message,), observed_context=observed_context
+                    conversation,
+                    (message,),
+                    quote_source=quote_source,
+                    observed_context=observed_context,
                 )
             elif content is not None:
                 admitted = await self._engine.handle_inbound_text(
                     conversation,
                     content,
-                    raw_message=message,
+                    raw_message=quote_source,
                     observed_context=observed_context,
                 )
             else:
@@ -467,7 +477,6 @@ class DiscordChannelAdapter(ChannelAdapter):
             user_display_name=_user_display_name(author),
             message_id=message_id,
             mentioned_bot=self._mentions_bot(message),
-            is_reply_to_bot=self._is_reply_to_bot(message),
         )
 
     def _conversation_facts_for_target(self, target: Any) -> ConversationFacts:
@@ -554,20 +563,6 @@ class DiscordChannelAdapter(ChannelAdapter):
             if mentioned_id == bot_id:
                 return True
         return bot_id in {str(raw_id) for raw_id in (getattr(message, "raw_mentions", ()) or ())}
-
-    def _is_reply_to_bot(self, message: Any) -> bool:
-        bot_id = self._effective_bot_id()
-        if bot_id is None:
-            return False
-        reference = getattr(message, "reference", None)
-        if reference is None:
-            return False
-        replied_message = getattr(reference, "resolved", None)
-        if replied_message is None:
-            replied_message = getattr(reference, "cached_message", None)
-        replied_author = getattr(replied_message, "author", None)
-        replied_author_id = _snowflake_string(getattr(replied_author, "id", None))
-        return replied_author_id == bot_id
 
     # -- Outbound helpers -------------------------------------------------------------
 
@@ -844,6 +839,22 @@ def _message_attachments(message: Any) -> tuple[Any, ...]:
 
 def _message_author_id(message: Any) -> str | None:
     return _snowflake_string(getattr(getattr(message, "author", None), "id", None))
+
+
+def _local_reply(message: Any) -> Any:
+    reference = getattr(message, "reference", None)
+    if reference is None or getattr(getattr(reference, "type", None), "value", 0) != 0:
+        return None
+    if getattr(reference, "channel_id", message.channel.id) != message.channel.id:
+        return None
+    return reference
+
+
+def _cached_reply(reference: Any) -> Any:
+    resolved = getattr(reference, "resolved", None)
+    if _message_author_id(resolved) is not None:
+        return resolved
+    return getattr(reference, "cached_message", None)
 
 
 def _observed_message_body(message: Any) -> str | None:

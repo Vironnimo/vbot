@@ -242,6 +242,49 @@ async def test_group_mention_triggers_shared_run_with_sender(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("author", "cached", "addresses_bot"),
+    [(999, True, True), (999, False, True), (77, False, False), (None, False, False)],
+)
+async def test_group_reply_only_addresses_the_referenced_bot(
+    tmp_path: Path, author: int | None, cached: bool, addresses_bot: bool
+) -> None:
+    channel = FakeChannel(100, guild=SimpleNamespace(id=1))
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    attachment = FakeAttachment(300, "plan.png", b"")
+    original = None
+    if author is not None:
+        original = make_message(
+            channel, message_id=199, author_id=author, content="Plan", attachments=[attachment]
+        )
+        channel.fetch_message.side_effect = None
+        channel.fetch_message.return_value = original
+    reference = SimpleNamespace(
+        channel_id=100, message_id=199, cached_message=original if cached else None
+    )
+    try:
+        await h.receive(
+            make_message(
+                channel, message_id=200, author_id=50, content="Follow-up", reference=reference
+            )
+        )
+        await h.drain()
+        if cached:
+            channel.fetch_message.assert_not_awaited()
+        else:
+            channel.fetch_message.assert_awaited_once_with(199)
+        attachment.read.assert_not_awaited()
+        if addresses_bot:
+            h.trigger.assert_awaited_once()
+            assert h.trigger.await_args is not None
+            assert h.trigger.await_args.args[1] == "Follow-up"
+        else:
+            h.trigger.assert_not_awaited()
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(tmp_path: Path) -> None:
     target = FakeChannel(100, guild=None)
     store = AttachmentStore(tmp_path)
@@ -276,8 +319,10 @@ async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("file_count", [0, 1, 2])
 async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
     tmp_path: Path,
+    file_count: int,
 ) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(
@@ -303,6 +348,10 @@ async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
         content="What do you think, <@999>?",
         display_name="Alice",
         mentions=[BOT_MENTION],
+        attachments=[
+            FakeAttachment(401 + i, f"plan-{i}.png", b"\x89PNG\r\n\x1a\nDATA")
+            for i in range(file_count)
+        ],
         reference=SimpleNamespace(resolved=quoted_message, cached_message=None, message_id=199),
     )
 
@@ -315,12 +364,16 @@ async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
     assert awaited is not None
     blocks = awaited.args[1]
     assert isinstance(blocks, list)
-    assert blocks[:3] == [
-        TextBlock(type="text", text="What do you think, <@999>?"),
+    assert blocks[0] == TextBlock(type="text", text="What do you think, <@999>?")
+    assert [block.filename for block in blocks[1:-3]] == [
+        f"plan-{i}.png" for i in range(file_count)
+    ]
+    assert blocks[-3:-1] == [
         TextBlock(type="text", text="[quoted-message] [Juan|77|member]:"),
         TextBlock(type="text", text="Sunset"),
     ]
-    assert isinstance(blocks[3], MediaBlock)
+    assert isinstance(blocks[-1], MediaBlock)
+    assert blocks[-1].filename == "juan.png"
     assert awaited.kwargs["sender"] == MessageSender(id="50", display_name="Alice", role="admin")
     assert "tool_restriction" not in awaited.kwargs
     await h.adapter.stop()

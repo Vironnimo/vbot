@@ -628,7 +628,9 @@ class TelegramChannelAdapter(ChannelAdapter):
 
         conversation = await self._with_reply_origin(conversation, message)
         await self._inbound.flush_chat(conversation.chat_id)
-        await self._engine.handle_inbound_text(conversation, rendered_text, inbox_claim=claim)
+        await self._engine.handle_inbound_text(
+            conversation, rendered_text, raw_message=message, inbox_claim=claim
+        )
 
     async def _handle_chat_migration(self, update: Any, claim: TelegramInboxClaim | None) -> None:
         """Adopt the new chat id when Telegram upgrades a group to a supergroup.

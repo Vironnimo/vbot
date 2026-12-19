@@ -268,9 +268,12 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caption", ["Sunset", "/start@MyBot vbot_private"])
+@pytest.mark.parametrize(
+    ("caption", "structured"),
+    [("Sunset", False), ("Sunset", True), ("/start@MyBot vbot_private", False)],
+)
 async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caption: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caption: str, structured: bool
 ) -> None:
     trigger = AsyncMock(
         return_value=make_completed_run(output_text="ok", session_id=_GROUP_SESSION)
@@ -282,6 +285,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         admin_user_ids=["50"],
         bot_username="MyBot",
         bot_id=999,
+        response_mode="all" if structured else "mention",
         trigger_run=trigger,
         attachment_store=AttachmentStore(tmp_path),
     )
@@ -294,15 +298,28 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         photo=photo("juan-1"),
     )
 
-    await adapter._handle_inbound_message(
-        make_update(
-            chat_id=-10001,
-            text="@MyBot, what do you think?",
-            message_id=701,
-            reply_to_message=quoted_photo,
-        ),
-        None,
-    )
+    if structured:
+        question = "[poll] Where?\n- Left\n- Right"
+        await adapter._handle_inbound_structured_message(
+            make_media_update(
+                chat_id=-10001,
+                message_id=701,
+                reply_to_message=quoted_photo,
+                poll=SimpleNamespace(
+                    question="Where?",
+                    options=[SimpleNamespace(text="Left"), SimpleNamespace(text="Right")],
+                ),
+            ),
+            None,
+        )
+    else:
+        question = "@MyBot, what do you think?"
+        await adapter._handle_inbound_message(
+            make_update(
+                chat_id=-10001, text=question, message_id=701, reply_to_message=quoted_photo
+            ),
+            None,
+        )
     await drain_chat_queue(adapter, -10001)
 
     if caption.startswith("/start"):
@@ -319,7 +336,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     assert trigger.await_args is not None
     blocks = trigger.await_args.args[1]
     assert blocks[:3] == [
-        TextBlock(type="text", text="@MyBot, what do you think?"),
+        TextBlock(type="text", text=question),
         TextBlock(type="text", text="[quoted-message] [Juan|77|member]:"),
         TextBlock(type="text", text="Sunset"),
     ]

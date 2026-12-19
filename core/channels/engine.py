@@ -393,6 +393,7 @@ class ChannelConversationEngine:
         conversation: ConversationFacts,
         raw_messages: tuple[Any, ...],
         *,
+        quote_source: Any | None = None,
         companion_text: str | None = None,
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
@@ -456,6 +457,7 @@ class ChannelConversationEngine:
                 conversation=conversation,
                 messages=tuple(raw_messages),
                 message_ids=sources,
+                raw_message=quote_source,
                 companion_text=normalized_companion,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
@@ -1131,7 +1133,15 @@ class ChannelConversationEngine:
         if route is None:
             await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
             return
-        content: str | list[ContentBlock] = queued.message.content
+        await self._relay_inbound(queued, route, reply_plan, queued.message.content)
+
+    async def _relay_inbound(
+        self,
+        queued: _QueuedInboundMessage | _QueuedInboundMedia,
+        route: RouteFacts,
+        reply_plan: ReplyPlanFacts,
+        content: str | list[ContentBlock],
+    ) -> None:
         if queued.conversation.kind == "group" and queued.raw_message is not None:
             try:
                 transport = await self._replies.ready_transport(reply_plan.platform_target)
@@ -1165,7 +1175,9 @@ class ChannelConversationEngine:
                     content=None,
                 )
             if quoted is not None:
-                content = await self._content_with_quoted_message(queued, quoted)
+                if isinstance(content, str):
+                    content = [TextBlock(type="text", text=content)]
+                content.extend(await self._quoted_blocks(queued.conversation, quoted))
 
         if queued.conversation.reply_origin is not None and not await self._origin_route(
             queued.conversation, route, button=False
@@ -1199,19 +1211,17 @@ class ChannelConversationEngine:
         reply_plan = self._routing._reply_plan_for(conversation)
         return await self._process_origin(conversation, origin, reply_plan), reply_plan
 
-    async def _content_with_quoted_message(
+    async def _quoted_blocks(
         self,
-        queued: _QueuedInboundMessage,
+        conversation: ConversationFacts,
         quoted: QuotedMessageFacts,
     ) -> list[ContentBlock]:
-        blocks: list[ContentBlock] = [TextBlock(type="text", text=queued.message.content)]
         if quoted.content is None or quoted.user_id is None:
-            blocks.append(TextBlock(type="text", text=_QUOTED_MESSAGE_UNAVAILABLE))
-            return blocks
+            return [TextBlock(type="text", text=_QUOTED_MESSAGE_UNAVAILABLE)]
 
         quoted_conversation = await self._access._snapshot_group_sender(
             replace(
-                queued.conversation,
+                conversation,
                 user_id=quoted.user_id,
                 user_display_name=quoted.user_display_name,
                 sender_role=None,
@@ -1223,14 +1233,13 @@ class ChannelConversationEngine:
         quoted_sender = self._access._sender_for(quoted_conversation)
         if quoted_sender is None:
             raise AssertionError("quoted group message must have a sender")
-        blocks.append(
+        return [
             TextBlock(
                 type="text",
                 text=f"{_QUOTED_MESSAGE_PREFIX} {_sender_tag(quoted_sender)}:",
-            )
-        )
-        blocks.extend(quoted.content)
-        return blocks
+            ),
+            *quoted.content,
+        ]
 
     async def _process_queued_media(self, queued: _QueuedInboundMedia) -> None:
         route, reply_plan = await self._message_route(queued.conversation)
@@ -1276,29 +1285,7 @@ class ChannelConversationEngine:
 
         if not content_blocks:
             return
-
-        if queued.conversation.reply_origin is not None and not await self._origin_route(
-            queued.conversation, route, button=False
-        ):
-            await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
-            return
-        await self._replies.trigger_and_relay(
-            route,
-            reply_plan,
-            content_blocks,
-            conversation=queued.conversation,
-            sender=self._access._sender_for(queued.conversation),
-            waiting_work_admission=queued.admission,
-            pending=queued.pending,
-            origin_bot_id=(
-                queued.conversation.telegram_bot_id if queued.conversation.reply_origin else None
-            ),
-            start_guard=(
-                self._origin_start_guard(queued.conversation, route)
-                if queued.conversation.reply_origin is not None
-                else None
-            ),
-        )
+        await self._relay_inbound(queued, route, reply_plan, content_blocks)
 
     # -- Trigger / relay --------------------------------------------------------------
 

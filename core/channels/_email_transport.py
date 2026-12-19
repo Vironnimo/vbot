@@ -233,7 +233,12 @@ def send_smtp(settings: EmailSettings, password: str, message: EmailMessage) -> 
             with contextlib.suppress(Exception):
                 client.close()
             raise
-    except smtplib.SMTPAuthenticationError:
+    except smtplib.SMTPAuthenticationError as error:
+        if error.smtp_code == 454:
+            raise ChannelError(
+                "The SMTP server temporarily could not authenticate the account (454)",
+                retryable=True,
+            ) from None
         raise ChannelError("The SMTP server refused the login") from None
     except (OSError, smtplib.SMTPException) as error:
         raise ChannelError(

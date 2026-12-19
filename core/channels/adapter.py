@@ -540,6 +540,7 @@ class DeliveryProgress:
     def __exit__(self, _type: object, error: BaseException | None, _traceback: object) -> None:
         if self._delivered and isinstance(error, ChannelError):
             error.possibly_delivered = True
+            error.retryable = False
 
 
 class ChannelAdapter(ABC):
