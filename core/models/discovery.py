@@ -49,6 +49,7 @@ from core.models.models import (
 from core.models.models_dev import (
     ModelsDevCatalog,
 )
+from core.providers._chat_completions_catalog import reported_chat_fields
 from core.providers._wire_profile_files import WireProfileFile
 from core.providers.adapter import ProviderAdapter
 from core.providers.adapter_types import discovery_adapter_type
@@ -159,7 +160,7 @@ class _FetchedModelCatalog:
     provider: ProviderConfig
     connection: ConnectionConfig | None
     models: Mapping[str, Model]
-    sparse_models: Mapping[str, Model]
+    sparse_models: Mapping[str, tuple[Model, frozenset[str]]]
     models_dev_catalog: ModelsDevCatalog | None
     wire_files: Mapping[str, WireProfileFile] | None
     fetched_at: str
@@ -311,7 +312,7 @@ async def fetch_model_catalog(
                         seen_ids.add(model_id)
 
         normalized_models: dict[str, Model] = {}
-        sparse_models: dict[str, Model] = {}
+        sparse_models: dict[str, tuple[Model, frozenset[str]]] = {}
         for raw_model in raw_models:
             if not raw_filter.accepts(raw_model):
                 continue
@@ -348,11 +349,11 @@ async def fetch_model_catalog(
                 continue
             if model_filter.accepts(model):
                 normalized_models[model.model_id] = model
-                if (
-                    set(raw_model) <= _CATALOG_IDENTITY_FIELDS
-                    and "chat" in model.capabilities.task_types
-                ):
-                    sparse_models[model.model_id] = model
+                if "chat" in model.capabilities.task_types:
+                    if provider_config.adapter == "openai_compatible":
+                        sparse_models[model.model_id] = (model, reported_chat_fields(raw_model))
+                    elif set(raw_model) <= _CATALOG_IDENTITY_FIELDS:
+                        sparse_models[model.model_id] = (model, frozenset())
 
         # A provider may need per-model detail calls to fill capabilities the
         # listing endpoint omits (e.g. Ollama's POST /api/show for tool/vision/
@@ -427,7 +428,7 @@ def _persist_projection(
     provider_config: ProviderConfig,
     credential_connection: ConnectionConfig | None,
     normalized_models: Mapping[str, Model],
-    sparse_models: Mapping[str, Model],
+    sparse_models: Mapping[str, tuple[Model, frozenset[str]]],
     catalog: ModelsDevCatalog | None,
     wire_files: Mapping[str, WireProfileFile] | None,
     fetched_at: str,
@@ -448,9 +449,9 @@ def _persist_projection(
             existing_models,
             credential_connection.id if credential_connection is not None else None,
         ),
-        identity_only={
-            model_id
-            for model_id, sparse in sparse_models.items()
+        sparse_fields={
+            model_id: fields
+            for model_id, (sparse, fields) in sparse_models.items()
             if normalized_models.get(model_id) is sparse
         },
         previous_canonical=(

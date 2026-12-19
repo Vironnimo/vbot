@@ -36,7 +36,7 @@ def _project_provider_models(
     previous_models: Mapping[str, Mapping[str, Any]],
     *,
     previous_canonical: Mapping[str, Mapping[str, Any]],
-    identity_only: Collection[str] = (),
+    sparse_fields: Mapping[str, frozenset[str]],
 ) -> dict[str, dict[str, Any]]:
     """Serialize provider models to data and enrich each from models.dev.
 
@@ -60,10 +60,21 @@ def _project_provider_models(
         if previous is not None and not _can_reuse_facts(previous):
             previous = None
         facts = catalog.model(models_dev_id, wire_id) if catalog is not None else None
-        sparse = wire_id in identity_only
-        if sparse and previous and model.name == wire_id and previous.get("name"):
+        reported = sparse_fields.get(wire_id)
+        if (
+            reported is not None
+            and "name" not in reported
+            and previous
+            and model.name == wire_id
+            and previous.get("name")
+        ):
             data["name"] = previous["name"]
-        if sparse and previous and _keep_native_route(previous, provider_config, facts):
+        if (
+            reported is not None
+            and reported <= {"name"}
+            and previous
+            and _keep_native_route(previous, provider_config, facts)
+        ):
             name = data["name"]
             data = {
                 key: copy.deepcopy(value)
@@ -75,7 +86,9 @@ def _project_provider_models(
                 _enrich_provider_model(data, provider_config.id, facts)
             projected[wire_id] = data
             continue
-        defaults = copy.deepcopy(data["capabilities"]) if sparse and previous else None
+        defaults = (
+            copy.deepcopy(data["capabilities"]) if reported is not None and previous else None
+        )
         if previous is not None and (facts is None or not facts.present):
             canonical_id = previous.get("canonical") or wire_id
             canonical: Mapping[str, Any] | None
@@ -101,6 +114,7 @@ def _project_provider_models(
                 data,
                 previous,
                 provider_config.id,
+                reported_fields=reported or (),
                 inherit_reasoning=(
                     isinstance(canonical, Mapping)
                     and (
@@ -111,8 +125,8 @@ def _project_provider_models(
             )
         elif facts is not None:
             _enrich_provider_model(data, provider_config.id, facts)
-        if sparse:
-            _settle_sparse_capabilities(data["capabilities"], defaults, previous, facts)
+        if reported is not None:
+            _settle_sparse_capabilities(data["capabilities"], defaults, previous, facts, reported)
         projected[wire_id] = data
     return projected
 
@@ -147,11 +161,12 @@ def _settle_sparse_capabilities(
     defaults: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None,
     facts: ModelsDevModel | None,
+    reported: frozenset[str],
 ) -> None:
     """Keep current public facts, filling unchanged normalizer defaults from the earlier listing."""
-    explicit: set[str] = set()
+    explicit = set(reported)
     if facts is not None and facts.present:
-        flags = facts.chat_flags
+        flags = {key: value for key, value in facts.chat_flags.items() if key not in reported}
         caps.update(flags)
         explicit.update(flags)
         if facts.reasoning_supported is not None or facts.reasoning_control is not None:
@@ -171,7 +186,12 @@ def _settle_sparse_capabilities(
 
 
 def _carry_forward_enrichment(
-    data: dict[str, Any], previous: Mapping[str, Any], provider_id: str, *, inherit_reasoning: bool
+    data: dict[str, Any],
+    previous: Mapping[str, Any],
+    provider_id: str,
+    *,
+    reported_fields: Collection[str],
+    inherit_reasoning: bool,
 ) -> None:
     """Keep what ``_enrich_provider_model`` added to ``previous``, under its own rules.
 
@@ -210,6 +230,7 @@ def _carry_forward_enrichment(
         earlier = previous_capabilities.get(direction)
         if (
             direction not in reported
+            and direction not in reported_fields
             and isinstance(earlier, list)
             and set(capabilities.get(direction) or []) < set(earlier)
         ):

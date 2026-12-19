@@ -18,17 +18,19 @@ import httpx
 
 from core.models.models import Capabilities, Model, ReasoningCapabilities
 from core.providers._chat_completions_catalog import (
+    INPUT_MODALITY_KEYS,
+    OUTPUT_MODALITY_KEYS,
     _has_image_modality,
     _positive_int,
     _read_first_optional_int,
     _read_first_optional_string_tuple,
+    _read_json_flag,
     _read_non_empty_string,
     _read_optional_mapping,
     _read_optional_non_empty_string,
     _read_optional_string_set,
-    _supports_json_mode,
+    _read_tools_flag,
     _supports_reasoning,
-    _supports_tools_by_default,
 )
 from core.providers._chat_completions_constants import (
     _OPENAI_STREAM_REASONING_FIELD_SEEN_STATE_KEY,
@@ -243,13 +245,12 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         top_provider = _read_optional_mapping(raw, "top_provider")
         supported_parameters = _read_optional_string_set(raw, "supported_parameters")
         input_modalities = _read_first_optional_string_tuple(
-            (architecture, raw),
-            ("input_modalities", "inputModalities", "modalities"),
+            (architecture, raw), INPUT_MODALITY_KEYS
         )
         output_modalities = _read_first_optional_string_tuple(
-            (architecture, raw),
-            ("output_modalities", "outputModalities"),
+            (architecture, raw), OUTPUT_MODALITY_KEYS
         )
+        json_mode = _read_json_flag(raw, top_provider, architecture, supported_parameters)
 
         model_id = _read_non_empty_string(raw, "id")
         name = _read_optional_non_empty_string(raw, "name") or model_id
@@ -259,13 +260,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             name=name,
             capabilities=Capabilities(
                 vision=_has_image_modality(raw, architecture),
-                tools=_supports_tools_by_default(raw, top_provider, architecture),
-                json_mode=_supports_json_mode(
-                    raw,
-                    top_provider,
-                    architecture,
-                    supported_parameters,
-                ),
+                tools=_read_tools_flag(raw, top_provider, architecture) is not False,
+                json_mode=json_mode is True,
                 reasoning=ReasoningCapabilities(
                     supported=_supports_reasoning(
                         raw,

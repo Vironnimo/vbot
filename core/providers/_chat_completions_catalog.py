@@ -10,6 +10,9 @@ from core.providers._chat_completions_constants import (
     REASONING_PARAMETER_NAMES,
 )
 
+INPUT_MODALITY_KEYS = ("input_modalities", "inputModalities", "modalities")
+OUTPUT_MODALITY_KEYS = ("output_modalities", "outputModalities")
+
 
 def _read_optional_mapping(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     value = data.get(key)
@@ -102,7 +105,7 @@ def _has_image_modality(raw: Mapping[str, Any], architecture: Mapping[str, Any])
 
 
 def _modalities_include_image(data: Mapping[str, Any]) -> bool:
-    for key in ("input_modalities", "inputModalities", "modalities"):
+    for key in INPUT_MODALITY_KEYS:
         value = data.get(key)
         if isinstance(value, list) and any(_modality_is_image(item) for item in value):
             return True
@@ -117,23 +120,22 @@ def _modality_is_image(value: Any) -> bool:
     return False
 
 
-def _supports_tools_by_default(*metadata_sources: Mapping[str, Any]) -> bool:
-    explicit_value = _read_first_optional_bool(
+def _read_tools_flag(*metadata_sources: Mapping[str, Any]) -> bool | None:
+    return _read_first_optional_bool(
         metadata_sources,
         ("supports_tools", "tools", "tool_calls", "function_calling"),
     )
-    return explicit_value is not False
 
 
-def _supports_json_mode(
+def _read_json_flag(
     raw: Mapping[str, Any],
     top_provider: Mapping[str, Any],
     architecture: Mapping[str, Any],
     supported_parameters: set[str],
-) -> bool:
+) -> bool | None:
     if supported_parameters & JSON_MODE_PARAMETER_NAMES:
         return True
-    explicit_value = _read_first_optional_bool(
+    return _read_first_optional_bool(
         (raw, top_provider, architecture),
         (
             "supports_json_mode",
@@ -142,7 +144,31 @@ def _supports_json_mode(
             "structured_outputs",
         ),
     )
-    return explicit_value is True
+
+
+def reported_chat_fields(raw: Mapping[str, Any]) -> frozenset[str]:
+    """Distinguish reported facts from the compatible normalizer's defaults."""
+    architecture = _read_optional_mapping(raw, "architecture")
+    top_provider = _read_optional_mapping(raw, "top_provider")
+    parameters = _read_optional_string_set(raw, "supported_parameters")
+    fields = set()
+    if _read_optional_non_empty_string(raw, "name"):
+        fields.add("name")
+    if _read_tools_flag(raw, top_provider, architecture) is not None:
+        fields.add("tools")
+    if _read_json_flag(raw, top_provider, architecture, parameters) is not None:
+        fields.add("json_mode")
+    if _supports_reasoning(raw, top_provider, architecture, parameters) is not None:
+        fields.add("reasoning")
+    if isinstance(raw.get("supported_parameters"), list):
+        fields.add("supported_parameters")
+    if _read_first_optional_string_tuple(
+        (architecture, raw), INPUT_MODALITY_KEYS
+    ) or _has_image_modality(raw, architecture):
+        fields.update(("input_modalities", "vision", "task_types"))
+    if _read_first_optional_string_tuple((architecture, raw), OUTPUT_MODALITY_KEYS):
+        fields.update(("output_modalities", "task_types"))
+    return frozenset(fields)
 
 
 def _supports_reasoning(
