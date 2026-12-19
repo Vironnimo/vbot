@@ -76,7 +76,7 @@ def _read_first_optional_int(data: Mapping[str, Any], keys: tuple[str, ...]) -> 
     for key in keys:
         value = data.get(key)
         parsed_value = _parse_optional_int(value)
-        if parsed_value is not None:
+        if parsed_value is not None and parsed_value > 0:
             return parsed_value
     return None
 
