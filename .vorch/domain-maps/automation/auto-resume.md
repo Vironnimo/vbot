@@ -26,7 +26,7 @@ When enabled, a host-stopped Run qualifies when all hold:
 
 ## Try again
 
-The original configuration check governs admission. Once a Cron continuation has started, chat delivery checks the Agent and destination from that admission (`cron.md` -> Delivery). A resumed fire updates job accounting only while its original configuration still matches.
+The original configuration check governs admission. Once a Cron continuation has started, chat delivery checks the Agent and destination from that admission (`cron.md` -> Delivery). A resumed fire updates job accounting only while its original configuration still matches. An Agent rename keeps the same binding, so the comparison uses the Agent id at admission. After a configuration edit, an exhausted program task still settles its budget from Session history (`triggers.md`), without carrying the earlier configuration's answer or failure details into the edited job.
 
 The user can continue the latest failed or interrupted Run directly in its Session, including a Sub-Agent that already reported failure to its Parent (user decision, 2026-12-12). `TriggerService.retry_run` starts a new internal Run against saved History after automatic recovery ends. The prior outcome stays visible. The retry adds a System Reminder, leaves the current answer destination intact and does not add a User message, replay a Tool, start the original trigger again or enqueue work.
 

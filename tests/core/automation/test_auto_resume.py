@@ -974,9 +974,12 @@ async def test_cron_resume_preserves_job_settings_and_records_completion(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed", [True, False])
+@pytest.mark.parametrize(
+    ("failed", "change"),
+    [(True, None), (False, None), (True, "rename"), (True, "delivery"), (False, "delivery")],
+)
 async def test_resumed_program_tasks_settle_in_finish_order_without_moving_receipts(
-    tmp_path: Path, failed: bool
+    tmp_path: Path, failed: bool, change: str | None
 ) -> None:
     sessions = _make_sessions(tmp_path)
     manager = ChatRunManager(persistence=sessions)
@@ -1042,6 +1045,14 @@ async def test_resumed_program_tasks_settle_in_finish_order_without_moving_recei
         )
         await asyncio.wait(tuple(coordinator._watchers), return_when=asyncio.FIRST_COMPLETED)
         assert cron.get_job(job.id).status == "active" and not chats.sent
+        if change == "rename":
+            chats.owners["tg-main"] = "agent-two"
+            await cron.retarget_agent_async(job.id, "agent-two")
+        elif change == "delivery":
+            await cron.update_job(
+                job.id,
+                delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="other"),
+            )
         [(last_finished, result)] = outcomes.items()
         if failed:
             result.set_exception(RuntimeError("resumed failure"))
@@ -1052,9 +1063,13 @@ async def test_resumed_program_tasks_settle_in_finish_order_without_moving_recei
         final = cron.get_job(job.id)
         assert final.last_run_id == last_finished and final.remaining_runs == 0
         assert final.status == ("failed" if failed else "completed")
-        assert final.last_error == ("resumed failure" if failed else None)
-        [(_, message, _, _)] = chats.sent
-        assert ("resumed failure" if failed else "resumed answer") in message
+        if change == "delivery":
+            assert not chats.sent and not final.notifications
+            assert final.last_result is None and final.consecutive_failures == 0
+        else:
+            assert final.last_error == ("resumed failure" if failed else None)
+            [(_, message, _, _)] = chats.sent
+            assert ("resumed failure" if failed else "resumed answer") in message
         for request in ("first", "second"):
             receipt = await sessions.lookup_accessor_input_async(request)
             assert receipt is not None and receipt.run_id == f"old_{request}"

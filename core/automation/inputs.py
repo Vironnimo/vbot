@@ -450,7 +450,16 @@ class ProgramTasks:
         # receipt. The admitted continuation still owns that fire and its alert.
         if job.remaining_runs == 0 and job.status in {"completed", "failed"}:
             job.status = "active"
+            job.last_error = None
         self._unobserved_runs.add(run.id)
+
+    async def settle_after_edit(self, job_id: str) -> None:
+        # A reconfigured Automation cannot inherit the fire's result or alert.
+        # Its accepted requests still own the exhausted budget.
+        async with self._owner._edits:
+            job = self._owner._jobs.get(job_id)
+            if job is not None and job.schedule_type == "task" and job.remaining_runs == 0:
+                await self._owner._execution._finalize_exhausted_job(job_id)
 
     def observe_outcome(self, run: Run, job: CronJob | None) -> None:
         self._unobserved_runs.discard(run.id)
