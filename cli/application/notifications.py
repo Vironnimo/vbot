@@ -50,7 +50,6 @@ _RUN_OUTCOMES = {
     "run_interrupted": "interrupted",
 }
 _FOREGROUND_RUN_KINDS = frozenset({"user", "system"})
-_AUTOMATION_RUN_KINDS = {"cron": "Cron"}
 _FAILED_UPDATE_PHASES = frozenset({"failed", "rolled_back", "needs_attention"})
 _REMEMBERED_RUNS = 256
 # A Cron job's failure that no Run reports, such as a failed check.
@@ -138,7 +137,7 @@ def run_toast_kind(event_type: object, payload: dict[str, Any]) -> str | None:
     run_kind = payload.get("run_kind")
     # Protocol field of /ws Run events; present only when false.
     quiet = payload.get("contributes_to_agent_activity") is False
-    if run_kind in _AUTOMATION_RUN_KINDS or payload.get("schedule_id"):
+    if run_kind == "cron" or payload.get("schedule_id"):
         if outcome != "completed":
             return "automation_failed"
         return None if quiet else "run_completed"
@@ -741,7 +740,8 @@ class Notifier:
 
 def _run_title(kind: str, event_type: str, payload: dict[str, Any], agent: str) -> str:
     if kind == "automation_failed":
-        return f"{_AUTOMATION_RUN_KINDS[str(payload.get('run_kind'))]} Run failed · {agent}"
+        label = "Cron Run" if payload.get("run_kind") == "cron" else "Automation"
+        return f"{label} failed · {agent}"
     if event_type == "run_interrupted":
         return f"{agent} was interrupted"
     return f"{agent} finished" if kind == "run_completed" else f"{agent} failed"

@@ -336,12 +336,6 @@ _IDLE = _activity(
         ),
         pytest.param("run_completed", {"run_kind": "cron"}, "run_completed", id="cron-reported"),
         pytest.param("run_failed", {"run_kind": "cron"}, "automation_failed", id="cron-failed"),
-        pytest.param(
-            "run_failed",
-            {"run_kind": "system", "schedule_id": "job"},
-            "automation_failed",
-            id="scheduled-follow-up",
-        ),
         pytest.param("run_failed", {"run_kind": "subagent"}, None, id="subagent"),
         pytest.param(
             "run_failed",
@@ -395,6 +389,18 @@ def test_only_foreground_results_and_automation_failures_deserve_a_toast(
                 ("coder", "ses_1"),
             ),
             id="cron-failed",
+        ),
+        pytest.param(
+            _run_event("run_failed", run_kind="system", schedule_id="job"),
+            Toast(
+                "run:run_1",
+                "automation_failed",
+                "Automation failed · Coder",
+                "Fix login",
+                True,
+                ("coder", "ses_1"),
+            ),
+            id="scheduled-follow-up",
         ),
     ],
 )
