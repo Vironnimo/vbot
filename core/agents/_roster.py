@@ -70,7 +70,7 @@ class AgentRoster:
         return self._owner._repairing_read(lambda: self._list_with_order(personal_only))
 
     def _list_with_order(
-        self, personal_only: bool, *, include_builtins: bool = False
+        self, personal_only: bool, *, include_builtins: bool = False, strict_order: bool = False
     ) -> AgentListResult:
         """:meth:`list_with_order` under the store lock."""
         agents_dir = self._owner._data_dir / "agents"
@@ -132,7 +132,7 @@ class AgentRoster:
                 complete = False
                 _LOGGER.warning("Skipping invalid Agent config %s: %s", agent_path, error)
 
-        order = self._load_agent_order()
+        order = self._load_agent_order(strict=strict_order)
         ordered_agents = apply_order(
             agents, order.agent_ids if order is not None else (), item_id=lambda agent: agent.id
         )
@@ -207,14 +207,16 @@ class AgentRoster:
             except ValueError as error:
                 raise InvalidAgentOrderError(str(error)) from error
 
-            current = self.list_with_order(personal_only=True).require_complete()
+            current = self._list_with_order(
+                personal_only=True, strict_order=True
+            ).require_complete()
             current_ids = [agent.id for agent in current.agents]
             state = reorder_state(
                 agent_ids,
                 current_ids,
                 expected_revision=expected_revision,
                 current_revision=current.order_revision,
-                repair_required=self._load_agent_order() is None,
+                repair_required=current.order_revision == 0,
             )
             if state == "membership_conflict":
                 raise AgentOrderConflictError(
@@ -244,7 +246,7 @@ class AgentRoster:
                 placements=current.placements,
             )
 
-    def _load_agent_order(self) -> _AgentOrderDocument | None:
+    def _load_agent_order(self, *, strict: bool = False) -> _AgentOrderDocument | None:
         order_path = self._owner._agent_order_path()
         try:
             data = load_validated_json_file(
@@ -254,6 +256,8 @@ class AgentRoster:
                 missing_default=None,
             )
         except JsonConfigValidationError as error:
+            if strict:
+                raise AgentError(f"Refusing to overwrite Agent order: {error}") from error
             message = str(error)
             if message != self._owner._reported_order_error:
                 _LOGGER.warning("Ignoring invalid Identity Agent order: %s", message)

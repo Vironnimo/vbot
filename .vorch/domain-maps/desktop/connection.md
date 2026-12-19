@@ -38,6 +38,8 @@ Voice and dictation start without a recording destination. The first successful 
 
 ## Remembered servers
 
+`update_servers` runs the entire edit, including the saved label lookup and removal of a matching `last_used`, on a single strict settings read under the file lock. The tolerant launch and list reads never supply the baseline for a write.
+
 `desktop/servers.py` owns remembered-server entries and CRUD over the settings store: keyed by `(scheme, host, port)` (re-add refreshes the label, never duplicates; a successful connect without a label, such as choosing a saved server on the connection screen, keeps the stored one; a server that answered is remembered even when its sign-in fails or waits for pairing, but only a connect that navigates marks it last-used), removing a server also forgets its stored sign-in, removing last-used clears the reference in the same atomic settings write, resolution order last-used -> first remembered -> none (first run). Every `(host, port)` surface (bridge, `--host`, restart and activation requests) carries an HTTPS server as `host` = its `https://` address (`ServerAddress.bridge_host`).
 
 - Stored shape: `servers: [{host, port, label?, scheme?}]` and `last_used: {host, port, scheme?}` in `<config-dir>/settings.json`; `scheme` is written only as `"https"` (absent means HTTP, so older files keep working), and an entry with any other scheme is dropped on read.

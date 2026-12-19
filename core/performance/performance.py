@@ -118,12 +118,12 @@ class _Sink:
             self.dropped = 0
             self.drop_warned = False
 
-    def observe(self, metric: str, ms: float) -> bool:
+    def observe(self, metric: str, ms: float, started: float | None = None) -> bool:
         if not self.metrics.observe(metric, ms):
             self.drop()
             return False
         recording = self.recording
-        if recording is not None:
+        if recording is not None and (started is None or started >= recording.started_perf):
             recording.observe(metric, ms)
         return True
 
@@ -202,7 +202,9 @@ class Measurement:
 
     def __exit__(self, *_exc_info: object) -> None:
         ended = perf_counter()
-        accepted = self._keep and _SINK.observe(self._metric, (ended - self._started) * 1000.0)
+        accepted = self._keep and _SINK.observe(
+            self._metric, (ended - self._started) * 1000.0, self._started
+        )
         span = self._span
         if span is not None:
             self._span = None
@@ -333,7 +335,7 @@ def record_span(
     """
     end = perf_counter() if ended is None else ended
     ms = (end - started) * 1000.0
-    if not _SINK.observe(metric, ms) or track is None or ms < min_span_ms:
+    if not _SINK.observe(metric, ms, started) or track is None or ms < min_span_ms:
         return
     recording = _SINK.recording
     if recording is not None:
@@ -405,7 +407,9 @@ class PerformanceService:
         self._suppressed_stall_warnings = 0
         self._recording: Recording | None = None
         self._auto_stop: asyncio.TimerHandle | None = None
-        self._finishing: set[asyncio.Task[dict[str, Any]]] = set()
+        self._finishing: dict[asyncio.Task[dict[str, Any]], str] = {}
+        self._failed_recording: Recording | None = None
+        self._newer_saved = 0
         self._recording_write_lock = asyncio.Lock()
         self._census_lock = asyncio.Lock()
         self._last_census: HeapCensus | None = None
@@ -465,7 +469,23 @@ class PerformanceService:
 
     async def snapshot(self) -> dict[str, Any]:
         """Return process-wide metrics, gauges, counters, recent stalls and recording status."""
-        return await self._workers.run(self._snapshot)
+        snapshot = await self._workers.run(self._snapshot)
+        # Capture both the active recording and the outstanding writes on the
+        # Event Loop, where stops and write completions change ownership.
+        snapshot["recording"] = self.recording_status()
+        writes = [
+            {"recording_id": recording_id, "state": "writing"}
+            for task, recording_id in self._finishing.items()
+            if not task.done()
+        ]
+        failed = self._failed_recording
+        if failed is not None and not any(
+            row["recording_id"] == failed.recording_id for row in writes
+        ):
+            writes.append({"recording_id": failed.recording_id, "state": "failed"})
+        if writes:
+            snapshot["recording_writes"] = writes
+        return snapshot
 
     async def heap_census(self, *, top: int = DEFAULT_HEAP_TOP) -> dict[str, Any]:
         """Count tracked objects by generation, type and module, off the Event Loop.
@@ -527,8 +547,11 @@ class PerformanceService:
         with _SINK.lock:
             if _SINK.recording is not None:
                 raise RecordingActiveError("A performance recording is already active")
+            reserved = set(self._finishing.values())
+            if self._failed_recording is not None:
+                reserved.add(self._failed_recording.recording_id)
             recording = Recording(
-                recording_id=new_recording_id(self._recordings_dir),
+                recording_id=new_recording_id(self._recordings_dir, reserved=reserved),
                 label=replace_lone_surrogates(label) if label is not None else None,
                 max_seconds=max_seconds,
                 max_events=self._max_recording_events,
@@ -550,9 +573,15 @@ class PerformanceService:
         return recording.status(perf_counter())
 
     async def stop_recording(self) -> dict[str, Any]:
-        """Stop the active recording and write its trace and summary files."""
+        """Stop the current capture or, while idle, finish an outstanding save."""
         from core.utils.workers import settle_before_cancelling
 
+        if _SINK.recording is None:
+            for task in reversed(self._finishing):
+                if not task.done():
+                    return await settle_before_cancelling(task)
+            if self._failed_recording is not None:
+                return await settle_before_cancelling(self._finish_task(self._failed_recording))
         recording = self._detach(STOPPED_REQUESTED)
         return await settle_before_cancelling(self._finish_task(recording))
 
@@ -657,7 +686,6 @@ class PerformanceService:
             "gauges": _SINK.metrics.gauges(),
             "counters": _SINK.metrics.counters(),
             "stalls": stalls,
-            "recording": self.recording_status(),
         }
 
     def _detach(self, reason: str, expected: Recording | None = None) -> Recording:
@@ -686,13 +714,32 @@ class PerformanceService:
                     self._recordings_dir,
                     keep=self._retained_recordings,
                 )
-        except Exception:
+        except Exception as error:
             _LOGGER.error(
                 "Writing a performance recording failed (recording=%s)",
                 recording.recording_id,
                 exc_info=True,
             )
+            if isinstance(error, OSError):
+                # The buffer is closed. Rewriting both atomic files under its
+                # original id also recovers a trace published without a summary.
+                if self._failed_recording is not recording:
+                    self._failed_recording = recording
+                    self._newer_saved = 0
+                raise PerformanceError(
+                    f"Recording {recording.recording_id} stopped, but saving it failed. "
+                    "Only the last failed recording is kept in memory. "
+                    "Retry stop when no recording is active."
+                ) from error
             raise
+        if self._failed_recording is recording:
+            self._failed_recording = None
+        elif self._failed_recording is not None:
+            # Once displaced by retention, a retry would immediately prune the
+            # very files returned by the stop command.
+            self._newer_saved += 1
+            if self._newer_saved >= self._retained_recordings:
+                self._failed_recording = None
         _LOGGER.info(
             "Performance recording stopped (recording=%s reason=%s duration_seconds=%.1f "
             "events=%d truncated=%s)",
@@ -716,12 +763,12 @@ class PerformanceService:
         task = asyncio.get_running_loop().create_task(
             self._finish(recording), name="vbot-performance-recording-finish"
         )
-        self._finishing.add(task)
+        self._finishing[task] = recording.recording_id
         task.add_done_callback(self._finished)
         return task
 
     def _finished(self, task: asyncio.Task[dict[str, Any]]) -> None:
-        self._finishing.discard(task)
+        self._finishing.pop(task, None)
         if not task.cancelled():
             # _finish already logged a failure; retrieving it keeps asyncio quiet.
             task.exception()

@@ -14,6 +14,7 @@ from typing import Any, override
 import pytest
 
 from core.performance import (
+    PerformanceError,
     PerformanceService,
     RecordingActiveError,
     RecordingInactiveError,
@@ -240,25 +241,39 @@ async def test_recording_requests_are_validated(tmp_path: Path, kwargs: dict) ->
 
 
 @pytest.mark.asyncio
-async def test_spans_are_emitted_only_within_one_recording(tmp_path: Path) -> None:
+async def test_spans_are_emitted_only_within_one_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = _service(tmp_path)
+    now = 100.0
+    monkeypatch.setattr(performance_module, "perf_counter", lambda: now)
     before = measure("test.before", track="t")
     before.__enter__()
+    now += 1
     service.start_recording()
+    now += 1
     before.__exit__(None, None, None)
     across = measure("test.across", track="t")
     across.__enter__()
     with measure("test.inside", track="t"):
         pass
+    record_span("test.late", 90.0, ended=98.0, track="t")
+    record_span("test.overlap", 100.0, ended=101.5)
+    record_span("test.boundary", 101.0, ended=101.5, track="t")
     first = await service.stop_recording()
+    now += 1
     service.start_recording()
     across.__exit__(None, None, None)
-    record_span("test.untracked", time.perf_counter())
+    record_span("test.untracked", now)
     second = await service.stop_recording()
 
-    assert [span["name"] for span in _complete_spans(first)] == ["test.inside"]
+    assert [span["name"] for span in _complete_spans(first)] == ["test.inside", "test.boundary"]
+    assert set(first["summary"]["metrics"]) == {"test.inside", "test.boundary"}
     assert _complete_spans(second) == []
-    assert "test.across" in (await _metrics(service))
+    assert set(second["summary"]["metrics"]) == {"test.untracked"}
+    process_metrics = await _metrics(service)
+    assert process_metrics["test.late"]["sum_ms"] == 8000
+    assert {"test.before", "test.across", "test.overlap"} <= process_metrics.keys()
     await service.aclose()
 
 
@@ -358,6 +373,9 @@ async def test_requested_recording_stop_settles_on_cancellation_and_shutdown(
     closing = None
     try:
         await entered.wait()
+        assert (await service.snapshot())["recording_writes"] == [
+            {"recording_id": status["recording_id"], "state": "writing"}
+        ]
         stopping.cancel()
         closing = asyncio.create_task(service.aclose())
         await asyncio.sleep(0)
@@ -379,6 +397,46 @@ async def test_requested_recording_stop_settles_on_cancellation_and_shutdown(
     )
     assert summary["summary"]["counters"]["test.events"] == 4
     assert summary["stopped_reason"] == "requested"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["atomic_write_stream", "atomic_write_text"])
+async def test_stop_retries_the_closed_recording_after_a_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    service = _service(tmp_path, retained_recordings=2)
+    original = service.start_recording()["recording_id"]
+    count("test.events", 4, track="events")
+
+    def fail_write(*args: Any, **kwargs: Any) -> None:
+        raise OSError("storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"core.performance._recording.{writer}", fail_write)
+        for _ in range(2):
+            with pytest.raises(PerformanceError):
+                await service.stop_recording()
+            status = await service.snapshot()
+            assert status["recording"] is None
+            assert status["recording_writes"] == [{"recording_id": original, "state": "failed"}]
+            assert await service.list_recordings() == []
+    successor = service.start_recording()["recording_id"]
+    count("test.events", 3)
+    assert (await service.stop_recording())["recording_id"] == successor
+    result = await service.stop_recording()
+    assert result["recording_id"] == original
+    assert result["summary"]["counters"]["test.events"] == 4
+    assert [event["name"] for event in _trace_events(result) if event["ph"] == "i"] == [
+        "test.events"
+    ]
+    assert "recording_writes" not in await service.snapshot()
+    assert [entry["recording_id"] for entry in await service.list_recordings()] == [
+        successor,
+        original,
+    ]
+    with pytest.raises(RecordingInactiveError):
+        await service.stop_recording()
+    await service.aclose()
 
 
 @pytest.mark.asyncio
@@ -450,8 +508,23 @@ async def test_truncated_recordings_stop_buffering_at_the_event_limit(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_only_the_newest_recordings_are_retained(tmp_path: Path) -> None:
+async def test_only_the_newest_recordings_are_retained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = _service(tmp_path, retained_recordings=2)
+
+    def fail_write(*args: Any, **kwargs: Any) -> None:
+        raise OSError("storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("core.performance._recording.atomic_write_text", fail_write)
+        for _ in range(2):
+            failed = service.start_recording()["recording_id"]
+            with pytest.raises(PerformanceError):
+                await service.stop_recording()
+            assert (await service.snapshot())["recording_writes"] == [
+                {"recording_id": failed, "state": "failed"}
+            ]
     ids = []
     for _ in range(3):
         ids.append(service.start_recording()["recording_id"])
@@ -462,6 +535,7 @@ async def test_only_the_newest_recordings_are_retained(tmp_path: Path) -> None:
     assert [entry["recording_id"] for entry in recordings] == [ids[2], ids[1]]
     assert not any(ids[0] in path.name for path in (tmp_path / "performance").iterdir())
     assert len(await service.list_recordings(limit=1)) == 1
+    assert "recording_writes" not in await service.snapshot()
     await service.aclose()
 
 

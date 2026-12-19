@@ -114,13 +114,12 @@ class KeepAwakeController:
     def __init__(self, logger: LoggerProtocol | None = None) -> None:
         self._logger = logger
         self._handle: int | None = None
-        self._active = False
 
     @property
     def active(self) -> bool:
         """Whether the power request is currently held."""
 
-        return self._active
+        return self._handle is not None
 
     def set_enabled(self, enabled: bool) -> None:
         """Apply the desired keep-awake state; repeated calls are no-ops."""
@@ -140,7 +139,7 @@ class KeepAwakeController:
             getattr(self._logger, level)(message)
 
     def _enable(self) -> None:
-        if self._active:
+        if self.active:
             return
         try:
             handle = _acquire()
@@ -163,19 +162,20 @@ class KeepAwakeController:
                 )
             return
         self._handle = handle
-        self._active = True
         self._log("debug", "Keep-awake active: automatic system sleep prevented")
 
     def _disable(self) -> None:
-        if not self._active:
+        if self._handle is None:
             return
-        handle, self._handle, self._active = self._handle, None, False
-        assert handle is not None
         try:
-            released = _release(handle)
+            released = _release(self._handle)
         except OSError as error:
+            # Loading the API failed before either native call. Keep ownership
+            # for the next disable or close, and avoid a second request.
             self._log("warning", f"Keep-awake release failed: {error}")
             return
+        # A rejected clear can still have closed the handle.
+        self._handle = None
         if released:
             self._log("debug", "Keep-awake inactive: system may sleep again")
         else:

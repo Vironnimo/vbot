@@ -340,13 +340,13 @@ def test_new_recording_ids_are_safe_and_avoid_existing_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / f"perf_taken{TRACE_SUFFIX}").write_text("{}", encoding="utf-8")
-    candidates = iter(["perf_taken", "perf_free"])
+    candidates = iter(["perf_taken", "perf_unsaved", "perf_free"])
     monkeypatch.setattr(
         "core.performance._recording.new_id",
         lambda prefix, claim: next(candidate for candidate in candidates if claim(candidate)),
     )
 
-    assert new_recording_id(tmp_path) == "perf_free"
+    assert new_recording_id(tmp_path, reserved={"perf_unsaved"}) == "perf_free"
     monkeypatch.undo()
     generated = new_recording_id(tmp_path)
     assert generated.startswith("perf_") and is_safe_id(generated)

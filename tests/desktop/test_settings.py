@@ -100,7 +100,7 @@ def test_an_unusable_document_reads_as_empty_settings(
 def test_a_write_creates_the_config_dir(tmp_path: Path) -> None:
     settings_file = tmp_path / "missing-dir" / "settings.json"
 
-    desktop_settings.write_servers([], settings_file)
+    desktop_settings.update_servers(lambda _: [], settings_file)
 
     assert _stored(settings_file) == {"servers": []}
 
@@ -124,7 +124,7 @@ def test_writes_retry_transient_replace_errors(
     monkeypatch.setattr(Path, "replace", flaky_replace)
     monkeypatch.setattr(desktop_settings.time, "sleep", retry_delays.append)
 
-    desktop_settings.write_servers([], settings_file)
+    desktop_settings.update_servers(lambda _: [], settings_file)
 
     assert replace_attempts == desktop_settings._IO_RETRY_ATTEMPTS
     assert retry_delays == pytest.approx([0.05, 0.1])
@@ -155,7 +155,7 @@ def test_writes_raise_and_log_persistent_write_errors(
         caplog.at_level(logging.ERROR, logger="vbot.desktop.settings"),
         pytest.raises(error_type, match="settings file remains locked"),
     ):
-        desktop_settings.write_servers([], settings_file)
+        desktop_settings.update_servers(lambda _: [], settings_file)
 
     assert replace_attempts == desktop_settings._IO_RETRY_ATTEMPTS
     error_records = [
@@ -217,7 +217,9 @@ def test_a_section_write_preserves_a_malformed_document(tmp_path: Path, original
     ("write", "key", "section"),
     [
         (
-            lambda path: desktop_settings.write_servers([{"host": "b.lan", "port": 1}], path),
+            lambda path: desktop_settings.update_servers(
+                lambda _: [{"host": "b.lan", "port": 1}], path
+            ),
             "servers",
             [{"host": "b.lan", "port": 1}],
         ),
@@ -514,7 +516,9 @@ def test_section_writers_share_one_transaction_lock(tmp_path: Path) -> None:
     )
 
     def write_servers() -> None:
-        desktop_settings.write_servers([{"host": "new.lan", "port": 9000}], settings_file)
+        desktop_settings.update_servers(
+            lambda _: [{"host": "new.lan", "port": 9000}], settings_file
+        )
         server_write_finished.set()
 
     server_thread = threading.Thread(target=write_servers)

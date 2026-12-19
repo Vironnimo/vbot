@@ -39,6 +39,8 @@ def fake_power(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], list[st
 
     def fake_release(handle: int) -> bool:
         calls.append(f"release:{handle}")
+        if state.pop("load_error", False):
+            raise OSError("power request API unavailable")
         return bool(state["release_result"])
 
     monkeypatch.setattr(keep_awake, "_power_request_supported", lambda: state["supported"])
@@ -48,7 +50,7 @@ def fake_power(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], list[st
 
 
 def test_enabling_holds_one_power_request_until_disabled_or_closed(fake_power) -> None:
-    _, calls = fake_power
+    state, calls = fake_power
     controller = KeepAwakeController()
     # Disabling or closing before any request is a no-op.
     controller.set_enabled(False)
@@ -63,10 +65,14 @@ def test_enabling_holds_one_power_request_until_disabled_or_closed(fake_power) -
     assert calls == ["acquire", "release:42"]
 
     controller.set_enabled(True)
+    state["load_error"] = True
+    controller.set_enabled(False)
+    assert controller.active is True
+    controller.set_enabled(True)
     controller.close()
     controller.close()
     assert controller.active is False
-    assert calls == ["acquire", "release:42", "acquire", "release:42"]
+    assert calls == ["acquire", "release:42", "acquire", "release:42", "release:42"]
 
 
 def test_rejected_release_still_deactivates_with_a_warning(fake_power) -> None:
@@ -77,6 +83,7 @@ def test_rejected_release_still_deactivates_with_a_warning(fake_power) -> None:
 
     state["release_result"] = False
     controller.set_enabled(False)
+    controller.close()
 
     assert controller.active is False
     assert calls == ["acquire", "release:42"]

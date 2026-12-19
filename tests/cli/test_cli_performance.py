@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from cli.server_management import ServerInstance
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
 METRIC = {
@@ -108,7 +109,9 @@ def test_status_shows_slowest_metrics_gauges_stalls_and_recording(
     ]
 
 
-def test_status_reports_an_idle_server_without_samples(rpc: FakeRpc, run_cli: RunCli) -> None:
+def test_status_reports_an_idle_server_without_samples(
+    rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance
+) -> None:
     rpc.reply(
         "performance.snapshot",
         {
@@ -118,6 +121,17 @@ def test_status_reports_an_idle_server_without_samples(rpc: FakeRpc, run_cli: Ru
             "gauges": {},
             "stalls": [],
             "recording": None,
+        },
+    )
+
+    rpc.reply(
+        "performance.snapshot",
+        {
+            "metrics": {},
+            "gauges": {},
+            "stalls": [],
+            "recording": None,
+            "recording_writes": [{"recording_id": "perf_unsaved", "state": "failed"}],
         },
     )
 
@@ -132,6 +146,11 @@ def test_status_reports_an_idle_server_without_samples(rpc: FakeRpc, run_cli: Ru
         "top counters: -",
         "recent stalls: none",
     ]
+    code, out, _err = run_cli("perf", "status")
+    assert code == 0
+    assert "perf_unsaved" in out
+    assert f"vbot performance record stop --host {instance.host} --port {instance.port}" in out
+    assert str(instance.data_dir) in out
 
 
 @pytest.mark.parametrize(

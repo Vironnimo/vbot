@@ -108,7 +108,7 @@ class _SpanNotices:
     finished: bool = False
     duration_ms: float | None = None
 
-    def accept_outcome(self, kind: str, sequence: object) -> bool:
+    def accept_outcome(self, event_type: str, sequence: object) -> bool:
         if isinstance(sequence, int):
             if sequence < self.terminal_sequence:
                 return False
@@ -117,7 +117,7 @@ class _SpanNotices:
             return False
         if self.finished and self.last_outcome == "run_completed":
             return False
-        self.last_outcome = kind
+        self.last_outcome = event_type
         return True
 
 
@@ -198,11 +198,10 @@ class Notifier:
                 server_toast, self._server_toast = self._server_toast, False
             if server_toast:
                 self._sink.dismiss(SERVER_TOAST_KEY)
-            self._track(asyncio.get_running_loop().create_task(self._connected_settings()))
+            self._track(asyncio.get_running_loop().create_task(self._refresh_settings()))
             return
         if status.connection == "unknown":
             return
-        self._notify_activation()
         with self._lock:
             confirmed = self._armed and status.connection == "refused"
             self._armed = False
@@ -296,7 +295,9 @@ class Notifier:
     def _run_outcome(self, event_type: str, payload: dict[str, Any]) -> None:
         kind = run_toast_kind(event_type, payload)
         run_id = payload.get("run_id")
-        if kind is None or not isinstance(run_id, str) or run_id in self._pending:
+        if kind is None and event_type != "run_cancelled":
+            return
+        if not isinstance(run_id, str) or run_id in self._pending:
             return
         with self._lock:
             if run_id in self._acknowledged or run_id in self._shown:
@@ -308,9 +309,9 @@ class Notifier:
         span = recorded if self._reports_activity and recorded else busy
         notices = self._notices_for(session, span) if span else None
         if notices is not None and not notices.accept_outcome(
-            kind, payload.get("terminal_sequence")
+            event_type, payload.get("terminal_sequence")
         ):
-            if kind != "run_completed":
+            if kind is not None and kind != "run_completed":
                 self._deliver(run_id, kind, event_type, payload)
             return
         if span is not None:
@@ -325,9 +326,10 @@ class Notifier:
                     )
                     return
             else:
-                # A later failure in the same span supersedes its earlier success.
+                # Cancellation supersedes an earlier success even though it has no toast.
                 self._pop_held(session, span)
-        self._deliver(run_id, kind, event_type, payload)
+        if kind is not None:
+            self._deliver(run_id, kind, event_type, payload)
 
     # Facade observations, delivered from the tray worker thread.
 
@@ -366,10 +368,6 @@ class Notifier:
         elif failed and operation.message:
             body += f"\n{operation.message}"
         self._sink.show(Toast(f"update:{operation.id}", "update_result", title, body, failed))
-
-    async def _connected_settings(self) -> None:
-        await self._refresh_settings()
-        self._notify_activation()
 
     def _notify_activation(self) -> None:
         with self._lock:
@@ -713,6 +711,7 @@ class Notifier:
                 for kind in NOTIFICATION_KINDS
                 if isinstance(section.get(kind), bool)
             }
+        self._notify_activation()
 
     async def _deliver_extension_notification(
         self, key: str, token: object, payload: dict[str, Any]

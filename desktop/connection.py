@@ -825,10 +825,13 @@ class ConnectionController:
     def _remember(self, address: ServerAddress, label: str | None) -> None:
         """Remember a server that answered; a connect without a name keeps the saved one."""
 
-        if label is None:
-            key = servers.ServerEntry.for_address(address).key
-            label = next((entry.label for entry in self.list_servers() if entry.key == key), None)
-        self.add_server(address.bridge_host, address.port, label)
+        servers.add_server(
+            address.bridge_host,
+            address.port,
+            label,
+            settings_file=self._settings_file,
+            keep_label=True,
+        )
 
     def _activate(
         self,

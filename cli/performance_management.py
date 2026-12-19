@@ -62,6 +62,7 @@ def performance_status(instance: ServerInstance) -> CommandResult:
         f"started_at={_string_or_default(payload.data.get('started_at'), '-')} "
         f"uptime_seconds={_value_text(payload.data.get('uptime_seconds'))}",
         _recording_line(payload.data.get("recording")),
+        *_recording_writes(payload.data, instance),
         _gauge_line(gauges),
         *_metric_section("top metrics by p99", metrics, "p99_ms", _TOP_METRICS),
         *_metric_section("top metrics by total time", metrics, "sum_ms", _TOP_METRICS),
@@ -405,6 +406,27 @@ def _census_section(title: str, rows: Sequence[object]) -> list[str]:
             f"- {_string_or_default(row.get('name'), '?')} "
             f"count={_value_text(row.get('count'))}{change_text}"
         )
+    return lines
+
+
+def _recording_writes(snapshot: Mapping[str, Any], instance: ServerInstance) -> list[str]:
+    lines = []
+    writes = _sequence(snapshot.get("recording_writes"))
+    for row in writes:
+        if not isinstance(row, dict):
+            continue
+        recording_id = inline_text(_string_or_default(row.get("recording_id"), "?"))
+        if row.get("state") == "writing":
+            lines.append(f"Saving recording {recording_id}")
+        elif row.get("state") == "failed":
+            lines.append(f"Saving recording {recording_id} failed.")
+            if snapshot.get("recording") is None and len(writes) == 1:
+                command = format_command(
+                    ("vbot", "performance", "record", "stop", *target_options(instance))
+                )
+                lines.append(f"Retry saving before restarting the server with {command}")
+            else:
+                lines.append("Check status again after the current recording finishes.")
     return lines
 
 

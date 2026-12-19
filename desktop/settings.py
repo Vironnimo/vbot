@@ -238,25 +238,36 @@ def _normalized_servers(full: dict[str, Any]) -> list[dict[str, Any]]:
     return servers
 
 
-def write_servers(
-    servers: list[dict[str, Any]],
+def update_servers(
+    mutate: Callable[[list[dict[str, Any]]], list[dict[str, Any]] | None],
     path: Path | None = None,
-    *,
-    clear_last_used_for: dict[str, Any] | None = None,
-) -> None:
-    """Persist the server list and clear a matching removed launch target atomically."""
+) -> bool:
+    """Edit a single strict snapshot, clearing last-used if its server was removed.
+
+    Returning None cancels the edit without normalizing the stored entries.
+    """
 
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         full = _read_settings_unlocked(resolved_path)
+        current = _normalized_servers(full)
+        last_used = _normalize_target_reference(full.get(LAST_USED_KEY))
+        was_listed = last_used is not None and any(
+            _normalize_target_reference(item) == last_used for item in current
+        )
+        servers = mutate(current)
+        if servers is None:
+            return False
         changed = not _same_json(full.get(SERVERS_KEY), servers)
         full[SERVERS_KEY] = servers
-        removed = _normalize_target_reference(clear_last_used_for)
-        if removed is not None and removed == _normalize_target_reference(full.get(LAST_USED_KEY)):
+        if was_listed and not any(
+            _normalize_target_reference(item) == last_used for item in servers
+        ):
             del full[LAST_USED_KEY]
             changed = True
         if changed:
             _write_settings_unlocked(full, resolved_path)
+        return changed
 
 
 def read_last_used(path: Path | None = None) -> dict[str, Any] | None:
