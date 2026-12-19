@@ -18,6 +18,8 @@ import {
 
 export const WEEKDAY_CODES = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
 // The structured editor accepts the same ranges as core/calendar/recurrence.py.
+const FIRST_EVENT_DAY = '1000-01-01';
+const LAST_EVENT_DAY = '9000-12-31';
 export const MAX_RRULE_INTERVAL = 1000;
 export const MAX_RRULE_COUNT = 10000;
 
@@ -161,16 +163,37 @@ function allDayTimes(start, end) {
   };
 }
 
-// The first problem of the values, or '' when they can be saved: 'title',
-// 'date', 'end' (not after the start) or 'recurrence'. `repeats` is false for
-// one occurrence, whose repetition is not edited.
-export function eventFormProblem(values, { repeats = true } = {}) {
+// The first problem or '' when the values can be saved. One occurrence
+// (`repeats: false`) does not edit the repetition.
+export function eventFormProblem(
+  values,
+  { repeats = true, baseline = null } = {},
+) {
   if (!String(values.title ?? '').trim()) {
     return 'title';
   }
   const point = values.kind === 'reminder';
   if (!isDayKey(values.start_date) || (!point && !isDayKey(values.end_date))) {
     return 'date';
+  }
+  // The Calendar checks explicit endpoints in the event's zone. A distant
+  // occurrence can still be renamed without sending either endpoint.
+  if (
+    !baseline ||
+    values.all_day !== baseline.all_day ||
+    clockKey(values) !== clockKey(baseline)
+  ) {
+    if (
+      values.start_date < FIRST_EVENT_DAY ||
+      values.start_date > LAST_EVENT_DAY ||
+      (!point && values.end_date > LAST_EVENT_DAY)
+    ) {
+      return 'year';
+    }
+    // The stored end is the day after the last visible day.
+    if (!point && values.all_day && values.end_date === LAST_EVENT_DAY) {
+      return 'allDayEnd';
+    }
   }
   if (point) {
     if (!values.all_day && !isTime(values.start_time)) return 'time';

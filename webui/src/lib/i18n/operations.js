@@ -241,6 +241,9 @@ export default Object.freeze({
   'calendar.errors.titleRequired': 'Please give the event a title.',
   'calendar.errors.dateRequired':
     'Please choose when the event starts and ends.',
+  'calendar.errors.year': 'Choose dates between the years 1000 and 9000.',
+  'calendar.errors.allDayEnd':
+    'Choose December 30, 9000 or earlier as the last day. All-day events end at midnight the next day.',
   'calendar.errors.endBeforeStart': 'The event must end after it starts.',
   'calendar.errors.range': 'Enter a whole number between 1 and {max}.',
   'calendar.errors.recurrence':

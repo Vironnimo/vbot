@@ -15,6 +15,8 @@ import { t } from '$lib/i18n.js';
 const FORM_PROBLEMS = {
   title: () => t('calendar.errors.titleRequired'),
   date: () => t('calendar.errors.dateRequired'),
+  year: () => t('calendar.errors.year'),
+  allDayEnd: () => t('calendar.errors.allDayEnd'),
   time: () => t('calendar.errors.timeRequired'),
   end: () => t('calendar.errors.endBeforeStart'),
   recurrence: () => t('calendar.errors.recurrence'),
@@ -181,7 +183,10 @@ export function createCalendarEventEditor(context) {
       return;
     }
     const repeats = editScope === 'series';
-    const problem = eventFormProblem(formValues, { repeats });
+    const problem = eventFormProblem(formValues, {
+      repeats,
+      baseline: formBaseline,
+    });
     if (problem) {
       formError = FORM_PROBLEMS[problem]();
       return;
