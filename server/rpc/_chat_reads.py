@@ -276,9 +276,9 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     caller's values stay current; its background fields report the live
     commands only. Every read but a ``before`` one lists in
     ``subagent_background_commands`` the background commands the Session's
-    Sub-Agents still run, at every depth down to a Sub-Agent the user took over,
-    which with everything below it is left out (complete each time). A ``before``
-    page carries neither a background field nor the Compaction Policy.
+    Sub-Agents still run at every depth, regardless of reply target (complete
+    each time). A ``before`` page carries neither a background field nor the
+    Compaction Policy.
     """
     method = "chat.timeline" if timeline else "chat.history"
     _reject_unsupported(params, rpc_request_fields(method), method)
@@ -628,8 +628,7 @@ def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddre
     """The Sessions of *address*'s Sub-Agents at every depth, each with the id of
     *address*'s own Sub-Agent above it. Blocking: reads the Sub-Agent links.
 
-    The walk ends at every Sub-Agent the user took over: that Session and those
-    below it belong to the user, and the Session's Stop all leaves them running.
+    Stop all reaches every descendant even when a Sub-Agent replies to the user.
     """
     above: dict[SessionAddress, str] = {}
     # Breadth first: a Parent's Session is known before its children's.

@@ -751,8 +751,7 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
     commands.add("cmd_one", "completed", RunningProcess(7, "node"))
     commands.add("cmd_new", "running")
     commands.add("cmd_source", "running", session_id="session-source")
-    # Its Sub-Agent and that one's own Sub-Agents run commands too; the user took
-    # over one of them, which with its own Sub-Agent now works for the user.
+    # One descendant replies to the user and has its own Sub-Agent.
     for subagent_id, child, parent in (
         ("sub_child", "session-child", "session-one"),
         ("sub_grandchild", "session-grandchild", "session-child"),
@@ -796,9 +795,8 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
     }
     assert all(message["role"] != "note" for message in first["messages"])
     assert walks
-    # The commands its Sub-Agents still run, at every depth, each under the
-    # Session's own Sub-Agent above it; none of the user's, which the
-    # Session's Stop all leaves running.
+    # A user reply target leaves the entire subtree under the same direct
+    # child, including the commands run by its own Sub-Agent.
     assert sorted(first["subagent_background_commands"], key=lambda entry: entry["command_id"]) == [
         {
             "subagent_id": "sub_child",
