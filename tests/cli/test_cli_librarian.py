@@ -259,6 +259,7 @@ def test_librarian_status_names_why_an_agent_is_not_scheduled(
 
     assert code == 0
     assert line.format(target=format_command(target_options(instance))) in out.splitlines()[1]
+    assert ("vbot chat --agent librarian" in out) is (problem is None)
     assert ("90 days" if enabled else _LAST_PASS["finished_at"]) in out.splitlines()[2]
 
 

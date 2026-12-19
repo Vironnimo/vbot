@@ -236,7 +236,7 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
     last_pass = data.get("last_pass")
     if not isinstance(last_pass, dict):
         lines.append("no pass has run yet")
-        if _running_session(data):
+        if not data.get("librarian_problem") and _running_session(data):
             lines.append(f"{_SESSION_HINT} {target}")
         return lines
     lines.extend(_format_pass(last_pass))
@@ -271,8 +271,9 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
                 )
             )
             lines.append(f"Undo: {command}")
-    if _running_session(data) or any(
-        isinstance(record.get("session_id"), str) for record in (last_pass, *earlier)
+    if not data.get("librarian_problem") and (
+        _running_session(data)
+        or any(isinstance(record.get("session_id"), str) for record in (last_pass, *earlier))
     ):
         lines.append(f"{_SESSION_HINT} {target}")
     return lines
