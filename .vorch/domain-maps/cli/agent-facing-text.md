@@ -83,6 +83,7 @@ Session preferences and message search:
 | `RPC result missing Settings document` | A broken response cannot confirm an empty configuration. |
 | Statistics `period show/start/clear` help and `Shared measurement period started at ...` | Identifies the server-wide start point and reports its effective time, so the caller can see the effect on other clients. |
 | `No shared measurement period is active. Reports with --period show all time.` | An absent start expands the range. The report still contains valid results. |
+| `previous window: none` in overview and Runs | A missing comparison also occurs for an active measurement period and an end-only window. Only the reported bounds establish the range. |
 | `Choose either --period or explicit --since/--until bounds.` and the period flag help | The exact shared start and explicit rounded bounds produce different results. |
 | Statistics `activity`, `extensions` and `--json` help | Directs questions about active days or Extension costs to the right section and makes its complete data available to scripts. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |
