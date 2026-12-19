@@ -21,6 +21,8 @@ from core.tools.contracts import ToolContract, ToolContractError
 from core.utils.surrogates import without_lone_surrogates
 
 MAX_URLS = 5
+_MAX_URL_CHARS = 8192
+EMPTY_FIND = "Pass one or more non-empty search terms, or omit find to read the page."
 OUTPUTS = ("markdown", "text", "raw")
 
 _MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((\S+?)\)")
@@ -123,9 +125,7 @@ def _find_input(value: Any) -> Any:
     if isinstance(value, list) and (
         not value or any(not isinstance(term, str) or not term.strip() for term in value)
     ):
-        raise ToolContractError(
-            "Pass one or more non-empty search terms, or omit find to read the page."
-        )
+        raise ToolContractError(EMPTY_FIND)
     return value
 
 
@@ -264,22 +264,34 @@ def _lift_next(arguments: dict[str, Any]) -> dict[str, Any]:
     return lifted
 
 
+def _checked_urls(value: Any, field: str) -> list[str]:
+    """Keep the caller's field and position before blank and duplicate URLs disappear."""
+    items = value if isinstance(value, list) else [value]
+    for index, url in enumerate(items, start=1):
+        if not isinstance(url, str):
+            raise ToolContractError("url must be a URL string, or urls a list of URL strings.")
+        if len(url) > _MAX_URL_CHARS:
+            target = f"Entry {index} in {field}" if isinstance(value, list) else field
+            raise ToolContractError(
+                f"{target} has {len(url)} characters. "
+                f"Use a URL of at most {_MAX_URL_CHARS} characters."
+            )
+    return items
+
+
 def _settle_targets(arguments: dict[str, Any]) -> None:
     """Resolve url, urls, a URL passed as ref, or URLs named in a prompt."""
-    urls: list[Any] = []
+    urls: list[str] = []
     for key in ("url", "urls"):
         if key in arguments:
-            value = arguments.pop(key)
-            urls.extend(value if isinstance(value, list) else [value])
+            urls.extend(_checked_urls(arguments.pop(key), key))
     ref = arguments.get("ref")
     if isinstance(ref, str) and _WEB_URL.fullmatch(ref):
         del arguments["ref"]
-        urls.append(ref)
-    if any(not isinstance(url, str) for url in urls):
-        raise ToolContractError("url must be a URL string, or urls a list of URL strings.")
+        urls.extend(_checked_urls(ref, "ref"))
     urls = list(dict.fromkeys(url for url in urls if url.strip()))
     if not urls and "ref" not in arguments and isinstance(arguments.get("prompt"), str):
-        urls = urls_in_text(arguments["prompt"])
+        urls = _checked_urls(urls_in_text(arguments["prompt"]), "prompt")
     if len(urls) > MAX_URLS:
         raise ToolContractError(
             f"web_fetch reads at most {MAX_URLS} URLs per call; received {len(urls)}. "

@@ -29,10 +29,12 @@ from core.tools._public_http import (
     PublicFetchError,
     PublicResponse,
     check_public_url,
+    failure_url,
     fetch_public,
     hop_refusal,
 )
 from core.tools._web_fetch_arguments import (
+    EMPTY_FIND,
     MAX_URLS,
     OUTPUTS,
     ScalarFind,
@@ -322,13 +324,17 @@ def _fetch_document_result(
     try:
         extracted = extract_document_text(data, kind)
     except ExtractionLimitExceededError as error:
-        return tool_failure("document_too_large", str(error), retryable=False)
+        return tool_failure(
+            "document_too_large",
+            f"Could not read {failure_url(url)} because the {error}. Try another source.",
+            retryable=False,
+        )
     except ExtractionError as error:
         if not _is_binary_payload(media_type, sniffed, data):
             return None
         return tool_failure(
             "document_unreadable",
-            f"The text of {url} cannot be extracted. "
+            f"The text of {failure_url(url)} cannot be extracted. "
             f"{unreadable_document_problem(kind, error, len(data))} Try another source.",
             retryable=False,
         )
@@ -562,11 +568,6 @@ def _parse_request(arguments: JsonObject, *, programmatic: bool) -> _Request:
         )
     if ref is not None and len(urls) > 1:
         raise ValueError("ref reads one saved page and urls fetch new pages; pass one of them.")
-    for key, value in (("url", url) for url in urls):
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} must be a non-empty string")
-        if len(value) > 8192:
-            raise ValueError("url is limited to 8192 characters.")
     if ref is not None and (not isinstance(ref, str) or not ref.strip()):
         raise ValueError("ref must be a non-empty string")
     find = arguments.get("find", [])
@@ -583,7 +584,7 @@ def _parse_request(arguments: JsonObject, *, programmatic: bool) -> _Request:
             view["find"] = terms
     for term in terms:
         if not isinstance(term, str) or not term.strip():
-            raise ValueError("Each find term must be a non-empty string.")
+            raise ValueError(EMPTY_FIND)
         if len(term) > MAX_FIND_CHARS:
             raise ValueError(
                 f"find is limited to {MAX_FIND_CHARS} characters; received {len(term)}. "
@@ -729,8 +730,9 @@ def _multi_page_result(urls: tuple[str, ...], results: list[JsonObject]) -> Json
     if len(failures) == len(results):
         codes = {failure["error"]["code"] for failure in failures}
         lines = [
-            f"{url}: Error ({result['error']['code']}): {result['error']['message']}"
-            for url, result in zip(urls, results, strict=True)
+            f"[{index}/{len(urls)}] {failure_url(url)}: Error ({result['error']['code']}): "
+            f"{result['error']['message']}"
+            for index, (url, result) in enumerate(zip(urls, results, strict=True), start=1)
         ]
         return tool_failure(
             codes.pop() if len(codes) == 1 else "fetch_failed",
@@ -742,7 +744,7 @@ def _multi_page_result(urls: tuple[str, ...], results: list[JsonObject]) -> Json
     for index, (url, result) in enumerate(zip(urls, results, strict=True), start=1):
         if lines:
             lines.append("")
-        lines.append(f"[{index}/{len(urls)}] {url}")
+        lines.append(f"[{index}/{len(urls)}] {url if result['ok'] else failure_url(url)}")
         if not result["ok"]:
             error = result["error"]
             lines.append(f"Error ({error['code']}): {error['message']}")

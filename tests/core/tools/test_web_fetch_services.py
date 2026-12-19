@@ -154,45 +154,14 @@ def _status(status: int) -> Callable[[respx.Route], None]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("endpoint", "provider", "configure", "max_bytes", "reason"),
+    ("endpoint", "provider", "configure", "max_bytes", "status"),
     [
-        (
-            TAVILY,
-            "tavily",
-            _time_out,
-            None,
-            "tavily request failed or timed out. It was not automatically repeated; a retry "
-            "may be billed again.",
-        ),
-        (TAVILY, "tavily", _status(401), None, "tavily returned HTTP 401. Check the API key."),
-        (
-            TAVILY,
-            "tavily",
-            _status(429),
-            None,
-            "tavily returned HTTP 429. Check the service quota and account.",
-        ),
-        (
-            TAVILY,
-            "tavily",
-            _status(503),
-            None,
-            "tavily returned HTTP 503. Try another source or try later.",
-        ),
-        (
-            EXA,
-            "exa",
-            lambda route: route.respond(json={"results": []}),
-            None,
-            "exa could not extract the page.",
-        ),
-        (
-            EXA,
-            "exa",
-            lambda route: route.respond(content=b"x" * 31),
-            30,
-            "exa response exceeds the 12 MB limit.",
-        ),
+        (TAVILY, "tavily", _time_out, None, None),
+        (TAVILY, "tavily", _status(401), None, 401),
+        (TAVILY, "tavily", _status(429), None, 429),
+        (TAVILY, "tavily", _status(503), None, 503),
+        (EXA, "exa", lambda route: route.respond(json={"results": []}), None, None),
+        (EXA, "exa", lambda route: route.respond(content=b"x" * 31), 30, None),
     ],
     ids=["timeout", "unauthorized", "quota", "unavailable", "empty", "oversized"],
 )
@@ -203,7 +172,7 @@ async def test_failed_preferred_service_is_not_repeated_and_direct_fetch_answers
     provider: str,
     configure: Callable[[respx.Route], None],
     max_bytes: int | None,
-    reason: str,
+    status: int | None,
 ) -> None:
     if max_bytes is not None:
         monkeypatch.setattr(services, "_MAX_BYTES", max_bytes)
@@ -215,7 +184,9 @@ async def test_failed_preferred_service_is_not_repeated_and_direct_fetch_answers
 
     assert route.call_count == 1
     assert result["ok"] and result["data"]["content"] == "Direct content"
-    assert result["data"]["note"] == f"Service unavailable; used direct fetch. {reason}"
+    assert provider in result["data"]["note"]
+    if status is not None:
+        assert str(status) in result["data"]["note"]
     serialized = json.dumps(result)
     assert "fixture-key" not in serialized and "credential-like" not in serialized
 

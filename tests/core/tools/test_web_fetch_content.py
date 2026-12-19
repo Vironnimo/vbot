@@ -549,10 +549,11 @@ async def test_documents_whose_text_cannot_be_extracted_fail(
     monkeypatch.setattr(read_extract_module, "_MAX_DOCUMENT_EXTRACTED_BYTES", 128)
     _serve(monkeypatch, content_type=content_type, content=body)
 
-    result = await fetch(tmp_path, {"url": url})
+    result = await fetch(tmp_path, {"url": f"{url}?signature=private-value"})
 
     error = assert_failure_envelope(result, code)
     assert error["retryable"] is False
+    assert url in error["message"] and "private-value" not in error["message"]
 
 
 @pytest.mark.asyncio
