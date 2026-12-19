@@ -320,7 +320,7 @@ def _fetch_document_result(
     if kind is None:
         return None
     try:
-        extracted = extract_document_text(data, kind, programmatic=programmatic)
+        extracted = extract_document_text(data, kind)
     except ExtractionLimitExceededError as error:
         return tool_failure("document_too_large", str(error), retryable=False)
     except ExtractionError as error:

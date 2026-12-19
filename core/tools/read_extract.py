@@ -45,9 +45,8 @@ _EXTENSION_KINDS = {
     ".ipynb": "ipynb",
 }
 
-# Caps keep a pathological spreadsheet from exhausting memory or the context
-# budget before the read tool's own line/byte truncation even runs.
-_MAX_ROWS_PER_SHEET = 5000
+# Far-right spreadsheet cells are rendered with their address rather than
+# padding up to the last column with tabs.
 _MAX_COLUMNS = 256
 _MAX_DOCUMENT_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_DOCUMENT_EXTRACTED_SIZE_LABEL = "128 MB"
@@ -165,7 +164,7 @@ def ensure_document_input_size(size_bytes: int) -> int:
     return _MAX_DOCUMENT_EXTRACTED_BYTES
 
 
-def extract_document_text(data: bytes, kind: str, *, programmatic: bool = False) -> str:
+def extract_document_text(data: bytes, kind: str) -> str:
     """Render document bytes as plain text.
 
     ``kind`` is one that ``detect_extractable_document`` returned for the file.
@@ -179,7 +178,7 @@ def extract_document_text(data: bytes, kind: str, *, programmatic: bool = False)
         return _extract_ipynb(data)
     if kind == "docx":
         return _extract_docx(data, budget)
-    return _extract_xlsx(data, budget, programmatic=programmatic)
+    return _extract_xlsx(data, budget)
 
 
 def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
@@ -350,21 +349,24 @@ def _extract_docx(data: bytes, budget: _ExtractionBudget) -> str:
     return "\n".join(paragraphs)
 
 
-def _extract_xlsx(data: bytes, budget: _ExtractionBudget, *, programmatic: bool) -> str:
+def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> str:
     """Render each worksheet as tab-separated rows, sheets separated by headers."""
     shared_strings = _load_shared_strings(data, budget)
     sheets = _resolve_worksheet_targets(data, budget)
 
     # A small shared-string table can be referenced millions of times. Bound the
-    # expanded text independently of the archive when lifting the preview row cap.
-    output = _ExtractionBudget() if programmatic else None
+    # expanded text independently of the archive before paging or searching.
+    output = _ExtractionBudget()
     rendered_sheets: list[str] = []
     for sheet_name, member in sheets:
         sheet_xml = _read_zip_member(data, member, budget)
         if sheet_xml is None:
             continue
-        rows = _render_worksheet_rows(_parse_xml(sheet_xml), shared_strings, output)
-        body = "\n".join(rows)
+        body = "\n".join(
+            _render_row_cells(row, shared_strings, output)
+            for row in _parse_xml(sheet_xml).iter()
+            if _local_name(row.tag) == "row"
+        )
         rendered_sheets.append(f"# Sheet: {sheet_name}\n{body}")
 
     return "\n\n".join(rendered_sheets)
@@ -450,22 +452,8 @@ def _fallback_worksheet_targets(data: bytes) -> list[tuple[str, str]]:
     return [(Path(member).stem, member) for member in sorted(members)]
 
 
-def _render_worksheet_rows(
-    root: ElementTree.Element, shared_strings: list[str], output: _ExtractionBudget | None
-) -> list[str]:
-    rows: list[str] = []
-    for row in root.iter():
-        if _local_name(row.tag) != "row":
-            continue
-        if output is None and len(rows) >= _MAX_ROWS_PER_SHEET:
-            rows.append("… [truncated]")
-            break
-        rows.append(_render_row_cells(row, shared_strings, output))
-    return rows
-
-
 def _render_row_cells(
-    row: ElementTree.Element, shared_strings: list[str], output: _ExtractionBudget | None
+    row: ElementTree.Element, shared_strings: list[str], output: _ExtractionBudget
 ) -> str:
     cells_by_column: dict[int, str] = {}
     outside: list[str] = []
@@ -477,20 +465,17 @@ def _render_row_cells(
         if column == 0:
             continue
         value = _cell_text(cell, shared_strings)
-        if output is not None:
-            output.consume(len(value.encode("utf-8")))
+        output.consume(len(value.encode("utf-8")))
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
             if value:
                 outside.append(f"{cell.attrib['r']}={value}")
-                if output is not None:
-                    output.consume(len(cell.attrib["r"].encode("utf-8")) + 2)
+                output.consume(len(cell.attrib["r"].encode("utf-8")) + 2)
             continue
         cells_by_column[column] = value
         max_column = max(max_column, column)
 
-    if output is not None:
-        output.consume(max(1, max_column))
+    output.consume(max(1, max_column))
     fields = [cells_by_column.get(column, "") for column in range(1, max_column + 1)]
     return "\t".join([*fields, *outside])
 

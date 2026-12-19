@@ -466,7 +466,6 @@ async def test_python_reads_whole_values_in_json_and_spreadsheets(
     )
     assert part["content"] == body[:31_000] and "note" not in part
 
-    monkeypatch.setattr(read_extract_module, "_MAX_ROWS_PER_SHEET", 1)
     _serve(monkeypatch, content_type="application/octet-stream", content=xlsx_bytes())
     sheet = assert_success_envelope(
         await tool.dispatch(context, {"url": "https://example.com/data.xlsx"})
