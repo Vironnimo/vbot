@@ -44,6 +44,7 @@ from core.providers.wire_profile import DecisionWire
 from core.sessions import ChatSessionManager
 from core.usage import UsageRecorder
 from tests.core.model_tasks.model_tasks_test_support import (
+    MP4,
     configured_task_target,
     task_http_transport,
 )
@@ -175,7 +176,7 @@ async def test_task_services_record_consumption_before_artifacts_or_experiment_h
         respx.post(BASE + "/videos").respond(
             200, json={"id": "job", "status": "completed", "usage": usage}
         )
-        respx.get(BASE + "/videos/job/content?index=0").respond(200, content=b"video")
+        respx.get(BASE + "/videos/job/content?index=0").respond(200, content=MP4)
         await VideoService(tasks, runtime, **kwargs).generate("video", usage_context=SCOPE)
     elif kind == "music_generation":
         body = (
@@ -429,7 +430,7 @@ async def test_recovered_video_enriches_only_the_accepted_post_after_restart(
     )
     status = respx.get(BASE + "/videos/job").respond(404)
     content = respx.get(BASE + "/videos/job/content?index=0").respond(
-        503 if outcome == "download-failed" else 200, content=b"video"
+        503 if outcome == "download-failed" else 200, content=MP4
     )
     runtime = _runtime()
     runtime.provider_credentials = SimpleNamespace(resolve_account_id=lambda *_: "default")
@@ -489,7 +490,7 @@ async def test_recovered_video_enriches_only_the_accepted_post_after_restart(
             runtime.trigger_service.submit_completion.assert_not_awaited()
         else:
             runtime.trigger_service.submit_completion.assert_awaited_once()
-            assert [path.read_bytes() for path in output.iterdir()] == [b"video"]
+            assert [path.read_bytes() for path in output.iterdir()] == [MP4]
     finally:
         await recorder.aclose()
         manager.close()

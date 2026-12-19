@@ -452,14 +452,17 @@ def _parse_video_response(response: httpx.Response) -> JsonObject:
 
 
 def _parse_video_content(response: httpx.Response) -> tuple[bytes, str]:
-    content = response.content
-    if not content:
-        raise ProviderError("OpenRouter did not return generated video content.", retryable=False)
-    media_type = sniff_media_type(content, "video")
+    # A range was never requested. Even a recognizable prefix of a 206
+    # response is not a complete download.
+    if response.status_code != 200:
+        raise ProviderError(
+            f"OpenRouter did not return a complete video (HTTP {response.status_code}).",
+            retryable=False,
+        )
+    media_type = sniff_media_type(response.content, "video")
     if not media_type.startswith("video/"):
-        declared = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        media_type = declared if declared.startswith("video/") else "video/mp4"
-    return content, media_type
+        raise ProviderError("OpenRouter did not return recognizable video data.", retryable=False)
+    return response.content, media_type
 
 
 def _video_error_message(payload: Mapping[str, Any]) -> str:
@@ -635,10 +638,7 @@ def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[byte
         raise VideoJobUncollectableError(job_id, "Google returned empty video data")
     media_type = sniff_media_type(content_bytes, "video")
     if not media_type.startswith("video/"):
-        declared = video.get("mime_type")
-        media_type = (
-            declared if isinstance(declared, str) and declared.startswith("video/") else "video/mp4"
-        )
+        raise VideoJobUncollectableError(job_id, "Google did not return recognizable video data")
     return content_bytes, media_type
 
 
