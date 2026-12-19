@@ -34,6 +34,8 @@ files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
 `SpeechTranscriptionResult` contains normalized `text`, optional `language`, optional `segments`, optional `usage`, and the raw response payload when available.
 
+On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Text media types return the transcript directly, regardless of type casing or parameters.
+
 `SpeechSynthesisResult` contains raw audio bytes, media type, response format, and optional generation id.
 
 Artifact writes settle before cancellation. Independent destinations have their own `task-artifacts` capacity and checks for a concrete path run after its admission.
