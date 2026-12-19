@@ -283,10 +283,14 @@ class NetworkChannelAdapter(ChannelAdapter):
                 possibly_delivered=write,
             ) from None
         except ValueError:
-            # The platform accepted a write whose answer cannot be read.
-            raise ChannelError(
-                "Channel returned an invalid response", possibly_delivered=write
-            ) from None
+            raise self.invalid_response(write=write) from None
+
+    @staticmethod
+    def invalid_response(*, write: bool) -> ChannelError:
+        # A successful HTTP status without a readable receipt cannot rule out delivery.
+        return ChannelError(
+            "Channel returned an invalid response", retryable=not write, possibly_delivered=write
+        )
 
     def check_send(self, message: str | None, files: list[FileData] | None, buttons: Any) -> None:
         if buttons is not None:

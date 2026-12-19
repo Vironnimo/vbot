@@ -183,6 +183,31 @@ async def test_bridge_failures_preserve_delivery_uncertainty(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["queued", "draining", "partial"])
+async def test_bridge_timeout_only_retries_a_wholly_unsent_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
+    bridge = FakeBridge()
+    listener = await start_bridge(adapter, bridge, monkeypatch)
+    if stage == "draining":
+        bridge.stdin.drain = AsyncMock(side_effect=TimeoutError)
+    else:
+        failures = [None, TimeoutError] if stage == "partial" else [TimeoutError]
+        monkeypatch.setattr(adapter._write_lock, "acquire", AsyncMock(side_effect=failures))
+        monkeypatch.setattr(adapter._write_lock, "release", Mock())
+    try:
+        with pytest.raises(ChannelError) as error:
+            await adapter.send("hello", "self", files=[FileData("test.txt", "text/plain", b"x")])
+        assert error.value.retryable is (stage == "queued")
+        assert error.value.possibly_delivered is (stage != "queued")
+        assert len(bridge.requests) == (0 if stage == "queued" else 1)
+        assert adapter._pending == {}
+    finally:
+        await stop_bridge(adapter, listener)
+
+
+@pytest.mark.asyncio
 async def test_logout_fails_pending_calls_without_leaving_pairing_idle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

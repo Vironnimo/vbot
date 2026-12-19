@@ -33,19 +33,18 @@ class SlackChannelAdapter(NetworkChannelAdapter):
     async def api(
         self, method: str, payload: dict[str, Any], *, app_token: bool = False
     ) -> dict[str, Any]:
+        write = method not in _READ_METHODS
         result = await self.request(
             "POST",
             f"https://slack.com/api/{method}",
-            write=method not in _READ_METHODS,
+            write=write,
             json=payload,
             headers={"Authorization": f"Bearer {self._app_token if app_token else self._token}"},
         )
-        if not isinstance(result, dict) or not result.get("ok"):
-            code = (
-                result.get("error", "invalid_response")
-                if isinstance(result, dict)
-                else "invalid_response"
-            )
+        if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
+            raise self.invalid_response(write=write)
+        if not result["ok"]:
+            code = result.get("error", "invalid_response")
             # Error codes are protocol values; never echo arbitrary upstream content.
             safe_code = (
                 code

@@ -305,10 +305,12 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                 )
             return response
         except TimeoutError, OSError:
-            # Delivery might already have happened; do not automatically resend.
+            # Only a timeout waiting for the write lock is known unsent.
+            started = request_id in self._pending
             raise ChannelError(
                 "WhatsApp operation could not be confirmed",
-                possibly_delivered=request_id in self._pending,
+                retryable=not started,
+                possibly_delivered=started,
             ) from None
         finally:
             self._pending.pop(request_id, None)
