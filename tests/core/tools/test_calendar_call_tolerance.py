@@ -397,6 +397,30 @@ def test_occurrence_selector_preserves_offset_seconds_and_explicit_target(
     )
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"reminder_minutes": [15]},
+        {"reminder_minutes": []},
+        {"reminder": 0},
+        {"minutes_before": 30},
+        {"prompt": "Prepare the agenda"},
+    ],
+)
+def test_delete_with_a_reminder_preserves_event_and_jobs(
+    tool: CalendarTool, extra: dict[str, Any]
+) -> None:
+    tool.succeeded(
+        {"action": "create", "title": "Call", "start": "2032-01-10", "reminder_minutes": [10]}
+    )
+    [job] = tool.cron.list_jobs()
+    delete = {"action": "delete", "id": tool.only_event().id}
+    tool.refused({**delete, **extra})
+    assert [item.id for item in tool.cron.list_jobs()] == [job.id]
+    tool.succeeded(delete)
+    assert not tool.events() and not tool.cron.list_jobs()
+
+
 def test_without_cron_a_reminder_is_refused_without_naming_it(tmp_path: Path) -> None:
     tool = calendar_tool(tmp_path, cron_offered=False)
 
