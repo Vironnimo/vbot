@@ -19,7 +19,7 @@ from core.providers._claude_agent_auth import (
     read_cli_version,
     read_login_status,
 )
-from core.providers._claude_agent_cache import NativeCache
+from core.providers._claude_agent_cache import NativeCache, prepare_working_directory
 from core.providers._claude_agent_checkpoint import checkpoint
 from core.providers._claude_agent_sdk import (
     SDK_POOL,
@@ -237,11 +237,7 @@ class NativeSession:
                 raise OSError("Claude Code's working directory changed")
         else:
             directory = self._temporary_files.root / "providers" / "claude"
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if sys.platform == "win32":
-                restrict_to_owner(directory)
-            else:
-                directory.chmod(0o700)
+            prepare_working_directory(directory)
             self._options.cwd = str(directory)
         prompt = self._options.system_prompt
         if isinstance(prompt, str):
@@ -986,14 +982,7 @@ class ClaudeAgentSessions:
 
     @staticmethod
     async def _open_cache(entry: Entry, root: Path) -> None:
-        def create() -> NativeCache | None:
-            try:
-                root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            except OSError:
-                return None
-            return NativeCache.create(root)
-
-        entry.cache = await SDK_POOL.run(create)
+        entry.cache = await SDK_POOL.run(NativeCache.create, root)
 
     def _confirm_auth(self, auth_epoch: int, native: NativeSession) -> None:
         # A concurrent Step can finish after a newer rejection while using its old login.

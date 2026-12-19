@@ -36,6 +36,17 @@ def restrict_to_owner(path: Path) -> None:
         os.chmod(path, OWNER_ONLY_MODE)
 
 
+def restrict_directory_to_owner(path: Path) -> None:
+    """Protect an owned directory, including files a subprocess creates beneath it."""
+    status = path.lstat()
+    if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+        raise OSError("Expected a directory without links")
+    if sys.platform == "win32":
+        _restrict_windows(path, directory=True)
+    else:
+        os.chmod(path, 0o700, follow_symlinks=False)
+
+
 def read_owner_only_text(path: Path) -> str:
     """Protect and read the same ordinary file, without changing a linked target."""
     expected = path.lstat()
@@ -114,7 +125,7 @@ if sys.platform == "win32":
             kernel.CloseHandle(handle)
             raise
 
-    def _restrict_windows(target: Path | int) -> None:
+    def _restrict_windows(target: Path | int, *, directory: bool = False) -> None:
         advapi = ctypes.WinDLL("advapi32", use_last_error=True)
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.LocalFree.argtypes = (ctypes.c_void_p,)
@@ -147,7 +158,10 @@ if sys.platform == "win32":
         advapi.SetSecurityInfo.restype = wintypes.DWORD
 
         # "P" protects the list from inheritance; "FA" is full file access.
-        sddl = f"D:P(A;;FA;;;{_current_user_sid(advapi, kernel)})(A;;FA;;;SY)"
+        # Child files (OI) and subdirectories (CI) inherit both grants.
+        flags = "OICI" if directory else ""
+        user = _current_user_sid(advapi, kernel)
+        sddl = f"D:P(A;{flags};FA;;;{user})(A;{flags};FA;;;SY)"
         descriptor = ctypes.c_void_p()
         if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl, _SDDL_REVISION_1, ctypes.byref(descriptor), None

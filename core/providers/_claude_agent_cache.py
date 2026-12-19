@@ -17,6 +17,7 @@ from typing import BinaryIO
 from core.utils.file_lock import acquire_file_lock
 from core.utils.file_status import is_dir_strict, is_link_status
 from core.utils.logging import get_logger
+from core.utils.owner_only import restrict_directory_to_owner, restrict_to_owner
 
 _LOGGER = get_logger("providers.claude_agent")
 _LEASE = ".vbot-lease"
@@ -37,6 +38,13 @@ def _file(path: Path) -> os.stat_result:
     if is_link_status(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise OSError("Expected an unlinked Claude Code file")
     return info
+
+
+def prepare_working_directory(directory: Path) -> None:
+    """The common private root also serves as cwd for non-persistent calls."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _directory(directory)
+    restrict_directory_to_owner(directory)
 
 
 def _projects() -> Path:
@@ -122,7 +130,7 @@ class NativeCache:
         if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
             return None
         try:
-            _directory(directory)
+            prepare_working_directory(directory)
             cwd = directory / f"vbot-{uuid.uuid4().hex}"
             name = _project_name(cwd)
             projects = _projects()
@@ -131,15 +139,17 @@ class NativeCache:
             cls.sweep(directory)
             project = projects / name
             with ExitStack() as rollback:
-                # On Windows 0o700 sets a protected ACL that child files inherit.
                 cwd.mkdir(mode=0o700)
                 rollback.callback(_rmdir, cwd)
+                restrict_directory_to_owner(cwd)
                 project.mkdir(mode=0o700)
                 rollback.callback(_rmdir, project)
+                restrict_directory_to_owner(project)
                 marker = project / _LEASE
                 lease = marker.open("x+b")
                 rollback.callback(marker.unlink, missing_ok=True)
                 rollback.callback(lease.close)
+                restrict_to_owner(marker)
                 acquire_file_lock(lease.fileno())
                 proof = _proof(cwd, project)
                 lease.write(proof)
