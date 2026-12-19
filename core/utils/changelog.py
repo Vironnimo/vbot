@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 from typing import TypedDict
 
@@ -14,6 +15,7 @@ MAX_BYTES = 256 * 1024
 MAX_RELEASES = 50
 SECTIONS = ("Before you update", "Highlights", "Improvements", "Fixes")
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
 class Release(TypedDict):
@@ -35,6 +37,29 @@ def read_release(directory: Path, version: str, *, validate: bool = False) -> Re
     return parse_release(source, version, validate=validate)
 
 
+def _sections(body: str) -> list[tuple[str, str]]:
+    """Split only at section headings outside fenced Markdown examples."""
+    lines = body.split("\n")
+    headings = []
+    fence = ""
+    for index, line in enumerate(lines):
+        if marker := _FENCE.match(line):
+            run, tail = marker.groups()
+            if fence:
+                if run.startswith(fence) and not tail.strip():
+                    fence = ""
+            elif run.startswith("~") or "`" not in tail:
+                fence = run
+        elif not fence and line.startswith("## ") and len(line) > 3:
+            headings.append(index)
+    if not headings or headings[0] != 0:
+        return []
+    return [
+        (lines[start][3:], "\n".join(lines[start + 1 : end]).strip())
+        for start, end in pairwise([*headings, len(lines)])
+    ]
+
+
 def parse_release(source: str, version: str, *, validate: bool = False) -> Release:
     version_key(version)
     source = source.replace("\r\n", "\n").replace("\r", "\n").rstrip()
@@ -44,20 +69,20 @@ def parse_release(source: str, version: str, *, validate: bool = False) -> Relea
         raise ValueError(f"Expected heading '# v{version} - YYYY-MM-DD'")
     published = date.fromisoformat(match[1])
     body = body.strip()
-    preamble, *sections = re.split(r"^## ([^\n]+)$", body, flags=re.MULTILINE)
-    if preamble.strip() or not sections:
+    sections = _sections(body)
+    if not sections:
         raise ValueError(f"Expected changelog sections in {version}.md")
     if validate and "**Full Changelog**:" in body:
         raise ValueError("The publisher appends the compare link")
     before = None
     previous = -1
-    for name, content in zip(sections[::2], sections[1::2], strict=True):
+    for name, content in sections:
         if validate:
-            if name not in SECTIONS or SECTIONS.index(name) <= previous or not content.strip():
+            if name not in SECTIONS or SECTIONS.index(name) <= previous or not content:
                 raise ValueError(f"Unknown, empty, repeated or out-of-order section: {name}")
             previous = SECTIONS.index(name)
         if name == SECTIONS[0]:
-            before = content.strip()
+            before = content
     return Release(version=version, date=published.isoformat(), before_update=before, markdown=body)
 
 

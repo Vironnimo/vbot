@@ -1175,13 +1175,15 @@ describe('App', () => {
   });
 
   it('announces the prepared vBot version until its notice is dismissed', async () => {
+    const example = '\n\n```md\n## Highlights\n```\n\nKeep this step.';
     const notes = ['0.4.36', '0.4.35'].map((version) => ({
       version,
       date: '2026-11-20',
-      before_update: '- Backup ' + version,
+      before_update: '- Backup ' + version + example,
       markdown:
         '## Before you update\n- Backup ' +
         version +
+        example +
         '\n## Fixes\n- Fixed ' +
         version,
     }));
@@ -1237,6 +1239,7 @@ describe('App', () => {
       content.indexOf('Fixed 0.4.36'),
     );
     expect(content.match(/Backup 0.4.36/g)).toHaveLength(1);
+    expect(content.match(/Keep this step/g)).toHaveLength(2);
     expect(content.indexOf('Fixed 0.4.36')).toBeLessThan(
       content.indexOf('Fixed 0.4.35'),
     );
