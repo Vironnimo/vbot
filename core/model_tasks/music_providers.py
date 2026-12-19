@@ -236,6 +236,11 @@ def _music_payload(
         if not is_omittable_option(value):
             payload[name] = value
     merge_extra_options(payload, options)
+    if "n" in payload and (type(payload["n"]) is not int or payload["n"] != 1):
+        raise ProviderError(
+            "Music generation produces one track. Remove n from extra_options or set it to 1.",
+            retryable=False,
+        )
     return payload
 
 
@@ -396,9 +401,19 @@ class _MusicStream:
         choices = chunk.get("choices")
         if not isinstance(choices, list):
             return
+        # A track, its transcript and its text all belong to choice zero.
+        # A single choice per chunk can omit the index.
+        selected = None
         for choice in choices:
-            if isinstance(choice, Mapping):
-                self._collect_choice(choice)
+            if not isinstance(choice, Mapping):
+                continue
+            index = choice.get("index", 0 if len(choices) == 1 else None)
+            if type(index) is not int or index < 0 or (index == 0 and selected is not None):
+                raise ProviderError("OpenRouter sent ambiguous music choices.")
+            if index == 0:
+                selected = choice
+        if selected is not None:
+            self._collect_choice(selected)
 
     def _collect_choice(self, choice: Mapping[str, Any]) -> None:
         delta = choice.get("delta")
@@ -422,8 +437,10 @@ class _MusicStream:
         # transport mean the same here, but a billed track is never retried.
         if isinstance(finish_reason, str) and finish_reason in OPENAI_CONTENT_FILTER_FINISH_REASONS:
             raise ProviderContentRefusedError(self.text()[:_MAX_REASON_CHARS] or None)
-        if (finish_reason is not None and finish_reason != "stop") or (
+        if (
             isinstance(native_reason, str)
             and native_reason in OPENAI_NATIVE_TRANSPORT_FINISH_REASONS
         ):
+            raise ProviderError(f"OpenRouter ended the music stream with {native_reason}.")
+        if finish_reason is not None and finish_reason != "stop":
             raise ProviderError(f"OpenRouter ended the music stream with {finish_reason}.")
