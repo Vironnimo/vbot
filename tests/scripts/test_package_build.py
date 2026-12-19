@@ -264,11 +264,11 @@ def test_split_archives_preserve_the_full_inventory_and_runtime_modes(
             with zipfile.ZipFile(full) as legacy:
                 assert set(legacy.namelist()) == app_files | runtime_files | {"release.json"}
 
-    first = app.read_bytes(), runtime.read_bytes()
+    first = [archive.read_bytes() for archive in archives]
     for name in app_files | runtime_files | {"release.json"}:
-        os.utime(root / name, times=(946684800, 946684800))
+        os.utime(root / name, times=(0, 0))
     assert build() == archives
-    assert (app.read_bytes(), runtime.read_bytes()) == first
+    assert [archive.read_bytes() for archive in archives] == first
 
 
 def test_packaged_bytecode_is_deterministic_verified_and_loads_after_extraction(

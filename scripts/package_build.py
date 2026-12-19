@@ -321,13 +321,27 @@ def write_manifest(
     return manifest
 
 
+def _write_member(
+    bundle: zipfile.ZipFile, path: Path, name: str, *, level: int | None = None
+) -> None:
+    # Preserve executable bits, but never let the build machine's mtimes affect
+    # the archive bytes or fail the build for files older than the ZIP epoch.
+    member = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
+    member.date_time = _ZIP_TIMESTAMP
+    if level is not None:
+        member.compress_type = zipfile.ZIP_DEFLATED
+        member.compress_level = level
+    with path.open("rb") as source, bundle.open(member, "w") as target:
+        shutil.copyfileobj(source, target, 1024 * 1024)
+
+
 def write_archive(version_root: Path, archive: Path) -> None:
     """Zip a version with paths relative to it; Unix modes survive for executables."""
     archive.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
+    with zipfile.ZipFile(archive, "w") as bundle:
         for path in sorted(version_root.rglob("*"), key=lambda item: item.as_posix().casefold()):
             if path.is_file():
-                bundle.write(path, path.relative_to(version_root).as_posix())
+                _write_member(bundle, path, path.relative_to(version_root).as_posix(), level=9)
 
 
 def _write_split_archives(
@@ -338,19 +352,11 @@ def _write_split_archives(
     *,
     local: bool,
 ) -> None:
-    # Use the same paths and bytes as the full archive. A fixed ZIP timestamp
-    # keeps identical members identical across builds and preserves Unix modes.
     with zipfile.ZipFile(app, "w") as app_bundle, zipfile.ZipFile(runtime, "w") as runtime_bundle:
         for name in sorted((*manifest["files"], "release.json"), key=str.casefold):
-            path = version_root / name
-            member = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
-            member.date_time = _ZIP_TIMESTAMP
             bundle = runtime_bundle if is_runtime_member(name) else app_bundle
-            if not (bundle is runtime_bundle and local):
-                member.compress_type = zipfile.ZIP_DEFLATED
-                member.compress_level = 6
-            with path.open("rb") as source, bundle.open(member, "w") as target:
-                shutil.copyfileobj(source, target, 1024 * 1024)
+            level = None if bundle is runtime_bundle and local else 6
+            _write_member(bundle, version_root / name, name, level=level)
 
 
 def write_update_archives(
@@ -401,7 +407,7 @@ def write_smoke_update_archive(
         # Omitting its sibling archive makes an unintended fallback observable.
         for member in manifest["files"]:
             if not split or not is_runtime_member(member):
-                bundle.write(payload / member, member)
+                _write_member(bundle, payload / member, member)
         bundle.writestr("release.json", json.dumps(dict(manifest, version_id=version_id)))
     return archive
 
