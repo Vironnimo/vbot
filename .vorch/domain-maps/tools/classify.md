@@ -46,6 +46,7 @@ Tests: `tests/core/tools/test_classify.py` (registry dispatch: item preservation
 | `... has two different meanings.` | Earlier repairs silently chose the last of two conflicting labels, score levels or yes/no criteria. |
 | `a choice option has an unsupported field ... Put the full meaning of the label in its description.` | An option's extra condition, such as an exclusion, would otherwise disappear from the Decision Model's question. |
 | `Use the same id in both places, or omit the inner id.` | An id-to-question map and its value can name different answers. |
+| `the call gives ... both inside and outside its question` | Compare explicit fields before assigning default ids. Show both alternatives with all unambiguous fields so retrying the correction keeps the question type. |
 | `give the question a text id or omit its id.` | An object or array was supplied as the answer key. |
 | `put the yes and no descriptions together in the instructions.` | Loose descriptions and malformed criteria cannot both be interpreted. |
 | Result: `not answered: the model declined this question` | Makes a native refusal visible without inventing a numeric judgment or discarding other answers. |
