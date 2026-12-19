@@ -204,7 +204,7 @@ _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
             ),
             id="ollama-cloud",
         ),
-        # Picks the MiniMax-M chat model with a non-zero total: (1000 - 250) / 1000.
+        # Picks the first MiniMax-M entry with both counters: (1000 - 250) / 1000.
         pytest.param(
             "minimax",
             [
@@ -375,17 +375,29 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             "openai",
             FakeResponse(
                 payload={
-                    "credits": {"has_credits": True, "balance": "1234"},
+                    "credits": {"has_credits": True, "balance": "0.25"},
                     "rate_limit": {
-                        "secondary_window": {"used_percent": 1, "limit_window_seconds": 18_000}
+                        "secondary_window": {"used_percent": 1, "limit_window_seconds": 1_800}
                     },
                 }
             ),
             {
-                "windows": [UsageWindow(label="5h", used_percent=1.0, window_seconds=18_000)],
-                "credits": UsageCredits(enabled=True, balance=1234.0),
+                "windows": [UsageWindow(label="0.5h", used_percent=1.0, window_seconds=1_800)],
+                "credits": UsageCredits(enabled=True, balance=0.25),
             },
             id="openai-string-credit-balance-and-sub-day-window",
+        ),
+        pytest.param(
+            "openai",
+            FakeResponse(
+                payload={
+                    "rate_limit": {
+                        "secondary_window": {"used_percent": 1, "limit_window_seconds": 1_209_600}
+                    }
+                }
+            ),
+            {"windows": [UsageWindow(label="336h", used_percent=1.0, window_seconds=1_209_600)]},
+            id="openai-two-week-window",
         ),
         pytest.param(
             "openai",
@@ -513,12 +525,13 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             FakeResponse(
                 payload={
                     "model_remains": [
-                        {"model_name": "MiniMax-Text-01", "current_interval_total_count": 5}
+                        {"model_name": "MiniMax-Text-01", "current_interval_total_count": 5},
+                        {"model_name": "MiniMax-M1", "current_interval_total_count": 10},
                     ]
                 }
             ),
             _UNSUPPORTED_SHAPE,
-            id="minimax-no-chat-model",
+            id="minimax-no-complete-chat-model",
         ),
         pytest.param(
             "openrouter",

@@ -255,7 +255,7 @@ The subscription usage fetcher in `core/providers/usage.py` (see `providers/usag
 - `GET <connection.base_url>/wham/usage` (base_url `https://chatgpt.com/backend-api`).
 - Headers mirror the Codex runtime path: `Authorization: Bearer <oauth token>`, `chatgpt-account-id: <id>` (from the JWT via `extract_chatgpt_account_id`, falling back to token-store `extra.chatgpt_account_id`), plus `CODEX_EXTRA_HEADERS` (`OpenAI-Beta`, `originator`). A missing account id -> snapshot error "Reconnect required".
 - Body (verified shape): `rate_limit.primary_window` + `secondary_window`, each `{used_percent, limit_window_seconds, reset_at}` with `reset_at` an **epoch-seconds** int; top-level `plan_type` (lowercase, e.g. `"plus"`); `credits.{has_credits, balance}` where `balance` is a **string**.
-- Normalization: primary window label = `{hours}h` from `limit_window_seconds`; secondary label = `Week` / `Day` / `{hours}h` by cadence. `plan` keeps `plan_type`; credit state is separate as `credits: {enabled, balance, unit: null}`, preserving an explicit zero balance rather than appending text to the plan.
+- Normalization: primary window label = `{hours}h` from `limit_window_seconds`; secondary label = `Week` or `Day` for exactly one week or day, otherwise the same hours format as the primary window. `plan` keeps `plan_type`; credit state is separate as `credits: {enabled, balance, unit: null}`, preserving an explicit zero balance rather than appending text to the plan.
 
 ## Error Classification
 
