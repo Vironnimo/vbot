@@ -28,6 +28,7 @@ from core.tools._media_failures import (
     unavailable_message,
 )
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
+from core.tools.channel import channel_send_supports_files
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
@@ -313,7 +314,7 @@ def make_generate_speech_handler(speech_service: Any):
             if surface.platform == "telegram" and not missing_path and context.offers("telegram"):
                 notes.append("To deliver it here, call telegram with action send and file_paths.")
             elif (
-                surface.platform not in {"telegram", "email"}
+                channel_send_supports_files(surface.platform)
                 and not missing_path
                 and context.can_call("channel_send")
             ):

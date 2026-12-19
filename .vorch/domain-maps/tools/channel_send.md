@@ -101,4 +101,5 @@ Explicit attachment paths are preflighted together before file reads or sending.
 | File refusal: `Cannot read file_paths ...` with an English cause and `Check that the file is accessible, or supply a readable local copy.` | Status and read failures happen before sending and need no delivery investigation (F4, F5). |
 | File refusal: folder, non-regular file, missing file or size limit followed by an existing local path, individual files, smaller file or download-link alternative | Names the specific unsent file and a supported recovery (F5). |
 | Discord refusal: `For a Discord thread, use its id as platform_target.` | The corrected call reaches the requested thread, not its parent (F3). |
+| `Nothing was sent. channel_send cannot deliver to Channel ...` / `Tell the user you could not send it.` | A Channel without supported fields has no viable corrected call. Removing all fields could redirect a retry to another Channel (F3, F5). |
 | Chat choices: `and <n> more configured chats.` | Makes a truncated list visible (F4). |
