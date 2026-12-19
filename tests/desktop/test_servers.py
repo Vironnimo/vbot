@@ -70,6 +70,31 @@ def test_add_server_appends_and_replaces_the_same_target_in_place(tmp_path: Path
     ]
 
 
+def test_transient_read_failure_never_replaces_remembered_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved: dict[str, Any] = {
+        "servers": [CLOUD_ENTRY, {"host": "pi.lan", "port": 9000}],
+        "zoom": {"percent": 125},
+    }
+    settings_file = _settings(tmp_path, saved)
+    original_read = desktop_settings._read_settings_unlocked
+
+    def fail_once(path: Path) -> dict[str, Any]:
+        monkeypatch.setattr(desktop_settings, "_read_settings_unlocked", original_read)
+        raise OSError("transient read failure")
+
+    monkeypatch.setattr(desktop_settings, "_read_settings_unlocked", fail_once)
+    with pytest.raises(OSError):
+        desktop_servers.add_server("new.lan", 8420, settings_file=settings_file)
+    assert _stored(settings_file) == saved
+    desktop_servers.add_server("new.lan", 8420, settings_file=settings_file)
+    assert _stored(settings_file)["servers"] == [
+        *saved["servers"],
+        {"host": "new.lan", "port": 8420},
+    ]
+
+
 def test_concurrent_server_mutations_preserve_both_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -77,19 +102,19 @@ def test_concurrent_server_mutations_preserve_both_changes(
     first_writing = threading.Event()
     release_first = threading.Event()
     second_finished = threading.Event()
-    write_servers = desktop_servers.write_servers
+    write = desktop_settings._write_settings_unlocked
 
-    def paused_write(entries: list[dict[str, Any]], path: Path | None) -> None:
-        if entries == [{"host": "first.lan", "port": 9000}]:
+    def paused_write(settings: dict[str, Any], path: Path) -> None:
+        if settings["servers"] == [{"host": "first.lan", "port": 9000}]:
             first_writing.set()
             assert release_first.wait(timeout=2)
-        write_servers(entries, path)
+        write(settings, path)
 
     def add_second() -> None:
         desktop_servers.add_server("second.lan", 9000, settings_file=settings_file)
         second_finished.set()
 
-    monkeypatch.setattr(desktop_servers, "write_servers", paused_write)
+    monkeypatch.setattr(desktop_settings, "_write_settings_unlocked", paused_write)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(
             desktop_servers.add_server, "first.lan", 9000, settings_file=settings_file

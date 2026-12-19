@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,13 +12,9 @@ from desktop.settings import (
     SCHEME_KEY,
     read_server_selection,
     read_servers,
+    update_servers,
     write_last_used,
-    write_servers,
 )
-
-# Bridge calls run on separate threads. The settings store serializes each
-# individual write; a server mutation also keeps its preceding reads together.
-_MUTATIONS_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True)
@@ -111,6 +106,7 @@ def add_server(
     label: str | None = None,
     *,
     settings_file: Path | None = None,
+    keep_label: bool = False,
 ) -> ServerEntry:
     """Add (or update) a remembered server, keyed by scheme, host and port.
 
@@ -123,20 +119,20 @@ def add_server(
 
     entry = ServerEntry.for_address(parse_server_address(host, port), label)
 
-    with _MUTATIONS_LOCK:
-        servers = list_servers(settings_file)
-        replaced = False
-        updated: list[ServerEntry] = []
-        for existing in servers:
+    def upsert(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal entry
+        for index, raw in enumerate(servers):
+            existing = ServerEntry.from_storage(raw)
             if existing.key == entry.key:
-                updated.append(entry)
-                replaced = True
-            else:
-                updated.append(existing)
-        if not replaced:
-            updated.append(entry)
+                if keep_label and label is None:
+                    entry = existing
+                servers[index] = entry.to_storage()
+                break
+        else:
+            servers.append(entry.to_storage())
+        return servers
 
-        write_servers([item.to_storage() for item in updated], settings_file)
+    update_servers(upsert, settings_file)
     return entry
 
 
@@ -154,18 +150,12 @@ def remove_server(
     """
 
     target_key = _entry_key(host, port)
-    with _MUTATIONS_LOCK:
-        servers = list_servers(settings_file)
-        removed = next((entry for entry in servers if entry.key == target_key), None)
-        if removed is None:
-            return False
 
-        write_servers(
-            [entry.to_storage() for entry in servers if entry.key != target_key],
-            settings_file,
-            clear_last_used_for=removed.to_storage(),
-        )
-    return True
+    def remove(servers: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        retained = [raw for raw in servers if ServerEntry.from_storage(raw).key != target_key]
+        return retained if len(retained) != len(servers) else None
+
+    return update_servers(remove, settings_file)
 
 
 def select_server(
@@ -177,8 +167,7 @@ def select_server(
     """Mark a server as last-used so the next launch auto-connects to it."""
 
     address = parse_server_address(host, port)
-    with _MUTATIONS_LOCK:
-        write_last_used(address.host, address.port, settings_file, scheme=address.scheme)
+    write_last_used(address.host, address.port, settings_file, scheme=address.scheme)
 
 
 def resolve_last_used(settings_file: Path | None = None) -> ServerEntry | None:
@@ -190,8 +179,7 @@ def resolve_last_used(settings_file: Path | None = None) -> ServerEntry | None:
     the caller opens the connection screen instead of grabbing a default.
     """
 
-    with _MUTATIONS_LOCK:
-        entries, last_used = read_server_selection(settings_file)
+    entries, last_used = read_server_selection(settings_file)
     servers = [ServerEntry.from_storage(entry) for entry in entries]
     if last_used is not None:
         wanted = ServerEntry.from_storage(last_used)
