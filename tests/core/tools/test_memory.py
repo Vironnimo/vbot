@@ -746,8 +746,13 @@ def test_entry_id_correction_targets_the_rendered_entry(workspace: Path, action:
     expected = "- Updated\n" if action == "replace" else ""
     assert files(workspace) == (expected + "- Blue note\n", USER)
 
-    memory.write_bytes(b"- Blue note\n- Blue note\n")
+    repeated = b"- Blue note\n- Between\n- Blue note\n"
+    memory.write_bytes(repeated)
+    call["entry_id"] = 3
     assert '{"action":' not in failure(one(workspace, call), "invalid_arguments")
+    call["old_text"] = '- "Blue note"'
+    assert '{"action":' not in failure(one(workspace, call), "invalid_arguments")
+    assert memory.read_bytes() == repeated
 
 
 def test_entry_id_agreeing_with_old_text_executes(workspace: Path) -> None:

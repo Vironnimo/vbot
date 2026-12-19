@@ -699,6 +699,12 @@ def _checked_entry_id(
         )
     text = entries[entry_id - 1]
     prefix += f"Entry {entry_id} of {_NAMES[scope]} currently reads {_quote(text)}. "
+    if entries.count(text) > 1:
+        raise _MemoryRefusalError(
+            "invalid_arguments",
+            prefix + "Multiple entries have this exact text. "
+            "Ask the user to edit the intended copy in Memory.",
+        )
     if isinstance(old_text, str) and old_text.strip():
         matches = service.find_matches(workspace, scope, old_text)
         if matches == [text]:
@@ -709,12 +715,7 @@ def _checked_entry_id(
             prefix + f"old_text {_quote(old_text)} matched {matched}. "
             "Omit entry_id and copy old_text from the entry you intend to change.",
         )
-    if entries.count(text) > 1:
-        hint = (
-            "Multiple entries have this exact text. "
-            "Ask the user to edit the intended copy in Memory."
-        )
-    elif action == "replace" and (not isinstance(content, str) or not content.strip()):
+    if action == "replace" and (not isinstance(content, str) or not content.strip()):
         hint = (
             "Omit entry_id, copy old_text from the intended entry, "
             "and supply the complete replacement content."
