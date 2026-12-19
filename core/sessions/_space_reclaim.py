@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from bisect import bisect_right
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,7 @@ from core.database.space import (
     passive_checkpoint,
 )
 from core.database.spec import SPACE_COMPACTION_VERSION_KEY
-from core.utils.atomic import atomic_write_text
+from core.utils.atomic import atomic_write_bytes
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -27,6 +28,7 @@ _IDLE_SECONDS = 60.0
 _BETWEEN_BATCHES_SECONDS = 0.5
 _WRITER_PATIENCE_SECONDS = 0.05
 _BATCH_BYTES = 1024**2
+_COMPACTION_STATUS_BYTES = 4096
 
 
 def update_compaction_needed(connection: sqlite3.Connection) -> bool:
@@ -66,17 +68,34 @@ def _update_compaction_path(data_dir: Path) -> Path:
 
 def record_update_compaction(data_dir: Path, operation_id: str, message: str) -> None:
     """Keep the last activation's outcome outside the data it may roll back."""
-    atomic_write_text(
-        _update_compaction_path(data_dir),
-        json.dumps({"operation_id": operation_id, "message": message}, ensure_ascii=False) + "\n",
-    )
+
+    def encode(text: str) -> bytes:
+        return json.dumps(
+            {"operation_id": operation_id, "message": text}, ensure_ascii=False
+        ).encode()
+
+    encoded = encode(message)
+    if len(encoded) > _COMPACTION_STATUS_BYTES:
+        # Budget the JSON escapes and UTF-8 bytes, but cut only between characters.
+        length = (
+            bisect_right(
+                range(min(len(message), _COMPACTION_STATUS_BYTES) + 1),
+                _COMPACTION_STATUS_BYTES,
+                key=lambda n: len(encode(message[:n] + "…")),
+            )
+            - 1
+        )
+        if length < 0:
+            raise OSError("Session compaction operation id exceeds the status size limit")
+        encoded = encode(message[:length] + "…")
+    atomic_write_bytes(_update_compaction_path(data_dir), encoded + b"\n")
 
 
 def last_update_compaction(data_dir: Path, operation_id: str | None = None) -> str | None:
     """Read the last outcome, optionally scoped to the operation reporting it."""
     try:
         with _update_compaction_path(data_dir).open("rb") as stream:
-            value = json.loads(stream.read(4096))
+            value = json.loads(stream.read(_COMPACTION_STATUS_BYTES))
     except OSError, ValueError, RecursionError:
         return None
     if not isinstance(value, dict) or (

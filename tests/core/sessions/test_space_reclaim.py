@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 import sys
@@ -25,9 +26,34 @@ from core.database import (
 from core.database import space as database_space
 from core.database.space import compact_database, passive_checkpoint
 from core.sessions import ChatSessionManager, session_database_spec
-from core.sessions._space_reclaim import reclaim_session_space_batch
+from core.sessions._space_reclaim import (
+    clear_update_compaction,
+    last_update_compaction,
+    reclaim_session_space_batch,
+    record_update_compaction,
+)
 from core.utils.server_control import server_control_claim
 from core.utils.timestamps import utc_now_timestamp
+
+
+def test_update_compaction_status_stays_readable_and_scoped_at_the_byte_limit(
+    tmp_path: Path,
+) -> None:
+    operation = "upd_test"
+    overhead = len(json.dumps({"operation_id": operation, "message": ""}))
+    exact = "x" * (4096 - overhead)
+    for message in (exact, exact + "x", 'Ä"\\\n' * 2000):
+        record_update_compaction(tmp_path, operation, message)
+        clear_update_compaction(tmp_path, "other")
+        assert last_update_compaction(tmp_path, "other") is None
+        saved = last_update_compaction(tmp_path, operation)
+        assert saved and last_update_compaction(tmp_path) == saved
+        if message == exact:
+            assert saved == message
+        else:
+            assert saved.endswith("…") and message.startswith(saved[:-1])
+        clear_update_compaction(tmp_path, operation)
+        assert last_update_compaction(tmp_path) is None
 
 
 def _delete_history(
