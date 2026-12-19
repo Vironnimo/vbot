@@ -134,6 +134,7 @@ definition keeps what a call does.
 | `plan is blank. Send [] to clear it.` | Empty text supplies no steps and the Agent needs an explicit way to clear the plan (F5). |
 | Refusals of placeholder or scalar plans name the supplied value and show the list form. | The value is the entire plan argument. Calling it a first step points the retry at the wrong field (F5). |
 | `Step <n> contains another plan.` | A mixed step and plan has two plausible readings; storing only the outer step would lose the inner steps (F3). |
+| `Step <n> has conflicting text fields. Send one description in step.` | Different spellings and aliases must agree on the step text. Silently selecting one can replace the visible plan with an unintended task (F3, F5). |
 | Refusals of conflicting status fields, invalid completion flags or supplied result fields | A guessed status can close unfinished work. A cancellation claim in the result must agree with the steps actually removed. The refusal gives the field to correct (F3, F5). |
 | `Left out as cancelled: "<step>".` | Reports the interpretation of a cancelled status, so the Agent knows the step is gone rather than open. |
 | `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw their explanation. An empty field gives them nothing to relay. |

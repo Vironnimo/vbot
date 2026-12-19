@@ -394,15 +394,17 @@ def _item(entry: Any, index: int) -> JsonObject:
                 f"Nothing was changed. Step {index + 1} contains another plan. "
                 "Send every step in a single list."
             )
-        by_spelling = {spelling(str(key)): value for key, value in entry.items()}
-        text = next(
-            (
-                value.strip()
-                for key in _STEP_KEYS
-                if isinstance(value := by_spelling.get(key), str) and value.strip()
-            ),
-            "",
-        )
+        texts = {
+            value.strip()
+            for key, value in entry.items()
+            if spelling(str(key)) in _STEP_KEYS and isinstance(value, str) and value.strip()
+        }
+        if len(texts) > 1:
+            raise ToolContractError(
+                f"Nothing was changed. Step {index + 1} has conflicting text fields. "
+                "Send one description in step."
+            )
+        text = next(iter(texts), "")
         status = _item_status(entry, index)
     else:
         raise ToolContractError(
