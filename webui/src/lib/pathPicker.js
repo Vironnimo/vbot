@@ -5,6 +5,7 @@
 // '' is the root itself. Typed text keeps whatever separators the user chose.
 
 import { t } from './i18n.js';
+import { foldChar, foldText } from './caseFold.js';
 
 const DRIVE_ROOT = /^[A-Za-z]:\/$/;
 const DRIVE_PREFIX = /^[A-Za-z]:[\\/]/;
@@ -162,12 +163,12 @@ export function sortEntries(entries) {
  * Hidden entries are included; directory mode offers only directories.
  */
 export function matchingEntries(entries, prefix, { mode = 'directory' } = {}) {
-  const needle = String(prefix ?? '').toLowerCase();
+  const needle = foldText(String(prefix ?? ''));
   return sortEntries(
     (entries ?? []).filter(
       (entry) =>
         (mode !== 'directory' || entry.kind === 'directory') &&
-        entry.name.toLowerCase().startsWith(needle),
+        (!needle || foldText(entry.name).startsWith(needle)),
     ),
   );
 }
@@ -194,19 +195,26 @@ export function completeTypedPath(text, entry) {
  */
 export function extendPrefix(matches, prefix) {
   if (!matches.length) return prefix;
-  let common = matches[0].name;
+  const first = matches[0].name;
+  let common = foldText(first);
   for (const { name } of matches.slice(1)) {
+    const folded = foldText(name);
     let index = 0;
-    while (
-      index < common.length &&
-      index < name.length &&
-      common[index].toLowerCase() === name[index].toLowerCase()
-    ) {
+    while (index < common.length && common[index] === folded[index]) {
       index += 1;
     }
     common = common.slice(0, index);
   }
-  return common.length > prefix.length ? common : prefix;
+  // A folded prefix can end inside a character (e.g. the first s of ß).
+  let extended = '';
+  let length = 0;
+  for (const char of first) {
+    const next = length + foldChar(char).length;
+    if (next > common.length) break;
+    extended += char;
+    length = next;
+  }
+  return length > foldText(prefix).length ? extended : prefix;
 }
 
 /**
@@ -401,7 +409,7 @@ export function createListingCache(listDirectory) {
         folder = { requests: new Map(), complete: [], failed: null };
         folders.set(key, folder);
       }
-      const needle = String(params.prefix ?? '').toLowerCase();
+      const needle = foldText(String(params.prefix ?? ''));
       if (folder.failed) return folder.failed;
       if (folder.requests.has(needle)) return folder.requests.get(needle);
       const covering = folder.complete.find((known) =>

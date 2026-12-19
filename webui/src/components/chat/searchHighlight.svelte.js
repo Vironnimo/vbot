@@ -1,10 +1,6 @@
-// Each timeline owns its ranges within the document-wide highlight registry.
-// Uppercase expands ligatures and sharp S; lowercasing also normalizes
-// capital sharp S. Default Unicode folding keeps dotless i distinct.
-function foldChar(char) {
-  return char === 'ı' ? char : char.toLowerCase().toUpperCase().toLowerCase();
-}
+import { foldChar, foldText } from '$lib/caseFold.js';
 
+// Each timeline owns its ranges within the document-wide highlight registry.
 const firstRange = new WeakMap();
 export function searchRange(element) {
   return firstRange.get(element);
@@ -61,7 +57,7 @@ export function searchHighlight(element, getTarget) {
       let first = Infinity;
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- deduplicate a single paint, never mutated
       for (const term of new Set(target.query.trim().split(/\s+/u))) {
-        const needle = Array.from(term, foldChar).join('');
+        const needle = foldText(term);
         let nodeIndex = 0;
         for (
           let at = folded.indexOf(needle);
