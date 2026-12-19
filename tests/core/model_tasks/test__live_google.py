@@ -65,7 +65,7 @@ class Clock:
         return self.now
 
 
-def _session(*, clock: Clock | None = None, **kwargs: Any) -> GoogleSession:
+def _session(*, clock: Clock | None = None, playback: bool = True, **kwargs: Any) -> GoogleSession:
     session = GoogleSession(
         model_id="gemini-3.8-live",
         instructions=INSTRUCTIONS,
@@ -75,13 +75,14 @@ def _session(*, clock: Clock | None = None, **kwargs: Any) -> GoogleSession:
         **kwargs,
     )
     session.start()
-    session.playback(PlaybackReceipt(1, 0, enabled=True))
+    if playback:
+        session.playback(PlaybackReceipt(1, 0, enabled=True))
     return session
 
 
-def _audio(samples: int = SAMPLES, rate: int = 24000) -> dict:
+def _audio(samples: int = SAMPLES, mime: str = "audio/pcm;rate=24000") -> dict:
     data = base64.b64encode(bytes(samples * 2)).decode("ascii")
-    part = {"inlineData": {"mimeType": f"audio/pcm;rate={rate}", "data": data}}
+    part = {"inlineData": {"mimeType": mime, "data": data}}
     return {"serverContent": {"modelTurn": {"parts": [part]}}}
 
 
@@ -175,8 +176,32 @@ def test_a_model_turn_streams_audio_and_captions_and_finishes_them_once():
     ]
     assert done.events == [WireCaption("assistant", "It is noon.", final=True)]
     assert session.receive(_turn_complete()).events == []
-    # Audio at another rate is not relayed.
-    assert session.receive(_audio(rate=16000)).events == []
+
+
+def test_only_relay_audio_advances_the_playback_offset():
+    session = _session()
+    for mime in (
+        "image/png",
+        "audio/pcm;rate=16000",
+        "audio/pcm;RATE=16000",
+        'audio/pcm;rate="16000"',
+    ):
+        assert session.receive(_audio(mime=mime)).events == []
+    for index, mime in enumerate(("audio/pcm", "audio/pcm;RATE=24000", 'Audio/L16; rate="24000"')):
+        assert session.receive(_audio(mime=mime)).events == [
+            WireAudio("turn_1", bytes(SAMPLES * 2), 1, index * SAMPLES)
+        ]
+
+
+def test_playback_starts_at_zero_after_skipping_disabled_audio():
+    session = _session(playback=False)
+    for generation in (1, 2):
+        assert session.receive(_audio(480)).events == []
+        session.playback(PlaybackReceipt(generation, 0, enabled=True))
+        assert session.receive(_audio()).events == [
+            WireAudio("turn_1", bytes(SAMPLES * 2), generation, 0)
+        ]
+        session.playback(PlaybackReceipt(generation, SAMPLES, enabled=False))
 
 
 def test_microphone_audio_goes_out_at_the_relay_rate_only_while_attached():
