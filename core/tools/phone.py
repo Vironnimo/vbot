@@ -251,6 +251,33 @@ def _request(
     return action, params
 
 
+def _page_entries(resource: str, reply: JsonObject) -> list[JsonObject]:
+    entries = reply["events" if resource == "calendar" else resource]
+    if not isinstance(entries, list):
+        raise ValueError
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError
+        if resource == "calendar":
+            if (
+                type(entry["start"]) is not int
+                or type(entry["end"]) is not int
+                or not isinstance(entry["all_day"], bool)
+                or not isinstance(entry["title"], str)
+            ):
+                raise ValueError
+        elif not isinstance(entry["name"], str):
+            raise ValueError
+        elif resource == "contacts":
+            for key in ("phones", "emails"):
+                values = entry[key]
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                    raise ValueError
+        elif not isinstance(entry["directory"], bool):
+            raise ValueError
+    return entries
+
+
 def _render(resource: str, operation: str, params: JsonObject, reply: JsonObject) -> str:
     if operation in ("create", "edit"):
         outcome = "created" if operation == "create" else "edited"
@@ -263,18 +290,19 @@ def _render(resource: str, operation: str, params: JsonObject, reply: JsonObject
             raise ValueError
         return "Phone file content:\n" + content
 
+    entries = _page_entries(resource, reply)
     if resource == "calendar":
         label = f"Phone calendar events ({params['zone']})"
-        rows = [_event(event, params["zone"]) for event in reply["events"]]
+        rows = [_event(event, params["zone"]) for event in entries]
     elif resource == "contacts":
         label = "Phone contacts"
         rows = [
             " | ".join([contact["name"], *contact["phones"], *contact["emails"]])
-            for contact in reply["contacts"]
+            for contact in entries
         ]
     else:
         label = "Phone folder entries"
-        rows = [item["name"] + ("/" if item["directory"] else "") for item in reply["files"]]
+        rows = [item["name"] + ("/" if item["directory"] else "") for item in entries]
     text = label + ":\n" + ("\n".join(rows) if rows else "(none)")
     if "next_offset" in reply:
         offset = reply["next_offset"]
