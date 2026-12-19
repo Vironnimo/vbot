@@ -104,18 +104,31 @@ class _SpanNotices:
 
     terminal_sequence: int = -1
     last_outcome: str | None = None
+    last_run_id: str = ""
     finished: bool = False
     duration_ms: float | None = None
 
-    def accept_outcome(self, event_type: str, sequence: object) -> bool:
+    def accept_outcome(
+        self,
+        run_id: str,
+        event_type: str,
+        sequence: object,
+        pending: dict[str, asyncio.Task[None]],
+    ) -> bool:
         if isinstance(sequence, int):
             if sequence < self.terminal_sequence:
                 return False
+            if self.finished and self.last_outcome == "run_completed":
+                # Idle releases the toast into the display delay. A newer
+                # terminal event can still replace it until it is shown.
+                task = pending.get(self.last_run_id)
+                if sequence == self.terminal_sequence or task is None or task.done():
+                    return False
+                task.cancel()
             self.terminal_sequence = sequence
         elif self.finished and self.last_outcome is not None:
             return False
-        if self.finished and self.last_outcome == "run_completed":
-            return False
+        self.last_run_id = run_id
         self.last_outcome = event_type
         return True
 
@@ -308,7 +321,7 @@ class Notifier:
         span = recorded if self._reports_activity and recorded else busy
         notices = self._notices_for(session, span) if span else None
         if notices is not None and not notices.accept_outcome(
-            event_type, payload.get("terminal_sequence")
+            run_id, event_type, payload.get("terminal_sequence"), self._pending
         ):
             if kind is not None and kind != "run_completed":
                 self._deliver(run_id, kind, event_type, payload)

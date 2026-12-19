@@ -620,6 +620,40 @@ def test_completed_run_toast_waits_for_the_end_of_the_sessions_work_span(
 
 
 @pytest.mark.parametrize(
+    ("outcome", "sequence", "shown"),
+    [
+        ("run_cancelled", 20, []),
+        ("run_cancelled", 5, ["run:run_1"]),
+        ("run_failed", 20, ["run:run_2"]),
+        ("run_completed", 20, ["run:run_2"]),
+    ],
+)
+def test_late_run_outcome_during_the_display_delay_after_idle(
+    outcome: str, sequence: int, shown: list[str]
+):
+    sink = _Sink()
+
+    async def scenario() -> None:
+        notifier = _notifier(sink)
+        notifier.event_received(_WORKING)
+        notifier.event_received(_run_event(terminal_sequence=10))
+        notifier.event_received(_IDLE)
+        notifier.event_received(
+            _run_event(
+                outcome,
+                run_id="run_2",
+                terminal_sequence=sequence,
+                timing={"work_started_at": _SPAN},
+                notification_allowed=outcome != "run_cancelled",
+            )
+        )
+        await _settle()
+
+    asyncio.run(scenario())
+    assert [toast.key for toast in sink.shown] == shown
+
+
+@pytest.mark.parametrize(
     ("settings", "message", "body"),
     [
         pytest.param({}, "Job failed twice.", "Job failed twice.", id="alerted"),
