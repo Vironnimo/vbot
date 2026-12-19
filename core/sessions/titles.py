@@ -418,9 +418,10 @@ class SessionTitleService:
         local_title = _local_group_title(source_text)
         if not local_title:
             return None
-        await sessions.set_temporary_group_title_async(
+        revision = await sessions.set_temporary_group_title_async(
             owner_name=owner_name, group_id=group_id, title=local_title
         )
+        assert revision is not None
         settings = await _SESSION_TITLE_WORKERS.run(
             self._runtime.storage.load_session_title_settings
         )
@@ -460,9 +461,14 @@ class SessionTitleService:
                 exc_info=True,
             )
             return local_title
-        await sessions.set_temporary_group_title_async(
-            owner_name=owner_name, group_id=group_id, title=title
+        applied = await sessions.set_temporary_group_title_async(
+            owner_name=owner_name, group_id=group_id, title=title, expected_revision=revision
         )
+        if applied is None:
+            current = await sessions.temporary_group_titles_async(
+                owner_name=owner_name, group_ids=[group_id]
+            )
+            return current.get(group_id)
         _LOGGER.debug(
             "Generated automatic group title (owner=%s group=%s model=%s)",
             owner_name,

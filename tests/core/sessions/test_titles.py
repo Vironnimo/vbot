@@ -803,6 +803,39 @@ async def _stored_group_title(runtime: StubRuntime) -> str | None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["new-request", "deleted"])
+async def test_late_group_title_only_replaces_its_own_local_revision(manager, change) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class SlowAdapter(StubAdapter):
+        @override
+        async def stream(self, messages: list[Any], **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+            started.set()
+            await release.wait()
+            async for delta in super().stream(messages, **kwargs):
+                yield delta
+
+    runtime = StubRuntime(
+        manager, enabled=True, adapters=[SlowAdapter("Train plan"), StubAdapter("Bus plan")]
+    )
+    participant = _participant("ada", "openai/small::main")
+    first = asyncio.create_task(_group_title(runtime, participant, source_text="Bus plan\n\nTrain"))
+    await started.wait()
+    try:
+        if change == "new-request":
+            # Even an identical local title belongs to a different request.
+            expected = await _group_title(runtime, participant, source_text="Bus plan\n\nBus")
+            assert expected == "Bus plan"
+        else:
+            await manager.delete_temporary_group(owner_name="swarm", group_id="swr_one")
+            expected = None
+    finally:
+        release.set()
+    assert await first == expected
+    assert await _stored_group_title(runtime) == expected
+
+
+@pytest.mark.asyncio
 async def test_group_title_uses_configured_title_model_for_the_group(manager) -> None:
     adapter = StubAdapter("Parser recovery rework")
     runtime = StubRuntime(
