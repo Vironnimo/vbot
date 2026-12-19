@@ -49,6 +49,8 @@ describe('Telegram setup', () => {
     if (component) await unmount(component);
     component = null;
     document.body.innerHTML = '';
+    window.history.replaceState({}, '', '/');
+    delete window.pywebview;
     vi.useRealTimers();
   });
 
@@ -131,6 +133,20 @@ describe('Telegram setup', () => {
     expect(props.onDone).not.toHaveBeenCalled();
     button('common.close').click();
     expect(props.onDone).toHaveBeenCalledWith(done);
+  });
+
+  it('opens a pairing link through Quick Chat and reports a Desktop failure without navigating', async () => {
+    window.history.replaceState({}, '', '/?quick_chat=1');
+    const openExternalUrl = vi.fn().mockRejectedValue(new Error('declined'));
+    window.pywebview = { api: { openExternalUrl } };
+    getTelegramSetup.mockResolvedValueOnce({ ...pair, link });
+    await open({ setupId: 'draft' });
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    document.querySelector('a').dispatchEvent(click);
+    await settle();
+    expect(click.defaultPrevented).toBe(true);
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(link);
+    expect(document.querySelector('[role="alert"]')).toBeTruthy();
   });
 
   it('resumes a Chat request, defers ambiguous Agent choice and requires review if the account changes', async () => {

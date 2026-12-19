@@ -1,7 +1,7 @@
 <script>
   import { t } from '$lib/i18n.js';
   import {
-    isDesktopAccessor,
+    hasDesktopExternalBrowser,
     openDesktopExternalUrl,
   } from '$lib/desktopBridge.js';
   import { formatAbsoluteTime } from '$lib/timeText.js';
@@ -23,7 +23,7 @@
   let image = $derived(href && !botFather ? qrImage(href) : null);
 
   function open(event) {
-    if (!isDesktopAccessor()) return;
+    if (!hasDesktopExternalBrowser()) return;
     event.preventDefault();
     openFailed = false;
     void openDesktopExternalUrl(href).catch(() => {
