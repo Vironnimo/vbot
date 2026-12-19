@@ -25,7 +25,7 @@ from core.database import DatabaseError
 from core.projects import AgentOverrides
 from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
-from core.runs import SILENT_ANSWER, Run, RunStatus
+from core.runs import Run, RunStatus
 from core.secrets import WEBHOOK_SECRETS, SecretStoreError
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.utils.errors import VBotError
@@ -572,8 +572,8 @@ class ProgramTasks:
                 session = await self.sessions.get_async(record.address)
                 if session.generation_id == record.generation_id:
                     answer = await session.load_run_result_async(run_id=record.run_id)
-                    content = answer.assistant.content if answer and answer.assistant else ""
-                    result["content"] = "" if content == SILENT_ANSWER else content
+                    content = delivery.final_answer_text(answer.assistant if answer else None)
+                    result["content"] = "" if delivery.is_silent(content) else content
                     return result
             except SessionNotFoundError:
                 pass
