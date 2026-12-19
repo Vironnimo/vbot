@@ -520,7 +520,7 @@ class ProviderSpeechClient(ProviderTaskClient):
 
         def _parse(response: httpx.Response) -> SpeechTranscriptionResult:
             content_type = response.headers.get("content-type", "")
-            if content_type.startswith("text/"):
+            if content_type.partition(";")[0].strip().lower().startswith("text/"):
                 return SpeechTranscriptionResult(text=response.text)
             return _transcription_result(response.json())
 
@@ -734,8 +734,11 @@ def _multipart_stt_options(options: JsonObject) -> dict[str, str]:
     normalized: dict[str, str] = {}
     for key in ("language", "prompt", "response_format"):
         value = options.get(key)
-        if isinstance(value, str) and value.strip() and value.strip().lower() != "auto":
-            normalized[key] = value.strip()
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if value and not (key == "language" and value.lower() == "auto"):
+            normalized[key] = value
     temperature = options.get("temperature")
     if isinstance(temperature, int | float) and not isinstance(temperature, bool):
         normalized["temperature"] = str(float(temperature))

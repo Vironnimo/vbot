@@ -27,6 +27,8 @@ from core.providers._openai_constants import (
 )
 from core.providers._opencode_catalog import opencode_api_base
 from core.providers._opencode_usage import opencode_usage
+from core.providers._responses_output import _message_output_text_parts
+from core.providers._responses_values import _response_output_items
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
 from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
 from core.providers.http import parse_sse_json_data, split_stream_lines
@@ -834,9 +836,22 @@ def _parse_openai_codex_image_response(
     model: str,
     requested_output_format: Any = None,
 ) -> ImageGenerationResult:
-    image_items: list[JsonObject] = []
-    carrier_texts: list[str] = []
     completed_response: Mapping[str, Any] | None = None
+    output: dict[tuple[str, str | int], tuple[int, JsonObject]] = {}
+
+    def retain(item: Mapping[str, Any], index: int) -> None:
+        # A terminal snapshot can repeat, complete or supply an entire item.
+        kind = item.get("type")
+        if kind not in ("image_generation_call", "message"):
+            return
+        item_id = item.get("id")
+        key = (kind, item_id if isinstance(item_id, str) and item_id else index)
+        previous = output.get(key)
+        data_field = "result" if kind == "image_generation_call" else "content"
+        if previous and previous[1].get(data_field) and not item.get(data_field):
+            output[key] = (index, previous[1])
+        else:
+            output[key] = (index, dict(item))
 
     for data in _iter_sse_data_from_text(sse_body):
         if data.strip() == "[DONE]":
@@ -847,16 +862,25 @@ def _parse_openai_codex_image_response(
         event_type = event.get("type")
         if event_type == "response.output_item.done":
             item = event.get("item")
-            if not isinstance(item, Mapping):
-                continue
-            if item.get("type") == "image_generation_call":
-                image_items.append(dict(item))
-            elif item.get("type") == "message":
-                carrier_texts.extend(_codex_message_texts(item))
+            if isinstance(item, Mapping):
+                index = event.get("output_index")
+                retain(item, index if type(index) is int and index >= 0 else len(output))
         elif event_type == "response.completed":
             response = event.get("response")
             if isinstance(response, Mapping):
                 completed_response = response
+                for index, item in enumerate(_response_output_items(response.get("output"))):
+                    retain(item, index)
+
+    image_items: list[JsonObject] = []
+    carrier_texts: list[str] = []
+    for _, item in sorted(output.values(), key=lambda entry: entry[0]):
+        if item.get("type") == "image_generation_call":
+            if item.get("status") not in (None, "completed"):
+                item.pop("result", None)
+            image_items.append(item)
+        elif item.get("type") == "message":
+            carrier_texts.extend(_message_output_text_parts(item.get("content")))
 
     images, failures = _decode_image_entries(
         image_items, field="result", requested_output_format=requested_output_format
@@ -865,11 +889,12 @@ def _parse_openai_codex_image_response(
         # The tool reports a refused render only as an item with status
         # "failed" and no reason; the carrier's reply carries the reason. A
         # reply without any image call is the carrier declining by itself.
+        reply = _carrier_reply(carrier_texts)
         refused = (image_items and all(item.get("status") == "failed" for item in image_items)) or (
-            not image_items and carrier_texts
+            not image_items and reply
         )
         if refused:
-            raise ProviderContentRefusedError(_carrier_reply(carrier_texts))
+            raise ProviderContentRefusedError(reply)
         if not image_items:
             raise ProviderError(
                 "OpenAI Codex image response contains no final image",
@@ -891,19 +916,6 @@ def _parse_openai_codex_image_response(
         raw=raw,
         failures=failures,
     )
-
-
-def _codex_message_texts(item: Mapping[str, Any]) -> list[str]:
-    content = item.get("content")
-    if not isinstance(content, list):
-        return []
-    return [
-        part["text"]
-        for part in content
-        if isinstance(part, Mapping)
-        and part.get("type") == "output_text"
-        and isinstance(part.get("text"), str)
-    ]
 
 
 def _carrier_reply(texts: list[str]) -> str | None:

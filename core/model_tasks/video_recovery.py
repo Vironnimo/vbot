@@ -38,6 +38,7 @@ from core.utils.atomic import atomic_write_bytes, write_new_bytes
 from core.utils.errors import VBotError
 from core.utils.file_status import is_link_status
 from core.utils.logging import get_logger
+from core.utils.surrogates import replace_lone_surrogates
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from core.usage import UsageRecorder
 
 _LOGGER = get_logger("video.recovery")
+_MAX_REASON_CHARS = 500
 
 
 @dataclass(frozen=True)
@@ -263,10 +265,17 @@ class VideoRecovery:
                     f"Provider job ID: {quote_external_value(job.job_id)}",
                 )
                 return
+            except (VideoJobEndedError, ProviderContentRefusedError) as error:
+                reason = " ".join(replace_lone_surrogates(str(error)).split())
+                if len(reason) > _MAX_REASON_CHARS:
+                    reason = reason[: _MAX_REASON_CHARS - 3].rstrip() + "..."
+                await self._deliver(
+                    job,
+                    f"No video was saved. The Provider reported: {quote_external_value(reason)}",
+                )
+                return
             except ProviderError as error:
-                if isinstance(
-                    error, (VideoJobEndedError, ProviderContentRefusedError)
-                ) or error.status_code in {404, 410}:
+                if error.status_code in {404, 410}:
                     await self._deliver(job, "The Provider no longer has a video to collect.")
                     return
                 raise

@@ -13,7 +13,11 @@ import respx
 
 from core.model_tasks.image_types import ImageInput
 from core.model_tasks.music_providers import MUSIC_REQUEST_TIMEOUT_SECONDS, ProviderMusicClient
-from core.model_tasks.video_providers import ProviderVideoClient, VideoJobUnfinishedError
+from core.model_tasks.video_providers import (
+    ProviderVideoClient,
+    VideoJobEndedError,
+    VideoJobUnfinishedError,
+)
 from core.providers.errors import (
     NetworkError,
     ProviderContentRefusedError,
@@ -22,6 +26,7 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
+from tests.core.model_tasks.model_tasks_test_support import MP4
 
 
 def _data_url(image: ImageInput) -> str:
@@ -50,8 +55,8 @@ async def test_video_client_submits_polls_and_downloads_same_origin_content() ->
     content = respx.get("https://openrouter.ai/api/v1/videos/job-1/content?index=0").mock(
         return_value=httpx.Response(
             200,
-            content=b"video-bytes",
-            headers={"content-type": "video/mp4"},
+            content=MP4,
+            headers={"content-type": "application/octet-stream"},
         )
     )
     start = ImageInput("start.png", "image/png", b"start")
@@ -86,10 +91,34 @@ async def test_video_client_submits_polls_and_downloads_same_origin_content() ->
     }
     # The advertised polling URL is ignored in favor of the same-origin job path.
     assert create.call_count == poll.call_count == content.call_count == 1
-    assert (result.data, result.media_type, result.job_id) == (b"video-bytes", "video/mp4", "job-1")
+    assert (result.data, result.media_type, result.job_id) == (MP4, "video/mp4", "job-1")
     # Reconnecting to the same accepted job performs GETs only.
     recovered = await client.collect_existing("job-1", "https://openrouter.ai/api/v1")
     assert recovered is not None and recovered.data == result.data
+    assert create.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, json={"error": "render failed"}),
+        httpx.Response(200, text="unavailable", headers={"content-type": "video/mp4"}),
+        httpx.Response(206, content=MP4),
+    ],
+)
+@pytest.mark.asyncio
+@respx.mock
+async def test_unusable_video_download_keeps_the_accepted_job(response: httpx.Response) -> None:
+    create = respx.post("https://openrouter.ai/api/v1/videos").respond(
+        200, json={"id": "job-1", "status": "completed"}
+    )
+    respx.get("https://openrouter.ai/api/v1/videos/job-1/content?index=0").mock(
+        return_value=response
+    )
+    with pytest.raises(VideoJobUnfinishedError) as caught:
+        await _openrouter_video_client().generate("A river", options={})
+    assert caught.value.job_id == "job-1"
+    assert not caught.value.retryable
     assert create.call_count == 1
 
 
@@ -543,7 +572,6 @@ async def test_google_media_retries_documented_overload(medium: str) -> None:
 
 
 GOOGLE_INTERACTIONS_URL = f"{GOOGLE_BASE}/interactions"
-MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
 
 
 def _interaction(*content: bytes | dict, status: str = "completed", **fields: object) -> dict:
@@ -680,6 +708,7 @@ async def test_google_video_runs_a_background_interaction_and_reads_its_inline_v
             VideoJobUnfinishedError,
             id="undecodable-video",
         ),
+        pytest.param(_interaction(b'{"error": "failed"}'), VideoJobUnfinishedError, id="not-video"),
     ],
 )
 @pytest.mark.asyncio
@@ -708,6 +737,10 @@ async def test_google_video_outcomes_never_resubmit_the_interaction(
         assert caught.value.reason == outcome
     else:
         assert outcome in str(caught.value) and not caught.value.retryable
+    if outcome is ProviderUsageLimitError:
+        with pytest.raises(VideoJobEndedError) as recovered:
+            await _google_video_client().collect_existing("int-1", GOOGLE_BASE)
+        assert "RESOURCE_EXHAUSTED" in str(recovered.value)
     assert create.call_count == 1
 
 

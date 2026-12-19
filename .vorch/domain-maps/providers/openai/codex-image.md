@@ -16,7 +16,7 @@ The accepted tool fields are `output_format`, `output_compression`, `moderation`
 
 ## Response shape
 
-The response is SSE. Ignore progressive `response.image_generation_call.partial_image` frames; the final Base64 image is in `response.output_item.done.item` where `item.type == "image_generation_call"` and `item.result` contains the image. The final item also carries actual `output_format`, `quality`, `size`, `background`, and `revised_prompt`. Usage comes from `response.completed.response.tool_usage.image_gen` plus carrier `response.completed.response.usage`. The image task client buffers the stream and uses a 300-second timeout for this path.
+The response is SSE. Ignore progressive `response.image_generation_call.partial_image` frames; the final Base64 image is in `response.output_item.done.item` where `item.type == "image_generation_call"` and `item.result` contains the image. The client also accepts the item in `response.completed.response.output` and merges matching item ids before decoding. The final item also carries actual `output_format`, `quality`, `size`, `background`, and `revised_prompt`. Usage comes from `response.completed.response.tool_usage.image_gen` plus carrier `response.completed.response.usage`. The image task client buffers the stream and uses a 300-second timeout for this path.
 
 ## Re-verification playbook
 

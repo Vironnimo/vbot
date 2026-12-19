@@ -172,10 +172,16 @@ def _data_url(image: ImageInput) -> str:
 
 @pytest.mark.asyncio
 @respx.mock
-@pytest.mark.parametrize("failed_index", [None, 0, 1])
-async def test_subscription_image_preserves_each_returned_entry(failed_index: int | None) -> None:
+@pytest.mark.parametrize(
+    ("failed_index", "source"),
+    [(None, "final"), (0, "items"), (1, "both")],
+)
+async def test_subscription_image_preserves_each_returned_entry(
+    failed_index: int | None, source: str
+) -> None:
     items = [
         {
+            "id": "red",
             "type": "image_generation_call",
             "status": "completed",
             "result": base64.b64encode(b"red").decode(),
@@ -183,6 +189,7 @@ async def test_subscription_image_preserves_each_returned_entry(failed_index: in
             "revised_prompt": "red horse",
         },
         {
+            "id": "blue",
             "type": "image_generation_call",
             "status": "completed",
             "result": base64.b64encode(b"blue").decode(),
@@ -192,12 +199,21 @@ async def test_subscription_image_preserves_each_returned_entry(failed_index: in
     ]
     if failed_index is not None:
         items[failed_index]["result"] = "invalid base64!"
+    body = ""
+    if source != "final":
+        streamed = list(reversed(items)) if source == "both" else items
+        body = "".join(
+            _sse_event({"type": "response.output_item.done", "item": item}) for item in streamed
+        )
+    if source != "items":
+        output = [dict(item) for item in items]
+        if source == "both":
+            output[0].pop("result")
+        body += _sse_event({"type": "response.completed", "response": {"output": output}})
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).mock(
         return_value=httpx.Response(
             200,
-            text="".join(
-                _sse_event({"type": "response.output_item.done", "item": item}) for item in items
-            ),
+            text=body,
             headers={"content-type": "text/event-stream"},
         )
     )
@@ -351,14 +367,17 @@ _FAILED_CALL = _sse_event(
 )
 
 
-def _carrier_reply(text: str) -> str:
+def _carrier_reply(text: str, *, refusal: bool = False) -> str:
+    block = (
+        {"type": "refusal", "refusal": text} if refusal else {"type": "output_text", "text": text}
+    )
     return _sse_event(
         {
             "type": "response.output_item.done",
             "item": {
                 "type": "message",
                 "role": "assistant",
-                "content": [{"type": "output_text", "text": text}],
+                "content": [block],
             },
         }
     )
@@ -373,6 +392,12 @@ _SAFETY = "The image_generation tool reported: Your request was rejected by the 
     ("body", "refusal_reason"),
     [
         pytest.param(_FAILED_CALL + _carrier_reply(_SAFETY) + _COMPLETED, _SAFETY, id="failed"),
+        pytest.param(
+            _FAILED_CALL + _carrier_reply(_SAFETY, refusal=True) + _COMPLETED,
+            _SAFETY,
+            id="failed-refusal",
+        ),
+        pytest.param(_carrier_reply(_SAFETY, refusal=True) + _COMPLETED, _SAFETY, id="refusal"),
         pytest.param(_FAILED_CALL + _COMPLETED, None, id="failed-silently"),
         pytest.param(
             _carrier_reply("I can't create that.") + _COMPLETED,
@@ -380,6 +405,17 @@ _SAFETY = "The image_generation tool reported: Your request was rejected by the 
             id="carrier-declined",
         ),
         pytest.param(_COMPLETED, "unknown", id="nothing"),
+        pytest.param(
+            _sse_event(
+                {
+                    "type": "response.image_generation_call.partial_image",
+                    "partial_image_b64": "YWJj",
+                }
+            )
+            + _COMPLETED,
+            "unknown",
+            id="preview-only",
+        ),
     ],
 )
 @respx.mock

@@ -16,6 +16,8 @@ from core.models import Capabilities, Model, ModelQuery, ModelRegistry, Reasonin
 from core.providers.accounts import ConnectionRef, split_connection_id
 from core.providers.http import ProviderHTTPTransports, ProviderHTTPTransportScope
 
+MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
 # Installed by the task tests' fixture and drained at the end of each test.
 http_transports: ProviderHTTPTransports | None = None
 

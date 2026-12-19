@@ -96,9 +96,11 @@ async def test_unsuccessful_finish_rejects_partial_audio(
     )
     route = respx.post("https://openrouter.ai/api/v1/chat/completions").respond(200, stream=stream)
 
-    with pytest.raises(ProviderError) as exc:
+    with pytest.raises(ProviderOutcomeUnknownError) as exc:
         await client.generate("Music", options={})
 
+    if native_finish_reason:
+        assert native_finish_reason in str(exc.value)
     assert not exc.value.retryable
     assert stream.closed
     assert route.call_count == 1
@@ -110,20 +112,44 @@ async def test_repeated_stop_frames_preserve_audio_and_transcript(
     client: ProviderMusicClient,
 ) -> None:
     stream = _Stream(
-        _event({"delta": {"audio": {"data": "YW", "transcript": "A "}}})
-        + _event(
-            {"delta": {"audio": {"data": "Jj", "transcript": "song"}}, "finish_reason": "stop"}
+        _event(
+            {
+                "index": 1,
+                "delta": {"content": "other", "audio": {"data": "YWJj", "transcript": "other"}},
+            }
         )
+        + _event({"index": 0, "delta": {"audio": {"data": "YW", "transcript": "A "}}})
+        + _event(
+            {
+                "index": 0,
+                "delta": {"content": "title", "audio": {"data": "Jj", "transcript": "song"}},
+                "finish_reason": "stop",
+            }
+        )
+        + _event({"index": 1, "finish_reason": "length"})
         + _event({"delta": {}, "finish_reason": "stop"})
         + b"data: [DONE]\n\n"
     )
     respx.post("https://openrouter.ai/api/v1/chat/completions").respond(200, stream=stream)
 
-    result = await client.generate("Music", options={})
+    result = await client.generate("Music", options={"extra_options": {"n": 1}})
 
     assert result.data == b"abc"
     assert result.transcript == "A song"
+    assert result.text == "title"
     assert stream.closed
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_multiple_music_choices_are_rejected_before_sending(
+    client: ProviderMusicClient,
+) -> None:
+    route = respx.post("https://openrouter.ai/api/v1/chat/completions")
+    with pytest.raises(ProviderError) as exc:
+        await client.generate("Music", options={"extra_options": {"n": 2}})
+    assert not exc.value.retryable
+    assert route.call_count == 0
 
 
 @pytest.mark.asyncio

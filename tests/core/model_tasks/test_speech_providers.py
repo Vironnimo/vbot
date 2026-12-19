@@ -259,12 +259,23 @@ async def test_cancelled_inline_transcription_preparation_creates_no_http_attemp
 
 
 @pytest.mark.parametrize(
-    "response",
+    ("response", "language", "prompt", "expected_fields"),
     [
-        pytest.param(httpx.Response(200, json={"text": "hallo"}), id="json-response"),
+        pytest.param(
+            httpx.Response(200, json={"text": "hallo"}),
+            "de",
+            " Names: vBot ",
+            {"language": "de", "prompt": "Names: vBot"},
+            id="json-response",
+        ),
         # Text response formats come back as the body itself.
         pytest.param(
-            httpx.Response(200, text="hallo", headers={"content-type": "text/plain"}),
+            httpx.Response(
+                200, text="hallo", headers={"content-type": "Text/Plain; charset=utf-8"}
+            ),
+            "auto",
+            "Auto",
+            {"prompt": "Auto"},
             id="text-response",
         ),
     ],
@@ -273,6 +284,9 @@ async def test_cancelled_inline_transcription_preparation_creates_no_http_attemp
 @respx.mock
 async def test_multipart_transcription_sends_every_field_as_a_string(
     response: httpx.Response,
+    language: str,
+    prompt: str,
+    expected_fields: dict[str, str],
 ) -> None:
     route = respx.post(f"{OPENAI_BASE}/audio/transcriptions").mock(return_value=response)
 
@@ -281,8 +295,8 @@ async def test_multipart_transcription_sends_every_field_as_a_string(
         filename="",
         media_type="audio/wav",
         options={
-            "language": "de",
-            "prompt": " Names: vBot ",
+            "language": language,
+            "prompt": prompt,
             "response_format": "text",
             "temperature": 0,
             "extra_options": {
@@ -297,8 +311,7 @@ async def test_multipart_transcription_sends_every_field_as_a_string(
 
     assert _form_parts(route.calls.last.request) == {
         "model": "whisper-1",
-        "language": "de",
-        "prompt": "Names: vBot",
+        **expected_fields,
         "response_format": "text",
         "temperature": "0.0",
         "chunking_strategy": json.dumps({"type": "server_vad"}),

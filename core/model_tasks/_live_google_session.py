@@ -34,6 +34,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from email.message import Message
 from typing import Any
 
 from core.model_tasks._live_wire import (
@@ -63,8 +64,6 @@ _TURN_STALL_SECONDS = 60.0
 _GO_AWAY_MARGIN_SECONDS = 5.0
 _REMEMBERED_IDS = 256
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)s$")
-_AUDIO_MIME = re.compile(r"^audio/(?:pcm|l16)\b", re.IGNORECASE)
-_AUDIO_RATE = re.compile(r"\brate=(\d+)")
 
 Clock = Callable[[], float]
 
@@ -426,7 +425,7 @@ class GoogleSession:
                 self._end_turn(step)
 
     def _on_part(self, step: _Step, part: Any) -> None:
-        if not isinstance(part, dict):
+        if not self._playback_enabled or not isinstance(part, dict):
             return
         inline = part.get("inlineData")
         if not isinstance(inline, dict):
@@ -435,8 +434,12 @@ class GoogleSession:
         data = inline.get("data")
         if not isinstance(mime_type, str) or not isinstance(data, str):
             return
-        rate = _AUDIO_RATE.search(mime_type)
-        if not _AUDIO_MIME.match(mime_type) or (rate and int(rate.group(1)) != RELAY_SAMPLE_RATE):
+        media = Message()
+        media["Content-Type"] = mime_type
+        if media.get_content_type() not in {"audio/pcm", "audio/l16"}:
+            return
+        rate = media.get_param("rate")
+        if rate is not None and rate != str(RELAY_SAMPLE_RATE):
             return
         try:
             pcm = base64.b64decode(data, validate=True)
@@ -449,15 +452,14 @@ class GoogleSession:
         progress = self._playback[generation]
         start = progress.samples
         progress.samples += len(pcm) // 2
-        if self._playback_enabled:
-            step.events.append(
-                WireAudio(
-                    item_id=f"turn_{self._turns}",
-                    pcm=pcm,
-                    generation=generation,
-                    start_samples=start,
-                )
+        step.events.append(
+            WireAudio(
+                item_id=f"turn_{self._turns}",
+                pcm=pcm,
+                generation=generation,
+                start_samples=start,
             )
+        )
 
     def _on_user_text(self, step: _Step, text: Any) -> None:
         if not isinstance(text, str) or not text:
