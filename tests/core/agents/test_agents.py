@@ -871,6 +871,20 @@ def test_reorder_persists_complete_roster_with_revision(
         store.reorder(["alpha"], expected_revision=partial.order_revision)
     assert order_path.read_bytes() == original
     monkeypatch.undo()
+    # A fallback revision from a failed read cannot authorize a reorder even
+    # if the file is readable again by the time the write guard opens it.
+    original_open = Path.open
+
+    def fail_order_once(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == order_path:
+            monkeypatch.setattr(Path, "open", original_open)
+            raise OSError("transient read failure")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_order_once)
+    with pytest.raises(AgentError):
+        store.reorder(["beta", "alpha"], expected_revision=0)
+    assert order_path.read_bytes() == original
     repeated = store.reorder(["beta", "alpha"], expected_revision=0)
     assert (repeated.order_revision, repeated.order_changed) == (
         migrated.order_revision,
