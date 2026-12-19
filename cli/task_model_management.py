@@ -419,14 +419,27 @@ def _format_binding_row(task_type: str, binding: object) -> str:
     if not isinstance(binding, dict):
         return f"- {task_type}: invalid binding entry"
 
-    target = _string_or_default(binding.get("target"), "?")
+    fields = [f"- {inline_text(task_type)}:", *_binding_fields(binding)]
+    fallbacks = binding.get("fallbacks")
+    if isinstance(fallbacks, list):
+        for index, fallback in enumerate(fallbacks, 1):
+            prefix = f"fallback[{index}]"
+            if isinstance(fallback, dict):
+                fields.extend(_binding_fields(fallback, prefix + "."))
+            else:
+                fields.append(f"{prefix}=invalid binding entry")
+    return record_fields(fields)
+
+
+def _binding_fields(binding: dict[str, Any], prefix: str = "") -> list[str]:
+    target = inline_text(_string_or_default(binding.get("target"), "?"))
     options = binding.get("options")
     options_text = (
-        json.dumps(options, ensure_ascii=False, sort_keys=True)
+        inline_text(json.dumps(options, ensure_ascii=False, sort_keys=True))
         if isinstance(options, dict) and options
         else "{}"
     )
-    return record_fields([f"- {task_type}:", f"target={target}", f"options={options_text}"])
+    return [f"{prefix}target={target}", f"{prefix}options={options_text}"]
 
 
 def _format_target_rows(task_type: str, targets: Sequence[object]) -> str:

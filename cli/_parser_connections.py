@@ -864,6 +864,15 @@ def _add_model_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     )
 
 
+def _add_task_type(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "task_type",
+        metavar="<task-type>",
+        choices=TASK_TYPES,
+        help="One of %(choices)s",
+    )
+
+
 def _add_task_model_parsers(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
@@ -905,12 +914,7 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["targets"],
         example="task-model target list speech_to_text",
     )
-    targets_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(targets_parser)
 
     status_parser = _add_command_parser(
         task_model_subparsers,
@@ -918,12 +922,7 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["status"],
         example="task-model status text_to_speech",
     )
-    status_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(status_parser)
 
     options_parser = _add_command_parser(
         task_model_subparsers,
@@ -931,12 +930,7 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["options"],
         example="task-model option list text_to_speech openai/gpt-4o-mini-tts::api-key",
     )
-    options_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(options_parser)
     options_parser.add_argument(
         "target",
         nargs="?",
@@ -950,12 +944,7 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["set"],
         example="task-model set text_embedding openai/text-embedding-3-small::api-key",
     )
-    set_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(set_parser)
     set_parser.add_argument(
         "target",
         metavar="<target-id>",
@@ -989,12 +978,7 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["set-option"],
         example=("task-model option set text_to_speech voice en-us-harper:mai-voice-2"),
     )
-    set_option_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(set_option_parser)
     set_option_parser.add_argument(
         "name", metavar="<name>", help="Option name from task-model option list"
     )
@@ -1013,12 +997,7 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["unset-option"],
         example="task-model option unset text_to_speech speed",
     )
-    unset_option_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(unset_option_parser)
     unset_option_parser.add_argument(
         "name", metavar="<name>", help="Option name from task-model option list"
     )
@@ -1029,9 +1008,4 @@ def _add_task_model_parsers(
         TASK_MODEL_HELP["clear"],
         example="task-model clear image_generation",
     )
-    clear_parser.add_argument(
-        "task_type",
-        metavar="<task-type>",
-        choices=TASK_TYPES,
-        help="Task type from task-model list",
-    )
+    _add_task_type(clear_parser)
