@@ -19,7 +19,10 @@ import { activeLocaleTag } from './i18n.js';
 import {
   addDays as addDaysToKey,
   addMonths,
+  daysFrom,
+  FIRST_DAY,
   isDateValue as isDayKey,
+  LAST_DAY,
   monthGrid,
   utcDate as dayKeyToUtcDate,
   utcMilliseconds,
@@ -83,17 +86,14 @@ export function dayHeadingLabel(key, locale = activeLocaleTag()) {
 // ("Sep 28 – Oct 4, 2026"), so compact column headers stay unambiguous when a
 // week crosses a month or year boundary.
 export function weekRangeLabel(anchorKey, locale = activeLocaleTag()) {
-  const startKey = weekStartKey(anchorKey);
+  const { from, to } = windowForView('week', anchorKey);
   const formatter = new Intl.DateTimeFormat(locale, {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     timeZone: 'UTC',
   });
-  return formatter.formatRange(
-    dayKeyToUtcDate(startKey),
-    dayKeyToUtcDate(addDaysToKey(startKey, 6)),
-  );
+  return formatter.formatRange(dayKeyToUtcDate(from), dayKeyToUtcDate(to));
 }
 
 // Compact week-column header parts ("Mon" + 21). The full date remains the
@@ -149,33 +149,29 @@ export function formatTimeInZone(
 // server expands a date bound to that full local day.
 // ---------------------------------------------------------------------------
 
+export function daysForView(view, anchorKey) {
+  if (view === 'month') return monthGrid(anchorKey).map((day) => day.value);
+  if (view === 'week') return daysFrom(weekStartKey(anchorKey), 7);
+  if (view === 'day') return [anchorKey];
+  return daysFrom(anchorKey, AGENDA_DAYS);
+}
+
 export function windowForView(view, anchorKey) {
-  if (view === 'month') {
-    const days = monthGrid(anchorKey);
-    return { from: days[0].value, to: days.at(-1).value };
-  }
-  if (view === 'week') {
-    const start = weekStartKey(anchorKey);
-    return { from: start, to: addDaysToKey(start, 6) };
-  }
-  if (view === 'day') {
-    return { from: anchorKey, to: anchorKey };
-  }
-  return { from: anchorKey, to: addDaysToKey(anchorKey, AGENDA_DAYS - 1) };
+  const days = daysForView(view, anchorKey);
+  return { from: days[0], to: days.at(-1) };
 }
 
 // The anchor of the previous (-1) or next (+1) period of a view.
 export function stepAnchor(view, anchorKey, direction) {
   if (view === 'month') {
-    return addMonths(`${anchorKey.slice(0, 7)}-01`, direction);
+    const next = addMonths(`${anchorKey.slice(0, 7)}-01`, direction);
+    return isDayKey(next) ? next : anchorKey;
   }
-  if (view === 'week') {
-    return addDaysToKey(anchorKey, direction * 7);
-  }
-  if (view === 'day') {
-    return addDaysToKey(anchorKey, direction);
-  }
-  return addDaysToKey(anchorKey, direction * AGENDA_DAYS);
+  const length = view === 'week' ? 7 : view === 'day' ? 1 : AGENDA_DAYS;
+  const next = addDaysToKey(anchorKey, direction * length);
+  if (isDayKey(next)) return next;
+  const edge = direction < 0 ? FIRST_DAY : LAST_DAY;
+  return daysForView(view, anchorKey).includes(edge) ? anchorKey : edge;
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +222,7 @@ export function groupOccurrencesByDay(items, timeZone, { from, to }) {
       day = addDaysToKey(day, 1)
     ) {
       (grouped[day] ??= []).push(item);
+      if (day === to) break;
     }
   }
   return grouped;
@@ -328,7 +325,12 @@ export function createCalendarController({ state }) {
     const { from, to } = windowForView(state.view, state.anchorKey);
     const jobs = loadJobs();
     try {
-      const result = await getCalendarWindow({ from, to });
+      // Date bounds expand to local midnight and the following midnight.
+      // At the two calendar edges those instants can fall outside UTC years 1..9999.
+      const result = await getCalendarWindow({
+        from: from === FIRST_DAY ? `${from}T00:00:00Z` : from,
+        to: to === LAST_DAY ? `${to}T23:59:59.999999Z` : to,
+      });
       if (requestId !== loadRequestId) {
         return;
       }

@@ -73,7 +73,9 @@
   );
   let days = $derived(monthGrid(shownDay));
   let weeks = $derived(
-    Array.from({ length: 6 }, (_, week) => days.slice(week * 7, week * 7 + 7)),
+    Array.from({ length: Math.ceil(days.length / 7) }, (_, week) =>
+      days.slice(week * 7, week * 7 + 7),
+    ),
   );
   let weekdays = $derived(weekdayNames());
   let panelId = $derived(`${id || componentId}-picker`);
@@ -365,6 +367,7 @@
         class="date-field__step"
         tabindex="-1"
         ariaLabel={t('dateField.previousMonth')}
+        disabled={!isDateValue(addMonths(shownDay, -1))}
         tooltip={t('dateField.previousMonth')}
         onClick={() => showMonth(-1)}
       >
@@ -388,6 +391,7 @@
         class="date-field__step"
         tabindex="-1"
         ariaLabel={t('dateField.nextMonth')}
+        disabled={!isDateValue(addMonths(shownDay, 1))}
         tooltip={t('dateField.nextMonth')}
         onClick={() => showMonth(1)}
       >

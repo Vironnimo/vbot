@@ -86,6 +86,18 @@ describe('DateField', () => {
     expect(input.getAttribute('aria-label')).toBe('Start date');
   });
 
+  it('ends the last picker month on the final representable day', async () => {
+    const input = render({ value: '9999-12-31' });
+    press(input, 'ArrowDown');
+    await settle();
+    const cells = panel().querySelectorAll('[role="gridcell"]');
+    expect(cells[cells.length - 1]).toBe(document.activeElement);
+    expect(document.activeElement.textContent.trim()).toBe('31');
+    expect(panel().querySelectorAll('.date-field__step')[1].disabled).toBe(
+      true,
+    );
+  });
+
   it.each([
     ['0099-06-15', '0099-06-15'],
     ['Mon, Jun 15, 0099', '0099-06-15'],

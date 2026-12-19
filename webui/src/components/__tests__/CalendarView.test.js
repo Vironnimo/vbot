@@ -456,6 +456,41 @@ describe('CalendarView', () => {
       expect(navigation.place).toEqual(['month', '2026-09-23']);
     });
 
+    it('clips the rendered period and request at the calendar boundaries', async () => {
+      const navigation = createStandaloneNavigation(['month', '0001-01-01']);
+      mountedComponent = await mountCalendarView({ navigation });
+      expect(button('‹').disabled).toBe(true);
+      expect(rpcCalls('calendar.window').at(-1).from).toBe(
+        '0001-01-01T00:00:00Z',
+      );
+
+      serveWindow(
+        calendarWindow({
+          occurrences: [
+            occurrence(
+              'Last day',
+              '9999-12-31T12:00:00Z',
+              '9999-12-31T13:00:00Z',
+            ),
+          ],
+        }),
+      );
+      navigation.navigate(['week', '9999-12-31']);
+      await waitForCondition(() => document.querySelector('.calendar-columns'));
+      expect(document.querySelectorAll('.calendar-column')).toHaveLength(5);
+      expect(button('›').disabled).toBe(true);
+      expect(rpcCalls('calendar.window').at(-1).to).toBe(
+        '9999-12-31T23:59:59.999999Z',
+      );
+      showView('agenda');
+      await waitForCondition(() =>
+        document.querySelector('.calendar-agenda-day'),
+      );
+      expect(document.querySelector('.calendar-agenda').textContent).toContain(
+        'Last day',
+      );
+    });
+
     it('names the shown day once in the day view', async () => {
       mountedComponent = await mountCalendarView();
       showView('day');
