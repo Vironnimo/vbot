@@ -583,7 +583,15 @@ def test_build_writes_complete_hashed_manifest_and_rooted_archive(
         version_root / "runtime" / "vBot.exe"
     ).read_bytes()
 
-    archive = tmp_path / "build" / "artifacts" / "vbot-windows-x86_64-server.zip"
+    artifacts = tmp_path / "build" / "artifacts"
+    archive = artifacts / "vbot-windows-x86_64-server.zip"
+    for path in (
+        version_root / "release.json",
+        artifacts / "vbot-release.json",
+        artifacts / "vbot-windows-x86_64-server-runtime-inventory.json",
+    ):
+        data = path.read_bytes()
+        assert data.endswith(b"\n") and b"\r" not in data
     with zipfile.ZipFile(archive) as bundle:
         names = set(bundle.namelist())
         assert json.loads(bundle.read("app/build-history.json")) == {
@@ -658,6 +666,8 @@ def test_release_archive_signature_covers_raw_sha256(
     build_windows.build(args)
 
     artifacts = tmp_path / "build" / "artifacts"
+    public = base64.b64encode(key.public_key().public_bytes_raw())
+    assert (artifacts / "release-public-key.txt").read_bytes() == public + b"\n"
     identity = json.loads((artifacts / "vbot-release.json").read_text(encoding="utf-8"))
     assert identity.get("split_package_protocol") == (1 if split else None)
     suffixes = ("", "-app", "-runtime") if split else ("",)
@@ -665,9 +675,9 @@ def test_release_archive_signature_covers_raw_sha256(
     assert expected == {path.name for path in artifacts.glob("*.zip")}
     for name in expected:
         archive = artifacts / name
-        signature = base64.b64decode(
-            archive.with_suffix(".zip.sig").read_text(encoding="ascii").strip(), validate=True
-        )
+        encoded = archive.with_suffix(".zip.sig").read_bytes()
+        assert encoded.endswith(b"\n")
+        signature = base64.b64decode(encoded.removesuffix(b"\n"), validate=True)
         key.public_key().verify(signature, hashlib.sha256(archive.read_bytes()).digest())
 
 

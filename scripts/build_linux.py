@@ -221,7 +221,7 @@ def build(args: argparse.Namespace) -> Path:
     )
     site = site_packages(runtime)
     # site-packages -> python3.X -> lib -> runtime -> the version's app.
-    (site / APPLICATION_PATH_FILE).write_text("../../../../app\n", encoding="utf-8")
+    (site / APPLICATION_PATH_FILE).write_text("../../../../app\n", encoding="utf-8", newline="\n")
     write_inventory(runtime, site)
     bootstrap = runtime / "vbot"
     shutil.copyfile(source / "scripts" / "linux" / "vbot", bootstrap)
@@ -256,7 +256,9 @@ def build(args: argparse.Namespace) -> Path:
         for archive in archives:
             public_key = sign_archive(archive, args.signing_key_env)
     write_release_identity(artifacts, manifest, split_packages=len(archives) > 1)
-    (artifacts / "release-public-key.txt").write_text(public_key + "\n", encoding="ascii")
+    (artifacts / "release-public-key.txt").write_text(
+        public_key + "\n", encoding="ascii", newline="\n"
+    )
     return package
 
 

@@ -95,6 +95,7 @@ def write_inventory(runtime: Path, site: Path) -> None:
     (runtime / INVENTORY_NAME).write_text(
         json.dumps({"schema_version": 1, "packages": dependency_inventory(site)}, indent=2) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
@@ -315,7 +316,7 @@ def write_manifest(
             if is_runtime_member(name) and (version_root / name).stat().st_mode & 0o111
         ]
     (version_root / "release.json").write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     return manifest
 
@@ -418,7 +419,7 @@ def write_release_identity(
     if split_packages:
         identity["split_package_protocol"] = SPLIT_PACKAGE_PROTOCOL
     (artifacts / RELEASE_IDENTITY_NAME).write_text(
-        json.dumps(identity, indent=2) + "\n", encoding="utf-8"
+        json.dumps(identity, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
 
@@ -449,9 +450,7 @@ def sign_archive(
             ) from exc
         with archive.open("rb") as handle:
             digest = hashlib.file_digest(handle, "sha256").digest()
-        signature.write_text(
-            base64.b64encode(key.sign(digest)).decode("ascii") + "\n", encoding="ascii"
-        )
+        signature.write_bytes(base64.b64encode(key.sign(digest)) + b"\n")
         public_key = base64.b64encode(
             key.public_key().public_bytes(
                 serialization.Encoding.Raw, serialization.PublicFormat.Raw
