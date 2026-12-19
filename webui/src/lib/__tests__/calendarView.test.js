@@ -79,6 +79,9 @@ describe('day keys and the month grid', () => {
     expect(days.filter((day) => day.isToday).map((day) => day.key)).toEqual([
       '2026-09-23',
     ]);
+    const final = monthGridDays('9999-12-01');
+    expect(final.at(-1)).toMatchObject({ key: '9999-12-31', dayOfMonth: 31 });
+    expect(final.every((day) => isDayKey(day.key))).toBe(true);
   });
 
   it('labels the week range once with its years and columns compactly', () => {
@@ -118,6 +121,9 @@ describe('day keys and the month grid', () => {
       from: '2020-01-01',
       to: '2020-01-14',
     });
+    for (const view of ['month', 'week', 'agenda']) {
+      expect(windowForView(view, '9999-12-29').to).toBe('9999-12-31');
+    }
   });
 
   it('steps the anchor by the period of each view', () => {
@@ -126,6 +132,11 @@ describe('day keys and the month grid', () => {
     expect(stepAnchor('week', '2026-09-02', 1)).toBe('2026-09-09');
     expect(stepAnchor('day', '2026-09-30', 1)).toBe('2026-10-01');
     expect(stepAnchor('agenda', '2026-09-01', -1)).toBe('2026-08-18');
+    expect(stepAnchor('week', '9999-12-26', 1)).toBe('9999-12-31');
+    for (const view of ['month', 'week', 'day', 'agenda']) {
+      expect(stepAnchor(view, '9999-12-31', 1)).toBe('9999-12-31');
+      expect(stepAnchor(view, '0001-01-01', -1)).toBe('0001-01-01');
+    }
   });
 
   it('accepts only real calendar dates as day keys', () => {

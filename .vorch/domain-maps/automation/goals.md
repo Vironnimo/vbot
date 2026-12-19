@@ -67,8 +67,10 @@ observer on every Run. After the Run's terminal commit, a spawned decision runs:
 
 If Session metadata is temporarily unavailable, the deferred check retries that
 Run's decision with its original outcome and Session generation. A later message
-can take over continuation but cannot cancel a pending failure pause. Changing
-the goal explicitly supersedes the deferred decision.
+can take over continuation but cannot cancel a pending failure pause. A queued
+successor owns continuation even when it started before the earlier successful
+Run could read the goal or arrange a retry. Changing the goal explicitly
+supersedes the deferred decision.
 
 1. No goal: nothing. `cancelled` with a reason other than `shutdown`: pause
    `stop`. `failed` or `interrupted`: pause `run_failed`.

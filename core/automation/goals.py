@@ -186,6 +186,7 @@ class GoalService:
         # Automatic Runs: only they count against the limit and must make progress.
         self._deferred: dict[SessionAddress, asyncio.Task[None]] = {}
         self._pending_decisions: dict[SessionAddress, Run] = {}
+        self._latest_runs: WeakValueDictionary[SessionAddress, Run] = WeakValueDictionary()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
@@ -678,6 +679,7 @@ class GoalService:
 
     def _run_started(self, run: Run) -> None:
         address = _address(run)
+        self._latest_runs[address] = run
         # A later message supersedes a continuation, never an outstanding failure pause.
         pending = self._pending_decisions.get(address)
         if pending is None or pending.status == RunStatus.COMPLETED:
@@ -715,6 +717,10 @@ class GoalService:
         except DatabaseUnavailableError, OSError:
             if retry and self._pending_decisions.get(address) is not run:
                 return
+            # The Queue may have started a successor before our first read even
+            # began. Its outcome now owns continuation, including a failure pause.
+            if status == RunStatus.COMPLETED and self._latest_runs.get(address) is not run:
+                return
             if self._work_failures.started(("goal", address), "read"):
                 _LOGGER.warning(
                     "Goal decision deferred after a Session read failure (run=%s)", run.id
@@ -738,6 +744,8 @@ class GoalService:
             return
         if status != RunStatus.COMPLETED:
             await self._pause(address, "run_failed", expected=goal)
+            return
+        if self._latest_runs.get(address) is not run:
             return
         if goal["status"] == "blocked":
             if not _reactivates(run, goal):
@@ -841,7 +849,11 @@ class GoalService:
         self, address: SessionAddress, ended: Run | None, reply_surface: ReplySurface | None
     ) -> tuple[Run | None, dict[str, Any] | None]:
         """Count and admit under the same lock as every live goal state transition."""
-        if self._closed or self._queued(address):
+        if (
+            self._closed
+            or self._queued(address)
+            or (ended is not None and self._latest_runs.get(address) is not ended)
+        ):
             return None, None
         turn: dict[str, Any] = {}
 

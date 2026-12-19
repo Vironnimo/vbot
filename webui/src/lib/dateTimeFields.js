@@ -12,6 +12,8 @@ const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_VALUE = /^(\d{2}):(\d{2})$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GRID_DAYS = 42;
+export const FIRST_DAY = '0001-01-01';
+export const LAST_DAY = '9999-12-31';
 
 const formatters = new Map();
 
@@ -146,23 +148,28 @@ export function weekdayNames(locale = activeLocaleTag()) {
   );
 }
 
-/**
- * The six Monday-first weeks covering the month of `value`, as 42 date
- * values; each carries whether it belongs to that month.
- */
+/** Consecutive visible dates, stopping before a fifth year digit. */
+export function daysFrom(first, count) {
+  const days = [];
+  for (let index = 0; index < count; index += 1) {
+    const key = addDays(first, index);
+    days.push(key);
+    if (key === LAST_DAY) break;
+  }
+  return days;
+}
+
+/** Up to six Monday-first weeks, marking dates within the shown month. */
 export function monthGrid(value) {
   const { year, month } = dateParts(value);
   const first = toKey(year, month, 1);
   const mondayOffset = (utcDate(first).getUTCDay() + 6) % 7;
   const start = addDays(first, -mondayOffset);
-  return Array.from({ length: GRID_DAYS }, (_, index) => {
-    const key = addDays(start, index);
-    return {
-      value: key,
-      day: Number(key.slice(8)),
-      inMonth: key.slice(0, 7) === first.slice(0, 7),
-    };
-  });
+  return daysFrom(start, GRID_DAYS).map((key) => ({
+    value: key,
+    day: Number(key.slice(8)),
+    inMonth: key.slice(0, 7) === first.slice(0, 7),
+  }));
 }
 
 // Order of day, month and year in the language's numeric dates ("9/23/2026"

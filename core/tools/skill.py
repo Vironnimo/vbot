@@ -285,9 +285,12 @@ def similar_skill_names(name: str, names: Iterable[str]) -> list[str]:
 
 def _relative_skill_address(text: str) -> str:
     address = text.lstrip(_SKILL_NAME_MARKS)
-    for prefix in (".agents/skills/", "skills/"):
-        if address.startswith(prefix):
-            return address.removeprefix(prefix)
+    if address.casefold().startswith(".agents/skills/"):
+        address = address.partition("/")[2]
+    directory, _, relative = address.partition("/")
+    # In skills/SKILL.md the directory names the package itself.
+    if directory.casefold() == "skills" and relative and relative != "SKILL.md":
+        return relative
     return address
 
 

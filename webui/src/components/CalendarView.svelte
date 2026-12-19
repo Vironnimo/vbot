@@ -15,6 +15,7 @@
     createCalendarViewState,
     dayKeyForOccurrence,
     dayKeyToUtcDate,
+    daysForView,
     eventById,
     eventJobDueAt,
     eventJobs,
@@ -28,7 +29,6 @@
     todayKey,
     weekColumnLabel,
     weekRangeLabel,
-    weekStartKey,
     windowForView,
   } from '$lib/calendarView.js';
   import { tooltip } from '$lib/tooltip.js';
@@ -110,27 +110,11 @@
       : {},
   );
 
-  let weekColumns = $derived.by(() => {
-    if (viewState.view !== 'week') {
-      return [];
-    }
-    const start = weekStartKey(viewState.anchorKey);
-    return Array.from({ length: 7 }, (_, index) => addDaysToKey(start, index));
-  });
-
-  let agendaDays = $derived.by(() => {
-    if (viewState.view !== 'agenda') {
-      return [];
-    }
-    const { from, to } = windowForView('agenda', viewState.anchorKey);
-    const days = [];
-    let cursor = from;
-    while (cursor <= to) {
-      days.push(cursor);
-      cursor = addDaysToKey(cursor, 1);
-    }
-    return days;
-  });
+  let visibleDays = $derived(daysForView(viewState.view, viewState.anchorKey));
+  let previousAnchor = $derived(
+    stepAnchor(viewState.view, viewState.anchorKey, -1),
+  );
+  let nextAnchor = $derived(stepAnchor(viewState.view, viewState.anchorKey, 1));
 
   // Place -> shown period. A missing or unknown mode shows the month, a
   // missing or invalid day shows today, and the entry is corrected to the
@@ -502,11 +486,8 @@
         <Button
           variant="secondary"
           icon
-          onClick={() =>
-            showPeriod(
-              viewState.view,
-              stepAnchor(viewState.view, viewState.anchorKey, -1),
-            )}
+          disabled={previousAnchor === viewState.anchorKey}
+          onClick={() => showPeriod(viewState.view, previousAnchor)}
           ariaLabel={prevLabel}
           tooltip={prevLabel}
         >
@@ -522,11 +503,8 @@
         <Button
           variant="secondary"
           icon
-          onClick={() =>
-            showPeriod(
-              viewState.view,
-              stepAnchor(viewState.view, viewState.anchorKey, 1),
-            )}
+          disabled={nextAnchor === viewState.anchorKey}
+          onClick={() => showPeriod(viewState.view, nextAnchor)}
           ariaLabel={nextLabel}
           tooltip={nextLabel}
         >
@@ -648,7 +626,7 @@
     </div>
   {:else if viewState.view === 'week'}
     <div class="calendar-columns">
-      {#each weekColumns as dayKey (dayKey)}
+      {#each visibleDays as dayKey (dayKey)}
         {@const entries = dayEntries(dayKey, false)}
         {@const columnLabel = weekColumnLabel(dayKey, locale)}
         <section
@@ -702,7 +680,7 @@
     </div>
   {:else}
     <div class="calendar-agenda">
-      {#each agendaDays as dayKey (dayKey)}
+      {#each visibleDays as dayKey (dayKey)}
         {@const entries = dayEntries(dayKey)}
         {#if dayKey === currentDayKey || entries.length > 0}
           <section class="calendar-agenda-day">
