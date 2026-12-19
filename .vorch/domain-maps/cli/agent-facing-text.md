@@ -259,7 +259,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | data-store.md: `Application updates automatically compact an older Session database after taking the recovery snapshot.` | Explains when the installed updater converts a legacy database. |
 | data-store.md: `A rebuild can take several minutes ...` | Gives the operator the downtime and working space to allow when scheduling a rebuild. |
 | data-store.md: `If space or time runs short, check last_update_compaction for the outcome.` / `A later update retries while update_compaction_needed is true.` / `If the user wants to compact it sooner, give them ...` | Identifies the result and retry condition and routes explicit maintenance to the correct stopped instance. |
-| external-import.md: `A new import prints an archive command for its destination.` / `If the import reused an existing Session ...` | Archiving a pre-existing Session does not undo the idempotent request. |
+| external-import.md: `To inspect a new or reused Session, use the ...` | The CLI prints the same read command for either outcome. Archiving a reused Session would remove later work. |
 | channels.md: `vbot channel access <channel-id> lists known groups.` / `Add --group <group-id> to inspect ...` | A caller can discover actual group ids and then inspect participants and roles. |
 | providers.md: `A favorite identifies one Model across its Connections.` / `Use the id from vbot model list ...` | Distinguishes a favorite shared across Connections from an explicit Model routing selection. |
 | providers.md: `For a local engine, copy its target id ...` / local engine commands and background installation sentence | The selected server owns the installation; binding a task is a separate operation. |

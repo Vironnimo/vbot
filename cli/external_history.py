@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -38,10 +39,11 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
         if getattr(args, name, None) is not None and not (action == "sources" and name == "limit"):
             params[target] = getattr(args, name)
     if action == "import-memory" and args.entries_file is not None:
-        from core.external_history.history import memory_entries
-
         try:
-            params["entries"] = memory_entries(_read_text_file(args.entries_file))
+            reviewed = _read_text_file(args.entries_file)
+            params["entries"] = [
+                fact.strip() for fact in re.split(r"\n\s*\n", reviewed) if fact.strip()
+            ]
         except (OSError, UnicodeError, ValueError) as exc:
             message = f"Cannot read reviewed entries: {exc}. Nothing was imported."
             return CommandResult(
