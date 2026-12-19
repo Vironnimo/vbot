@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +20,7 @@ from typing import Any, BinaryIO
 
 from core.performance._metrics import HistogramData, MetricRegistry
 from core.utils.atomic import atomic_write_stream, atomic_write_text
+from core.utils.file_status import exists_strict
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
@@ -325,16 +326,12 @@ class Recording:
         return round((at - self.started_perf) * 1_000_000)
 
 
-def new_recording_id(directory: Path) -> str:
-    """Return an unused recording id for ``directory``.
-
-    Only one recording is active per process, so checking both file names is a
-    sufficient claim for this single writer.
-    """
+def new_recording_id(directory: Path, *, reserved: Collection[str] = ()) -> str:
+    """Keep ids of closed, unpublished recordings reserved across later starts."""
 
     def claim(candidate: str) -> bool:
-        return not any(
-            (directory / f"{candidate}{suffix}").exists()
+        return candidate not in reserved and not any(
+            exists_strict(directory / f"{candidate}{suffix}")
             for suffix in (TRACE_SUFFIX, SUMMARY_SUFFIX)
         )
 

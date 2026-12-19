@@ -14,6 +14,7 @@ from typing import Any, override
 import pytest
 
 from core.performance import (
+    PerformanceError,
     PerformanceService,
     RecordingActiveError,
     RecordingInactiveError,
@@ -372,6 +373,9 @@ async def test_requested_recording_stop_settles_on_cancellation_and_shutdown(
     closing = None
     try:
         await entered.wait()
+        assert (await service.snapshot())["recording_writes"] == [
+            {"recording_id": status["recording_id"], "state": "writing"}
+        ]
         stopping.cancel()
         closing = asyncio.create_task(service.aclose())
         await asyncio.sleep(0)
@@ -393,6 +397,46 @@ async def test_requested_recording_stop_settles_on_cancellation_and_shutdown(
     )
     assert summary["summary"]["counters"]["test.events"] == 4
     assert summary["stopped_reason"] == "requested"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["atomic_write_stream", "atomic_write_text"])
+async def test_stop_retries_the_closed_recording_after_a_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    service = _service(tmp_path, retained_recordings=2)
+    original = service.start_recording()["recording_id"]
+    count("test.events", 4, track="events")
+
+    def fail_write(*args: Any, **kwargs: Any) -> None:
+        raise OSError("storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"core.performance._recording.{writer}", fail_write)
+        for _ in range(2):
+            with pytest.raises(PerformanceError):
+                await service.stop_recording()
+            status = await service.snapshot()
+            assert status["recording"] is None
+            assert status["recording_writes"] == [{"recording_id": original, "state": "failed"}]
+            assert await service.list_recordings() == []
+    successor = service.start_recording()["recording_id"]
+    count("test.events", 3)
+    assert (await service.stop_recording())["recording_id"] == successor
+    result = await service.stop_recording()
+    assert result["recording_id"] == original
+    assert result["summary"]["counters"]["test.events"] == 4
+    assert [event["name"] for event in _trace_events(result) if event["ph"] == "i"] == [
+        "test.events"
+    ]
+    assert "recording_writes" not in await service.snapshot()
+    assert [entry["recording_id"] for entry in await service.list_recordings()] == [
+        successor,
+        original,
+    ]
+    with pytest.raises(RecordingInactiveError):
+        await service.stop_recording()
+    await service.aclose()
 
 
 @pytest.mark.asyncio
@@ -464,8 +508,23 @@ async def test_truncated_recordings_stop_buffering_at_the_event_limit(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_only_the_newest_recordings_are_retained(tmp_path: Path) -> None:
+async def test_only_the_newest_recordings_are_retained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = _service(tmp_path, retained_recordings=2)
+
+    def fail_write(*args: Any, **kwargs: Any) -> None:
+        raise OSError("storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("core.performance._recording.atomic_write_text", fail_write)
+        for _ in range(2):
+            failed = service.start_recording()["recording_id"]
+            with pytest.raises(PerformanceError):
+                await service.stop_recording()
+            assert (await service.snapshot())["recording_writes"] == [
+                {"recording_id": failed, "state": "failed"}
+            ]
     ids = []
     for _ in range(3):
         ids.append(service.start_recording()["recording_id"])
@@ -476,6 +535,7 @@ async def test_only_the_newest_recordings_are_retained(tmp_path: Path) -> None:
     assert [entry["recording_id"] for entry in recordings] == [ids[2], ids[1]]
     assert not any(ids[0] in path.name for path in (tmp_path / "performance").iterdir())
     assert len(await service.list_recordings(limit=1)) == 1
+    assert "recording_writes" not in await service.snapshot()
     await service.aclose()
 
 
