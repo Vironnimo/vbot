@@ -245,7 +245,10 @@ class NativeSession:
             self._prompt_file = lease
             restrict_to_owner(lease.path)
             lease.path.write_text(prompt, encoding="utf-8", newline="\n")
-            self._options.system_prompt = {"type": "file", "path": str(lease.path.absolute())}
+            self._options.system_prompt = {
+                "type": "file",
+                "path": str(lease.path.resolve(strict=True)),
+            }
 
         if self._restore is not None:
             self._write_transcript(directory)
@@ -269,10 +272,11 @@ class NativeSession:
         # A transcript path keeps Claude Code on its native credential store.
         # On Windows the SDK's --resume guard blocks some valid absolute paths.
         # The generated name is safe relative to the controlled working directory.
+        transcript = lease.path.resolve(strict=True)
         self._options.resume = (
-            Path(os.path.relpath(lease.path.resolve(strict=True), directory)).as_posix()
+            Path(os.path.relpath(transcript, directory)).as_posix()
             if sys.platform == "win32"
-            else str(lease.path.absolute())
+            else str(transcript)
         )
 
     def _forget_transcript(self) -> None:

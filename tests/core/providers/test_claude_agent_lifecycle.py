@@ -390,7 +390,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         configured = native.client.options
         assert configured.system_prompt["type"] == "file"
         prompt_file = Path(configured.system_prompt["path"])
-        assert prompt_file.is_absolute()
+        assert prompt_file.parent == providers
         command = SubprocessCLITransport(prompt="", options=configured)._build_command()
         assert f"--system-prompt-file={prompt_file}" in command
         assert not any(
