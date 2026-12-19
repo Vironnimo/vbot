@@ -26,6 +26,17 @@ def read_background_status(args: argparse.Namespace, instance: ServerInstance) -
             "invalid_arguments",
             args.json,
         )
+    if args.area == "activity" and args.all and (args.offset or args.cursor is not None):
+        return _failure(
+            CommandResult(
+                False,
+                "--all starts at the beginning. Omit --offset and --cursor.",
+                instance,
+                refused=True,
+            ),
+            "invalid_arguments",
+            args.json,
+        )
     method = f"{args.area}.{args.command}"
     payload = rpc_call(instance, method, {})
     if not payload.ok:

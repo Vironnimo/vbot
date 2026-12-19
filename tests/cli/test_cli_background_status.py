@@ -44,9 +44,11 @@ def test_activity_list_pages_server_work_and_exposes_failures(
     code, out, _ = run_cli("activity", "list", "--limit", "0", "--json")
     assert code == 2 and json.loads(out)["error"]["code"] == "invalid_arguments"
     assert rpc.calls == [("activity.list", {})] * 3
-    code, out, _ = run_cli("activity", "list", "--limit", "1", "--all", "--json")
+    code, out, _ = run_cli("activity", "list", "--limit", "1", "--offset", "0", "--all", "--json")
     assert code == 0 and json.loads(out)["activities"] == activities
     assert json.loads(out)["next_offset"] is None
+    code, out, _ = run_cli("activity", "list", "--cursor", cursor, "--all", "--json")
+    assert code == 2 and json.loads(out)["error"]["code"] == "invalid_arguments"
     updated = {**activities[0], "state": "completed"}
     rpc.reply("activity.list", {"activities": [activities[1], updated]})
     code, out, _ = run_cli("activity", "list", "--cursor", cursor, "--json")

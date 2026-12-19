@@ -45,10 +45,8 @@ def add_background_status_parsers(
         parser = _add_command_parser(actions, command, description, example=f"{area} {command}")
         parser.add_argument("--json", action="store_true", help="Print the result or error as JSON")
         if area == "activity":
+            parser.add_argument("--all", action="store_true", help="Show every reported activity.")
             position = parser.add_mutually_exclusive_group()
-            position.add_argument(
-                "--all", action="store_true", help="Show every reported activity."
-            )
             position.add_argument(
                 "--cursor",
                 type=partial(decode_cursor, scope="activity"),
