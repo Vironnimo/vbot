@@ -40,6 +40,7 @@ _MARKDOWN_MARKS = re.compile(
     r"(?P<body>(?:(?!(?P=mark)).)+)"
     r"(?<!\s)(?P=mark)(?!\w)"
 )
+_FILE_EXTENSION = re.compile(r"\.\w")
 _TEXT_CUT_MARK = "\n\n[Cut: the mail is longer.]"
 
 
@@ -280,11 +281,19 @@ def reply_subject(subject: str) -> str:
     return f"Re: {base}" if base else f"Re: {_DEFAULT_SUBJECT}"
 
 
+def _subject_inline_text(match: re.Match[str]) -> str:
+    # In __init__.py and *logs*.csv the marks belong to the filename or glob.
+    # Emphasis around the whole name, such as **run_logs.csv**, still unwraps.
+    if match["mark"][0] in "_*" and _FILE_EXTENSION.match(match.string, match.end()):
+        return match[0]
+    return match["body"]
+
+
 def subject_from_text(text: str | None) -> str:
     """A subject from the first non-empty line, without Markdown markers."""
     for line in (text or "").splitlines():
         plain = _MARKDOWN_LINK.sub(r"\1", line)
-        plain = _MARKDOWN_MARKS.sub(r"\g<body>", _MARKDOWN_LEAD.sub("", plain)).strip()
+        plain = _MARKDOWN_MARKS.sub(_subject_inline_text, _MARKDOWN_LEAD.sub("", plain)).strip()
         if not plain:
             continue
         if len(plain) <= _SUBJECT_MAX_CHARS:
