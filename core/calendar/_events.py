@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from core.calendar._time import _resolve_zone, _utc_now_iso, endpoints_match_zone
-from core.calendar.errors import CalendarStorageError, CalendarValidationError
+from core.calendar.errors import CalendarReadError, CalendarStorageError, CalendarValidationError
 from core.calendar.recurrence import FIRST_EVENT_YEAR, LAST_EVENT_YEAR, normalize_rrule
 from core.config_validation import (
     JsonConfigValidationError,
@@ -515,6 +515,8 @@ def _load_events_document(events_path: str | Path) -> dict[str, Any] | None:
     try:
         data = load_validated_json_file(events_path, _events_root_diagnostics, missing_ok=True)
     except JsonConfigValidationError as error:
+        if isinstance(error.__cause__, OSError):
+            raise CalendarReadError(str(error)) from error
         raise CalendarStorageError(str(error)) from error
     return None if data is None else cast("dict[str, Any]", data)
 

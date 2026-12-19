@@ -75,7 +75,21 @@ class _CalendarRead:
             "window": _window_text(start, end, self._zone()),
             "window_timezone": self._calendar.system_timezone_name(),
         }
-        return tool_success(page.read(content(), data, visible_length=self._visible_length))
+        return self._catalog_result(page, content(), data)
+
+    def _catalog_result(
+        self, page: CalendarPage, records: Iterator[Record], data: JsonObject
+    ) -> JsonObject:
+        incomplete = self._calendar.catalog_incomplete
+        if incomplete:
+            data["warning"] = (
+                "Some calendar entries could not be read. Ask the user to check the calendar "
+                "data on the server before relying on availability."
+            )
+        result = page.read(records, data, visible_length=self._visible_length)
+        if incomplete:
+            result["complete"] = False
+        return tool_success(result)
 
     def _matching(
         self, event: CalendarEvent, start: datetime, end: datetime, query: str, position: Position
@@ -145,9 +159,7 @@ class _CalendarRead:
                     )
                 yield position, "\n\n" + _fields_text(fields)
 
-        return tool_success(
-            page.read(records(), {"events": 0}, visible_length=self._visible_length)
-        )
+        return self._catalog_result(page, records(), {"events": 0})
 
     def _find_free_time(self, arguments: JsonObject) -> JsonObject:
         page, start, end = self._page(arguments, days=7)
@@ -180,6 +192,8 @@ class _CalendarRead:
         identity = catalog_identity(
             self._calendar.list_events(), self._jobs, self._calendar.system_timezone_name()
         )
+        if self._calendar.catalog_incomplete:
+            identity = "partial:" + identity
         page = CalendarPage.resume(arguments, self._now, identity)
         self._now = page.now
         if "cursor" not in arguments:

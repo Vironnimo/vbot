@@ -1,6 +1,7 @@
 """Calendar read completeness, bounded output and safe continuation through dispatch."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -127,7 +128,60 @@ def test_unreadable_calendar_is_never_reported_as_empty_or_free(tmp_path, action
     envelope, _ = tool.call({"action": action})
     assert envelope["ok"] is False
     assert envelope["error"]["code"] == "calendar_storage_error"
+    assert not envelope["error"].get("retryable")
     assert envelope["data"] is None
+
+
+def test_calendar_read_can_retry_after_the_load_cooldown(tmp_path, monkeypatch, deny_access):
+    calendar_tool(tmp_path).service.create_event(title="Keep", start="2032-01-02")
+    tool = calendar_tool(tmp_path)
+    clock = 0
+    monkeypatch.setattr("core.calendar.service.monotonic", lambda: clock)
+    call = {"action": "list", "time_min": "2032-01-01"}
+    deny_access(tmp_path / "calendar" / "events.json")
+    failed, _ = tool.call(call)
+    assert failed["error"]["retryable"] is True
+    blocked, _ = tool.call({"action": "create", "title": "New", "start": "2032-01-03"})
+    assert not blocked["error"].get("retryable")
+    monkeypatch.undo()
+    monkeypatch.setattr("core.calendar.service.monotonic", lambda: clock)
+    clock = 29
+    cached, _ = tool.call(call)
+    assert cached["error"]["retryable"] is True
+    clock = 30
+    recovered, _ = tool.call(call)
+    assert recovered["data"]["complete"] and recovered["data"]["occurrences"] == 1
+
+
+def test_partial_catalog_lists_valid_events_but_cannot_confirm_free_time(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.tools.calendar.datetime", clock_at(datetime(2030, 1, 1, tzinfo=UTC)))
+    service = calendar_tool(tmp_path).service
+    busy = service.create_event(title="Busy", start="2030-01-02T10:00")
+    other = service.create_event(title="Other", start="2030-01-02T12:00")
+    path = tmp_path / "calendar" / "events.json"
+    original = path.read_bytes()
+    payload = json.loads(original)
+    next(row for row in payload["events"] if row["id"] == busy.id)["title"] = None
+    path.write_bytes(json.dumps(payload).encode())
+    tool = calendar_tool(tmp_path)
+    for action in ("list", "search"):
+        response, _ = tool.call({"action": action})
+        data = response["data"]
+        assert other.id in data["content"] and busy.id not in data["content"]
+        assert data["warning"] and not data["complete"] and "next_cursor" not in data
+    free = {
+        "action": "find_free_time",
+        "time_min": "2030-01-02T10:00",
+        "time_max": "2030-01-02T11:00",
+    }
+    result, _ = tool.call(free)
+    assert result["error"]["code"] == "calendar_storage_error" and result["data"] is None
+    path.write_bytes(original)
+    restored = calendar_tool(tmp_path)
+    result, _ = restored.call(free)
+    assert result["data"]["complete"] and result["data"]["free"] == 0
+    result, _ = restored.call({"action": "list"})
+    assert result["data"]["complete"] and result["data"]["occurrences"] == 2
 
 
 def test_free_time_pages_cover_a_large_period_without_losing_gaps(tool, monkeypatch):

@@ -60,6 +60,7 @@ from core.calendar._time import (
 from core.calendar.errors import (
     CalendarEventNotFoundError,
     CalendarPendingRecoveryError,
+    CalendarReadError,
     CalendarServiceError,
     CalendarStorageError,
     CalendarSyncError,
@@ -140,6 +141,7 @@ class CalendarService(CalendarProjection):
         self._timezone = _resolve_zone(tz) if isinstance(tz, str) else (tz or _default_timezone())
         self._events: dict[str, CalendarEvent] = {}
         self._invalid_event_entries: list[Any] = []
+        self._skipped_events = False
         self._claimed_occurrences: dict[str, tuple[str, str]] = {}
         self._storage_load_error: CalendarStorageError | None = None
         self._events_loaded = False
@@ -286,7 +288,10 @@ class CalendarService(CalendarProjection):
         """Capture committed events and timezone without sharing mutable records."""
         self._ensure_events_loaded(allow_degraded=True)
         return CalendarProjection(
-            self._events.values(), self._timezone, load_error=self._storage_load_error
+            self._events.values(),
+            self._timezone,
+            load_error=self._storage_load_error,
+            skipped_events=self._skipped_events,
         )
 
     async def create_event_async(self, **fields: Any) -> CalendarEvent:
@@ -1087,6 +1092,7 @@ class CalendarService(CalendarProjection):
                     recovered = True
             self._pending_binding_id = None
             self._events = events
+            self._skipped_events = bool(self._invalid_event_entries)
             self._storage_load_error = None
             self._events_loaded = True
             if recovered:
@@ -1114,7 +1120,7 @@ class CalendarService(CalendarProjection):
             if not exists_strict(self._events_path):
                 write_json_document(self._events_path, {"events": []}, CALENDAR_EVENTS_FORMAT)
         except OSError as error:
-            raise CalendarStorageError(
+            raise CalendarReadError(
                 f"Cannot initialize calendar storage at {self._calendar_dir}: {error}"
             ) from error
 

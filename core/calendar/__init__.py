@@ -5,6 +5,7 @@ from core.calendar._projection import CalendarProjection
 from core.calendar.errors import (
     CalendarEventNotFoundError,
     CalendarPendingRecoveryError,
+    CalendarReadError,
     CalendarServiceError,
     CalendarStorageError,
     CalendarSyncError,
@@ -31,6 +32,7 @@ __all__ = [
     "CalendarEventNotFoundError",
     "CalendarPendingRecoveryError",
     "CalendarProjection",
+    "CalendarReadError",
     "CalendarService",
     "CalendarServiceError",
     "CalendarStorageError",
