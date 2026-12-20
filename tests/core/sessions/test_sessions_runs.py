@@ -283,6 +283,21 @@ async def test_schedule_read_boundary_tracks_completion_order_across_sessions(ma
     assert refreshed["unread_count"] == refreshed["unread_error_count"] == 1
     assert notifications.mark_schedule_read("schedule_a", refreshed["read_through"]) == 1
 
+    # Deleting the highest Run key and then emptying the store must not let
+    # an acknowledgement from either old view consume a new result.
+    for run in (fast, slow):
+        manager.delete(SessionAddress(None, "coder", run.session_id))
+    replacement = scheduled("replacement")
+    await manager.start_run(replacement)
+    await manager.finish_run(
+        replacement, "failed", {"timing": _summary(replacement.id).timing}, completion_reason=None
+    )
+    for marker in (displayed, refreshed["read_through"]):
+        assert notifications.mark_schedule_read("schedule_a", marker) == 0
+    current = notifications.schedule_activity()["schedule_a"]
+    assert current["read_through"] > displayed
+    assert current["unread_error_count"] == 1
+
 
 @pytest.mark.asyncio
 async def test_schedule_overview_counts_runs_by_start_window(manager):

@@ -68,6 +68,8 @@ A fork starts with no unread results. `notification_generation_id` identifies th
 
 Schedule History uses descending Run keys and bounded keyset pages (default five, maximum 50). Bulk read uses the Run key of the most recently committed completion as its marker. It acknowledges results through that Run's summary entry in completion order, so an earlier start that finishes later stays unread. SessionActivity's supplied busy-Session snapshot filters visible attention without modifying stored read state. Current Schedule policy is applied by Cron; the stored policy snapshot preserves restart behavior.
 
+Before permanent Session deletion, the store preserves the highest allocated Run key in `store_meta` under `run_key_floor`. Admission and fork detachment allocate above both this value and the highest remaining Run key. A deleted marker therefore cannot acknowledge a later Run, even when the deletion emptied the store.
+
 ## Run reads
 
 - Without an id, `load_run_result` returns the latest finished Run the Session admitted. An explicit Run or work id can also select an inherited Run while its summary remains in the current view. Materializing a fork's history keeps this distinction.

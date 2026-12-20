@@ -556,6 +556,10 @@ def _table_counts(path: Path) -> dict[str, int]:
             table: int(connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
             for table in tables
         }
+        # The Run key floor survives permanent deletion as store-wide state.
+        counts["store_meta"] -= connection.execute(
+            "SELECT COUNT(*) FROM store_meta WHERE key = 'run_key_floor'"
+        ).fetchone()[0]
     return counts
 
 

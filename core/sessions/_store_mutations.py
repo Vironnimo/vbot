@@ -795,6 +795,11 @@ def delete_session(connection: sqlite3.Connection, session_key: int) -> None:
     """
     blob_keys = _store_prompts.session_blob_keys(connection, session_key)
     _detach_session(connection, session_key)
+    connection.execute(
+        "INSERT INTO store_meta (key, value) "
+        f"VALUES ('run_key_floor', {_store_values.RUN_KEY_HIGH_WATER}) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
     connection.execute("DELETE FROM sessions WHERE session_key = ?", (session_key,))
     _store_prompts.delete_unreferenced_blobs(connection, blob_keys)
 

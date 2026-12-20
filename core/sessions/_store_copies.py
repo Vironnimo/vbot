@@ -139,7 +139,8 @@ def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now
             params.append(now)
     params.append(run_key)
     cursor = connection.execute(
-        f"INSERT INTO runs ({_column_list(columns)}) SELECT {', '.join(expressions)} "
+        f"INSERT INTO runs (run_key, {_column_list(columns)}) "
+        f"SELECT {_store_values.RUN_KEY_HIGH_WATER} + 1, {', '.join(expressions)} "
         "FROM runs AS r WHERE r.run_key = ?",
         params,
     )
