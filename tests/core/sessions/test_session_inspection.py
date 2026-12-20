@@ -80,6 +80,8 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     second = manager.inspection_page(session.address, entry=seq, offset=first["next_offset"])
     assert first["entries"][0]["text"] + second["entries"][0]["text"] == task
     assert not second["entries"][0]["truncated"] and "next_offset" not in second
+    past_end = manager.inspection_page(session.address, entry=seq, offset=2**63)
+    assert past_end["entries"][0]["text"] == "" and "next_offset" not in past_end
     assert page["latest_answer"]["text"] == "The change failed"
     tool = next(entry for entry in page["entries"] if entry.get("tool"))
     assert tool["status"] == "failed" and tool["error"] == "write refused"

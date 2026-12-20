@@ -40,6 +40,9 @@ def read(
         raise ChatSessionError("An exact entry cannot be combined with summary, cursor or Run")
     if offset and entry is None:
         raise ChatSessionError("An offset requires an exact entry")
+    # No stored text can reach a larger offset. Keep SQL literals integral
+    # even when a caller supplies a position outside SQLite's integer range.
+    offset = min(offset, connection.getlimit(sqlite3.SQLITE_LIMIT_LENGTH))
     state = _store_values._require_live(connection, address)
     generation = str(state["generation_id"])
     revision = int(state["history_revision"])
