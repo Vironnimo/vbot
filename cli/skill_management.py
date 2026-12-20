@@ -190,12 +190,23 @@ def skill_read(instance: ServerInstance, scope: str, name: str | None = None) ->
                 message=f"skill not found in {scope}: {name}; use vbot skill inventory",
                 instance=instance,
             )
-    return list_result(
+        if not isinstance(skills[0].get("content"), str):
+            return CommandResult(False, _skill_read_error(name), instance)
+    result = list_result(
         instance,
         skills,
         lambda rows: _format_editable_skills(scope, rows),
         project=lambda rows: {**payload.data, "scope": scope, "skills": rows},
     )
+    if result.ok and any(
+        isinstance(row, dict) and not isinstance(row.get("content"), str) for row in skills
+    ):
+        return replace(result, attention=("Some Skill files could not be read. Retry the read.",))
+    return result
+
+
+def _skill_read_error(name: str) -> str:
+    return f"Could not read SKILL.md for {inline_text(name)}. Retry the read."
 
 
 def skill_inspect(instance: ServerInstance, entry_id: str) -> CommandResult:
@@ -303,7 +314,8 @@ def skill_history(
             lines.extend(format_skill_revision(revision))
         if "next_before" not in data and len(revisions) >= limit:
             lines.append(f"older revisions: re-run with a larger --limit than {limit}")
-        lines.append(f"undo with: vbot skill revert <revision>... --scope {scope}")
+        options = format_command(("--scope", scope, *target_options(instance)))
+        lines.append(f"undo with: vbot skill revert <revision>... {options}")
         return "\n".join(lines)
 
     command = ("vbot", "skill", "history", *((name,) if name is not None else ()), "--scope", scope)
@@ -897,7 +909,7 @@ def _format_editable_skills(scope: str, skills: Sequence[object]) -> str:
         name = _string_or_default(skill.get("name"), "?")
         description = _string_or_default(skill.get("description"), "?")
         raw_content = skill.get("content")
-        content = raw_content if isinstance(raw_content, str) else ""
+        content = raw_content if isinstance(raw_content, str) else _skill_read_error(name)
         lines.extend([f"--- {name} ---", f"description: {description}", content])
     return "\n".join(lines)
 

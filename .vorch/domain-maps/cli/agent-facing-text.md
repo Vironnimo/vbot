@@ -219,6 +219,8 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `server.md` lists Automations in configuration validation | Routes a stored Automation problem to the configuration checks. |
 | `projects-sessions.md` and `agents.md` name Automations that block removal | Identifies the records to inspect when a Project or Agent remains in use. |
 | `channels.md`: `Automations with an email trigger can act on them.` | The absence of a Channel conversation does not exclude other mail handling. |
+| `Could not read SKILL.md for ...` / `Some Skill files could not be read. Retry the read.` | An unreadable document cannot be used as empty source for an edit. Unaffected files remain available in a scope read. |
+| `undo with: vbot skill revert <revision>...` retains the original target and scope. | Revision numbers belong to one Skill home on one server. |
 | `skill history`: `planned move to ...: Automation '...'` | The reference name alone cannot identify what was due to move. |
 | Chat positional help: `Message to send; - or omission without --file reads piped stdin` | File input takes precedence over omitted positionals and is exclusive with an explicit message or `-`. |
 | Custom Provider `--wire-file`: `JSON file with the wire block that replaces the stored one.` | Retains the whole-block replacement rule when documenting supported encodings. |

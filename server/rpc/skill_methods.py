@@ -214,11 +214,12 @@ def _read_skills(state: Any, params: JsonObject) -> JsonObject:
     registry = SkillRegistry.load(_scope_root(state, scope))
     skills: list[JsonObject] = []
     for skill in registry.list_all():
+        row: JsonObject = {"name": skill.name, "description": skill.description}
         try:
-            content = skill.path.read_text(encoding="utf-8")
-        except OSError:
-            content = ""
-        skills.append({"name": skill.name, "description": skill.description, "content": content})
+            row["content"] = skill.path.read_text(encoding="utf-8")
+        except OSError, UnicodeError:
+            row.update(content=None, error="skill_unreadable")
+        skills.append(row)
     return {"skills": skills}
 
 

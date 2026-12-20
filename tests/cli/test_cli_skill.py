@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -325,6 +326,8 @@ def test_skill_history_archive_and_pin_commands_send_their_requests(
         "  planned move to catalog: Automation 'Daily\\x1b report'\n"
         "  Individual moves can fail; the merge's Tool result reports failures."
     ) in outputs["history"][1]
+    undo = next(line for line in outputs["history"][1].splitlines() if "skill revert" in line)
+    assert "--scope global --host 127.0.0.1 --port 8420 --data-dir" in undo
     assert "librarian  revert of revision 7 by reflection" in outputs["revert"][1]
     assert (
         "- librarian_01  librarian  archived 2026-09-30T08:00:00.000000Z (deleted) by human"
@@ -362,6 +365,7 @@ def test_skill_read_prints_only_the_named_skill(rpc: FakeRpc, run_cli: RunCli) -
             "skills": [
                 {"name": "wanted", "content": "wanted-content"},
                 {"name": "other", "content": "excluded-content"},
+                {"name": "unreadable", "content": None, "error": "skill_unreadable"},
             ]
         },
     )
@@ -372,6 +376,13 @@ def test_skill_read_prints_only_the_named_skill(rpc: FakeRpc, run_cli: RunCli) -
     assert code == 0
     assert "wanted-content" in out and "excluded-content" not in out
     assert missing_code == 1
+    code, out, _ = run_cli("skill", "read", "unreadable", "--scope", "global", "--json")
+    assert code == 1 and not json.loads(out)["ok"]
+    code, out, _ = run_cli("skill", "read", "--scope", "global", "--json")
+    result = json.loads(out)
+    assert code == 0 and result["warnings"]
+    assert result["result"]["skills"][0]["content"] == "wanted-content"
+    assert result["result"]["skills"][2]["error"] == "skill_unreadable"
 
 
 def test_skill_inspect_prints_the_exact_source_package(rpc: FakeRpc, run_cli: RunCli) -> None:
