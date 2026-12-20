@@ -415,7 +415,7 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
         "enable",
         "disable",
     }:
-        if getattr(args, "rest", None) and args.rest[0] != "set":
+        if args.command in {"run", "operations"}:
             return ["extensions", "operations", args.selector]
         return ["extensions", "show", args.selector]
     if area == "task-model" and getattr(args, "task_type", None):

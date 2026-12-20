@@ -134,6 +134,7 @@ def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
         (["extensions", "demo", "import", "--stdin"], True),
         (["extensions", "run", "demo", "import", "--help"], False),
         (["extensions", "operations", "demo"], False),
+        (["extensions", "run", "demo", "operations"], True),
         (["extensions", "show", "reload"], False),
         (["agent", "show", "other"], False),
         (["agent", "update", "other", "--name", "permission_rules"], False),

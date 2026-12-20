@@ -31,7 +31,12 @@ from server.rpc.payloads import (
     projected_file_urls,
     windowed_history_message,
 )
-from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
+from server.rpc.validation import (
+    _optional_bool,
+    _reject_unsupported,
+    _required_string,
+    rpc_request_fields,
+)
 
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("server.rpc.extensions")
@@ -344,9 +349,12 @@ def _resolve_secret_field(state: Any, name: str, key: str) -> SettingsFieldDecla
 
 
 async def _extension_operation(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, {"name", "operation", "arguments", "page"}, "extensions.operation")
     name = _required_string(params, "name")
     operation = _required_string(params, "operation")
+    fields = {"name", "operation", "arguments", "page"}
+    if operation == "describe":
+        fields.add("invoke")
+    _reject_unsupported(params, fields, "extensions.operation")
     arguments = params.get("arguments", {})
     if not isinstance(arguments, dict):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "Operation arguments must be an object")
@@ -358,7 +366,8 @@ async def _extension_operation(state: Any, params: JsonObject) -> JsonObject:
         if page is not None:
             _validate_page_context(state.runtime, registry, name, page)
         management = registry.management(name)
-        if operation == "describe":
+        # Legacy catalog requests can include an empty arguments object.
+        if operation == "describe" and not _optional_bool(params, "invoke", default=False):
             return {"operations": management.describe()}
         result = dict(
             await management.invoke_from_rpc(operation, arguments, operator=is_operator())

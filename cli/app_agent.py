@@ -94,7 +94,7 @@ def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> 
         return args.command in {"save", "delete"}
     if args.area == "extensions":
         if args.command == "run":
-            return "--help" not in args.rest[1:] and args.rest != ["operations"]
+            return "--help" not in args.rest[1:]
         return args.command in {"enable", "disable", "reload", "set"}
     if args.area == "config":
         from cli.config_management import PERMISSION_RULES_DEFAULT_PATH

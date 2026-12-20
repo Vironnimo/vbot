@@ -697,6 +697,25 @@ def _page_state(temporary_agents: Any, registry: _PageRegistry | None = None) ->
 
 
 @pytest.mark.asyncio
+async def test_extension_catalog_never_invokes_an_operation_named_describe_implicitly() -> None:
+    management = ExtensionOperations("test")
+    calls = []
+
+    async def describe(arguments: JsonObject) -> JsonObject:
+        calls.append(arguments)
+        return {"count": len(calls)}
+
+    management.register("describe", "Demo", {"type": "object"}, describe)
+    registry = SimpleNamespace(management=lambda _name: management)
+    state = SimpleNamespace(runtime=SimpleNamespace(extensions=registry))
+    params = {"name": "test", "operation": "describe", "arguments": {}}
+    assert await rpc_result(state, "extensions.operation", **params) == {
+        "operations": management.describe()
+    }
+    assert await rpc_result(state, "extensions.operation", **params, invoke=True) == {"count": 1}
+
+
+@pytest.mark.asyncio
 async def test_extension_page_operation_rechecks_registration_after_await() -> None:
     registry = _PageRegistry(SimpleNamespace(temporary_agents=None))
 

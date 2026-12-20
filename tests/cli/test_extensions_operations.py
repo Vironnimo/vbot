@@ -101,6 +101,39 @@ def test_operation_keeps_target_named_fields_opaque(
     )
 
 
+@pytest.mark.parametrize("name", ["operations", "describe"])
+def test_explicit_run_of_catalog_named_operation(rpc: FakeRpc, run_cli: RunCli, name: str) -> None:
+    rpc.reply("extensions.operation", {"operations": [_operation(name, {})]})
+    rpc.reply("extensions.operation", {"state": "completed"})
+    code, out, _ = run_cli("extensions", "run", "demo", name)
+    assert code == 0 and json.loads(out) == {"state": "completed"}
+    assert _operation_calls(rpc) == ["describe", name]
+    assert rpc.calls[-1][1].get("invoke", False) is (name == "describe")
+
+
+@pytest.mark.parametrize(
+    "keys, expected",
+    [
+        (["page-size"], "page-size"),
+        (["page_size"], "page_size"),
+        (["page_size", "page-size"], "page-size"),
+        (["page_size-x", "page-size_x"], None),
+    ],
+)
+def test_operation_option_uses_exact_schema_key_before_unique_alias(
+    rpc: FakeRpc, run_cli: RunCli, keys: list[str], expected: str | None
+) -> None:
+    op = _operation("export", {key: {"type": "string"} for key in keys})
+    rpc.reply("extensions.operation", {"operations": [op]})
+    rpc.reply("extensions.operation", {"state": "completed"})
+    flag = "--page-size" if expected else "--page-size-x"
+    code, _, _ = run_cli("extensions", "run", "demo", "export", flag, "wide")
+    if expected:
+        assert code == 0 and rpc.calls[-1][1]["arguments"] == {expected: "wide"}
+    else:
+        assert code == 2 and _operation_calls(rpc) == ["describe"]
+
+
 def test_catalog_is_bounded_and_operation_help_keeps_the_complete_schema(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
