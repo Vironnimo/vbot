@@ -474,6 +474,41 @@ async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
 
 @respx.mock
 @pytest.mark.asyncio
+async def test_model_probe_keeps_google_id_and_name_without_claiming_a_failed_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _make_debug_state(tmp_path)
+    provider = _make_probe_provider("google", "https://google.test/v1", adapter="google")
+    _add_probe_provider(monkeypatch, state, provider, {"OPENROUTER_API_KEY": "test"})
+    respx.get("https://google.test/v1/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "models/gemini-example", "displayName": "Example"},
+                ]
+            },
+        )
+    )
+
+    async def fail_save(*args: object) -> None:
+        raise OSError
+
+    monkeypatch.setattr(DebugTraceStore, "save_trace_async", fail_save)
+    result = await rpc_result(
+        state, "debug.model_probe", provider_id="google", connection_id="google:api-key"
+    )
+    assert result["model_preview"] == {
+        "model_count": 1,
+        "models": [{"id": "gemini-example", "name": "Example"}],
+    }
+    assert result["trace_id"] is None
+    assert not resource_changes(state)
+
+
+@respx.mock
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "process_env", "request_url", "sent_headers", "unsent_headers"),
     [

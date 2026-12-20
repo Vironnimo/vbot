@@ -111,8 +111,7 @@ async def _save_model_probe_trace(
     raw_body: str,
     duration_ms: int,
     provider_id: str,
-    connection_id: str,
-) -> None:
+) -> bool:
     """Persist a model-probe trace via :class:`DebugTraceStore`.
 
     Trace persistence failures are logged but never raised — the caller
@@ -144,9 +143,11 @@ async def _save_model_probe_trace(
         )
     except Exception:
         _logger.warning("Failed to persist model probe trace", exc_info=True)
+        return False
+    return True
 
 
-def _build_model_preview(raw_body: str, status_code: int) -> JsonObject:
+def _build_model_preview(raw_body: str, status_code: int, adapter: str) -> JsonObject:
     """Extract a lightweight model preview from a raw JSON response.
 
     Returns a dict with ``model_count`` and a ``models`` list of the
@@ -170,6 +171,10 @@ def _build_model_preview(raw_body: str, status_code: int) -> JsonObject:
         if isinstance(raw_model, dict):
             model_id = raw_model.get("id", "")
             model_name = raw_model.get("name", "")
+            if adapter == "google" and isinstance(model_name, str) and model_name:
+                from core.providers.google import catalog_identity
+
+                model_id, model_name = catalog_identity(raw_model)
             preview.append(
                 {
                     "id": str(model_id),
@@ -346,7 +351,7 @@ async def _debug_model_probe(state: Any, params: JsonObject) -> JsonObject:
             f"failed to fetch models endpoint for provider '{provider_id}': {detail}",
         ) from transport_error_cause(exc)
 
-    await _save_model_probe_trace(
+    saved = await _save_model_probe_trace(
         runtime,
         trace_id,
         url,
@@ -356,14 +361,16 @@ async def _debug_model_probe(state: Any, params: JsonObject) -> JsonObject:
         raw_body,
         duration_ms,
         provider_id,
-        connection_id,
     )
-    publish_resource_changed(state, RESOURCE_KIND_DEBUG_TRACES)
+    if saved:
+        publish_resource_changed(state, RESOURCE_KIND_DEBUG_TRACES)
 
-    model_preview = await _DEBUG_WORKERS.run(_build_model_preview, raw_body, status_code)
+    model_preview = await _DEBUG_WORKERS.run(
+        _build_model_preview, raw_body, status_code, provider.adapter
+    )
 
     return {
-        "trace_id": trace_id,
+        "trace_id": trace_id if saved else None,
         "status_code": status_code,
         "duration_ms": duration_ms,
         "raw_response": raw_body,

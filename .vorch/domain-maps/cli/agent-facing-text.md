@@ -94,6 +94,7 @@ Session preferences and message search:
 | `clock moved back from` | A point window after a clock correction still holds measurements collected since the indicated opening. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |
 | `--at ... does not occur locally` and the unsupported local range refusal | An absent clock time during the spring change silently resolved to a different hour. An old local date could instead surface an operating-system error. Offering an explicit offset lets the caller supply the intended instant. |
+| `Could not confirm that the probe trace was saved.` | The Model preview remains available even when a write failure prevents offering a trace read. |
 | Performance Recording stop and Debug probe trace hints with target options | A copied command must inspect or stop the same target that produced its id. |
 | `Recording ... stopped, but saving it failed.` and `performance status` save state and retry command | A stopped Recording can still be in memory. Retry on the same server before restarting, only while idle because stop takes an active capture first. |
 | `The server returned no Model catalog preview.` | A missing result cannot confirm a working discovery endpoint. The same command reports an upstream HTTP or decoding error with exit 1. |
