@@ -72,6 +72,7 @@ from server.rpc.errors import (
     RpcError,
 )
 from server.rpc.event_bridge import publish_resource_changed
+from server.rpc.payloads import _invalid_skill_response
 from server.rpc.permission_methods import cli_permission_errors
 from server.rpc.statistics_methods import statistics_service
 from server.rpc.validation import (
@@ -214,12 +215,14 @@ def _read_skills(state: Any, params: JsonObject) -> JsonObject:
     registry = SkillRegistry.load(_scope_root(state, scope))
     skills: list[JsonObject] = []
     for skill in registry.list_all():
+        row: JsonObject = {"name": skill.name, "description": skill.description}
         try:
-            content = skill.path.read_text(encoding="utf-8")
-        except OSError:
-            content = ""
-        skills.append({"name": skill.name, "description": skill.description, "content": content})
-    return {"skills": skills}
+            row["content"] = skill.path.read_text(encoding="utf-8")
+        except OSError, UnicodeError:
+            row.update(content=None, error="skill_unreadable")
+        skills.append(row)
+    invalid = [_invalid_skill_response(item) for item in registry.invalid_diagnostics()]
+    return {"skills": skills, "invalid_skills": invalid} if invalid else {"skills": skills}
 
 
 async def _skill_create(state: Any, params: JsonObject) -> JsonObject:

@@ -10,7 +10,7 @@ from typing import Any
 
 from cli._pagination import list_result
 from cli._progress import Status, status_line
-from cli.formatting import inline_text
+from cli.formatting import bool_text, inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.model_management import model_refresh
@@ -32,6 +32,7 @@ def _public_connection(row: object) -> dict[str, Any]:
         "provider_id",
         "type",
         "label",
+        "added",
         "enabled",
         "configured",
         "usable",
@@ -1024,15 +1025,15 @@ def _format_usage_window(window: object) -> str:
     if not isinstance(window, dict):
         return "  - invalid usage window"
     label = _string_or_default(window.get("label"), "?")
-    used = window.get("used_percent")
-    if isinstance(used, (int, float)) and not isinstance(used, bool):
-        used_text = f"{float(used):g}%"
-        remaining_text = f"{max(0.0, 100.0 - float(used)):g}%"
-    else:
-        used_text = "?"
-        remaining_text = "?"
     reset_at = _string_or_default(window.get("reset_at"), "-")
-    line = f"  - {label}: used={used_text} remaining={remaining_text} reset_at={reset_at}"
+    if window.get("unlimited") is True:
+        return f"  - {label}: unlimited reset_at={reset_at}"
+    used = _usage_number(window.get("used_percent"))
+    if used is not None:
+        usage = f"used={used:g}% remaining={max(0.0, 100.0 - used):g}%"
+    else:
+        usage = "used=? remaining=?"
+    line = f"  - {label}: {usage} reset_at={reset_at}"
     unit = _string_or_default(window.get("unit"), "units")
     used_units = _usage_number(window.get("used_units"))
     total_units = _usage_number(window.get("total_units"))
@@ -1169,10 +1170,10 @@ def _format_connection_row(connection: object, *, details: bool = True) -> str:
         f"  enabled: {enabled}"
         f"  usable: {usable}"
     )
+    if "added" in connection:
+        header += f"  added: {bool_text(connection['added'])}"
     if "reachable" in connection:
-        reachable = connection.get("reachable")
-        reachable_text = "unknown" if reachable is None else ("yes" if reachable else "no")
-        header = f"{header}  reachable: {reachable_text}"
+        header += f"  reachable: {bool_text(connection['reachable'])}"
     rows = [heading, header, _format_account_rows(connection.get("accounts"))]
     if connection_type == "external":
         rows.extend(external_login_lines(connection))

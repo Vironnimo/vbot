@@ -817,7 +817,10 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
         ("kind", "reminder_minutes", "target"), "Creates Agent jobs for personal notifications."
     ),
     "automation.create": _JOB_PERMISSIONS,
-    "automation.update": _JOB_PERMISSIONS,
+    "automation.update": {
+        **_JOB_PERMISSIONS,
+        "trigger_base": "Checks the trigger fields the CLI read to complete a partial edit.",
+    },
     "channel.create": {"telegram_grants": "Telegram chat grants are managed by the operator."},
     "channel.update": {
         "telegram_grants": "Telegram chat grants are managed by the operator.",

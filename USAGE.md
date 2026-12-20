@@ -1491,6 +1491,8 @@ Commands read as `vbot <area> <command> [target] [options]`, with deeper subcomm
 
 Use `vbot help`, `vbot project`, or `vbot project override` to discover the next action without executing anything. Related actions have readable paths such as `project override set`, `session policy set`, `channel token set`, `prompt layout reset`, `task-model option set`, and `skill file write`. Existing compound spellings remain compatible. Extensions use `extensions show <name>`, `extensions set <name> <field> <value>`, and `extensions run <name> <operation>`.
 
+If an Extension operation name starts with a hyphen, put `--` before the Extension name, after any vBot options. For example, `vbot extensions run -- demo --help` calls the operation named `--help` on `demo`. Omit the separator to show the CLI help for `extensions run`.
+
 Management commands share an explicit completion marker: `OK` for a completed command, `WARN` for pending work or a reported limitation, and `ERROR` for failure. This does not turn saved configuration into proof of runtime readiness. Notices go to stderr; stdout retains complete data and content, including JSON. Long commands report elapsed time and available operation phases before completion. Terminals get color and status symbols where supported, with long record rows arranged as separate fields. `NO_COLOR=1` disables color. `--output plain` preserves the stable data layout and suppresses extra progress/completion notices; `--output human` requests readable record layout in a capture. Update, server lifecycle, and Doctor retain their dedicated reports.
 
 

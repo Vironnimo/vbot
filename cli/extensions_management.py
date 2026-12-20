@@ -670,7 +670,7 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
             message="The Extension operation catalog is unreadable. No operation ran.",
             instance=instance,
         )
-    if tokens in (["operations"], ["--help"]):
+    if not tokens:
         summary = [
             {key: item.get(key) for key in ("name", "description", "secret")} for item in operations
         ]
@@ -712,11 +712,10 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
         arguments = _operation_arguments(operation, tokens[1:])
     except (ValueError, UnicodeError) as error:
         return CommandResult(ok=False, message=str(error), instance=instance, refused=True)
-    payload = _rpc_call(
-        instance,
-        "extensions.operation",
-        {"name": name, "operation": operation["name"], "arguments": arguments},
-    )
+    params = {"name": name, "operation": operation["name"], "arguments": arguments}
+    if operation["name"] == "describe":
+        params["invoke"] = True
+    payload = _rpc_call(instance, "extensions.operation", params)
     if not payload.ok:
         return payload.to_command_result()
     failed = payload.data.get("state") in {"failed", "cancelled"}
@@ -754,6 +753,9 @@ def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[s
         (key for key in ("id", "request_id", "job_id") if key in properties),
         documents[0] if documents else None,
     )
+    aliases: dict[str, list[str]] = {}
+    for name in properties:
+        aliases.setdefault(name.replace("_", "-"), []).append(name)
     named: set[str] = set()
     if remaining and not remaining[0].startswith("--"):
         if positional is None or positional in arguments:
@@ -762,20 +764,28 @@ def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[s
         named.add(positional)
     while remaining:
         token = remaining.pop(0)
-        key = token.removeprefix("--").replace("-", "_")
+        key = token.removeprefix("--")
+        if token.startswith("--") and key not in properties:
+            candidates = aliases.get(key, [])
+            if len(candidates) > 1:
+                raise ValueError(
+                    "Ambiguous Extension argument. Use --stdin with the exact JSON property names."
+                )
+            if candidates:
+                key = candidates[0]
         if not token.startswith("--") or key not in properties:
-            options = ["--" + name.replace("_", "-") for name in properties]
+            options = [
+                "--" + name
+                for alias, keys in aliases.items()
+                for name in ([alias] if len(keys) == 1 else keys)
+            ]
             matches = suggest_options(token.split("=", 1)[0], options)
             hint = f" Did you mean {', '.join(matches)}?" if matches else ""
             raise ValueError(f"Unknown Extension argument.{hint} Available: {', '.join(options)}")
         if key in arguments:
-            raise ValueError(
-                f"Duplicate Extension argument --{key.replace('_', '-')}; supply it once"
-            )
+            raise ValueError(f"Duplicate Extension argument {token}; supply it once")
         if not remaining:
-            raise ValueError(
-                f"Missing value for --{key.replace('_', '-')}; inspect operation --help"
-            )
+            raise ValueError(f"Missing value for {token}; inspect operation --help")
         raw = remaining.pop(0)
         named.add(key)
         if properties[key].get("type") == "string" or (
@@ -788,15 +798,14 @@ def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[s
                 arguments[key] = json.loads(raw)
             except ValueError:
                 raise ValueError(
-                    f"--{key.replace('_', '-')} requires a JSON value; "
-                    "use --stdin for complex input"
+                    f"{token} requires a JSON value; use --stdin for complex input"
                 ) from None
         if "enum" in properties[key] and arguments[key] not in properties[key]["enum"]:
             choices = properties[key]["enum"]
             matches = get_close_matches(raw, [str(choice) for choice in choices], n=3, cutoff=0.7)
             hint = f" Did you mean {', '.join(matches)}?" if matches else ""
             raise ValueError(
-                f"Invalid choice for --{key.replace('_', '-')}; "
+                f"Invalid choice for {token}; "
                 f"choose from {', '.join(str(choice) for choice in choices)}.{hint}"
             )
     sources = {key: arguments[key] for key in documents if key in named}
@@ -827,7 +836,7 @@ def _read_document(key: str, source: str, *, stdin_used: bool) -> str:
 
     Errors never repeat *source*: text pasted in place of a path can hold credentials.
     """
-    flag = "--" + key.replace("_", "-")
+    flag = "--" + key
     if source == "-":
         if stdin_used:
             raise ValueError(f"--stdin already reads standard input; name a file for {flag}")

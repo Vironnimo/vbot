@@ -155,6 +155,48 @@ def _expected_refresh(scope: str, count: int) -> tuple[int, list[str | None]]:
 
 
 @pytest.mark.asyncio
+async def test_skill_read_keeps_other_contents_on_read_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _state(tmp_path)
+    root = _scope_root(state, "global")
+    for name in ("demo", "other"):
+        (root / name).mkdir(parents=True)
+        (root / name / "SKILL.md").write_text(_skill_md(name), encoding="utf-8")
+    document = (root / "demo").rename(root / "folder") / "SKILL.md"
+    read_text = Path.read_text
+
+    def fail_scan(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == document:
+            raise OSError("temporary read failure")
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_scan)
+        partial = await rpc_result(state, "skill.read", scope="global")
+    original = await rpc_result(state, "skill.read", scope="global")
+    assert [row["name"] for row in original["skills"]] == ["demo", "other"]
+    assert "invalid_skills" not in original
+    assert partial["skills"] == original["skills"][1:]
+    (diagnostic,) = partial["invalid_skills"]
+    assert diagnostic["path"] == str(document.resolve())
+    assert "temporary read failure" in diagnostic["warnings"][0]
+
+    registry = SkillRegistry.load(root)
+    unavailable = document.rename(document.with_suffix(".offline"))
+    with monkeypatch.context() as patch:
+        patch.setattr(SkillRegistry, "load", lambda _root: registry)
+        result = await rpc_result(state, "skill.read", scope="global")
+    unavailable.rename(document)
+    failed, healthy = result["skills"]
+    assert failed["name"] == "demo" and failed["content"] is None
+    assert failed["error"] == "skill_unreadable"
+    assert healthy == original["skills"][1]
+    assert await rpc_result(state, "skill.read", scope="global") == original
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["global", "agent:builder"])
 async def test_authoring_writes_the_scope_and_refreshes_it_live(tmp_path: Path, scope: str) -> None:
     state = _state(tmp_path)

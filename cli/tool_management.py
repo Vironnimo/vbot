@@ -65,4 +65,8 @@ def _format_tool_row(tool: object) -> str:
         return "- invalid tool entry"
     name = _string_or_default(tool.get("name"), "?")
     description = _string_or_default(tool.get("description"), "?")
-    return record_fields([f"- {name}", description], separator="  ")
+    fields = [f"- {name}", description]
+    if tool.get("ready") is False:
+        fields[0] += " (waiting)"
+        fields.append(f"See tool show {inline_text(name)}")
+    return record_fields(fields, separator="  ")

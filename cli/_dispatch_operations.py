@@ -128,7 +128,7 @@ def dispatch_prompt_command(
     list_prompts_fn: Callable[[ServerInstance, str], CommandResult],
     update_prompt_fn: Callable[[ServerInstance, str, str, str], CommandResult],
     reset_prompt_fn: Callable[[ServerInstance, str, str], CommandResult],
-    preview_prompt_fn: Callable[[ServerInstance, str, str], CommandResult],
+    preview_prompt_fn: Callable[[ServerInstance, str, str | None], CommandResult],
 ) -> CommandResult:
     """Dispatch one parsed prompt command against the server RPC client."""
 

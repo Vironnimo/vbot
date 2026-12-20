@@ -628,12 +628,14 @@ def cron_update(
             refused=True,
         )
     changes = dict(changes)
+    trigger_base: dict[str, Any] = {}
     watch = changes.get("watch")
     if isinstance(watch, dict) and ("always" not in watch or len(watch) == 1):
         # The RPC replaces the whole watch: keep what this call does not name.
         stored, refusal = _stored_field(instance, job_id, "watch")
         if refusal is not None:
             return refusal
+        trigger_base["watch"] = stored
         if len(watch) == 1 and "always" in watch:
             if stored is None:
                 return CommandResult(
@@ -660,7 +662,10 @@ def cron_update(
                 instance=instance,
                 refused=True,
             )
+        trigger_base["email"] = stored_email
         changes["email"] = {**(stored_email or {}), **email}
+    if trigger_base:
+        changes["trigger_base"] = trigger_base
     payload = _rpc_call(instance, "automation.update", {"id": job_id, **changes})
     if not payload.ok:
         return payload.to_command_result()

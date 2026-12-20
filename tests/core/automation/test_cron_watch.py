@@ -126,6 +126,35 @@ async def test_a_watching_job_runs_only_when_its_check_output_changed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [None, CronWatch("command", "git status"), CronWatch("command", _COMMAND.target, always=True)],
+)
+async def test_partial_edits_refuse_a_changed_watch(
+    tmp_path: Path,
+    change: CronWatch | None,
+) -> None:
+    service, _ = make_service(tmp_path)
+    job_id = await _watching_job(service, FakeChecks([]))
+    try:
+        changed = await service.update_job(
+            job_id, watch=change, expected_triggers={"watch": _COMMAND}
+        )
+        edit = (
+            CronWatch("command", "git status")
+            if change and change.always
+            else CronWatch("command", _COMMAND.target, always=True)
+        )
+        with pytest.raises(CronJobValidationError):
+            await service.update_job(
+                job_id, watch=edit, prompt="stale", expected_triggers={"watch": _COMMAND}
+            )
+        assert service.get_job(job_id) == changed
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_replaced_watch_does_not_report_the_previous_checks_change(
     tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

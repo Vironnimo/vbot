@@ -227,9 +227,13 @@ def debug_model_probe(
     return CommandResult(
         ok=isinstance(preview, dict) and "error" not in preview,
         message=_format_probe_result(instance, provider_id, payload.data),
+        attention=() if payload.data.get("trace_id") else (_TRACE_UNSAVED,),
         data=public_fields(payload.data, "trace_id", "status_code", "duration_ms", "model_preview"),
         instance=instance,
     )
+
+
+_TRACE_UNSAVED = "Could not confirm that the probe trace was saved."
 
 
 def _format_probe_result(
@@ -248,6 +252,8 @@ def _format_probe_result(
             "full response: "
             + format_command(("vbot", "debug", "trace", trace_id, *target_options(instance)))
         )
+    else:
+        lines.append(_TRACE_UNSAVED)
     preview = data.get("model_preview")
     if not isinstance(preview, dict):
         lines.append("The server returned no Model catalog preview.")

@@ -504,6 +504,15 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
         updates["watch"] = _optional_watch(params)
     if "email" in params:
         updates["email"] = _optional_email(params)
+    if "trigger_base" in params:
+        base = params["trigger_base"]
+        if not isinstance(base, dict) or not base:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "trigger_base must be a nonempty object")
+        _reject_unsupported(base, {"watch", "email"} & updates.keys(), "trigger_base")
+        updates["expected_triggers"] = {
+            field: _optional_watch(base) if field == "watch" else _optional_email(base)
+            for field in base
+        }
     if "status" in params:
         status = _required_string(params, "status")
         if status not in CRON_JOB_STATUSES:

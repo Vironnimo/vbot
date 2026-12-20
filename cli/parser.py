@@ -361,8 +361,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action = getattr(args, "command", None)
         if action == "set":
             args.rest = ["set", args.field] + ([] if args.value is None else [args.value])
-        elif action == "operations":
-            args.rest = ["operations"]
         elif action == "run":
             args.rest = [args.operation, *args.rest]
     if root_output is not None and not hasattr(args, "output"):

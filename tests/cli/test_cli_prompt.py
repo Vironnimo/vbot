@@ -133,6 +133,15 @@ def test_prompt_preview_prints_the_token_estimate_and_the_rendered_text(
     assert rpc.calls == [("prompt.preview", {"agent_id": "coder"})]
     assert "12" in out and "estimated=yes" in out
     assert out.rstrip().endswith("System for coder")
+    for raw, scope in (
+        ("default", {"type": "default"}),
+        ("agent:coder", {"type": "agent", "agent_id": "coder"}),
+    ):
+        code, _, _ = run_cli("prompt", "preview", "coder", "--scope", raw, "--json")
+        assert code == 0 and rpc.calls[-1] == (
+            "prompt.preview",
+            {"agent_id": "coder", "scope": scope},
+        )
 
 
 def test_prompt_agent_scope_mutations_send_the_scope_object(rpc: FakeRpc, run_cli: RunCli) -> None:

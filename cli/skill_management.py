@@ -182,20 +182,49 @@ def skill_read(instance: ServerInstance, scope: str, name: str | None = None) ->
     skills = payload.data.get("skills")
     if not isinstance(skills, list):
         return CommandResult(ok=False, message="RPC result missing skills list", instance=instance)
+    invalid = payload.data.get("invalid_skills", [])
+    if not isinstance(invalid, list):
+        return CommandResult(False, "The server returned no valid Skill diagnostics.", instance)
     if name is not None:
         skills = [item for item in skills if isinstance(item, dict) and item.get("name") == name]
+        # Failed packages may be identified only by their directory, not the declared name.
+        if not skills and invalid:
+            return CommandResult(
+                False,
+                f"Could not confirm whether {inline_text(name)} exists in {inline_text(scope)}. "
+                "Some Skill packages could not be loaded. Retry the read.",
+                instance,
+            )
         if not skills:
             return CommandResult(
                 ok=False,
                 message=f"skill not found in {scope}: {name}; use vbot skill inventory",
                 instance=instance,
             )
-    return list_result(
+        if not isinstance(skills[0].get("content"), str):
+            return CommandResult(False, _skill_read_error(name), instance)
+    groups = {"skills": skills}
+    if name is None and invalid:
+        groups["invalid_skills"] = invalid
+    result = grouped_list_result(
         instance,
-        skills,
-        lambda rows: _format_editable_skills(scope, rows),
-        project=lambda rows: {**payload.data, "scope": scope, "skills": rows},
+        groups,
+        lambda page: _format_editable_skills(scope, page["skills"], page.get("invalid_skills", [])),
+        project=lambda page: {"scope": scope, **page},
     )
+    if result.ok and "invalid_skills" in groups:
+        return replace(
+            result, attention=("Some Skill packages could not be loaded. Retry the read.",)
+        )
+    if result.ok and any(
+        isinstance(row, dict) and not isinstance(row.get("content"), str) for row in skills
+    ):
+        return replace(result, attention=("Some Skill files could not be read. Retry the read.",))
+    return result
+
+
+def _skill_read_error(name: str) -> str:
+    return f"Could not read SKILL.md for {inline_text(name)}. Retry the read."
 
 
 def skill_inspect(instance: ServerInstance, entry_id: str) -> CommandResult:
@@ -303,7 +332,8 @@ def skill_history(
             lines.extend(format_skill_revision(revision))
         if "next_before" not in data and len(revisions) >= limit:
             lines.append(f"older revisions: re-run with a larger --limit than {limit}")
-        lines.append(f"undo with: vbot skill revert <revision>... --scope {scope}")
+        options = format_command(("--scope", scope, *target_options(instance)))
+        lines.append(f"undo with: vbot skill revert <revision>... {options}")
         return "\n".join(lines)
 
     command = ("vbot", "skill", "history", *((name,) if name is not None else ()), "--scope", scope)
@@ -886,10 +916,10 @@ def _format_skill_output(skills: Sequence[object], invalid_skills: Sequence[obje
     return "\n".join(lines)
 
 
-def _format_editable_skills(scope: str, skills: Sequence[object]) -> str:
-    if not skills:
+def _format_editable_skills(scope: str, skills: Sequence[object], invalid: Sequence[object]) -> str:
+    if not skills and not invalid:
         return f"no editable skills in {scope}"
-    lines = [f"editable skills in {scope}:"]
+    lines = [f"editable skills in {scope}:"] if skills else []
     for skill in skills:
         if not isinstance(skill, dict):
             lines.append("- invalid skill entry")
@@ -897,8 +927,11 @@ def _format_editable_skills(scope: str, skills: Sequence[object]) -> str:
         name = _string_or_default(skill.get("name"), "?")
         description = _string_or_default(skill.get("description"), "?")
         raw_content = skill.get("content")
-        content = raw_content if isinstance(raw_content, str) else ""
+        content = raw_content if isinstance(raw_content, str) else _skill_read_error(name)
         lines.extend([f"--- {name} ---", f"description: {description}", content])
+    if invalid:
+        lines.append("Unloaded Skill packages (labels may be folder names):")
+        lines.extend(inline_text(_format_invalid_skill_row(item)) for item in invalid)
     return "\n".join(lines)
 
 

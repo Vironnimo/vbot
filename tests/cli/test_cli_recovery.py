@@ -150,6 +150,8 @@ def test_invalid_choices_retain_the_allowed_tokens(tokens, choices, capsys):
     "tokens,scope",
     [
         (["prompt", "reset", "system", "--scope", "agent:demo"], "agent:demo"),
+        (["prompt", "preview", "demo"], "default"),
+        (["prompt", "preview", "demo", "--scope", "agent:demo"], "agent:demo"),
         (["skill", "delete", "demo", "--scope", "agent:a"], "agent:a"),
         (["memory", "remove", "a", "1", "--scope", "user"], "user"),
         (["memory", "list", "a"], None),

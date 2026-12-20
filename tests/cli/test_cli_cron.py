@@ -536,7 +536,10 @@ def test_cron_update_keeps_what_the_watch_options_leave_out(
     code, _out, _err = run_cli("automation", "update", "job-1", *options)
 
     assert code == 0
-    assert rpc.calls[-1] == ("automation.update", {"id": "job-1", "watch": watch})
+    assert rpc.calls[-1] == (
+        "automation.update",
+        {"id": "job-1", "watch": watch, "trigger_base": {"watch": stored}},
+    )
 
 
 @pytest.mark.parametrize(
@@ -573,6 +576,9 @@ def test_cron_update_keeps_what_the_email_options_leave_out(
 
     assert code == 0
     assert rpc.calls[-1][1]["email"] == email
+    assert rpc.calls[-1][1]["trigger_base"] == {
+        "email": {key: value for key, value in stored.items() if key != "waiting"}
+    }
     assert f"schedule=email[{email['channel_id']}" in out
     assert "mails_waiting=2" in out
 

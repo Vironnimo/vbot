@@ -71,6 +71,12 @@ _RETRY_IN = re.compile(r"retry in (\d+(?:\.\d+)?)\s*s(?![a-z])", re.IGNORECASE)
 _API_KEY_REJECTED = re.compile(r"\bAPI key (?:not valid|expired)\b")
 
 
+def catalog_identity(raw: Mapping[str, Any]) -> tuple[str, str]:
+    """Read the native Model id and display name before task filtering."""
+    model_id = _read_non_empty_string(raw, "name").removeprefix("models/")
+    return model_id, _read_optional_non_empty_string(raw, "displayName") or model_id
+
+
 class GoogleAdapter(GeminiCompatibleAdapter):
     """Native Gemini API at ``generativelanguage.googleapis.com``.
 
@@ -102,7 +108,7 @@ class GoogleAdapter(GeminiCompatibleAdapter):
         """
 
         del defaults
-        model_id = _read_non_empty_string(raw, "name").removeprefix("models/")
+        model_id, name = catalog_identity(raw)
         listed = raw.get("supportedGenerationMethods")
         methods = frozenset(
             method
@@ -114,7 +120,7 @@ class GoogleAdapter(GeminiCompatibleAdapter):
             raise CatalogEntrySkipped(f"Skipped model without a vBot task: {model_id}")
         return Model(
             model_id=model_id,
-            name=_read_optional_non_empty_string(raw, "displayName") or model_id,
+            name=name,
             capabilities=capabilities,
             context_window=_parse_optional_int(raw.get("inputTokenLimit")),
             max_output_tokens=_output_limit(capabilities, raw),

@@ -101,6 +101,39 @@ def test_operation_keeps_target_named_fields_opaque(
     )
 
 
+@pytest.mark.parametrize("name", ["operations", "describe"])
+def test_explicit_run_of_catalog_named_operation(rpc: FakeRpc, run_cli: RunCli, name: str) -> None:
+    rpc.reply("extensions.operation", {"operations": [_operation(name, {})]})
+    rpc.reply("extensions.operation", {"state": "completed"})
+    code, out, _ = run_cli("extensions", "run", "demo", name)
+    assert code == 0 and json.loads(out) == {"state": "completed"}
+    assert _operation_calls(rpc) == ["describe", name]
+    assert rpc.calls[-1][1].get("invoke", False) is (name == "describe")
+
+
+@pytest.mark.parametrize(
+    "keys, expected",
+    [
+        (["page-size"], "page-size"),
+        (["page_size"], "page_size"),
+        (["page_size", "page-size"], "page-size"),
+        (["page_size-x", "page-size_x"], None),
+    ],
+)
+def test_operation_option_uses_exact_schema_key_before_unique_alias(
+    rpc: FakeRpc, run_cli: RunCli, keys: list[str], expected: str | None
+) -> None:
+    op = _operation("export", {key: {"type": "string"} for key in keys})
+    rpc.reply("extensions.operation", {"operations": [op]})
+    rpc.reply("extensions.operation", {"state": "completed"})
+    flag = "--page-size" if expected else "--page-size-x"
+    code, _, _ = run_cli("extensions", "run", "demo", "export", flag, "wide")
+    if expected:
+        assert code == 0 and rpc.calls[-1][1]["arguments"] == {expected: "wide"}
+    else:
+        assert code == 2 and _operation_calls(rpc) == ["describe"]
+
+
 def test_catalog_is_bounded_and_operation_help_keeps_the_complete_schema(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
@@ -332,12 +365,16 @@ def test_bound_tool_reviews_all_document_files_before_opening_any(
 
 def test_unreadable_document_argument_is_not_echoed(rpc: FakeRpc, run_cli: RunCli) -> None:
     document = {"type": "string", "contentMediaType": "text/plain"}
-    rpc.reply("extensions.operation", {"operations": [_operation("import", {"source": document})]})
+    op = _operation("import", {"input_file": document, "input-file": document})
+    rpc.reply("extensions.operation", {"operations": [op]})
 
     # Setup text pasted where a path belongs can hold credentials.
-    code, out, err = run_cli("extensions", "mcp", "import", "TOKEN=secret-sentinel npx server")
+    code, out, err = run_cli(
+        "extensions", "mcp", "import", "--input_file", "TOKEN=secret-sentinel npx server"
+    )
 
     assert code == 2
     assert _operation_calls(rpc) == ["describe"]
+    assert "--input_file" in out and "--input-file" not in out
     assert "- to read standard input" in out
     assert "secret-sentinel" not in out + err

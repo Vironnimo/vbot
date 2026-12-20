@@ -120,6 +120,20 @@ def test_debug_probe_prints_the_model_preview_and_the_trace_hint(
     assert "debug trace probe2 --host" in out
 
 
+def test_debug_probe_warns_when_only_the_preview_is_available(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    preview = {"model_count": 1, "models": [{"id": "gemini-example", "name": "Example"}]}
+    rpc.reply("debug.model_probe", {"trace_id": None, "status_code": 200, "model_preview": preview})
+    args = ("debug", "probe", "google", "--connection", "google:api-key")
+    code, out, _ = run_cli(*args)
+    assert code == 0 and "gemini-example" in out and "debug trace " not in out
+    code, out, _ = run_cli(*args, "--json")
+    result = json.loads(out)
+    assert code == 0 and result["warnings"]
+    assert result["result"]["trace_id"] is None and result["result"]["model_preview"] == preview
+
+
 def test_debug_speech_lists_metadata_and_shows_the_selected_recording(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:

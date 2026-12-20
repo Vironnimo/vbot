@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from core.providers._claude_agent_usage import ClaudeAgentUsage
-from core.providers._usage_types import _PRIMARY_FALLBACK_LABEL, _SECONDARY_FALLBACK_LABEL
+from core.providers._usage_types import _PRIMARY_FALLBACK_LABEL
 from core.providers.accounts import ProviderAccount
 from core.providers.errors import ProviderError
 from core.providers.openai import CODEX_EXTRA_HEADERS
@@ -408,7 +408,7 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                 }
             ),
             {
-                "windows": [UsageWindow(label=_SECONDARY_FALLBACK_LABEL, used_percent=1.0)],
+                "windows": [UsageWindow(label="Secondary limit", used_percent=1.0)],
                 "credits": UsageCredits(enabled=False, balance=0.0),
             },
             id="openai-disabled-credits-and-unlabelled-window",
