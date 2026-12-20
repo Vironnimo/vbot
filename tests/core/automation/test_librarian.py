@@ -266,7 +266,7 @@ def harness(tmp_path: Path) -> _Harness:
 
 @pytest.mark.asyncio
 async def test_a_pass_archives_inactive_skills_and_reports_them(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, deny_access: Callable[[Path], None]
 ) -> None:
     root = harness.home("main")
     for name, writer in (
@@ -378,6 +378,10 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     assert validate_librarian_state_file(path).diagnostics == ()
 
     # Aging has no Model Run; its recorded revisions still undo together.
+    harness.agents["other"] = harness.agent(name="Other")
+    deny_access(harness.home("other").parent)
+    assert (await harness.service.status("main"))["changes"] == status["changes"]
+    monkeypatch.undo()
     undone = await harness.service.undo("main", last_pass["started_at"])
     assert len(harness.authoring.records(root)) == 11
     assert (root / "pkg-old-human" / "SKILL.md").is_file()

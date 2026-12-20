@@ -410,7 +410,14 @@ class LibrarianService:
         active.task = asyncio.get_running_loop().create_task(
             self._guarded_pass(agent_id, active), name=f"librarian-pass:{agent_id}"
         )
-        return await self.status(agent_id)
+        return await self._status_after_change(agent_id, "The Librarian pass started.")
+
+    async def _status_after_change(self, agent_id: str, outcome: str) -> dict[str, Any]:
+        """An unavailable report must not imply the operator can repeat the mutation."""
+        try:
+            return await self.status(agent_id)
+        except LibrarianStateError as error:
+            raise LibrarianStateError(f"{outcome} {error}") from error
 
     async def undo(self, agent_id: str, started_at: str, *, actor: str = "rpc") -> dict[str, Any]:
         """Undo one retained pass, including aging and every shared Skill owner."""
@@ -440,7 +447,7 @@ class LibrarianService:
             for owner in owners:
                 self._skills_changed(owner)
             self._announce()
-            return await self.status(agent_id)
+            return await self._status_after_change(agent_id, "The Librarian pass was undone.")
 
         task = asyncio.create_task(undo_and_publish(), name=f"librarian-undo:{agent_id}")
         self._undo_tasks.add(task)
@@ -713,7 +720,7 @@ class LibrarianService:
         recent = passes if all_retained else passes[:LIBRARIAN_OVERVIEW_PASSES]
         records = [record for _, _, record in recent]
         history = (
-            self._recorded_homes(*(owner for owner, _, _ in recent), reporting=True)
+            self._recorded_homes(*(owner for owner, _, _ in recent), report=records)
             if any(record.run_id is not None for record in records)
             else {}
         )
@@ -1164,23 +1171,28 @@ class LibrarianService:
         return sorted(revisions, key=lambda item: (item[1].at, item[1].id, item[0]), reverse=True)
 
     def _recorded_homes(
-        self, *agent_ids: str, reporting: bool = False
+        self, *agent_ids: str, report: Sequence[LibrarianPass] | None = None
     ) -> dict[str, list[SkillRevision]]:
         """Only complete histories can report counts, including shared writes.
 
         Saving the outcome of a pass and invalidating caches after undo must
         still work when an owner's history is temporarily inaccessible.
         """
+        # Only consolidation Runs can write across homes. Aging revisions
+        # belong to the pass subject and only the latest pass lists changes.
+        shared = report is None or any(record.run_id is not None for record in report)
+        if not shared and not (report and report[0].archived_revisions):
+            return {}
         with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
-            owners = {agent.id for agent in self._runtime.agents.list_with_builtins()} | set(
-                agent_ids
-            )
+            owners = set(agent_ids)
+            if shared:
+                owners.update(agent.id for agent in self._runtime.agents.list_with_builtins())
             history: dict[str, list[SkillRevision]] = {}
             for owner in sorted(owners):
                 try:
                     history[owner] = self._authoring.recorded_revisions(self._skills_dir(owner))
                 except SkillAuthoringError as error:
-                    if reporting:
+                    if report is not None:
                         raise LibrarianStateError(
                             f"Cannot read the Skill history of Agent {owner}. "
                             "Retry the Librarian status when the history is available."
@@ -1193,7 +1205,7 @@ class LibrarianService:
     ) -> tuple[tuple[LibrarianPass, ...], list[tuple[str, SkillRevision]]]:
         if not passes:
             return (), []
-        history = self._recorded_homes(agent_id, reporting=True)
+        history = self._recorded_homes(agent_id, report=passes)
         reported = self._reported_passes(passes, history)
         return reported, self._pass_revisions(agent_id, reported[0], history)
 
