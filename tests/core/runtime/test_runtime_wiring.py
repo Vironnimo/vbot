@@ -107,7 +107,7 @@ CANONICAL_REGISTERED_TOOLS = sorted(
 
 # Tools whose description opens with a sentence as short as a summary. Every
 # other Tool an Agent can load on demand declares a summary.
-FIRST_SENTENCE_SUMMARY_TOOLS = {"apply_patch", "background_tasks", "edit", "write"}
+FIRST_SENTENCE_SUMMARY_TOOLS = {"apply_patch", "edit", "write"}
 
 BUNDLED_SKILLS = [
     "chat-visuals",
