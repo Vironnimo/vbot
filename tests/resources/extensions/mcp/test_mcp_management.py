@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 
 import resources.extensions.mcp
@@ -792,6 +793,99 @@ def test_the_shipped_catalog_loads_completely_and_a_broken_entry_is_left_out(tmp
     ]
     path.write_text("[]")
     assert load_connectors(path).issues[0]["code"] == "invalid_catalog"
+
+
+@pytest.mark.asyncio
+async def test_server_search_separates_local_and_public_matches_without_installing(
+    context_service, monkeypatch
+):
+    from resources.extensions.mcp._connectors import ConnectorCatalog
+
+    service, registry, runner, calls = context_service
+    register_management(service.api, service.management.manage)
+    manage = service.api.operations.invoke
+    monkeypatch.setattr(
+        "resources.extensions.mcp._management.load_connectors",
+        lambda: ConnectorCatalog((_entry("example"), _entry("other"))),
+    )
+    requests = []
+    cursor = "io.example/one:1+2"
+
+    def respond(request: httpx2.Request):
+        requests.append(request)
+        server = {
+            "name": "io.example/one",
+            "version": "1",
+            "description": "Editor integration",
+            "repository": {"url": "https://example.org/project"},
+            "packages": [
+                {
+                    "registryType": "npm",
+                    "identifier": "editor",
+                    "transport": {"type": "stdio"},
+                    "runtimeArguments": [{"value": "untrusted"}],
+                }
+            ],
+            "remotes": [{"type": "streamable-http", "url": "https://example.org/mcp"}],
+        }
+        return httpx2.Response(
+            200,
+            json={
+                "servers": [{"server": server}, {"server": None}],
+                "metadata": {"nextCursor": cursor},
+            },
+        )
+
+    monkeypatch.setattr(
+        "resources.extensions.mcp._network.guarded_transport",
+        lambda url: httpx2.MockTransport(respond),
+    )
+    before = registry.revision
+    result = await manage("search", {"query": " Example "})
+    assert result["connections"] == [{"id": "example", "enabled": True}]
+    assert [entry["id"] for entry in result["catalog"]] == ["example"]
+    page = result["registry"]
+    assert page["next_cursor"] == cursor and page["omitted"] == 1
+    [item] = page["servers"]
+    assert item["name"] == "io.example/one"
+    assert item["repository"]["url"] == "https://example.org/project"
+    assert item["packages"] == [
+        {"registryType": "npm", "identifier": "editor", "transport": "stdio"}
+    ]
+    assert item["remotes"][0]["type"] == "streamable-http"
+    assert len(requests) == 1
+    assert requests[0].url.host == "registry.modelcontextprotocol.io"
+    assert dict(requests[0].url.params) == {"search": "Example", "version": "latest", "limit": "10"}
+    following = await manage("search", {"query": "Example", "cursor": cursor})
+    assert requests[1].url.params["cursor"] == cursor
+    assert "error" in following["registry"]  # A repeated cursor cannot make the Agent loop.
+    assert registry.revision == before and service.runners == {"example": runner} and not calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["http", "timeout", "invalid", "oversized"])
+async def test_public_search_failure_keeps_saved_matches_without_claiming_a_miss(
+    context_service, monkeypatch, failure
+):
+    service, _, _, _ = context_service
+
+    def fail(request):
+        if failure == "http":
+            return httpx2.Response(429)
+        if failure == "timeout":
+            raise httpx2.ReadTimeout("timed out")
+        if failure == "oversized":
+            monkeypatch.setattr("resources.extensions.mcp._server_search._MAX_RESPONSE_BYTES", 5)
+            return httpx2.Response(200, json={"metadata": {}, "servers": []})
+        return httpx2.Response(200, content=b"not JSON")
+
+    monkeypatch.setattr(
+        "resources.extensions.mcp._network.guarded_transport",
+        lambda url: httpx2.MockTransport(fail),
+    )
+    result = await service.management.manage("search", {"query": "example"})
+    assert result["connections"][0]["id"] == "example"
+    assert result["registry"]["error"] and "servers" not in result["registry"]
 
 
 @pytest.mark.asyncio

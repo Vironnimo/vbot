@@ -10,7 +10,7 @@
     {
       "path": "docs/usage.md",
       "title": "MCP setup and operation",
-      "description": "Install and configure MCP connections, grant Tool access, discover capabilities and call them through the CLI."
+      "description": "Find and compare MCP servers, configure connections, grant Tool access and test real operations through the CLI."
     }
   ]
 }

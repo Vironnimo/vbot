@@ -338,4 +338,4 @@ Management-only rows describe the retained CLI interface. Agents see the discove
 Read these only when your task matches - not by default.
 
 - Changing the MCP `import` operation, `_importer.py` (client setup formats, secret and credential extraction, warnings), the WebUI Import dialog or the connection editor's quick fill -> `extensions/mcp/import.md`
-- Changing the connector catalog (`catalog.json` entries, `_connectors.py`, the `catalog` and `add_from_catalog` operations) or the WebUI Catalog dialog -> `extensions/mcp/catalog.md`
+- Changing the connector catalog (`catalog.json` entries, `_connectors.py`, `_server_search.py`, the `search`, `catalog` and `add_from_catalog` operations) or the WebUI Catalog dialog -> `extensions/mcp/catalog.md`

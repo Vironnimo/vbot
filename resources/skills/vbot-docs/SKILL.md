@@ -1,6 +1,6 @@
 ---
 name: vbot-docs
-description: "Configure and inspect vBot, the app you run in: Agents including yourself, settings, and what it records, such as Sessions, usage and logs. Use when a task reads or changes anything vBot holds, also when your Tools show too little or you would open its data files. Not for editing vBot's own source code."
+description: "Configure and inspect vBot, the app you run in: Agents including yourself, settings, and what it records, such as Sessions, usage and logs. Use when asked to find or install an integration for yourself, or when a task reads or changes anything vBot holds, also when your Tools show too little or you would open its data files. Not for editing vBot's own source code."
 ---
 
 # vBot
@@ -37,6 +37,7 @@ For finding past conversations by content, use `session_search` first. Read `ref
 | Wakeword routing, Desktop selection, Agent and Session defaults or overrides per wake phrase | `references/extensions/wakeword/docs/usage.md` |
 | Write or change an Extension's Tools, hooks, Commands or settings | `references/extensions.md`; for its own Sessions, then `references/extension-pages.md` |
 | Add or replace UI controls, build an Extension page, use product services, add a Provider or Channel platform, or add a local Desktop capability | `references/extension-platform.md`; for page lifecycle or owned Sessions, then `references/extension-pages.md` |
+| Find, compare, install, test or remove an MCP server for an app | `references/extensions/mcp/docs/usage.md` |
 | Use or configure an installed Extension, its CLI operations and setup | `references/extension-index.md`, then the guide for the requested task |
 | Connect or create Telegram bots, invite people or groups, manage Channel access, tokens or platform settings including Extension platforms | `references/channels.md` |
 | Automations, schedules, Calendar event ids, program tasks, startup, Run results, unread alerts and delivery | `references/cron.md` |
