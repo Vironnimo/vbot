@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 
 import { t } from '../../lib/i18n.js';
+import { createAutosaveCoordinator } from '../../lib/autosave.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import {
   api,
@@ -651,6 +652,55 @@ describe('SettingsSpecializedModelsPanel', () => {
   });
 
   describe('options', () => {
+    it('keeps a pending option when returning to the saved target before the schema resolves', async () => {
+      const task = 'text_to_speech';
+      const coordinator = createAutosaveCoordinator();
+      const targets = [
+        { id: 'test/a', label: 'Voice A' },
+        { id: 'test/b', label: 'Voice B' },
+      ];
+      targetsFor(task, targets);
+      const schema = {
+        fields: [{ name: 'speed', type: 'number', default: 1 }],
+      };
+      api.getTaskModelOptions.mockResolvedValue(schema);
+      echoSavedModelTasks();
+      const props = committingProps({
+        taskTypes: [task],
+        settings: {
+          model_tasks: { [task]: { target: 'test/a', options: {} } },
+        },
+        modelsRefreshToken: 0,
+      });
+      mountPanel(props, coordinator);
+      await settle();
+      const speed = document.getElementById('task-model-text_to_speech-speed');
+      speed.value = '1.75';
+      speed.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      const returning = deferred();
+      api.getTaskModelOptions
+        .mockResolvedValueOnce(schema)
+        .mockReturnValueOnce(returning.promise);
+      selectTarget(task, 'Voice B');
+      selectTarget(task, 'Voice A');
+      expect(coordinator.hasPending()).toBe(true);
+      const transition = coordinator.flushPending();
+      returning.resolve(Promise.reject(new Error('options unavailable')));
+      await expect(transition).resolves.toBe(false);
+      props.modelsRefreshToken += 1;
+      await settle();
+      expect(api.listTaskModelTargets).toHaveBeenCalledTimes(1);
+      expect(coordinator.hasPending()).toBe(true);
+      expect(api.updateTaskModelSettings).not.toHaveBeenCalled();
+      button(t('common.retry')).click();
+      await expect(coordinator.flushPending()).resolves.toBe(true);
+      expect(api.updateTaskModelSettings.mock.calls[0][0][task]).toEqual({
+        target: 'test/a',
+        options: { speed: 1.75 },
+      });
+    });
+
     it.each([
       {
         target: 'local/qwen3-tts-1.7b',

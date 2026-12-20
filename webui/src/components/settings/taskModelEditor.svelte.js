@@ -163,22 +163,20 @@ export function createTaskModelEditor({
   const pendingOptions = new SvelteMap();
   let destroyed = false;
 
-  let saveDisabled = $derived(
-    saving ||
-      loading ||
-      taskModelBindingsMatch(bindings, scopedBindings(getSettings())),
+  // Returning to the saved target can temporarily look clean while an
+  // unsaved option is waiting for that target's schema.
+  let changed = $derived(
+    pendingOptions.size > 0 ||
+      (autoSaveArmed &&
+        !taskModelBindingsMatch(bindings, scopedBindings(getSettings()))),
   );
   // "Busy" while loading, saving, or holding unsaved edits: a reload during
   // any of those would disturb in-progress work, so it waits until idle.
-  let surfaceBusy = $derived(
-    loading || saving || (autoSaveArmed && !saveDisabled),
-  );
+  let surfaceBusy = $derived(loading || saving || changed);
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
-    getSnapshot: () => ({ bindings, pending: [...pendingOptions.keys()] }),
-    hasChanges: () =>
-      autoSaveArmed &&
-      !taskModelBindingsMatch(bindings, scopedBindings(getSettings())),
+    getSnapshot: () => ({ bindings, pending: [...pendingOptions] }),
+    hasChanges: () => changed,
     save: saveBindings,
   });
   const unregisterAutosave = autosaveContext.register(autosave.participant);
@@ -193,7 +191,7 @@ export function createTaskModelEditor({
   // Auto-save is armed only after a real user edit. Schema defaults are
   // display fallbacks and remain owned by the backend.
   $effect(() => {
-    if (!autoSaveArmed || saveDisabled || pendingOptions.size) {
+    if (!changed || saving || loading || pendingOptions.size) {
       return;
     }
 
