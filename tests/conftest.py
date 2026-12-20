@@ -338,6 +338,7 @@ def _require_loop_started_runtimes_closed(
         return
     runtime_class = runtime_module.Runtime
     original_start = runtime_class.start
+    original_start_async = runtime_class.start_async
     started: list[tuple[Any, Any, tuple[Any, ...]]] = []
 
     def start(runtime: Any, *, defer_background: bool = False) -> None:
@@ -345,7 +346,12 @@ def _require_loop_started_runtimes_closed(
         if _event_loop_running():
             started.append((runtime, runtime.performance, runtime.canonical_databases()))
 
+    async def start_async(runtime: Any, *, defer_background: bool = False) -> None:
+        await original_start_async(runtime, defer_background=defer_background)
+        started.append((runtime, runtime.performance, runtime.canonical_databases()))
+
     monkeypatch.setattr(runtime_class, "start", start)
+    monkeypatch.setattr(runtime_class, "start_async", start_async)
     yield
     leaked = {
         id(runtime)

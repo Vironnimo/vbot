@@ -143,6 +143,7 @@ class Runtime(RuntimeServiceGraph):
         # Every name resolved as an environment credential in this process.
         self._resolved_credential_names: set[str] = set()
         self._close_task: asyncio.Task[None] | None = None
+        self._starting = False
         # Lives as long as the Runtime: a restart keeps coordinating with a
         # data snapshot that is still copying.
         self._snapshot_barrier = SnapshotBarrier()
@@ -154,12 +155,21 @@ class Runtime(RuntimeServiceGraph):
         if self._close_task is not None and not self._close_task.done():
             raise RuntimeError("Runtime is closing")
 
+    def _ensure_not_starting(self) -> None:
+        if self._starting:
+            raise RuntimeError("Runtime is starting")
+
     def start(self, *, defer_background: bool = False) -> None:
         """Start the dependency-ordered service graph, cleaning up a failed bootstrap."""
-        self._ensure_not_closing()
-        if not self._started:
-            self._close_task = None
-        bootstrap(self, defer_background=defer_background)
+        with bootstrap(self, defer_background=defer_background) as open_channels:
+            if open_channels is not None:
+                open_channels()
+
+    async def start_async(self, *, defer_background: bool = False) -> None:
+        """Start the serving graph, opening Channel state off the Event Loop."""
+        with bootstrap(self, defer_background=defer_background) as open_channels:
+            if open_channels is not None:
+                await _RUNTIME_WORKERS.run(open_channels)
 
     def start_background(self) -> None:
         """Warm first-use dependencies and schedule backups after readiness."""
@@ -459,6 +469,7 @@ class Runtime(RuntimeServiceGraph):
         """
         # A concurrent synchronous stop would release services still needed by
         # the async drain. Only aclose() can join that shutdown.
+        self._ensure_not_starting()
         self._ensure_not_closing()
         run_shutdown(self)
 
@@ -468,6 +479,7 @@ class Runtime(RuntimeServiceGraph):
         Caller cancellation propagates only after the shared cleanup settled. A
         later call reports the same outcome without running any step again.
         """
+        self._ensure_not_starting()
         if self._close_task is None:
             self._close_task = asyncio.create_task(
                 run_shutdown_async(self), name="runtime-shutdown"

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -197,18 +197,24 @@ if TYPE_CHECKING:
     from core.subagents._types import SubAgentState
 
 
-def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
-    """Start the runtime and initialise all services.
+@contextmanager
+def bootstrap(
+    runtime: Runtime, *, defer_background: bool = False
+) -> Iterator[Callable[[], None] | None]:
+    """Build the graph around the blocking Channel open, with one failure guard.
 
-    Creates the ``vbot.core`` logger, loads provider and model
-    registries from the resources directory, and signals that the
-    application is ready.  Idempotent — calling ``start()``
-    more than once is a no-op (logged at debug level).
+    The caller runs the yielded operation inline or on the Runtime pool before
+    bootstrap continues. An already started Runtime has no work left.
     """
+    runtime._ensure_not_starting()
+    runtime._ensure_not_closing()
     if runtime._started:
         runtime._open_log_manager().get_logger("core").debug("Runtime already started — skipping")
+        yield None
         return
 
+    runtime._close_task = None
+    runtime._starting = True
     skill_worker: ThreadPoolExecutor | None = None
     try:
         runtime._started_at = datetime.now(UTC)
@@ -224,8 +230,6 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         runtime.logger = runtime._open_log_manager().get_logger("core")
         runtime.logger.debug("Runtime startup initiated")
         protect_retained_debug_artifacts(runtime._storage.data_dir)
-        if runtime._operational_producers == "enabled":
-            runtime._storage.temporary_files.start()
         try:
             remove_interrupted_staging(runtime._storage.data_dir)
         except DatabaseError as exc:
@@ -725,14 +729,12 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
                 skill_loadable, runtime.skills_for, bundled_resource="references/session-search.md"
             ),
         )
-        unanswered_approvals = runtime._chat_sessions.recover_interrupted_runs()
         runtime._chat_run_manager = ChatRunManager(
             persistence=runtime._chat_sessions,
             input_withdrawer=runtime._chat_sessions.remove_accessor_input_async,
             unadmitted_input_withdrawer=runtime._chat_sessions.withdraw_unadmitted_accessor_input,
             admission_validator=runtime._validate_temporary_admission,
         )
-        runtime._chat_run_manager.add_unanswered_approvals(unanswered_approvals)
         runtime.chat_runs = runtime._chat_run_manager
         runtime._scratch_areas = _build_scratch_areas(runtime)
         runtime._recall.observe_runs(runtime._chat_run_manager)
@@ -923,17 +925,10 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             trigger_service=runtime._trigger_service,
             startup_id=runtime._startup_id,
         )
-        auto_resume_plan = (
-            runtime._auto_resume.prepare(enabled=resume_interrupted_runs_enabled(settings))
-            if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled"
-            else AutoResumePlan.empty()
-        )
         # Analyzes restricted Sessions' commands; its analyzer starts on first use.
         runtime._command_checker = CommandChecker(_command_analyzer)
         runtime._computers = ComputerRegistry(runtime._storage.data_dir, agents=runtime._agents)
         runtime._terminal_manager = _build_terminal_manager(runtime)
-        if runtime._operational_producers == "enabled":
-            runtime._start_terminal_manager()
         pipe_launcher = PipeLauncher()
         runtime._command_manager = CommandManager(
             runtime._trigger_service,
@@ -943,18 +938,11 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             ssh_output_allowed=partial(_ssh_command_output_allowed, runtime),
             secrets=runtime._agent_secrets,
         )
-        if runtime._operational_producers == "enabled":
-            runtime._command_manager.start(recover=runtime.safe_startup_mode is None)
         runtime._goal_service = GoalService(
             sessions=runtime._chat_sessions,
             run_manager=runtime._chat_run_manager,
             chat_loop=runtime._chat_loop,
             work_pending=partial(_goal_work_pending, runtime),
-        )
-        # No Run is active yet: goals a previous Runtime left active pause here
-        # unless Auto-Resume keeps them active across the restart.
-        runtime._goal_service.pause_after_restart(
-            skip_addresses=auto_resume_plan.keep_active_goal_addresses
         )
         runtime._goal_service.install()
         runtime._auto_resume.set_goal_service(runtime._goal_service)
@@ -1010,29 +998,55 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         )
         if runtime._extensions is not None:
             runtime._extensions.apply_commands(runtime._command_dispatcher)
-        try:
-            runtime._channel_service = ChannelService(
-                runtime._trigger_service,
-                runtime._chat_sessions,
-                agent_store=runtime._agents,
-                data_root=runtime._storage.data_dir,
-                credential_resolver=runtime.resolve_environment_credential,
-                attachment_store=runtime._attachment_store,
-                command_dispatcher=runtime._command_dispatcher,
-                interaction_dispatcher=runtime._dispatch_channel_interaction,
-                tool_catalog=lambda: runtime.tools.list_tools(include_session_scoped=True),
-            )
-        except (DatabaseUnavailableError, DatabaseCorruptError, OSError) as error:
-            if runtime.safe_startup_mode == "verification" or pending_rename is not None:
-                raise
-            runtime._channel_service_error = f"Channel state unavailable (channels.db): {error}"
-            runtime.logger.warning("%s", runtime._channel_service_error)
-            # A confined shell still withholds the custom token names from saved configs.
-            for channel in ChannelStorage(runtime._storage.data_dir).load_all():
-                runtime._resolved_credential_names.update(
-                    (channel.token_env_var, channel.app_token_env_var)
-                )
-        else:
+        build_channels = partial(
+            ChannelService,
+            runtime._trigger_service,
+            runtime._chat_sessions,
+            agent_store=runtime._agents,
+            data_root=storage.data_dir,
+            credential_resolver=runtime.resolve_environment_credential,
+            attachment_store=runtime._attachment_store,
+            command_dispatcher=runtime._command_dispatcher,
+            interaction_dispatcher=runtime._dispatch_channel_interaction,
+            tool_catalog=lambda: runtime.tools.list_tools(include_session_scoped=True),
+        )
+
+        def open_channels() -> None:
+            try:
+                # Cleanup owns the service even if cancellation arrives while
+                # the worker is reconciling saved conversations.
+                runtime._channel_service = build_channels()
+            except (DatabaseUnavailableError, DatabaseCorruptError, OSError) as error:
+                if runtime.safe_startup_mode == "verification" or pending_rename is not None:
+                    raise
+                runtime._channel_service_error = f"Channel state unavailable (channels.db): {error}"
+                assert runtime.logger is not None
+                runtime.logger.warning("%s", runtime._channel_service_error)
+                # A confined shell still withholds the custom token names from saved configs.
+                for channel in ChannelStorage(storage.data_dir).load_all():
+                    runtime._resolved_credential_names.update(
+                        (channel.token_env_var, channel.app_token_env_var)
+                    )
+
+        yield open_channels
+        # Recovery consumes one-shot Run and Terminal checkpoints and holds
+        # completion wakes. A cancelled Channel open must leave them for the
+        # next start. Finish the handoff before any producer can run.
+        unanswered_approvals = runtime._chat_sessions.recover_interrupted_runs()
+        runtime._chat_run_manager.add_unanswered_approvals(unanswered_approvals)
+        auto_resume_plan = (
+            runtime._auto_resume.prepare(enabled=resume_interrupted_runs_enabled(settings))
+            if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled"
+            else AutoResumePlan.empty()
+        )
+        runtime._goal_service.pause_after_restart(
+            skip_addresses=auto_resume_plan.keep_active_goal_addresses
+        )
+        if runtime._operational_producers == "enabled":
+            runtime._storage.temporary_files.start()
+            runtime._start_terminal_manager()
+            runtime._command_manager.start(recover=runtime.safe_startup_mode is None)
+        if runtime._channel_service is not None:
             if runtime._extensions is not None:
                 runtime._extensions.apply_channels(runtime._channel_service)
             runtime._trigger_service.set_completion_run_relay(
@@ -1251,18 +1265,20 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             except RuntimeError:
                 pass
             else:
-                # No task has run since synchronous bootstrap began. Install
-                # accepted inputs before Cron/Channel tasks receive their first turn.
+                # Install accepted inputs before Cron/Channel tasks receive their first turn.
                 runtime._chat_loop.prepare_accessor_inputs()
                 runtime._auto_resume.coordinate_answer_recovery(
                     runtime._subagent_coordinator.start_answer_recovery
                 )
+    except asyncio.CancelledError as cancellation:
+        startup_error: BaseException = cancellation
     except Exception as error:
         _log_startup_failure(runtime)
         startup_error = error
     else:
         return
     finally:
+        runtime._starting = False
         if skill_worker is not None:
             skill_worker.shutdown(wait=True)
     # Outside the handler, a failed cleanup step's log entry does not repeat the
