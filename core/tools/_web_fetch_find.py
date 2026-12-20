@@ -75,6 +75,14 @@ type _Replacement = tuple[int, int, str]
 
 
 @dataclass(frozen=True, slots=True)
+class MarkdownPage:
+    """The saved page address and whether HTML extraction rewrote link targets."""
+
+    url: str
+    from_html: bool
+
+
+@dataclass(frozen=True, slots=True)
 class FoundText:
     """Where ``find`` text occurs, as ``find_spans`` returns it.
 
@@ -285,20 +293,23 @@ def _search(readable: SearchText, query: str) -> Iterator[tuple[int, int]]:
             yield found.span()
 
 
-def _links_match(passage: str, addresses: list[str], page_url: str) -> bool:
+def _links_match(passage: str, addresses: list[str], page: MarkdownPage) -> bool:
     """Compare complete link targets, allowing the extractor's own-site shortening."""
     if not addresses:
         return True
-    from core.tools._web_fetch_html import site_path
+    from core.tools._web_fetch_html import link_url, site_path
 
     targets = {link["address"] for link in _INLINE.finditer(passage) if link["target"]}
     try:
         for address in addresses:
             if address in targets:
                 continue
-            if address.startswith("#"):
-                address = urljoin(page_url, address)
-            if site_path(address, page_url) not in targets:
+            if address.startswith("#") and len(address) > 1:
+                address = urljoin(page.url, address)
+            if page.from_html and "utm_" in address:
+                # Match the campaign cleanup applied to links in HTML only.
+                address = link_url(address, page.url)
+            if address not in targets and site_path(address, page.url) not in targets:
                 return False
         return True
     except ValueError:
@@ -307,7 +318,7 @@ def _links_match(passage: str, addresses: list[str], page_url: str) -> bool:
 
 
 def _matches(
-    text: str, readable: SearchText, find: str, *, markdown_url: str | None, offset: int
+    text: str, readable: SearchText, find: str, *, markdown: MarkdownPage | None, offset: int
 ) -> Iterator[_Match]:
     """Yield literal and readable-text matches together in page order."""
     literal = (
@@ -324,7 +335,7 @@ def _matches(
         if match.start >= offset:
             matched = True
             yield match
-    if markdown_url is not None and not matched:
+    if markdown is not None and not matched:
         replacements, addresses = _presentation(find)
         query = _fold(find, replacements).text.strip()
         if query != plain:
@@ -333,16 +344,16 @@ def _matches(
                 # The syntax after the match, such as a link's target, ends where
                 # the next readable character starts.
                 passage = text[start : readable.resume(found[1])]
-                if start >= offset and _links_match(passage, addresses, markdown_url):
+                if start >= offset and _links_match(passage, addresses, markdown):
                     yield _match(text, (start, end), readable.text, found, query)
 
 
 def literal_spans(
-    text: str, find: str, *, markdown_url: str | None, offset: int
+    text: str, find: str, *, markdown: MarkdownPage | None, offset: int
 ) -> Iterator[tuple[int, int]]:
     """Yield distinct source occurrences without retaining a large page's matches."""
-    readable = _readable(text, markdown_url is not None)
-    matches = _matches(text, readable, find, markdown_url=markdown_url, offset=offset)
+    readable = _readable(text, markdown is not None)
+    matches = _matches(text, readable, find, markdown=markdown, offset=offset)
     pending: tuple[int, int] | None = None
     for match in matches:
         if pending and match.start < pending[1]:
@@ -355,21 +366,21 @@ def literal_spans(
         yield pending
 
 
-def find_spans(text: str, find: str, *, markdown_url: str | None, offset: int = 0) -> FoundText:
+def find_spans(
+    text: str, find: str, *, markdown: MarkdownPage | None, offset: int = 0
+) -> FoundText:
     """Return where ``find`` matches ``text`` from ``offset`` on.
 
-    ``markdown_url`` is the page URL of a Markdown rendering, or None for plain text.
+    ``markdown`` describes a Markdown rendering, or None for plain text.
     A query not found as written that holds ``|`` between two characters is
     searched as the alternatives it separates. Overlapping matches merge into one
     range.
     """
-    readable = _readable(text, markdown_url is not None)
-    matches = list(_matches(text, readable, find, markdown_url=markdown_url, offset=offset))
+    readable = _readable(text, markdown is not None)
+    matches = list(_matches(text, readable, find, markdown=markdown, offset=offset))
     alternatives = () if matches else pipe_alternatives(find)
     for alternative in alternatives:
-        matches.extend(
-            _matches(text, readable, alternative, markdown_url=markdown_url, offset=offset)
-        )
+        matches.extend(_matches(text, readable, alternative, markdown=markdown, offset=offset))
     matches.sort(key=lambda match: (match.start, match.end))
     merged: list[tuple[int, int]] = []
     for match in matches:

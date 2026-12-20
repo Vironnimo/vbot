@@ -19,6 +19,7 @@ from core.storage.temp_files import (
 )
 from core.tools._web_fetch_find import (
     MAX_FIND_CHARS,
+    MarkdownPage,
     find_spans,
     literal_spans,
     looks_like_pattern,
@@ -385,9 +386,11 @@ def _passages_text(text: str, windows: list[tuple[int, int]]) -> str:
     return _PASSAGE_SEPARATOR.join(text[first:last] for first, last in windows)
 
 
-def _markdown_url(snapshot: dict[str, Any]) -> str | None:
-    """Only Markdown views resolve link targets against the final page URL."""
-    return None if snapshot.get("source") in _PLAIN_SOURCES else snapshot["url"]
+def _markdown_page(snapshot: dict[str, Any]) -> MarkdownPage | None:
+    source = snapshot.get("source")
+    if source in _PLAIN_SOURCES:
+        return None
+    return MarkdownPage(snapshot["url"], from_html=source in {"direct-html", "browser"})
 
 
 def _find_guidance(queries: Collection[str]) -> str:
@@ -407,9 +410,9 @@ def _find_terms(
     max_chars: int,
     max_tokens: float | None,
 ) -> dict[str, Any]:
-    markdown_url = _markdown_url(snapshot)
+    markdown = _markdown_page(snapshot)
     streams = {
-        term: literal_spans(text, term, markdown_url=markdown_url, offset=offset)
+        term: literal_spans(text, term, markdown=markdown, offset=offset)
         for term in dict.fromkeys(terms)
     }
     # Allocate one occurrence per term each round. Shorter lists finish naturally
@@ -509,7 +512,7 @@ def _find_text(
         return "\n\n".join(parts)
 
     # Plain text and code, and document text, carry no Markdown syntax to read past.
-    found = find_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset)
+    found = find_spans(text, find, markdown=_markdown_page(snapshot), offset=offset)
     for position, match_end in found.spans:
         first, last = _passage_window(text, offset, position, match_end, size)
         if spans and first <= spans[-1][1] + _ADJACENT_CHARS:
@@ -651,7 +654,7 @@ def read_page(
     notes = []
     if text and (decoded := arguments.get("decoded_terms")):
         assert isinstance(find, str)
-        matches = literal_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset)
+        matches = literal_spans(text, find, markdown=_markdown_page(snapshot), offset=offset)
         if len(find) > MAX_FIND_CHARS or next(matches, None) is None:
             find = decoded
             notes.append("Read find as a JSON list of search terms.")
@@ -664,7 +667,7 @@ def read_page(
         if (
             alternatives
             and next(
-                literal_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset), None
+                literal_spans(text, find, markdown=_markdown_page(snapshot), offset=offset), None
             )
             is None
         ):

@@ -78,7 +78,8 @@ def _attr(node: Tag, name: str) -> str:
     return " ".join(str(item) for item in value) if isinstance(value, list) else str(value or "")
 
 
-def _safe_url(value: str, base: str) -> str:
+def link_url(value: str, base: str) -> str:
+    """Resolve a rendered HTML link and drop its campaign parameters."""
     value = value.strip()
     if not value or value.startswith("#"):
         return ""
@@ -300,7 +301,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                 label = title.get_text(" ", strip=True) if isinstance(title, Tag) else ""
             if not label:
                 label = node.get_text(" ", strip=True)[:1000]
-            href = _safe_url(_attr(node, "src"), base) if node.name == "iframe" else ""
+            href = link_url(_attr(node, "src"), base) if node.name == "iframe" else ""
             node.replace_with(
                 f" [Embedded {node.name}: {label or 'visual content'}"
                 f"{': ' + href if href else ''}] "
@@ -325,14 +326,14 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                     .strip()
                     .split(" ")[0]
                 )
-            src = _safe_url(src, base)
+            src = link_url(src, base)
             node["src"] = src and site_path(src, page_url)
             node["alt"] = (_attr(node, "alt") or _attr(node, "title") or "Image")[:500]
             node.attrs.pop("title", None)
             if not node["src"]:
                 node.replace_with(f" [Image: {node['alt']}; embedded image omitted] ")
         elif node.name == "a":
-            target = _safe_url(_attr(node, "href"), base)
+            target = link_url(_attr(node, "href"), base)
             if target:
                 node["href"] = site_path(target, page_url)
                 node.attrs.pop("title", None)
@@ -418,7 +419,7 @@ def extract_views(
     soup = BeautifulSoup(html.lstrip("\ufeff \t\r\n"), "html.parser")
     metadata = _metadata(soup)
     base_tag = soup.find("base", href=True)
-    base = _safe_url(_attr(base_tag, "href"), url) if isinstance(base_tag, Tag) else url
+    base = link_url(_attr(base_tag, "href"), url) if isinstance(base_tag, Tag) else url
     base = base or url
     if redirect := _redirect_reference(soup):
         metadata["redirect_reference"] = redirect
