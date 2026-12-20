@@ -471,6 +471,17 @@ async def test_python_reads_whole_values_in_json_and_spreadsheets(
         await tool.dispatch(context, {"url": "https://example.com/data.xlsx"})
     )
     assert "Bob\t42\t=1+2\tIW2=9" in sheet["content"]
+    _serve(
+        monkeypatch, content_type="application/octet-stream", content=xlsx_bytes(missing_sheet=True)
+    )
+    partial = assert_success_envelope(
+        await tool.dispatch(context, {"url": "https://example.com/partial.xlsx"})
+    )
+    assert "South" in partial["note"] and "South" not in partial["content"]
+    found = assert_success_envelope(
+        await tool.dispatch(make_context(tmp_path), {"ref": partial["ref"], "find": "South"})
+    )
+    assert "shown" not in found and "South" in found["note"]
 
 
 @pytest.mark.asyncio

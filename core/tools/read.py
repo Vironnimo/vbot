@@ -678,7 +678,7 @@ def _read_extracted_document(
     layer) becomes an explicit note.
     """
     try:
-        extracted = extract_document_text(raw, kind)
+        document = extract_document_text(raw, kind)
     except ExtractionLimitExceededError as error:
         return tool_failure(
             "document_too_large",
@@ -688,29 +688,43 @@ def _read_extracted_document(
     except ExtractionError as error:
         if not identified:
             return None
+        recovery = (
+            "Ask the user for an intact workbook."
+            if kind == "xlsx"
+            else "Report the file to the user instead of retrying."
+        )
         return tool_failure(
             "document_unreadable",
             f"The text of {label} cannot be extracted. "
-            f"{unreadable_document_problem(kind, error, len(raw))} "
-            "Report the file to the user instead of retrying.",
+            f"{unreadable_document_problem(kind, error, len(raw))} {recovery}",
         )
+
+    def success(data: JsonObject) -> JsonObject:
+        result = tool_success(data)
+        return with_call_note(result, document.warning) if document.warning else result
 
     header = f"[Extracted text from {label} ({document_label(kind)})]:"
     try:
         if arguments.get("pattern") is not None:
             page = render_matching_text(
-                extracted, arguments, label, prefix=f"{header}\n", programmatic=programmatic
+                document.text,
+                arguments,
+                f"the readable part of {label}" if document.warning else label,
+                prefix=f"{header}\n",
+                programmatic=programmatic,
             )
-            return tool_success(page.data())
+            if document.warning:
+                page = replace(page, search_incomplete=True)
+            return success(page.data())
         if programmatic:
-            return tool_success(program.read_text(extracted, arguments))
+            return success(program.read_text(document.text, arguments))
         position = read_position(arguments)
         limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
     except ValueError as error:
         return tool_failure("invalid_arguments", str(error))
 
     page = render_text_page(
-        extracted,
+        document.text,
         position.line,
         limit,
         number=False,
@@ -719,7 +733,7 @@ def _read_extracted_document(
     )
     if not page.content.strip():
         page = replace(page, content="(no extractable text)")
-    return tool_success(page.prefixed(f"{header}\n").data())
+    return success(page.prefixed(f"{header}\n").data())
 
 
 def _read_image(

@@ -322,7 +322,7 @@ def _fetch_document_result(
     if kind is None:
         return None
     try:
-        extracted = extract_document_text(data, kind)
+        document = extract_document_text(data, kind)
     except ExtractionLimitExceededError as error:
         return tool_failure(
             "document_too_large",
@@ -340,8 +340,11 @@ def _fetch_document_result(
         )
 
     # A trailing tab can be an empty spreadsheet cell.
-    content = extracted if programmatic else extracted.strip()
-    return tool_success({"content": content, "url": url, "source": "document"})
+    content = document.text if programmatic else document.text.strip()
+    result: JsonObject = {"content": content, "url": url, "source": "document"}
+    if document.warning:
+        result["warnings"] = [document.warning]
+    return tool_success(result)
 
 
 def _redirect_stub_message(url: str, target: str) -> str:
