@@ -183,17 +183,23 @@ class RequestState:
 
     # Measured for the first Tool pin, a Quick Chat image or the Scratch announcement.
     startup_catalog: tuple[int, bool, LiveToolCatalog] | None = None
+    # Ready app names participate in search but never acquire a loadable schema.
+    tool_groups: frozenset[str] = frozenset()
 
     @property
     def loadable_tools(self) -> dict[str, JsonObject]:
         """The definitions a ``load_tools`` call may return now, by registry name."""
-        if self.tool_epoch is None or not self.tool_loads:
+        if self.tool_epoch is None or self.tool_loads is None:
             return {}
-        return {
-            name: change.definition
-            for name in self.tool_epoch.loadable_names
-            if (change := self.tool_loads.get(name)) is not None and change.definition is not None
-        }
+        entries: dict[str, JsonObject] = {}
+        for name in self.tool_epoch.loadable_names:
+            if name in self.tool_groups:
+                entries[name] = {"name": name}
+            elif (
+                change := self.tool_loads.get(name)
+            ) is not None and change.definition is not None:
+                entries[name] = change.definition
+        return entries
 
     @property
     def unloadable_tools(self) -> frozenset[str]:

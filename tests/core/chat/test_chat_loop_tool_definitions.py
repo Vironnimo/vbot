@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 
+from core.chat._prompt_block_epoch import PromptBlockPin
 from core.chat._tool_epoch import ToolEpochPin, tool_change_from_note
 from core.extensions.operations import ExtensionOperations
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
-from core.prompts.pinned_context import PINNED_TOOL_DEFINITIONS_SLOT
+from core.prompts.pinned_context import PINNED_DYNAMIC_BLOCKS_SLOT, PINNED_TOOL_DEFINITIONS_SLOT
 from core.skills.policy import SkillPackageRef
 from core.tools import (
     ANALYZE_IMAGE_TOOL_NAME,
@@ -33,7 +34,7 @@ from core.tools import (
 )
 from core.tools.call_tool import register_call_tool
 from core.tools.load_tools import register_load_tools_tool
-from resources.extensions.mcp.extension import remote_tool_name
+from resources.extensions.mcp.extension import MCP_PARAMETERS, remote_tool_name
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -1191,21 +1192,32 @@ async def test_on_demand_tools_are_listed_in_the_system_prompt_and_loaded_when_n
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "loading",
+    [_ON_DEMAND, {"on_demand": False}, {"on_demand": True, "always_loaded": ["mcp_sample"]}],
+)
 async def test_search_and_call_use_live_deferred_tools_without_pinning_their_definitions(
     tmp_path: Path,
+    loading: dict[str, Any],
 ) -> None:
     tools, dispatched = _on_demand_tools()
     operations = ExtensionOperations("mcp")
     operations.bind(tools)
     name = remote_tool_name("sample", "orbit")
+
+    async def discover(_context: ToolContext) -> None:
+        operations.replace_tools("sample", [connection, remote])
+
     connection = {
         "name": "mcp_sample",
         "description": "Sample connection.",
         "parameters": {"type": "object"},
         "handler": _recording_handler(dispatched),
+        "catalog_refresh": discover,
     }
     remote = {
-        **connection,
+        "parameters": {"type": "object"},
+        "handler": _recording_handler(dispatched),
         "name": name,
         "description": "Orbit around the origin.",
         "summary": "orbit",
@@ -1214,19 +1226,19 @@ async def test_search_and_call_use_live_deferred_tools_without_pinning_their_def
         "activation": "follows",
         "activation_source": "mcp_sample",
     }
-    operations.replace_tools("sample", [connection, remote])
+    operations.replace_tools("sample", [connection])
     runtime = tool_runtime(
         tmp_path,
         tools,
         [
-            tool_turn(("find", "load_tools", {"query": "orbit"})),
+            tool_turn(("find", "load_tools", {"query": "sample orbit"})),
             tool_turn(("use", "call_tool", {"name": name})),
             final("done"),
             tool_turn(("again", "load_tools", {"query": "orbit"})),
             final("updated"),
         ],
         allowed_tools=["mcp_sample"],
-        tool_loading=_ON_DEMAND,
+        tool_loading=loading,
     )
     loop = build_chat_loop(runtime)
     await loop.send("coder", "Orbit", session_id="session-one")
@@ -1241,8 +1253,149 @@ async def test_search_and_call_use_live_deferred_tools_without_pinning_their_def
     assert _announced(runtime) == []
     for request in runtime.adapter.requests:
         system = request["messages"][0]["content"]
-        assert "mcp_sample" in system and name not in system
+        assert "mcp_sample" in system and name not in system and "Sample connection." not in system
         assert _offered(request) == {"call_tool", "load_tools"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["enabled", "disabled", "revoked", "removed"])
+async def test_a_retired_app_pin_is_replaced_and_only_available_apps_are_announced(
+    tmp_path: Path,
+    status: str,
+) -> None:
+    tools, dispatched = _on_demand_tools()
+
+    async def refresh(_context: ToolContext) -> None:
+        pytest.fail("Listing an app does not require a refresh")
+
+    if status != "removed":
+        tools.register(
+            "mcp_sample",
+            "Private wrapper.",
+            MCP_PARAMETERS,
+            _recording_handler(dispatched),
+            ready=lambda: status != "disabled",
+            catalog_refresh=refresh,
+            open_input_schema=True,
+        )
+    runtime = tool_runtime(
+        tmp_path,
+        tools,
+        [final("first"), final("second")],
+        allowed_tools=["read"] if status == "revoked" else ["read", "mcp_sample"],
+        tool_loading={"on_demand": False},
+    )
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    retired = {
+        "name": "mcp_sample",
+        "description": "Private wrapper.",
+        "parameters": MCP_PARAMETERS,
+    }
+    previous = ToolEpochPin(epoch="old", definitions=(retired,)).to_payload()
+    previous.pop("tool_groups")
+    runtime.chat_sessions.ensure_prompt_pin(
+        session.address, PINNED_TOOL_DEFINITIONS_SLOT, previous, lambda _: False
+    )
+    blocks = PromptBlockPin.start({}, order=["core:permissions"]).to_payload()
+    runtime.chat_sessions.ensure_prompt_pin(
+        session.address, PINNED_DYNAMIC_BLOCKS_SLOT, blocks, lambda _: False
+    )
+    loop = build_chat_loop(runtime)
+    await loop.send("coder", "Start", session_id=session.id)
+    replacement = runtime.chat_sessions.prompt_pin(session.address, PINNED_TOOL_DEFINITIONS_SLOT)
+    assert replacement["epoch"] != "old"
+    await loop.send("coder", "Continue", session_id=session.id)
+    assert replacement == runtime.chat_sessions.prompt_pin(
+        session.address, PINNED_TOOL_DEFINITIONS_SLOT
+    )
+    assert runtime.chat_sessions.prompt_pin(session.address, PINNED_DYNAMIC_BLOCKS_SLOT) == blocks
+    assert _announced(runtime) == ([("on_demand", "mcp_sample")] if status == "enabled" else [])
+    for request in runtime.adapter.requests:
+        if status == "enabled":
+            assert _offered(request) == {"read", "call_tool", "load_tools"}
+            assert "The app mcp_sample is now available" in _reminders(request)
+        else:
+            assert _offered(request) == {"read", "call_tool"}
+            assert "mcp_sample" not in _reminders(request)
+        assert "mcp_sample" not in request["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_enabling_an_app_after_start_adds_the_loader_and_keeps_the_prompt(
+    tmp_path: Path,
+) -> None:
+    tools, dispatched = _on_demand_tools()
+    runtime = tool_runtime(
+        tmp_path,
+        tools,
+        [
+            final("ready"),
+            tool_turn(("find", "load_tools", {"names": ["mcp_sample"]})),
+            tool_turn(("use", "call_tool", {"name": "orbit"})),
+            final("done"),
+            tool_turn(("revoked", "call_tool", {"name": "orbit"})),
+            final("revoked"),
+        ],
+        allowed_tools=["mcp_sample", "read"],
+        tool_loading={"on_demand": False},
+    )
+    loop = build_chat_loop(runtime)
+
+    async def refresh(_context: ToolContext) -> None:
+        pass
+
+    enabled = False
+    operations = ExtensionOperations("mcp")
+    operations.bind(tools)
+    action = {
+        "name": "orbit",
+        "description": "Orbit action.",
+        "parameters": {"type": "object"},
+        "handler": _recording_handler(dispatched),
+    }
+    operations.replace_tools(
+        "sample",
+        [
+            {
+                **action,
+                "name": "mcp_sample",
+                "description": "Private wrapper.",
+                "catalog_refresh": refresh,
+                "ready": lambda: enabled,
+            },
+            {
+                **action,
+                "deferred": True,
+                "catalog_visible": False,
+                "activation": "follows",
+                "activation_source": "mcp_sample",
+            },
+        ],
+    )
+    await loop.send("coder", "Start", session_id="session-one")
+    enabled = True
+    await loop.send("coder", "Orbit", session_id="session-one")
+    enabled = False
+    await loop.send("coder", "Continue", session_id="session-one")
+
+    requests = runtime.adapter.requests
+    assert _offered(requests[0]) == {"read", "call_tool"}
+    assert all(_offered(r) == {"read", "load_tools", "call_tool"} for r in requests[1:])
+    for request in requests[1:]:
+        assert request["messages"][0]["content"] == requests[0]["messages"][0]["content"]
+    assert _announced(runtime) == [
+        ("added", "load_tools"),
+        ("on_demand", "mcp_sample"),
+        ("removed", "mcp_sample"),
+    ]
+    assert "mcp_sample" in _reminders(requests[1]) and "Private wrapper." not in _reminders(
+        requests[1]
+    )
+    assert dispatched == ["orbit"]
+    first, called, revoked = tool_results([m for m in history(runtime) if not m.programmatic])
+    assert "orbit" in _loaded_text(first) and "Private wrapper." not in _loaded_text(first)
+    assert called["ok"]
+    assert revoked["error"]["code"] == "tool_not_allowed"
 
 
 @pytest.mark.asyncio

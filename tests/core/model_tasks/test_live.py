@@ -134,6 +134,7 @@ class FakeVoice:
     """The voice Agent's Run: Tool calls reach the call the way the registry routes them."""
 
     agent_id = "live-voice"
+    app_catalog = ""
     secret_masker = EMPTY_MASKER
 
     def __init__(self, hosts: LiveToolHosts, *, tools: Any = VOICE_TOOLS) -> None:
@@ -1108,6 +1109,7 @@ class FakeChat:
 
     def __init__(self, hosts: LiveToolHosts) -> None:
         self.hosts = hosts
+        self.app_catalog = ""
         self.started: list[dict[str, Any]] = []
         self.voices: list[FakeVoice] = []
         self.error: Exception | None = None
@@ -1126,7 +1128,11 @@ class FakeChat:
         self.started.append(
             {"agent_id": agent_id, "model": model, "title": title, "extra_tools": extra_tools}
         )
-        voice = FakeVoice(self.hosts, tools=[*VOICE_TOOLS, *({"name": n} for n in extra_tools)])
+        tools = [*VOICE_TOOLS, *({"name": n} for n in extra_tools)]
+        if self.app_catalog:
+            tools.extend([{"name": "load_tools"}, {"name": "call_tool"}])
+        voice = FakeVoice(self.hosts, tools=tools)
+        voice.app_catalog = self.app_catalog
         voice.on_cancel = on_cancel
         self.voices.append(voice)
         return voice
@@ -1549,6 +1555,45 @@ async def test_the_backend_choice_decides_what_the_voice_model_gets(
     assert [started["extra_tools"] for started in chat.started] == [extra_tools]
     assert {key: opened[0][key] for key in expected} == expected
     await call.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "backend", "recipient"),
+    [
+        (XAI_TARGET, "none", "voice"),
+        (GOOGLE_TARGET, "vbot", "voice"),
+        (OPENAI_TARGET, "openai", "hosted"),
+        (OPENAI_TARGET, "vbot", None),
+    ],
+)
+async def test_app_catalog_goes_only_to_the_model_offered_the_voices_tools(
+    target: str,
+    backend: str,
+    recipient: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = target.split("/", 1)[0]
+    relay = provider != "openai"
+    opened = _opening(monkeypatch, f"open_{provider}_live_wire", FakeWire(relay=relay))
+    model = _GEMINI_THINKING if provider == "google" else None
+    options = {"backend": backend}
+    if backend == "openai":
+        options["openai_backend_model"] = "gpt-5.6-terra"
+    service, chat = _service(FakeModelTasks(target=target, options=options, model=model))
+    chat.app_catalog = "- App: mcp_studio — Blender"
+    call = await service.start_call(
+        media="relay" if relay else "webrtc", offer_sdp=None if relay else OFFER, host=FakeHost()
+    )
+    await call.close()
+
+    [setup] = opened
+    hosted = setup.get("backend")
+    assert (chat.app_catalog in setup["instructions"]) == (recipient == "voice")
+    assert bool(hosted and chat.app_catalog in hosted.instructions) == (recipient == "hosted")
+    instructions = hosted.instructions if hosted else setup["instructions"]
+    for name in ("load_tools", "call_tool"):
+        assert (name in instructions) == (recipient is not None)
 
 
 @pytest.mark.asyncio

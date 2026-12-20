@@ -184,10 +184,18 @@ The following rows cover the API 30 additions and revised sentences in the three
 | Shell Review: `Other ask reasons, such as missing_authority...` | A review failure is not the same as a Model deciding that the command needs confirmation. |
 | Shell Review: `A successful Model judgment also reports...` | Fallback results have no probability or Model fields; callers must not assume them. |
 | MCP: `Repeat the same target options...before extensions...` | Flags following an operation belong to its dynamic schema; leading target flags keep follow-up calls on the same server. |
+| MCP: `Each enabled connection ...` / `Use load_tools ...` / `Follow the returned offset ...` / `Pass the returned Tool name ...` | Explains how to browse an app and invoke an action even with ordinary On-demand loading off. |
+| MCP: `Search for resources ...` / `For a resource ...` / `Prompt messages ...` / `The app name ...` | Maps protocol content to the common search interface, attributes external data and distinguishes access from execution. |
+| MCP: `In the WebUI, open ...` / `Read a resource ...` / `A connectivity test ...` | Identify the category and acting Agent and separate application reads from connection checks. |
+| MCP: `Inside a Session ...` / `Only that Session ...` / `For a running call ...` / `Stopping cannot undo ...` | Name the shared result reader, ownership boundary and effect of a stop. |
+| MCP: `Read a resource with ...` / `Setting the last missing credential ...` | Give CLI operations and state when an enabled connection starts again. |
 | MCP: `To check an existing connection, take its id from list...` and full commands. | Gives an executable discovery/check workflow with ids taken from actual results. |
 | MCP: `Replace <job-id> with the job_id returned by test...` | Starting the asynchronous check does not establish its outcome. |
 | MCP: `A completed connectivity check verifies catalog access and health...` | Prevents reporting an application task as verified from a protocol health check alone. |
-| MCP: `inspect reads the cached catalog without connecting...` | Explains offline catalog inspection and how to reach additional result pages. |
+| MCP: `inspect reads the cached catalog without connecting...` | Explains offline catalog inspection. |
+| MCP: `By default, --query ...` / `Omit for a Tool page ...` | Prevents treating a preview of the other categories as a complete search result. |
+| MCP: `To search one category ...` / `Choose kind to search ...` / `Search names, descriptions and URIs.` | Names the category selector and searchable fields, including Resource URIs. |
+| MCP: `For the next page ...` | Keeps the query and category stable while advancing by the supplied offset. |
 
 Factory, MCP and Swarm usage guides originated in the central `vbot-docs` references and now include owner-specific CLI workflows. KeePassXC and 1Password retain their previous setup guidance in separate owner files, with each shared introduction naming just its owner. Existing Computer Use Tool instructions and its separate workflow Skill are unchanged apart from the usage guide's setup and CLI management guidance above.
 

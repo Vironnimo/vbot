@@ -103,6 +103,19 @@ class TaskRun:
     kept: bool = False
 
 
+@dataclass(eq=False)
+class TaskOwner:
+    """Minimal authority retained for explicit reads after a TaskRun completes."""
+
+    scope: str | tuple[str | None, str, str]
+    tool: str
+    deadline: float | None
+    running: bool = True
+
+    def expired(self) -> bool:
+        return self.deadline is not None and _clock() >= self.deadline
+
+
 class TaskHandle(types.Result):
     """The Tasks extension's answer to a Tool call: a task instead of the result."""
 

@@ -105,6 +105,35 @@ async def test_direct_remote_dispatch_rechecks_revoked_parent(context_service, h
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_known_tool_reconnects_and_checks_the_new_definition_before_dispatch(
+    context_service, host, monkeypatch, changed
+):
+    service, registry, runner, calls = context_service
+    runner.state = "failed"
+    name = remote_tool_name("example", "inspect")
+
+    async def reconnect():
+        assert not calls
+        if changed:
+            runner.catalog["tools"][0]["inputSchema"]["properties"]["value"]["type"] = "integer"
+        service._publish(runner, runner.catalog)
+        runner.state = "connected"
+
+    monkeypatch.setattr(runner, "_connected", reconnect)
+    result = await registry.dispatch(
+        replace(context(host), tool_name=name), {"value": "sentinel"}, allowed_tools(registry, host)
+    )
+    assert runner.state == "connected"
+    if changed:
+        assert result["error"]["code"] == "mcp_tool_changed"
+        assert not calls
+    else:
+        assert result["ok"]
+        assert calls == [("tools/call", {"name": "inspect", "arguments": {"value": "sentinel"}})]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("entry", "change"),
     [

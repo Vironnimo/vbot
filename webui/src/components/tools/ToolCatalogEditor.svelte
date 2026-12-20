@@ -56,7 +56,12 @@
       .map((group) => ({
         ...group,
         members: group.members.filter((tool) =>
-          [tool.name, tool.description, toolExtension(tool), familyLabel(group)]
+          [
+            tool.name,
+            toolDescription(tool),
+            toolExtension(tool),
+            familyLabel(group),
+          ]
             .join(' ')
             .toLocaleLowerCase()
             .includes(search.trim().toLocaleLowerCase()),
@@ -70,6 +75,11 @@
     onSetAll ??
       (onToggleGroup && ((next, members) => onToggleGroup(members, next))),
   );
+
+  function toolDescription(tool) {
+    if (!tool.is_app) return tool.description;
+    return tool.summary === tool.name ? '' : tool.summary;
+  }
 
   function rank(id) {
     const i = order.indexOf(id);
@@ -171,6 +181,7 @@
 
 <!-- The Tool's Checkbox row; the wrapper anchors its hover card. -->
 {#snippet toolRow(tool, status, source)}
+  {@const description = toolDescription(tool)}
   <div
     class="tool-access-chip-wrap"
     class:is-unavailable={tool.ready === false}
@@ -202,7 +213,8 @@
     </Checkbox>
     <div class="floating-card tool-access-tip" use:floatingHoverCard>
       <strong>{tool.name}</strong>
-      {#if tool.description}<p>{tool.description}</p>{/if}
+      {#if description}<p>{description}</p>{/if}
+      {#if tool.is_app}<p>{t('toolAccess.activation.app')}</p>{/if}
       <dl class="tool-access-facts">
         <div>
           <dt>{t('toolAccess.facts.source')}</dt>

@@ -26,7 +26,7 @@ from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 from core.tools.tools import ToolContext, ToolRegistry, read_media_artifact, run_tool_worker
 from core.utils.ids import is_safe_id, new_id
 
-from ._invocation import CANONICAL_CONTEXT
+from ._invocation import CANONICAL_CONTEXT, ScopedReply
 from ._views import Part, body_parts, compact, error_text, join_parts, payload_view, view_size
 
 RESULT_VIEW_CHARACTERS = 6000
@@ -46,10 +46,7 @@ RESULT_MISSING = (
     "original call only if it changes nothing."
 )
 
-RESULT_DENIED = (
-    "read was not run: that saved result belongs to the MCP connection {connection}. "
-    "Read it with mcp_{connection}."
-)
+RESULT_DENIED = "read was not run: that saved result belongs to the MCP connection {connection}."
 
 POINTER_INVALID = (
     "read was not run: pointer {pointer} does not select a value; {reason}. "
@@ -66,12 +63,23 @@ READ_TOO_LARGE = (
     "This selection is too large to show. Read a deeper pointer, fewer fields, or a smaller limit."
 )
 
+READ_UNAVAILABLE = "Only a preview is shown. This Run cannot read the complete saved result."
+
 
 class _PointerError(ValueError):
     def __init__(self, reached: str, reason: str) -> None:
         super().__init__(reason)
         self.reached = reached
         self.reason = reason
+
+
+def _read_call(context: ToolContext, connection: str, identifier: str) -> dict[str, Any] | None:
+    """Management still uses the connection's own read action."""
+    if (CANONICAL_CONTEXT.get() or context).tool_name == f"mcp_{connection}":
+        return {"action": "read", "result_id": identifier}
+    if not context.can_call("background_tasks"):
+        return None
+    return {"tool": "background_tasks", "action": "read", "id": identifier}
 
 
 def _reference_edge(text: str, end: int, *, forward: bool = False) -> int:
@@ -212,20 +220,23 @@ class ContentStore:
         view = payload_view(preserved)
         if view_size(view) <= RESULT_VIEW_CHARACTERS:
             return view, artifacts
-        identifier = self.attach(preserved, context, connection, source)
+        identifier = self.attach(
+            preserved,
+            context,
+            connection,
+            source,
+            required_tools=payload.required_tools if isinstance(payload, ScopedReply) else (),
+        )
+        read = _read_call(context, connection, identifier)
         rendered = body_parts(preserved)
         if rendered is None:
-            receipt = {
+            return {
                 "result_id": identifier,
                 "complete": False,
                 "preview": self._preview(preserved),
-                "read": {"action": "read", "result_id": identifier},
-            }
-        else:
-            receipt = self._text_start(identifier, view, rendered[0])
-        if (CANONICAL_CONTEXT.get() or context).tool_name != f"mcp_{connection}":
-            receipt["read_tool"] = f"mcp_{connection}"
-        return receipt, artifacts
+                **({"read": read} if read else {"note": READ_UNAVAILABLE}),
+            }, artifacts
+        return self._text_start(identifier, view, rendered[0], read), artifacts
 
     async def error_report(
         self,
@@ -245,19 +256,26 @@ class ContentStore:
             or len(text) <= shown + 200
         ):
             return text, artifacts
-        identifier = self.attach(preserved, context, connection, source)
-        call: dict[str, Any] = {"action": "read", "result_id": identifier}
+        identifier = self.attach(
+            preserved,
+            context,
+            connection,
+            source,
+            required_tools=payload.required_tools if isinstance(payload, ScopedReply) else (),
+        )
+        call = _read_call(context, connection, identifier)
         rendered = body_parts(preserved)
         parts = rendered[0] if rendered is not None else []
         head = _reference_edge(text, ERROR_HEAD_CHARACTERS)
         tail = _reference_edge(text, len(text) - ERROR_TAIL_CHARACTERS, forward=True)
-        if len(parts) == 1 and parts[0].pointer is not None and not parts[0].prefix:
+        if call and len(parts) == 1 and parts[0].pointer is not None and not parts[0].prefix:
             call.update(pointer=parts[0].pointer, offset=head)
         omitted = tail - head
+        more = f". Read the complete report with {compact(call)}" if call else ""
         return (
-            f"{text[:head]}\n[... {omitted} characters omitted; read the "
-            f"complete report with mcp_{connection} {compact(call)} ...]\n{text[tail:]}"
-        ), artifacts
+            f"{text[:head]}\n[... {omitted} characters omitted{more} ...]\n{text[tail:]}",
+            artifacts,
+        )
 
     @staticmethod
     def attach(
@@ -265,16 +283,28 @@ class ContentStore:
         context: ToolContext,
         connection: str,
         source: str | None = None,
+        *,
+        required_tools: tuple[str, ...] = (),
     ) -> str:
         """Keep a complete payload with its Tool Result for ``read``; return its id."""
-        return context.attach_result_payload(
-            {"connection": connection, "source": source, "payload": payload}
-        )
+        document: dict[str, Any] = {"connection": connection, "source": source, "payload": payload}
+        # Protocol followers such as Resources do not have a remote Tool name.
+        if source is None and context.tool_name != f"mcp_{connection}":
+            from ._standard import referenced_tool
+
+            document["source_tool"] = context.tool_name
+            reference = referenced_tool(connection, context.tool_name, context.public_arguments)
+            if reference is not None:
+                required_tools = (*required_tools, reference)
+        if required_tools:
+            document["required_tools"] = list(required_tools)
+        return context.attach_result_payload(document)
 
     @staticmethod
-    def _text_start(identifier: str, view: dict[str, Any], parts: list[Part]) -> dict[str, Any]:
+    def _text_start(
+        identifier: str, view: dict[str, Any], parts: list[Part], read: dict[str, Any] | None
+    ) -> dict[str, Any]:
         """Show the start of a large text result and the reads that continue it."""
-        read = {"action": "read", "result_id": identifier}
         result: dict[str, Any] = {"result_id": identifier}
         large = []
         for key, value in view.items():
@@ -285,6 +315,8 @@ class ContentStore:
             else:
                 large.append("/" + pointer_part(key))
         text, continuation, following = _text_prefix(parts, RESULT_TEXT_CHARACTERS)
+        if read is None:
+            return {**result, "content": text, "note": READ_UNAVAILABLE}
         notes = []
         if continuation is not None:
             notes.append(
@@ -335,12 +367,14 @@ class ContentStore:
     def read_result(
         self, document: dict[str, Any], arguments: dict[str, Any], *, programmatic: bool = False
     ) -> dict[str, Any]:
-        identifier = arguments["result_id"]
+        key_name = "id" if "id" in arguments else "result_id"
+        identifier = arguments[key_name]
+        read = {"action": "read", key_name: identifier}
         pointer = arguments.get("pointer", "")
         try:
             value = select_pointer(document["payload"], pointer)
         except _PointerError as error:
-            call = {"action": "read", "result_id": identifier}
+            call = read.copy()
             if error.reached:
                 call["pointer"] = error.reached
             raise ValueError(
@@ -411,7 +445,7 @@ class ContentStore:
                     complete=False,
                     type=json_kind(item),
                     preview=encoded[: _reference_edge(encoded, RESULT_PREVIEW_CHARACTERS)],
-                    read={"action": "read", "result_id": identifier, "pointer": item_pointer},
+                    read={**read, "pointer": item_pointer},
                 )
                 if fields is not None and isinstance(value, list) and isinstance(item, dict):
                     entry["read"]["fields"] = fields

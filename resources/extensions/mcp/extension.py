@@ -56,7 +56,6 @@ from ._definitions import (
     TARGET_FINGERPRINT_LENGTH,
     TOOL_NAME_HASH_LENGTH,
     TOOL_NAME_LABEL_LENGTH,
-    describe_call,
 )
 from ._discovery import (
     DescribeOutcome,
@@ -69,9 +68,11 @@ from ._discovery import (
     lookup,
     names_denied_tool,
     noted,
+    permitted_catalog,
     remote_tool_name,
     resolve,
     search_page,
+    standard_tool_name,
     target_arguments,
     target_for,
     unsupported_operation,
@@ -86,7 +87,7 @@ from ._management import (
     register_management,
 )
 from ._recovery import TaskRecovery
-from ._views import compact
+from ._standard import referenced_tool, standard_tools
 from .config import ConnectionStore, validate_connection
 from .content import ContentStore
 from .interactions import InputRequests
@@ -135,8 +136,10 @@ class _PublishedCallbacks:
     handler: Any
     normalizer: Callable[[Any], Any]
     ready: Callable[[], bool]
-    remote_ready: Callable[[], bool]
+    refresh: Callable[[ToolContext], Awaitable[None]]
+    background_tasks: Callable[[ToolContext, dict[str, Any]], Awaitable[dict[str, Any] | None]]
     remote_handlers: dict[str, Any] = field(default_factory=dict)
+    standard_handlers: dict[str, Any] = field(default_factory=dict)
 
 
 class MCPService:
@@ -293,7 +296,7 @@ class MCPService:
                 self._host(),
                 self.inputs,
                 self._publish,
-                authorize=self._authorize,
+                authorize=lambda context: self._authorize(context, identifier),
                 masker=lambda: (
                     registry.secret_masker
                     if (registry := self.api.operations.tool_registry) is not None
@@ -340,13 +343,6 @@ class MCPService:
         unavailable = MCP_MESSAGES["removed" if removed else "disabled"].format(
             connection=runner.id
         )
-        # A remote Tool is ready while its connection is up; naming one before
-        # tells the Agent why it cannot run and what to do. A disconnected one
-        # can run again through the connection Tool, which reconnects.
-        enabled = bool(self.connections.get(runner.id, {}).get("enabled"))
-        follower_hint = (
-            MCP_MESSAGES["disconnected"].format(connection=runner.id) if enabled else unavailable
-        )
 
         def target_fields(target: str) -> tuple[str, ...]:
             entries, _fingerprint = lookup(catalog_entries(runner.id, runner.catalog, None), target)
@@ -362,12 +358,23 @@ class MCPService:
             def ready() -> bool:
                 return bool(self.connections.get(runner.id, {}).get("enabled"))
 
+            async def refresh(context: ToolContext) -> None:
+                admitted = await self._admit(runner.id, context, catalog_only=True)
+                if isinstance(admitted, dict):
+                    raise ValueError(admitted["error"]["message"])
+
+            async def background_tasks(
+                context: ToolContext, arguments: dict[str, Any]
+            ) -> dict[str, Any] | None:
+                return await self._background_tasks(runner.id, context, arguments)
+
             callbacks = _PublishedCallbacks(
                 runner,
                 self._handler(runner.id),
                 browse_normalizer(parent, target_fields, lambda: float(runner.config["timeout"])),
                 ready,
-                lambda: ready() and runner.state == "connected",
+                refresh,
+                background_tasks,
             )
             self._published_callbacks[runner.id] = callbacks
         declarations = [
@@ -377,6 +384,8 @@ class MCPService:
                 "summary": self.catalogs.summary(runner.id, about),
                 "parameters": self.catalogs.parameters(runner.id),
                 "handler": callbacks.handler,
+                "catalog_refresh": callbacks.refresh,
+                "background_tasks": callbacks.background_tasks,
                 "ready": callbacks.ready,
                 "readiness_hint": unavailable,
                 "parallel_safe": False,
@@ -410,9 +419,8 @@ class MCPService:
                     "description": description,
                     "parameters": parameters,
                     "handler": handler,
-                    "ready": callbacks.remote_ready,
-                    "readiness_hint": follower_hint,
-                    "readiness_retryable": enabled,
+                    "ready": callbacks.ready,
+                    "readiness_hint": unavailable,
                     "parallel_safe": False,
                     "open_input_schema": True,
                     "deferred": True,
@@ -424,6 +432,17 @@ class MCPService:
                     ),
                 }
             )
+        declarations.extend(
+            standard_tools(
+                self,
+                runner,
+                catalog,
+                callbacks.ready,
+                unavailable,
+                callbacks.ready(),
+                callbacks.standard_handlers,
+            )
+        )
         self.api.operations.replace_tools(runner.id, declarations)
         callbacks.remote_handlers = remote_handlers
 
@@ -443,37 +462,90 @@ class MCPService:
             )
         return None
 
-    async def _authorize(self, context: ToolContext) -> None:
+    async def _authorize(
+        self, context: ToolContext, connection: str | None = None
+    ) -> tuple[str, ...]:
         """Recheck the ordinary Tool policy when a queued invocation begins."""
-        if context.tool_name not in await self._allowed(context):
+        reference = (
+            referenced_tool(connection, context.tool_name, context.public_arguments)
+            if connection is not None
+            else None
+        )
+        allowed = (
+            await self._allowed(context)
+            if reference is None
+            else await self._catalog_access(context)
+        )
+        if context.tool_name not in allowed or (reference is not None and reference not in allowed):
             raise ValueError(MCP_MESSAGES["access_denied"])
+        return allowed
+
+    async def _admit(
+        self,
+        connection: str,
+        context: ToolContext,
+        *,
+        management_action: str | None = None,
+        catalog_only: bool = False,
+    ) -> ConnectionRunner | dict[str, Any]:
+        """Authorize against the current runner and wait for a catalog only when needed."""
+        # The loader retains its own dispatch and Run guards while it checks
+        # access to this connection. Replacing its ToolContext would drop them.
+        name = f"mcp_{connection}" if catalog_only else context.tool_name
+        async with self._connection_lock(connection):
+            if gone := self._gone(connection):
+                return gone
+            config = self._connection(connection)
+            if not config["enabled"]:
+                return tool_failure(
+                    "mcp_access_denied",
+                    MCP_MESSAGES["disabled"].format(connection=connection),
+                    retryable=False,
+                )
+            if name not in await self._allowed(context):
+                return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            if management_action != "search":
+                await context.revalidate_permissions()
+            runner = self._runner(config)
+        if management_action is None and (runner.state != "connected" or not runner.catalog):
+            # A handshake can wait for sign-in. Do not block management while it runs.
+            registry = self.api.operations.tool_registry
+            assert registry is not None
+            prepared = registry.get(name)
+            try:
+                await runner.ensure_catalog()
+            except ValueError as error:
+                return self._not_sent(runner, error)
+            if gone := self._gone(connection):
+                return gone
+            if self.runners.get(connection) is not runner:
+                return tool_failure("mcp_request_failed", MCP_MESSAGES["reconfigured"])
+            if not self.connections[connection]["enabled"]:
+                return tool_failure(
+                    "mcp_access_denied", MCP_MESSAGES["disabled"].format(connection=connection)
+                )
+            if name not in await self._allowed(context):
+                return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            if registry.get(name).handler is not prepared.handler:
+                return tool_failure(
+                    "mcp_tool_changed", MCP_MESSAGES["tool_changed"].format(tool=name)
+                )
+            await context.revalidate_permissions()
+        return runner
 
     def _handler(
         self, connection: str, remote: str | None = None, schema: dict[str, Any] | None = None
     ) -> Any:
         async def invoke(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
-            # Select a runner only after an admitted configuration change has
-            # finished closing the previous one and publishing its replacement.
-            async with self._connection_lock(connection):
-                gone = self._gone(connection)
-                if gone is not None:
-                    return gone
-                config = self._connection(connection)
-                if not config["enabled"]:
-                    return tool_failure(
-                        "mcp_access_denied",
-                        MCP_MESSAGES["disabled"].format(connection=connection),
-                        retryable=False,
-                    )
-                try:
-                    await self._authorize(context)
-                except ValueError:
-                    return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
-                # A local catalog search follows an admitted settings change.
-                # Calls carrying prepared arguments must keep their endpoint.
-                if remote is not None or arguments.get("action") != "search":
-                    await context.revalidate_permissions()
-                runner = self._runner(config)
+            # A management search can follow a settings change. A prepared
+            # invocation must keep its endpoint and input contract.
+            runner = await self._admit(
+                connection,
+                context,
+                management_action=arguments["action"] if remote is None else None,
+            )
+            if isinstance(runner, dict):
+                return runner
             if remote is None:
                 try:
                     return await self._browse(runner, context, arguments)
@@ -493,11 +565,7 @@ class MCPService:
             ):
                 return tool_failure(
                     "mcp_tool_changed",
-                    MCP_MESSAGES["tool_changed"].format(
-                        tool=remote,
-                        describe=compact(describe_call(f"tool:{remote}")),
-                        connection=connection,
-                    ),
+                    MCP_MESSAGES["tool_changed"].format(tool=remote),
                 )
             return await self._call(
                 runner,
@@ -534,6 +602,14 @@ class MCPService:
             workspace=agent.workspace,
         ).allowed_tools
 
+    async def _catalog_access(self, context: ToolContext) -> tuple[str, ...]:
+        """Intersect current Agent policy and the Run's authority after publication."""
+        allowed = await self._allowed(context)
+        if context.catalog_allowed_tools is not None:
+            live = set(context.catalog_allowed_tools())
+            return tuple(name for name in allowed if name in live)
+        return tuple(name for name in allowed if context.can_call(name))
+
     async def _browse(
         self, runner: ConnectionRunner, context: ToolContext, arguments: dict[str, Any]
     ) -> dict[str, Any]:
@@ -544,26 +620,10 @@ class MCPService:
         if f"mcp_{runner.id}" not in allowed:
             return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
         action = arguments["action"]
-        if action == "read":
-            return await self._read(runner, context, arguments, allowed)
-        if action == "cancel":
-            document = (
-                await self.background.load_result(arguments["result_id"], context, runner.id)
-                if self.background is not None
-                else None
-            )
-            if document is None:
-                return tool_failure(
-                    "invalid_arguments",
-                    "No background call with this result_id is available in this Session.",
-                )
-            if (
-                document["source"]
-                and remote_tool_name(runner.id, document["source"]) not in allowed
-            ):
-                return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
-            assert self.background is not None
-            return await self.background.cancel(arguments["result_id"])
+        if action in {"read", "cancel"}:
+            result = await self._result_action(runner, context, arguments)
+            assert result is not None
+            return result
         if not runner.catalog or runner.state != "connected":
             try:
                 await runner.invoke("catalog", {})
@@ -656,32 +716,104 @@ class MCPService:
             )
         )
 
-    async def _read(
+    async def _background_tasks(
+        self, connection: str, context: ToolContext, arguments: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Resolve only this group's work. No server call is needed for stored results."""
+        runner = self.runners.get(connection)
+        if runner is None or self._gone(connection) or not self.connections[connection]["enabled"]:
+            return None
+        allowed = await self._allowed(context)
+        group = f"mcp_{connection}"
+        if (
+            group not in allowed
+            or not context.can_call(group)
+            or not context.can_call("background_tasks")
+        ):
+            return None
+        if arguments["action"] == "list":
+            if self.background is None:
+                return None
+            tasks = await self.background.list_tasks(context, connection, allowed)
+            if not context.can_call(group) or not context.can_call("background_tasks"):
+                return None
+            return tool_success({"tasks": tasks})
+        if arguments["action"] not in {"read", "status", "stop"} or not arguments.get("id"):
+            return None
+        action = "cancel" if arguments["action"] == "stop" else "read"
+        return await self._result_action(runner, context, {**arguments, "action": action})
+
+    async def _result_action(
         self,
         runner: ConnectionRunner,
         context: ToolContext,
         arguments: dict[str, Any],
-        allowed: tuple[str, ...],
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
+        """The shared Tool tries several groups. Only management reports a local miss."""
         assert self.content is not None
+        shared = "id" in arguments
+        identifier = arguments["id" if shared else "result_id"]
+        cancel = arguments["action"] == "cancel"
         try:
             document = (
-                await self.background.load_result(arguments["result_id"], context, runner.id)
-                if self.background is not None
+                await self.background.load_result(identifier, context, runner.id)
+                if self.background is not None and not identifier.startswith("res_")
                 else None
             )
-            if document is None and self.recovery is not None:
-                document = await self.recovery.load_result(
-                    arguments["result_id"], context, runner.id
+            if cancel and document is None:
+                if shared:
+                    return None
+                return tool_failure(
+                    "invalid_arguments",
+                    "No background call with this result_id is available in this Session.",
                 )
+            if document is None and self.recovery is not None and not identifier.startswith("res_"):
+                document = await self.recovery.load_result(identifier, context, runner.id)
             if document is None:
-                document = await self.content.load_result(
-                    arguments["result_id"], context, runner.id
-                )
+                document = await self.content.load_result(identifier, context, runner.id)
         except ValueError as error:
-            return tool_failure("invalid_arguments", str(error))
-        if document["source"] and remote_tool_name(runner.id, document["source"]) not in allowed:
-            return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            return None if shared else tool_failure("invalid_arguments", str(error))
+        source = document.get("source_tool")
+        if document.get("source"):
+            source = remote_tool_name(runner.id, document["source"])
+        group = f"mcp_{runner.id}"
+        required_tools = document.get("required_tools", ())
+        saved_payload = document["payload"]
+
+        async def permitted() -> bool:
+            # Management dispatches the connection itself. A shared read also
+            # needs its source in the current Run's actual dispatch allowlist.
+            await context.revalidate_permissions()
+            allowed = (
+                await self._catalog_access(context) if shared else await self._allowed(context)
+            )
+            if any(name not in allowed for name in required_tools):
+                return False
+            if source == standard_tool_name(runner.id, "catalog", {}) and (
+                permitted_catalog(runner.id, saved_payload, allowed) is not saved_payload
+            ):
+                return False
+            if shared and (
+                not source
+                or not context.can_call("background_tasks")
+                or not context.can_call(group)
+                or not context.can_call(source)
+            ):
+                return False
+            return (
+                self.runners.get(runner.id) is runner
+                and self.connections.get(runner.id, {}).get("enabled", False)
+                and group in allowed
+                and (not source or source in allowed)
+            )
+
+        if not await permitted():
+            return (
+                None if shared else tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            )
+        if cancel:
+            assert self.background is not None
+            return await self.background.cancel(identifier)
         try:
             document = {
                 **document,
@@ -690,11 +822,18 @@ class MCPService:
             page = await run_tool_worker(
                 self.content.read_result, document, arguments, programmatic=context.programmatic
             )
+            result = tool_success(page)
         except OverflowError:
-            return result_too_large()
+            result = result_too_large()
         except ValueError as error:
-            return tool_failure("invalid_arguments", str(error))
-        return tool_success(page)
+            result = tool_failure("invalid_arguments", str(error))
+        # Masking and selecting a page run asynchronously. A revocation during
+        # either must apply even to error messages describing the saved fields.
+        if not await permitted():
+            return (
+                None if shared else tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            )
+        return result
 
     def _not_sent(self, runner: ConnectionRunner, error: Exception) -> dict[str, Any]:
         """The failure for a request that never ran: refused by the server, or not sent."""
@@ -732,7 +871,14 @@ class MCPService:
         def attach(payload: dict[str, Any]) -> str:
             return content.attach(payload, context, runner.id)
 
-        instructions = runner.catalog.get("instructions") or ""
+        instructions = next(
+            (
+                entry["definition"].get("instructions") or ""
+                for entry in entries
+                if entry["kind"] == "connection"
+            ),
+            "",
+        )
         return tool_success(
             search_page(
                 runner.id,
@@ -758,28 +904,28 @@ class MCPService:
         inputs, problem = target_arguments(entry, arguments.get("arguments", {}))
         if problem is not None:
             return invalid_target_arguments(entry, runner.redact(problem))
-        if entry["kind"] == "tool":
-            registry = self.api.operations.tool_registry
-            if registry is None:
-                raise RuntimeError("MCP Tools are not bound")
-            token = CANONICAL_CONTEXT.set(context)
-            try:
-                return await registry.dispatch(
-                    replace(
-                        context,
-                        tool_name=remote_tool_name(runner.id, entry["name"]),
-                        input_contract=None,
-                    ),
-                    inputs,
-                    allowed,
-                )
-            finally:
-                CANONICAL_CONTEXT.reset(token)
+        # CLI aliases and exact protocol operations reach the same follower.
+        # Neither spelling may bypass its policy or queued authorization.
+        operation = entry_operation(entry)
+        name = standard_tool_name(
+            runner.id, operation, inputs if entry["kind"] == "operation" else entry["definition"]
+        )
+        if name not in allowed:
+            return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
         if entry["kind"] == "resource":
             inputs = {"uri": entry["definition"]["uri"]}
-        elif entry["kind"] == "prompt":
-            inputs = {"name": entry["name"], "arguments": inputs}
-        return await self._call(runner, context, entry_operation(entry), inputs)
+        elif entry["kind"] == "operation" and operation == "prompts/get":
+            inputs = inputs.get("arguments") or {}
+        registry = self.api.operations.tool_registry
+        if registry is None:
+            raise RuntimeError("MCP Tools are not bound")
+        token = CANONICAL_CONTEXT.set(context)
+        try:
+            return await registry.dispatch(
+                replace(context, tool_name=name, input_contract=None), inputs, allowed
+            )
+        finally:
+            CANONICAL_CONTEXT.reset(token)
 
     async def _call(
         self,
@@ -832,6 +978,7 @@ class MCPService:
             InvalidToolResultError,
             InvocationNotSentError,
             SubscriptionEndedError,
+            TaskAccessChangedError,
             ToolChangedError,
             UnsupportedOperationError,
         )
@@ -839,15 +986,23 @@ class MCPService:
         try:
             payload = await invocation
         except UnsupportedOperationError:
+            if context.tool_name != f"mcp_{runner.id}":
+                return tool_failure(
+                    "mcp_operation_unsupported",
+                    MCP_MESSAGES["unsupported"].format(operation=operation),
+                    retryable=False,
+                )
             return unsupported_operation(operation)
+        except TaskAccessChangedError:
+            return tool_failure(
+                "mcp_access_denied",
+                "The task request was sent, but access changed while waiting for the reply.",
+                retryable=False,
+            )
         except ToolChangedError:
             return tool_failure(
                 "mcp_tool_changed",
-                MCP_MESSAGES["tool_changed"].format(
-                    tool=arguments["name"],
-                    describe=compact(describe_call(f"tool:{arguments['name']}")),
-                    connection=runner.id,
-                ),
+                MCP_MESSAGES["tool_changed"].format(tool=arguments["name"]),
             )
         except InvocationNotSentError as error:
             if error.denied:
@@ -872,6 +1027,11 @@ class MCPService:
                 "mcp_call_unconfirmed", MCP_MESSAGES["unconfirmed"].format(detail=detail)
             )
         try:
+            if operation == "catalog":
+                allowed = await self._catalog_access(context)
+                if context.tool_name not in allowed:
+                    return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+                payload = permitted_catalog(runner.id, payload, allowed)
             return await self._present(runner, context, payload, source=source)
         except (ValueError, OSError) as error:
             detail = runner.safe_error(error)
@@ -1126,8 +1286,8 @@ class MCPService:
     async def _replace_runner(self, identifier: str, config: dict[str, Any]) -> ConnectionRunner:
         """Close *identifier*'s client and give the connection a new, unstarted runner.
 
-        The connection's Tools stay registered with the last catalog but are not
-        ready until the new runner connects; naming one tells the Agent why.
+        A call can use the last catalog while the new runner connects. It must
+        pass the new server's schema check before the call is sent.
         """
         previous = self.runners.get(identifier)
         await self._stop(identifier)
@@ -1187,7 +1347,7 @@ def register(api: ExtensionAPI) -> None:
         "MCP connections",
         "web/page.html",
         navigation=False,
-        services=("agent.list", "tool.list", "agent.update"),
+        services=("agent.list", "project.list"),
     )
     api.register_contribution(
         "settings",
@@ -1202,6 +1362,6 @@ def register(api: ExtensionAPI) -> None:
     api.operations.pending_inputs = service.inputs.list
     api.operations.input_response_operation = "respond"
     api.on_shutdown(service.close)
-    # Existing user overrides keep their place. The connection itself describes usage.
+    # Existing user overrides keep their place. A group adds no block by default.
     api.register_prompt_block("mcp_guidance", default_text="", requires_tool="mcp_*")
     register_management(api, service.management.manage)

@@ -45,6 +45,10 @@ class ToolChangedError(InvocationNotSentError):
     """A prepared Tool's input schema changed before transmission; never sent."""
 
 
+class TaskAccessChangedError(ValueError):
+    """The task request was sent, but access to the reply was withdrawn."""
+
+
 class SubscriptionEndedError(ValueError):
     """A subscription was removed or the server did not include its requested URI."""
 
@@ -77,6 +81,8 @@ class _Call:
     # The known Tool contract before waiting for a connection or queue slot.
     input_schema: dict[str, Any] | None = None
     canonical_context: ToolContext | None = None
+    # Reuse the dequeue policy when an operation also needs its task's source Tool.
+    allowed_tools: tuple[str, ...] | None = None
     retained: bool = False
     task: asyncio.Task[None] | None = None
     # A read that may run again: it failed transiently or lost its connection.

@@ -75,6 +75,7 @@ describe('MCP settings', () => {
     await controller.inspect('example', { query: 'scene', offset: 10 });
     expect(operation).toHaveBeenCalledWith('mcp', 'inspect', {
       id: 'example',
+      kind: 'tool',
       query: 'scene',
       offset: 10,
     });
@@ -85,6 +86,38 @@ describe('MCP settings', () => {
       data: { total: 0 },
     });
   });
+  it('finishes a pending inspector read without replacing the connection test or a later selection', async () => {
+    let completed = false;
+    const operation = vi.fn(async (_owner, name) => {
+      if (name === 'inspect')
+        return {
+          configuration: { enabled: true },
+          agent_access: { allowed: true },
+        };
+      if (name === 'invoke') return { job_id: 'read-job', state: 'running' };
+      if (name === 'job')
+        return completed
+          ? { state: 'completed', result: { data: { text: 'response' } } }
+          : { state: 'running' };
+      return { connections: [] };
+    });
+    const state = setup(operation);
+    await controller.inspect('example', { agent: 'alice' });
+    await controller.readItem('resource0', 'resource', { uri: 'test://scene' });
+    expect(state().inspector.preview.loading).toBe(true);
+    completed = true;
+    controller.handleInvalidation({ owner: 'mcp', change: jobChange });
+    await vi.waitFor(() =>
+      expect(state().inspector.preview.result).toEqual({ text: 'response' }),
+    );
+    expect(state().notice).toBe('');
+    await controller.inspect('example', { agent: 'bob' });
+    expect(state().inspector.preview).toBeUndefined();
+    expect(
+      operation.mock.calls.filter(([, name]) => name === 'invoke'),
+    ).toHaveLength(1);
+  });
+
   it('ignores old searches and does not reopen a dismissed inspector', async () => {
     let finish;
     const operation = vi

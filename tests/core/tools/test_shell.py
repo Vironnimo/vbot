@@ -269,7 +269,12 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     register_background_tasks_tool(shell.registry, shell.manager)
     args = {"action": "status", "id": report.command_id, "offset": 1, "limit": 1}
     background = dataclasses.replace(context, tool_name=BACKGROUND_TASKS_TOOL_NAME)
-    allowed = [BACKGROUND_TASKS_TOOL_NAME]
+    denied = await dispatch_as_executor(
+        shell.registry, background, args, [BACKGROUND_TASKS_TOOL_NAME]
+    )
+    assert denied["error"]["code"] == "task_not_found"
+    assert "first line" not in str(denied)
+    allowed = [BACKGROUND_TASKS_TOOL_NAME, SHELL_TOOL_NAME]
     first = data(await dispatch_as_executor(shell.registry, background, args, allowed))
     assert "1| first line" in first["content"]
     args["offset"] = first["next_offset"]

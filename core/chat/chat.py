@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from core.chat._run_state import ChatLoopDependencies, ReflectionNotifier, SessionTitleNotifier
     from core.compaction import CompactionService
     from core.computers.ssh import SshDirectory
+    from core.tools.on_demand import ToolListing
 
 _LOGGER = get_logger("chat")
 
@@ -1338,10 +1339,10 @@ class ChatLoop:
         ssh_directory: SshDirectory | None = None,
     ) -> list[JsonObject]:
         """Inspect production Tool visibility without starting a Run or calling a Model."""
-        definitions, _ = await self.preview_prompt_inputs(
+        listing, _ = await self.preview_prompt_inputs(
             agent, session_tool_grants=session_tool_grants, ssh_directory=ssh_directory
         )
-        return definitions
+        return listing.definitions
 
     async def preview_prompt_inputs(
         self,
@@ -1349,7 +1350,7 @@ class ChatLoop:
         *,
         session_tool_grants: Sequence[str] = (),
         ssh_directory: SshDirectory | None = None,
-    ) -> tuple[list[JsonObject], str]:
+    ) -> tuple[ToolListing, str]:
         """Resolve the Tool catalog and Model's direct-input suffix for one prompt preview."""
         return await self._requests.tool_catalog.preview_prompt_inputs(
             agent, session_tool_grants=session_tool_grants, ssh_directory=ssh_directory

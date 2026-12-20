@@ -82,6 +82,7 @@ from core.tools.availability import (
     normalize_tool_access,
 )
 from core.tools.command_manager import CommandManager
+from core.tools.on_demand import ToolListing
 from core.tools.portal_registry import PortalRegistry
 from core.tools.scratch_areas import ScratchAreas
 from core.tools.terminal_manager import TerminalManager, TerminalOwner
@@ -1118,11 +1119,11 @@ class ExtensionHostFactory:
         grants = registry.preview_session_tools(
             identity, self.tools, config.tool_access, tuple(config.private_tools or ())
         )
-        definitions, model_direct_inputs = await self.chat_loop.preview_prompt_inputs(
+        listing, model_direct_inputs = await self.chat_loop.preview_prompt_inputs(
             agent, session_tool_grants=grants
         )
         if config.private_tools and set(config.private_tools).difference(
-            tool["name"] for tool in definitions
+            tool["name"] for tool in listing.definitions
         ):
             raise ValueError("The participant cannot access all required private Tools")
         result = await _RUNTIME_WORKERS.run(
@@ -1130,7 +1131,7 @@ class ExtensionHostFactory:
             config,
             project_id,
             agent,
-            definitions,
+            listing,
             grants,
             model_direct_inputs,
         )
@@ -1143,7 +1144,7 @@ class ExtensionHostFactory:
         config: TemporaryAgentConfig,
         project_id: str | None,
         agent: Any,
-        definitions: list[dict[str, Any]],
+        listing: ToolListing,
         grants: tuple[str, ...],
         model_direct_inputs: str,
     ) -> dict[str, Any]:
@@ -1171,7 +1172,9 @@ class ExtensionHostFactory:
             skill_registry=self.skills_for(project_id, config.identity_agent).restricted_to(
                 config.allowed_skills
             ),
-            effective_tool_definitions=definitions,
+            effective_tool_definitions=listing.listed,
+            on_demand_tools=tuple(listing.on_demand.items()),
+            tool_groups=listing.tool_groups,
             session_tool_grants=grants,
             model_direct_inputs=model_direct_inputs,
             block_details=blocks,
@@ -1179,7 +1182,7 @@ class ExtensionHostFactory:
         return {
             "text": text,
             "blocks": blocks,
-            "tools": definitions,
+            "tools": listing.definitions,
             "model": agent.model,
             "thinking_effort": agent.thinking_effort,
         }
@@ -1212,6 +1215,7 @@ class ExtensionHostFactory:
 
     def _extension_catalog_projection(self) -> dict[str, Any]:
         self._ensure_started()
+        tools = self.tools.list_tools()
         # The temporary execution API accepts a server Path; its catalog contains
         # only Projects which can actually supply that working directory.
         projects = [project for project in self.projects.list() if project.local_cwd is not None]
@@ -1272,15 +1276,15 @@ class ExtensionHostFactory:
                         else tool.activation_source
                     ),
                 }
-                for tool in self.tools.list_tools()
+                for tool in tools
                 if tool.catalog_visible and not tool.session_scoped
             ],
             "skills": skill_choices,
             "permission_profiles": self.agent_resolver.permission_profile_names(),
             "agent_defaults": self._inherited_agent_defaults(),
             "tool_activations": [
-                {"name": tool.name, "sources": list(activation_sources(tool))}
-                for tool in self.tools.list_tools()
+                {"name": tool.name, "sources": list(activation_sources(tool, catalog=tools))}
+                for tool in tools
                 if not tool.session_scoped and tool.activation == "follows"
             ],
             "tool_settings": {

@@ -476,6 +476,7 @@
               <Button
                 variant="tertiary"
                 disabled={blocked || !connection.configuration.enabled}
+                tooltip={t('mcp.testHelp')}
                 onClick={() => controller.test(connection.id)}
                 >{t('mcp.test')}</Button
               >
@@ -520,7 +521,7 @@
 </section>
 
 {#if state.inspector}
-  <McpInspector {state} {controller} {status} />
+  <McpInspector {state} {controller} {status} {client} />
 {/if}
 
 {#if draft}

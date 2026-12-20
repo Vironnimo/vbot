@@ -405,6 +405,12 @@ export function toolLoadingInheritsList(value) {
   return !Array.isArray(normalizeToolLoading(value)?.always_loaded);
 }
 
+// Apps grant access to actions that load on demand. Session grants always
+// send their Tools. Neither has an editable loading mode.
+export function toolHasLoadingChoice(tool) {
+  return !tool.is_app && tool.activation !== 'session_grant';
+}
+
 // Whether the Tool counts as always loaded; a file edit Tool counts when any
 // of the unit does.
 export function toolIsAlwaysLoaded(value, tool, inherited, catalog = []) {

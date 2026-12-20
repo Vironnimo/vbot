@@ -3,22 +3,24 @@ export default Object.freeze({
     'Tools: {tools} · Resources: {resources} · Prompts: {prompts}',
   'mcp.capabilities': 'Capabilities & access',
   'mcp.inspectTitle': 'Capabilities & access: {name}',
-  'mcp.searchTools': 'Search Tools',
+  'mcp.inspectKind': 'Catalog category',
+  'mcp.tools': 'Tools',
+  'mcp.searchItems': 'Search {category}',
   'mcp.showAll': 'Show all',
   'mcp.catalogMissing': 'No catalog discovered yet',
   'mcp.catalogMissingHint':
     'Close this view and test the connection to load its capabilities.',
   'mcp.catalogStale':
     'Showing the last discovered catalog. The connection is currently unavailable.',
-  'mcp.availableTools': 'Tools ({count})',
-  'mcp.noToolsFound': 'No Tools found',
-  'mcp.noToolsFoundHint':
-    'Search checks names and descriptions. Show all Tools to inspect general-purpose capabilities.',
+  'mcp.availableItems': '{category} ({count})',
+  'mcp.noItemsFound': 'No matches in this category',
+  'mcp.noItemsFoundHint':
+    'Try a different category or search by name, description or URI.',
   'mcp.serverGuidance': 'Server guidance',
   'mcp.serverPrompts': 'Server prompts',
   'mcp.fullDescription': 'Full description',
   'mcp.accessHelp':
-    'Enable this connection in the Agent or Swarm Tool settings. It is off by default, including in All Tools mode.',
+    'Agents with All Tools get immediate access unless their policy blocks this connection. Manage access in the Agent or Swarm Tool settings.',
   'mcp.add': 'Add MCP connection',
   'mcp.addArgument': 'Add argument',
   'mcp.addEntry': 'Add {group}',
@@ -43,7 +45,7 @@ export default Object.freeze({
   'mcp.credentialsFor': 'Credentials for {name}',
   'mcp.description': 'Description (optional)',
   'mcp.descriptionHelp':
-    'One line that tells Agents what this connection is for. Without it, Agents see the name the server reports.',
+    'Optional description of what this connection does. Leave it blank to use the information the server provides.',
   'mcp.directory': 'Working directory',
   'mcp.disconnected': 'Disconnected',
   'mcp.duplicate':
@@ -59,7 +61,7 @@ export default Object.freeze({
   'mcp.environment': 'Environment variables',
   'mcp.failed': 'Connection failed',
   'mcp.help':
-    'MCP connections give Agents Tools from other programs and services through the Model Context Protocol. Local programs run on the machine hosting vBot.\n\nAn Agent uses a connection only after you enable it in the Agent or Swarm Tool settings. It is off by default, including in All Tools mode.',
+    'MCP connections give Agents Tools from other programs and services through the Model Context Protocol. Local programs run on the machine hosting vBot.\n\nAgents with All Tools get immediate access unless their policy blocks this connection. For selected Tools, enable the connection in the Agent or Swarm Tool settings.',
   'mcp.helpAria': 'About MCP connections',
   'mcp.detailsAria': 'Details for {name}',
   'mcp.auto': 'Server URL (automatic)',
@@ -114,7 +116,8 @@ export default Object.freeze({
   'mcp.saveCredential': 'Save credential',
   'mcp.saveHelp':
     'Saving applies the connection on the vBot host. Editing its settings interrupts the current connection.',
-  'mcp.saved': 'Connection saved. Test it to verify access to the server.',
+  'mcp.saved':
+    'Connection saved. Test the server or check Agent access under Capabilities & access.',
   'mcp.secretHelp':
     'Saved values are never displayed. This named credential may also be used by other connections.',
   'mcp.secretValue': 'New secret value',
@@ -125,9 +128,35 @@ export default Object.freeze({
   'mcp.signedOut': 'Not signed in',
   'mcp.sse': 'Server URL (legacy SSE)',
   'mcp.test': 'Test connection',
+  'mcp.testHelp':
+    'Check the server and its catalog. This test does not run an application Tool or check Agent permissions.',
+  'mcp.inspectAgent': 'Check Agent access',
+  'mcp.pickAgent': 'Select an Agent',
+  'mcp.noAgents': 'No Agents available',
+  'mcp.accessAllowed': 'Connection allowed for {agent}',
+  'mcp.accessDenied': 'Connection blocked for {agent}',
+  'mcp.toolDenied': 'Blocked for this Agent',
+  'mcp.disabledState': 'Disabled',
+  'mcp.toolSchema': 'Input schema',
+  'mcp.resources': 'Resources',
+  'mcp.templates': 'Resource templates',
+  'mcp.resourceUri': 'Resource URI',
+  'mcp.templateHelp': 'Enter a complete URI with a value for each placeholder.',
+  'mcp.readResource': 'Read Resource',
+  'mcp.fetchPrompt': 'Get Prompt',
+  'mcp.readHelp':
+    'Select an Agent to read Resources or get Prompts. These requests send the values you enter to the server.',
+  'mcp.reading': 'Waiting for the server…',
+  'mcp.readFailed': 'The server could not return this item.',
+  'mcp.readResult': 'Server response',
+  'mcp.readCancelled': 'Request cancelled.',
+  'mcp.externalContent':
+    'External content from {server}. The response is displayed here only.',
+  'mcp.requiredArgument': '{name} (required)',
   'mcp.testCancelled': 'Connection test cancelled.',
   'mcp.testFailed': 'Connection test failed.',
-  'mcp.testPassed': 'Connection test passed: {checks}.',
+  'mcp.testPassed':
+    'MCP server check passed ({checks}). No application Tool was run.',
   'mcp.testing':
     'Testing {name}. Complete any sign-in or question shown by vBot.',
   'mcp.timeout': 'Timeout (seconds)',
@@ -164,7 +193,7 @@ export default Object.freeze({
   'mcp.catalogBrowse': 'Browse the catalog',
   'mcp.catalogTitle': 'Connect a service',
   'mcp.catalogHelp':
-    'Hosted services vBot connects in one step. A service that needs an account opens its sign-in page; then choose the Agents that may use it.',
+    'Hosted services vBot connects in one step. A service that needs an account opens its sign-in page. Agents with All Tools have access unless their policy blocks the connection.',
   'mcp.catalogSearch': 'Search services',
   'mcp.catalogCategoryLabel': 'Category',
   'mcp.catalogAllCategories': 'All categories',

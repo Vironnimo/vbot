@@ -35,7 +35,12 @@ from core.tools import (
 from core.tools.availability import ToolAccess
 from core.tools.change_tracker import ChangeTracker
 from core.tools.file_state import FileRead, FileReadState
-from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME, loads_tools_on_demand
+from core.tools.on_demand import (
+    CALL_TOOL_NAME,
+    LOAD_TOOLS_TOOL_NAME,
+    loads_tools_on_demand,
+    tool_group_names,
+)
 from tests.core.chat.chat_loop_adapter_support import (
     BlockingReasoningStreamingStubAdapter,
     BlockingStreamingStubAdapter,
@@ -504,6 +509,7 @@ class StubPrompts:
         read_paths: list[FileRead] | None = None,
         effective_tool_definitions: Any = None,
         on_demand_tools: Any = None,
+        tool_groups: Any = (),
         session_tool_grants: Any = (),
         pinned_blocks: Any = None,
         workspace_includes: Any = None,
@@ -542,7 +548,8 @@ class StubPrompts:
         )
         # The On-demand Tools as the ``tool:load_tools`` block lists them.
         on_demand_list = "\n".join(
-            f"- {name}: {summary}" for name, summary in on_demand_tools or ()
+            f"- {'App: ' if name in tool_groups else ''}{name}: {summary}"
+            for name, summary in on_demand_tools or ()
         )
         parts = [
             agent_body,
@@ -677,7 +684,12 @@ class StubPrompts:
                 "parameters": {"type": "object"},
             }
             definitions = [weather, *definitions]
-        if self.tool_registry is not None and loads_tools_on_demand(agent):
+        if self.tool_registry is not None and (
+            loads_tools_on_demand(agent)
+            or tool_group_names(self.tool_registry.list_tools()).intersection(
+                d["name"] for d in definitions
+            )
+        ):
             definitions = [
                 *definitions,
                 *self.tool_registry.provider_definitions(

@@ -31,6 +31,7 @@ from core.sessions import SessionAddress, SessionNotFoundError, SessionWorkingPr
 from core.skills import SKILL_ORIGIN_BUNDLED, SkillMetadata, SkillRegistry, project_skill_origin
 from core.tools import ToolAccess, ToolRegistry
 from core.tools.load_tools import register_load_tools_tool
+from core.tools.on_demand import ToolListing, on_demand_tool_entries, tool_group_names
 from core.tools.tools import ToolPromptBlockRegistry
 from core.utils.log_viewer import LogViewer
 from core.utils.paths import model_path
@@ -261,6 +262,7 @@ def _preview_state(
     session_projects: dict[str, str | None] | None = None,
     estimate_factor: float = 1.0,
     route_on_demand: bool = True,
+    tools: ToolRegistry | None = None,
 ) -> Any:
     """State whose resolver serves one Agent and fails like the real one otherwise.
 
@@ -272,13 +274,18 @@ def _preview_state(
 
     async def preview_prompt_inputs(
         _agent: Any, *, ssh_directory: Any = None
-    ) -> tuple[list[dict[str, Any]], str]:
+    ) -> tuple[ToolListing, str]:
         definitions = await manager.provider_tool_definitions_async(_agent)
         if not route_on_demand:
             definitions.append(
                 {"name": "call_tool", "description": "test proxy", "parameters": {"type": "object"}}
             )
-        return definitions, " (direct inputs: text, audio)"
+        registry = tools if tools is not None else StubTools()
+        groups = tool_group_names(registry.list_tools())
+        entries = on_demand_tool_entries(registry, _agent, definitions, tool_groups=groups)
+        return ToolListing(
+            tuple(definitions), dict(entries), groups
+        ), " (direct inputs: text, audio)"
 
     def resolve_agent(
         _project_id: str | None, agent_id: str, *, session_id: str | None = None
@@ -1013,13 +1020,20 @@ async def test_preview_counts_only_the_tool_list_and_marks_on_demand_tools(
     register_load_tools_tool(registry, prompt_blocks)
     for name in ("kept", "lazy"):
         registry.register(name, f"{name.title()} Tool.", {"type": "object"}, lambda *_: {})
+
+    async def refresh(_context: Any) -> None:
+        raise AssertionError("A preview must not contact the app")
+
+    registry.register(
+        "design", "Management only.", {"type": "object"}, lambda *_: {}, catalog_refresh=refresh
+    )
     manager = _manager(
         tmp_path,
         agents=[agent],
         tools=registry,
         block_definitions=prompt_blocks.block_definitions(),
     )
-    state = _preview_state(manager, agent, route_on_demand=route_on_demand)
+    state = _preview_state(manager, agent, route_on_demand=route_on_demand, tools=registry)
 
     result = await _preview_prompt(state, {"agent_id": "coder", "include_tools": True})
 
@@ -1033,3 +1047,5 @@ async def test_preview_counts_only_the_tool_list_and_marks_on_demand_tools(
     # The prompt text lists the On-demand Tool instead.
     assert "## Tools Loaded on Demand" in result["text"]
     assert "- lazy: Lazy Tool." in result["text"]
+    assert "- App: design" in result["text"]
+    assert "Management only." not in result["text"]

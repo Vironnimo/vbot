@@ -12,6 +12,7 @@ from typing import Any, override
 
 import pytest
 
+from resources.extensions.mcp._discovery import remote_tool_name
 from tests.core.providers.adapter_test_support import AdapterHookDefaults
 from tests.scripts.provider_probe_helpers import PROBE
 
@@ -35,8 +36,8 @@ class ScriptedAdapter(AdapterHookDefaults):
         self.closed = True
 
 
-def _call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    return {"content": None, "tool_calls": [{"id": "c1", "name": name, "arguments": arguments}]}
+def _call(name: str, arguments: dict[str, Any], *, call_id: str = "c1") -> dict[str, Any]:
+    return {"content": None, "tool_calls": [{"id": call_id, "name": name, "arguments": arguments}]}
 
 
 @pytest.mark.parametrize(
@@ -53,6 +54,23 @@ def _call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             [_call("overview", {}), {"content": "Ok.", "tool_calls": []}],
             ("ideal", 1),
             id="workflow-scenario",
+        ),
+        pytest.param(
+            ["--scenario", "mcp_workflow", "--mcp-workflow-case", "tolerance_true"],
+            [
+                _call("load_tools", {"query": "blender configure_render"}),
+                _call(
+                    "call_tool",
+                    {
+                        "name": remote_tool_name("blender", "configure_render"),
+                        "arguments": {"enabled": "YES", "count": "3.0", "labels": "preview"},
+                    },
+                    call_id="c2",
+                ),
+                {"content": "Configured."},
+            ],
+            ("actions", ["load_tools", "call_tool"]),
+            id="mcp-workflow",
         ),
     ],
 )

@@ -1,5 +1,6 @@
 """Prompts domain public API."""
 
+from core.prompts._formatting import format_app_catalog
 from core.prompts.blocks import (
     BLOCK_KIND_DATA,
     BLOCK_KIND_TEXT,
@@ -126,6 +127,7 @@ __all__ = [
     "dedupe_definitions",
     "expand_block_template",
     "expand_workspace_includes",
+    "format_app_catalog",
     "load_bundled_default_layout",
     "load_layout_entries",
     "normalize_blocks",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +11,7 @@ from typing import Any
 from core.memory import MEMORY_PROMPT_MODE_OFF, MemoryPromptMode
 
 MEMORY_TOOL_NAME = "memory"
+BACKGROUND_TASKS_TOOL_NAME = "background_tasks"
 BASH_TOOL_SETTINGS_KEY = "bash"
 BASH_ALLOWED_ENV_KEY = "allowed_env"
 SKILL_MANAGE_TOOL_NAME = "skill_manage"
@@ -152,17 +153,21 @@ def normalize_tool_access(value: ToolAccess | Mapping[str, Any] | None) -> ToolA
     return ToolAccess(mode=mode, allowed=allowed, denied=denied, granted=granted)
 
 
-def activation_sources(tool: Any) -> tuple[str, ...]:
+def activation_sources(tool: Any, *, catalog: Iterable[Any] = ()) -> tuple[str, ...]:
     """Return the Tools a followed Tool follows; it is active while any of them is.
 
     A registration names one source as a string or several as a sequence.
+    Groups with task handlers can appear after background_tasks was registered.
     """
     source = getattr(tool, "activation_source", None)
     if isinstance(source, str):
-        return (source,)
-    if isinstance(source, (tuple, list)):
-        return tuple(name for name in source if isinstance(name, str))
-    return ()
+        source = (source,)
+    if not isinstance(source, (tuple, list)):
+        return ()
+    names = tuple(name for name in source if isinstance(name, str))
+    if tool.name != BACKGROUND_TASKS_TOOL_NAME:
+        return names
+    return (*names, *(group.name for group in catalog if getattr(group, "background_tasks", None)))
 
 
 def resolve_tool_access(
@@ -270,9 +275,9 @@ def _add_followed_tools(
         for name, tool in catalog.items():
             if name in active or _activation_kind(tool) != TOOL_ACTIVATION_FOLLOWS:
                 continue
-            if not active.isdisjoint(activation_sources(tool)) and _constraints_allow(
-                tool, tool_access, workspace=workspace
-            ):
+            if not active.isdisjoint(
+                activation_sources(tool, catalog=catalog.values())
+            ) and _constraints_allow(tool, tool_access, workspace=workspace):
                 active.add(name)
                 changed = True
 

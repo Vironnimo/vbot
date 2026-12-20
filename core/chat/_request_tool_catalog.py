@@ -43,8 +43,11 @@ from core.tools.image import SSH_ANALYSIS_IMAGES_DESCRIPTION
 from core.tools.on_demand import (
     CALL_TOOL_NAME,
     LOAD_TOOLS_TOOL_NAME,
+    TOOL_TRANSPORT_NAMES,
+    ToolListing,
     loads_tools_on_demand,
     on_demand_tool_entries,
+    tool_group_names,
 )
 from core.tools.terminal import project_terminal_tool_definitions
 from core.utils.errors import VBotError
@@ -150,7 +153,11 @@ class RequestToolCatalog:
             session.add_note(note.note_content())
         tool_epoch = tool_epoch.with_changes(changes)
         tool_loads = tool_epoch.loads(catalog)
-        if not changes and tool_loads == (state.tool_loads or {}):
+        if (
+            not changes
+            and tool_loads == (state.tool_loads or {})
+            and state.tool_groups == catalog.tool_groups
+        ):
             if state.tool_loads is None and tool_epoch.loadable_names:
                 return replace(state, tool_loads=tool_loads)
             return state
@@ -169,6 +176,7 @@ class RequestToolCatalog:
             tool_contracts=tool_contracts,
             tool_epoch=tool_epoch,
             tool_loads=tool_loads,
+            tool_groups=catalog.tool_groups,
         )
 
     async def adopt_tool_changes(
@@ -325,13 +333,16 @@ class RequestToolCatalog:
             and not await self._dependencies.image_understanding_available()
         ):
             usable.discard(ANALYZE_IMAGE_TOOL_NAME)
-        # On-demand already supplies both transports. Other Agents still use
-        # call_tool for mid-epoch additions and keep a previously pinned loader.
-        if (
-            not agent.tool_access.exact
-            and agent.tool_access.mode != TOOL_ACCESS_MODE_NONE
-            and not loads_tools_on_demand(agent)
-        ):
+        # The initial definitions include disabled apps so we can measure
+        # readiness off the Event Loop. Only an offered app needs transports.
+        registered_groups = tool_group_names(tools)
+        groups = registered_groups.intersection(tool["name"] for tool in offered)
+        usable.difference_update(registered_groups - groups)
+        if not groups and not loads_tools_on_demand(agent):
+            offered = [tool for tool in offered if tool["name"] not in TOOL_TRANSPORT_NAMES]
+            usable.difference_update(TOOL_TRANSPORT_NAMES)
+        # Ordinary Agents retain call_tool for additions and keep a pinned loader.
+        if not agent.tool_access.exact and agent.tool_access.mode != TOOL_ACCESS_MODE_NONE:
             if CALL_TOOL_NAME not in usable:
                 for control in self._dependencies.tools.provider_definitions(
                     [CALL_TOOL_NAME], include_internal=True
@@ -348,6 +359,7 @@ class RequestToolCatalog:
                 agent,
                 offered,
                 session_tool_grants=session_tool_grants,
+                tool_groups=groups,
             )
         )
         return LiveToolCatalog(
@@ -359,6 +371,7 @@ class RequestToolCatalog:
                 name: parts for name, parts in announce_changes.items() if name in usable
             },
             on_demand=dict(on_demand),
+            tool_groups=groups,
             ssh_hidden=ssh_hidden,
         )
 
@@ -444,7 +457,7 @@ class RequestToolCatalog:
         *,
         session_tool_grants: Sequence[str] = (),
         ssh_directory: SshDirectory | None = None,
-    ) -> tuple[list[JsonObject], str]:
+    ) -> tuple[ToolListing, str]:
         """Inspect the offered Tools and direct inputs using the same Model route."""
         try:
             target = await self.targets.for_agent(agent)
@@ -457,7 +470,7 @@ class RequestToolCatalog:
                 wire_media_types=frozenset(),
                 model_family=_model_family(self._dependencies, agent),
             )
-            return list(catalog.offered), ""
+            return ToolListing(catalog.offered, catalog.on_demand, catalog.tool_groups), ""
         try:
             catalog = await self._live_tool_catalog(
                 agent,
@@ -467,6 +480,8 @@ class RequestToolCatalog:
                 wire_media_types=target.wire_media_types,
                 model_family=target.model_family,
             )
-            return list(catalog.offered), target.direct_inputs
+            return ToolListing(
+                catalog.offered, catalog.on_demand, catalog.tool_groups
+            ), target.direct_inputs
         finally:
             await _close_adapter(target.adapter)

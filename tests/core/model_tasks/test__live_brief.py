@@ -49,6 +49,16 @@ def test_every_voice_model_gets_the_same_text_and_guidance_only_for_its_live_too
     assert ("About vBot" in text) is bool(set(tools) & set(LIVE_TOOL_NAMES))
 
 
+def test_voice_with_only_apps_needs_both_transports_to_show_the_catalog() -> None:
+    catalog = "- App: mcp_work"
+    for tools in (["load_tools"], ["call_tool"], []):
+        assert voice_instructions(tools=tools, app_catalog=catalog) == voice_instructions(
+            tools=tools
+        )
+    instructions = voice_instructions(tools=["load_tools", "call_tool"], app_catalog=catalog)
+    assert catalog in instructions and "About vBot" not in instructions
+
+
 def test_wake_phrases_are_quoted_and_never_to_be_answered() -> None:
     text = voice_instructions(tools=[], wake_phrases=("hey vbot", "computer"))
 

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from core.prompts._types import (
     ChannelPromptMetadata,
+    OnDemandEntry,
     SkillPromptMetadata,
 )
 from core.skills.skills import format_skill_catalog_entries
@@ -24,14 +25,23 @@ def _format_tool_list(
 
 
 def _format_on_demand_tool_list(
-    entries: Sequence[tuple[str, str]], *, shell_name: str | None = None
+    entries: Sequence[OnDemandEntry], *, shell_name: str | None = None
 ) -> str:
-    """List On-demand Tools as ``- name: summary``, in the given (sorted) order."""
-    return "\n".join(
-        f"- {model_tool_name(name, shell_name=shell_name)}: {summary}"
-        if summary
-        else f"- {model_tool_name(name, shell_name=shell_name)}"
-        for name, summary in entries
+    """Distinguish apps from callable Tools, preserving the given order."""
+    lines = []
+    for entry in entries:
+        name = model_tool_name(entry.name, shell_name=shell_name)
+        if entry.is_group:
+            lines.append(f"- App: {name}" + (f" — {entry.summary}" if entry.summary else ""))
+        else:
+            lines.append(f"- {name}" + (f": {entry.summary}" if entry.summary else ""))
+    return "\n".join(lines)
+
+
+def format_app_catalog(groups: Mapping[str, str]) -> str:
+    """Render just the app entries for a Model that lists ordinary Tools directly."""
+    return _format_on_demand_tool_list(
+        [OnDemandEntry(name, groups[name], is_group=True) for name in sorted(groups)]
     )
 
 

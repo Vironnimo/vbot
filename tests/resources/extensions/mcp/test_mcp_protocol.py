@@ -72,7 +72,7 @@ for line in sys.stdin:
         sys.stdout.buffer.write(b"\\xff stray output\\n")
         sys.stdout.flush()
         result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {},
-            "tasks": {"requests": {"tools": {"call": {}}}}},
+            "tasks": {"list": {}, "requests": {"tools": {"call": {}}}}},
             "serverInfo": {"name": "tasks", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}},
@@ -84,6 +84,8 @@ for line in sys.stdin:
         result = {"task": task}
     elif method == "tasks/get" and params.get("taskId") == "task-sentinel":
         result = {**task, "status": "completed"}
+    elif method == "tasks/list":
+        result = {"tasks": [task, {**task, "taskId": "another-session"}], "nextCursor": "more"}
     elif method == "tasks/result" and params.get("taskId") == "task-sentinel":
         result = {"content": [{"type": "text", "text": "payload-sentinel"}],
             "structuredContent": {"nested": [1, 2, 3]}, "_meta": {"preserved": True}}
@@ -122,9 +124,19 @@ async def test_stdio_wire_round_trips_calls_and_task_payloads_then_shuts_down(
                 "tools/call", {"name": "echo", "arguments": {"value": "wire-sentinel"}}
             )
             # A Tool that requires tasks runs as one and returns the task's result.
-            result = await runner.invoke("tools/call", {"name": "long", "arguments": {}})
+            owner = context(host)
+            result = await runner.invoke("tools/call", {"name": "long", "arguments": {}}, owner)
             # The explicit task operations reach the same task.
-            payload = await runner.invoke("tasks/result", {"taskId": "task-sentinel"})
+            payload = await runner.invoke("tasks/result", {"taskId": "task-sentinel"}, owner)
+            page = await runner.invoke("tasks/list", {}, owner)
+            assert [item["taskId"] for item in page["tasks"]] == ["task-sentinel"]
+            assert page["nextCursor"] == "more"
+            assert len((await runner.invoke("tasks/list", {}))["tasks"]) == 2
+            other = context(host, session="other")
+            assert await runner.invoke("tasks/list", {}, other) == {"tasks": []}
+            with pytest.raises(InvocationNotSentError) as denied:
+                await runner.invoke("tasks/result", {"taskId": "task-sentinel"}, other)
+            assert denied.value.denied
         assert echoed["content"][0]["text"] == "wire-sentinel"
         assert [event["kind"] for event in runner.events()["events"]].count("transport_error") == 1
         assert polls == [0.1]

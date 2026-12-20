@@ -164,7 +164,7 @@ class PromptRenderInputs:
         text instead of re-filtering the live registry; given
         ``effective_tool_definitions``, ``tool_list`` renders exactly those, and
         the live ``tool_list`` leaves out the On-demand Tools. ``on_demand_tool_list``
-        renders *on_demand* as ``- name: summary`` lines.
+        renders *on_demand* with one line per Tool or app.
         """
         active_skill_registry = self._resolve_skill_registry(skill_registry)
 
@@ -178,7 +178,7 @@ class PromptRenderInputs:
                     ],
                     shell_name=shell_name,
                 )
-            on_demand_names = {name for name, _summary in on_demand()}
+            on_demand_names = {entry.name for entry in on_demand()}
             return _format_tool_list(
                 [
                     definition

@@ -63,20 +63,28 @@ WORD_COUNT_PARAMETERS = _WORD_COUNT_EXAMPLE.WORD_COUNT_PARAMETERS
 
 
 def _mcp_scenario(case_name: str) -> ProbeScenario:
-    from resources.extensions.mcp._catalog import connection_description
-    from resources.extensions.mcp.extension import MCP_PARAMETERS
+    from core.tools.background_tasks import (
+        BACKGROUND_TASKS_TOOL_DESCRIPTION,
+        BACKGROUND_TASKS_TOOL_PARAMETERS,
+    )
+    from core.tools.call_tool import CALL_TOOL_DESCRIPTION, CALL_TOOL_PARAMETERS
+    from core.tools.load_tools import LOAD_TOOLS_DESCRIPTION, LOAD_TOOLS_PARAMETERS
 
-    expected_arguments = MCP_CASE_ARGUMENTS[case_name]
+    name, expected_arguments = MCP_CASE_ARGUMENTS[case_name]
+    description, parameters = {
+        "load_tools": (LOAD_TOOLS_DESCRIPTION, LOAD_TOOLS_PARAMETERS),
+        "call_tool": (CALL_TOOL_DESCRIPTION, CALL_TOOL_PARAMETERS),
+        "background_tasks": (BACKGROUND_TASKS_TOOL_DESCRIPTION, BACKGROUND_TASKS_TOOL_PARAMETERS),
+    }[name]
     rendered = json.dumps(expected_arguments, ensure_ascii=False, separators=(",", ":"))
-    description = connection_description("example", "Example")
     return ProbeScenario(
         "mcp",
-        [{"name": "mcp_example", "description": description, "parameters": MCP_PARAMETERS}],
+        [{"name": name, "description": description, "parameters": parameters}],
         _probe_messages(
-            f"Call mcp_example exactly once with exactly these arguments: {rendered}. "
+            f"Call {name} exactly once with exactly these arguments: {rendered}. "
             "Preserve every value and omit all other fields. This is a test-owned fixture."
         ),
-        "mcp_example",
+        name,
         require_closed_input=False,
         expected_arguments=expected_arguments,
     )

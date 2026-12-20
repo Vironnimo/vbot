@@ -16,6 +16,8 @@ from mcp.server import Server
 from core.attachments import AttachmentStore, AttachmentTooLargeError
 from core.secrets.agent_secrets import AgentSecrets
 from core.tools.availability import ToolAccess
+from core.tools.background_tasks import register_background_tasks_tool
+from core.tools.command_manager import CommandManager
 from resources.extensions.mcp._transport import ConnectionTransport
 from resources.extensions.mcp.content import (
     READ_TOO_LARGE,
@@ -70,12 +72,18 @@ async def test_large_result_is_kept_with_the_tool_result_and_readable_in_chunks(
 
     # The view shows the text start and names the read that continues it; it holds no
     # file path: read is the only way to the saved payload.
-    if direct:
-        assert receipt.pop("read_tool") == "mcp_example"
     assert set(receipt) == {"result_id", "_meta", "note", "content"}
     # Keys MCP reserves in _meta are protocol metadata; the server's own key stays.
     assert receipt["_meta"] == {"keep": True}
     assert receipt["content"] == text[:RESULT_TEXT_CHARACTERS]
+    if direct:
+        continuation = {
+            "tool": "background_tasks",
+            "action": "read",
+            "id": receipt["result_id"],
+            "pointer": "/content/0/text",
+            "offset": RESULT_TEXT_CHARACTERS,
+        }
     assert json.dumps(continuation, separators=(",", ":")) in receipt["note"]
     assert f"first {RESULT_TEXT_CHARACTERS} of {len(text)} characters" in receipt["note"]
     assert len(json.dumps(receipt)) < RESULT_VIEW_CHARACTERS
@@ -232,16 +240,62 @@ async def test_large_projected_row_expansion_keeps_requested_fields(host):
 
 
 @pytest.mark.asyncio
-async def test_revoke_prevents_reading_a_saved_remote_result(context_service, host):
+async def test_revoke_prevents_reading_a_saved_remote_result(context_service, host, monkeypatch):
     service, registry, runner, calls = context_service
+    remote = remote_tool_name("example", "inspect")
     receipt, _ = await service.content.present(
-        {"sentinel": "x" * 7000}, context(host), "example", source="inspect"
+        {"sentinel": "x" * 7000},
+        replace(context(host), tool_name=remote),
+        "example",
+        source="inspect",
     )
+    read = {"action": "read", "id": receipt["result_id"]}
+    assert receipt["read"] == {"tool": "background_tasks", **read}
+    handle = registry.get("mcp_example").background_tasks
+    ctx = replace(context(host), tool_name="background_tasks")
+    page = await handle(ctx, read)
+    assert page["ok"]
+    expansion = page["data"]["entries"][0]["read"]
+    assert expansion == {**read, "pointer": "/sentinel"}
+    chunk = await handle(ctx, expansion)
+    assert chunk["data"]["content"] == "x" * 4000
+    assert chunk["data"]["next"] == {**expansion, "offset": 4000}
+    assert await handle(replace(ctx, session_id="other"), read) is None
+    assert await handle(ctx, {**read, "id": "res_missing"}) is None
+    register_background_tasks_tool(registry, CommandManager())
+    allowed = ["background_tasks", "mcp_example"]
+    assert not (await registry.dispatch(replace(ctx), expansion, allowed))["ok"]
+    allowed.append(remote)
+    assert (await registry.dispatch(replace(ctx), expansion, allowed))["ok"]
+
+    denied = set()
+    protect = service.content.protect
+
+    async def revoke_during_read(payload, context):
+        denied.add(remote)
+        return await protect(payload, context)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.content, "protect", revoke_during_read)
+        live = replace(ctx, tool_denial_resolver=lambda name: "denied" if name in denied else None)
+        result = await registry.dispatch(live, expansion, allowed)
+        assert remote in denied and not result["ok"]
+        assert "xxxx" not in repr(result)
+    restricted = replace(
+        context(host),
+        tool_name=remote,
+        tool_denial_resolver=lambda name: "denied" if name == "background_tasks" else None,
+    )
+    preview, _ = await service.content.present(
+        {"sentinel": "x" * 7000}, restricted, "example", source="inspect"
+    )
+    assert "read" not in preview and preview["complete"] is False
     host.resolve_agent(None, "alice").tool_access = ToolAccess(
-        granted=("mcp_example",), denied=(remote_tool_name("example", "inspect"),)
+        granted=("mcp_example",), denied=(remote,)
     )
 
-    result = await registry.dispatch(context(host), receipt["read"], allowed_tools=["mcp_example"])
+    assert await handle(ctx, read) is None
+    result = await dispatch(registry, host, {"action": "read", "result_id": receipt["result_id"]})
 
     assert not result["ok"]
     assert result["error"]["message"] == MCP_MESSAGES["access_denied"]
@@ -317,7 +371,6 @@ async def test_large_error_keeps_full_payload_and_bounded_receipt(
     assert message.startswith("The MCP tool inspect reported an error:\nstart failure")
     assert "NameError: final line\n\nWhether the tool inspect changed the application" in message
     assert '"pointer":"/content/0/text","offset":1000' in message
-    assert "mcp_example" in message
     assert len(message) < 4000
     assert saved["payload"] == payload
     assert page["data"]["content"] == report[:4000]

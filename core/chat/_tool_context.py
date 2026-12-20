@@ -37,7 +37,7 @@ from core.tools.availability import (
     activation_sources,
     resolve_tool_access,
 )
-from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME
+from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME, tool_group_names
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 
@@ -270,6 +270,26 @@ class ToolDispatchContext:
             for call_id, fact in facts.items()
         }
 
+    def dispatch_allowed_tools(self) -> Sequence[str]:
+        """Resolve this request's authority against the current registrations."""
+        return _dispatch_allowed_tools(
+            self.agent,
+            self.registry,
+            self.tool_restriction,
+            base_allowed_tools=self.base_allowed_tools,
+            session_tool_grants=self.session_tool_grants,
+        )
+
+    def catalog_allowed_tools(self) -> Sequence[str]:
+        """Recheck the Run's grants and denials after discovery published new actions."""
+        allowed = self.dispatch_allowed_tools()
+        denial = self.dispatch_denial(allowed)
+        return tuple(
+            name
+            for name in allowed
+            if name not in self.removed_tool_names and (denial is None or denial(name) is None)
+        )
+
     def dispatch_denial(self, allowed_tools: Sequence[str]) -> Callable[[str], str | None] | None:
         """Recheck a deferred Tool's admitted sources when the Run can revoke access."""
         resolve = self.tool_denial_resolver
@@ -357,7 +377,8 @@ def _dispatch_allowed_tools(
     if base_allowed_tools is None or TOOL_ALLOWLIST_WILDCARD in base_allowed_tools:
         effective = list(policy)
     else:
-        effective = list(base_allowed_tools)
+        groups = tool_group_names(tools)
+        effective = [name for name in base_allowed_tools if name not in groups or name in permitted]
         effective.extend(name for name in edit_tool_siblings(effective) if name in permitted)
     if tool_restriction is not None:
         restriction = {*tool_restriction, *edit_tool_siblings(tool_restriction)}

@@ -151,10 +151,9 @@ def _kind(value: Any) -> Any:
 def _pointer(value: Any) -> Any:
     if not isinstance(value, str):
         return value
-    text = value.strip().removeprefix("#")
-    if text in {"", "/"}:
-        return ""
-    return text if text.startswith("/") else "/" + text
+    # The empty key is addressed by "/", and keys may end in whitespace.
+    text = value.lstrip().removeprefix("#")
+    return text if not text or text.startswith("/") else "/" + text
 
 
 def _fields(value: Any) -> Any:

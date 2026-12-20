@@ -27,10 +27,9 @@ from core.utils.ids import new_id
 from ._connectors import ConnectorCatalog, load_connectors
 from ._definitions import MAX_FINISHED_JOBS, MCP_OPERATIONS, MCP_PARAMETERS, SEARCH_PAGE_SIZE
 from ._discovery import (
-    catalog_entries,
+    catalog_entry,
     operation_target,
-    remote_tool_name,
-    search_entries,
+    standard_tool_name,
     summarize,
 )
 from ._importer import MAX_SETUP_CHARACTERS, ImportDraft, parse_setup
@@ -47,13 +46,20 @@ if TYPE_CHECKING:
 CONNECTIONS_RESOURCE = "connections"
 JOBS_RESOURCE = "jobs"
 
+_INSPECT_KINDS = {
+    "tool": "tools",
+    "resource": "resources",
+    "template": "resource_templates",
+    "prompt": "prompts",
+}
+
 _DESCRIPTIONS = {
-    "list": "List saved connections, live connection state, and effective Agent access.",
+    "list": "List saved connections and their live state. Use inspect to check Agent access.",
     "requests": (
         "List pending server inputs: OAuth sign-ins, sampling approvals and elicitation; "
         "answer with respond."
     ),
-    "status": "Read one connection's saved configuration, live state, and Agent access.",
+    "status": "Read a connection's configuration and state. Use inspect to check Agent access.",
     "remove": "Remove a saved connection and stop its client and published Tools.",
     "enable": "Enable a saved connection and start connecting; inspect status for readiness.",
     "disable": "Disable a saved connection and stop its client and published Tools.",
@@ -67,7 +73,10 @@ _DESCRIPTIONS = {
         "Sign an OAuth connection out: delete its stored tokens and registered client, "
         "then reconnect an enabled connection, which starts a new sign-in."
     ),
-    "test": "Start a catalog/health check; use the returned job_id with job for its outcome.",
+    "test": (
+        "Check the MCP server catalog and connection without running an application Tool. "
+        "Read the result with job and the returned job_id."
+    ),
     "save": (
         "Create or replace a complete connection; read status before replacing one. "
         "Put environment secrets in named credentials referenced by credential_environment."
@@ -83,11 +92,19 @@ _DESCRIPTIONS = {
     "add_from_catalog": (
         "Add a catalog service as a new enabled connection under a free id, never replacing "
         "one. An oauth service waits for the user to sign in in a browser (see requests). "
-        "No Agent can use the connection until its mcp_<id> Tool is enabled for that Agent."
+        "Agents with All Tools get access immediately unless their policy denies the connection."
     ),
     "events": "Read sequenced connection events after a cursor; inspect reported gaps.",
-    "inspect": "Read the cached Tool catalog and guidance without connecting or calling Tools.",
-    "credential": "Set or clear a referenced credential and reset the client; use JSON stdin.",
+    "inspect": (
+        "Inspect cached Tools, Resources, templates and Prompts without connecting. "
+        "Choose kind to search and page through one category. "
+        "Pass agent to check its Tool access. To read a Resource or fetch a Prompt, "
+        "use invoke with resources/read or prompts/get."
+    ),
+    "credential": (
+        "Set or clear a referenced credential using JSON stdin. An enabled connection "
+        "restarts when all credentials are available."
+    ),
     "respond": "Answer one pending input from requests using JSON stdin.",
     "job": "Read a management job's running, completed, failed, or cancelled state and result.",
     "cancel-job": "Cancel a management job; remote effects already performed are not undone.",
@@ -95,7 +112,11 @@ _DESCRIPTIONS = {
         "Search, describe, or call as an Agent; the job result holds the complete "
         "payload. Inspect the returned job_id with job."
     ),
-    "invoke": "Invoke an exact MCP operation as an Agent; inspect the returned job_id with job.",
+    "invoke": (
+        "Run an MCP operation as an Agent. For resources/read pass uri in arguments. "
+        "For prompts/get pass name and optional arguments. "
+        "Read the result with job and the returned job_id."
+    ),
 }
 
 # Management calls run outside a Session and return complete payloads inline,
@@ -199,7 +220,12 @@ def register_management(
         "events": {**base, "after": {"type": "integer", "minimum": 0}},
         "inspect": {
             **base,
-            "query": {"type": "string"},
+            "agent": {"type": "string", "description": "Agent id or agent@project to check."},
+            "kind": {
+                "enum": list(_INSPECT_KINDS),
+                "description": "Omit for a Tool page and a preview of the other categories.",
+            },
+            "query": {"type": "string", "description": "Search names, descriptions and URIs."},
             "offset": {"type": "integer", "minimum": 0},
         },
         "credential": {**base, "key": {"type": "string"}, "value": {"type": "string"}},
@@ -304,7 +330,24 @@ async def check_connection(runner: ConnectionRunner) -> dict[str, Any]:
     catalog = await runner.invoke("catalog", {})
     health = await runner.invoke("ping", {})
     verified = list(dict.fromkeys(["catalog", health.get("verified", "ping")]))
-    return {"status": runner.status(), "catalog": catalog, "verified": verified}
+    return {
+        "status": runner.status(),
+        "catalog": catalog,
+        "verified": verified,
+        "application_tools_tested": False,
+    }
+
+
+def _allowed_tools(agent: Any, operations: ExtensionOperations) -> tuple[str, ...]:
+    registry = operations.tool_registry
+    if registry is None:
+        raise RuntimeError("MCP Tools are not bound")
+    return resolve_tool_access(
+        agent.tool_access,
+        registry.list_tools(),
+        agent.memory_prompt_mode,
+        workspace=agent.workspace,
+    ).allowed_tools
 
 
 async def invoke_for_agent(
@@ -315,26 +358,25 @@ async def invoke_for_agent(
 ) -> dict[str, Any]:
     """Run explore or invoke as the named Agent, through its Tool policy and Permission Rules."""
     agent_id, project_id = parse_agent_address(arguments["agent"])
-    agent = host.resolve_agent(project_id, agent_id)
+    agent = await run_tool_worker(host.resolve_agent, project_id, agent_id)
     registry = operations.tool_registry
     if registry is None:
         raise RuntimeError("MCP Tools are not bound")
     operation = arguments.get("operation")
+    allowed = _allowed_tools(agent, operations)
+    if f"mcp_{runner.id}" not in allowed:
+        raise ValueError("Agent Tool policy does not permit this MCP operation")
     if operation is not None:
         await runner.invoke("catalog", {})
-    resolution = resolve_tool_access(
-        agent.tool_access,
-        registry.list_tools(),
-        agent.memory_prompt_mode,
-        workspace=agent.workspace,
-    )
+        # The refresh may have published new remote Tools.
+        allowed = _allowed_tools(agent, operations)
     inputs = arguments.get("arguments", {})
     name = (
-        remote_tool_name(runner.id, inputs["name"])
+        standard_tool_name(runner.id, operation, inputs)
         if operation == "tools/call"
         else f"mcp_{runner.id}"
     )
-    if name not in resolution.allowed_tools:
+    if name not in allowed:
         raise ValueError("Agent Tool policy does not permit this MCP operation")
     if host.resolve_permissions is None:
         raise RuntimeError("Agent Permission Rules are unavailable")
@@ -365,7 +407,7 @@ async def invoke_for_agent(
             else {"action": "call", "target": operation_target(operation), "arguments": inputs}
         )
     )
-    return await registry.dispatch(context, handler_arguments, resolution.allowed_tools)
+    return await registry.dispatch(context, handler_arguments, allowed)
 
 
 def _credential_names(config: dict[str, Any]) -> set[str]:
@@ -377,6 +419,87 @@ def _credential_names(config: dict[str, Any]) -> set[str]:
     if config.get("oauth_client_secret"):
         names.add(config["oauth_client_secret"])
     return names
+
+
+def _inspection_page(
+    identifier: str,
+    catalog: dict[str, Any],
+    arguments: dict[str, Any],
+    allowed: set[str] | None,
+) -> dict[str, Any]:
+    """Search one cached category and prepare only the requested page on a worker."""
+    kind = arguments.get("kind", "tool")
+    offset = arguments.get("offset", 0)
+    end = offset + SEARCH_PAGE_SIZE
+    items = catalog.get(_INSPECT_KINDS[kind], [])
+    words = set(arguments.get("query", "").casefold().split())
+    if words:
+        # Keep the CLI's Tool order by matching words, then by name. Searching
+        # raw definitions avoids fingerprinting even a large Resource catalog.
+        ranked = []
+        for index, item in enumerate(items):
+            text = " ".join(
+                item.get(field) or ""
+                for field in ("name", "title", "description", "uri", "uriTemplate")
+            ).casefold()
+            if score := sum(word in text for word in words):
+                ranked.append((-score, item.get("name") or "", index))
+        ranked.sort()
+        total = len(ranked)
+        page = [items[index] for _, _, index in ranked[offset:end]]
+    else:
+        # Other categories keep the server's order and need only a slice.
+        if kind == "tool":
+            items = sorted(items, key=lambda item: item["name"])
+        total = len(items)
+        page = items[offset:end]
+
+    def rows(category: str) -> list[dict[str, Any]]:
+        if category == kind:
+            return page
+        if "kind" in arguments:
+            return []
+        # Older CLI callers expect a preview of the other categories too.
+        preview: list[dict[str, Any]] = catalog.get(_INSPECT_KINDS[category], [])
+        return preview[:SEARCH_PAGE_SIZE]
+
+    def permission(operation: str, item: dict[str, Any]) -> dict[str, bool]:
+        if allowed is None:
+            return {}
+        return {"allowed": standard_tool_name(identifier, operation, item) in allowed}
+
+    def capabilities(category: str, *fields: str) -> list[dict[str, Any]]:
+        selected = ("name", "title", "description", *fields)
+        operation = "prompts/get" if category == "prompt" else "resources/read"
+        return [
+            {
+                **{field: item[field] for field in selected if field in item},
+                **permission(operation, item),
+            }
+            for item in rows(category)
+        ]
+
+    tools = (catalog_entry("tool", item) for item in rows("tool"))
+    return {
+        "catalog_available": bool(catalog),
+        "tools": [
+            {
+                **summarize(entry),
+                "description": entry["description"],
+                "inputSchema": entry["definition"]["inputSchema"],
+                **permission("tools/call", entry),
+            }
+            for entry in tools
+        ],
+        "total": total,
+        "offset": offset,
+        "previous_offset": max(0, offset - SEARCH_PAGE_SIZE) if offset else None,
+        "next_offset": end if end < total else None,
+        "instructions": catalog.get("instructions") or "",
+        "resources": capabilities("resource", "uri", "mimeType"),
+        "resource_templates": capabilities("template", "uriTemplate", "mimeType"),
+        "prompts": capabilities("prompt", "arguments"),
+    }
 
 
 class ConnectionManagement:
@@ -437,7 +560,7 @@ class ConnectionManagement:
         if operation == "status":
             return self._status(identifier)
         if operation == "inspect":
-            return self._inspect(identifier, arguments)
+            return await self._inspect(identifier, arguments)
         if operation in {"enable", "disable", "remove"}:
             return await self._service._mutate(operation, config)
         return await self._service._change_connection(
@@ -460,7 +583,9 @@ class ConnectionManagement:
                 arguments["key"],
             )
             await self._service._stop(identifier)
-            self._service._runner(config)
+            runner = self._service._runner(config)
+            if config["enabled"] and not self._missing_credentials(config):
+                runner.start()
             self._service._connection_changed(identifier)
             return {
                 "id": identifier,
@@ -548,31 +673,26 @@ class ConnectionManagement:
             name for name in _credential_names(config) if not host.resolve_credential(name)
         )
 
-    def _inspect(self, identifier: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """The cached Tool catalog and guidance of a connection, one page of Tools at a time."""
+    async def _inspect(self, identifier: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Show cached capabilities and, when requested, the addressed Agent's policy."""
+        access: dict[str, Any] = {}
+        allowed: set[str] | None = None
+        if "agent" in arguments:
+            agent_id, project_id = parse_agent_address(arguments["agent"])
+            agent = await run_tool_worker(self._service._host().resolve_agent, project_id, agent_id)
+            allowed = set(_allowed_tools(agent, self._service.api.operations))
+            access["agent_access"] = {
+                "agent": arguments["agent"],
+                "allowed": f"mcp_{identifier}" in allowed,
+            }
+
         runner = self._service.runners.get(identifier)
         catalog = runner.catalog if runner else {}
-        entries = catalog_entries(identifier, catalog, None)
-        matches = search_entries(entries, arguments.get("query", ""), "tool")
-        offset = arguments.get("offset", 0)
+
         return {
             **self._status(identifier),
-            "catalog_available": bool(catalog),
-            "tools": [
-                {**summarize(item), "description": item["description"]}
-                for item in matches[offset : offset + SEARCH_PAGE_SIZE]
-            ],
-            "total": len(matches),
-            "offset": offset,
-            "previous_offset": max(0, offset - SEARCH_PAGE_SIZE) if offset else None,
-            "next_offset": offset + SEARCH_PAGE_SIZE
-            if offset + SEARCH_PAGE_SIZE < len(matches)
-            else None,
-            "instructions": catalog.get("instructions") or "",
-            "prompts": [
-                {"name": item["name"], "description": item.get("description", "")}
-                for item in catalog.get("prompts", [])
-            ],
+            **access,
+            **await run_tool_worker(_inspection_page, identifier, catalog, arguments, allowed),
         }
 
     async def _import(self, arguments: dict[str, Any]) -> dict[str, Any]:

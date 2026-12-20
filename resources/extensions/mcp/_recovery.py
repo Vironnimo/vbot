@@ -174,7 +174,12 @@ class TaskRecovery:
                         runner.id,
                         configuration_hash(runner.config),
                         payload,
-                        json.dumps({"name": arguments["name"]}),
+                        json.dumps(
+                            {
+                                "name": arguments["name"],
+                                "background_tasks": context.can_call("background_tasks"),
+                            }
+                        ),
                         literals,
                     ),
                 )
@@ -328,7 +333,9 @@ class TaskRecovery:
                 if result is None:
                     assert run is not None and arguments is not None
                     try:
-                        result = await runner.recover_task(run, context, arguments)
+                        result = await runner.recover_task(
+                            run, context, {"name": arguments["name"]}
+                        )
                     except ValueError, OSError:
                         # Only transport failures retry the same server task.
                         await _sleep(_RETRY_SECONDS)
@@ -339,7 +346,13 @@ class TaskRecovery:
                     )
                     await retry_storage(self._save_outcome, receipt, prepared)
                     outcome = prepared
-                text = _outcome_note(context.tool_name, runner.id, receipt, outcome)
+                text = _outcome_note(
+                    context.tool_name,
+                    runner.id,
+                    receipt,
+                    outcome,
+                    (arguments or {}).get("background_tasks"),
+                )
                 assert self.database is not None
                 try:
                     if await self.host.deliver_tool_outcome(receipt, text):
@@ -364,10 +377,16 @@ class TaskRecovery:
         if self.database is None or self.host.restore_tool_call is None:
             return None
         original = await self.host.restore_tool_call(receipt)
-        if original is None or (original.project_id, original.agent_id, original.session_id) != (
+        if original is None or (
+            original.project_id,
+            original.agent_id,
+            original.session_id,
+            original.session_generation_id,
+        ) != (
             context.project_id,
             context.agent_id,
             context.session_id,
+            context.session_generation_id,
         ):
             return None
         row = await self.database.read_async(
@@ -456,10 +475,20 @@ def _decode(value: dict[str, Any], receipt: str) -> TaskRun:
     )
 
 
-def _outcome_note(tool_name: str, connection: str, receipt: str, outcome: dict[str, Any]) -> str:
+def _outcome_note(
+    tool_name: str,
+    connection: str,
+    receipt: str,
+    outcome: dict[str, Any],
+    background_tasks: bool | None,
+) -> str:
     # The server's content is data, including any reminder-like tags it contains.
     value = {"tool": tool_name, **outcome_preview(outcome)}
-    if "preview" in value:
+    if "preview" in value and background_tasks:
+        value["read"] = {"tool": "background_tasks", "action": "read", "id": receipt}
+    elif "preview" in value and background_tasks is None:
+        # A pre-upgrade Note might already be in history. Its receipt requires
+        # a byte-identical retry even if the database acknowledgement was lost.
         value["read"] = {"tool": f"mcp_{connection}", "action": "read", "result_id": receipt}
     quoted = json.dumps(value, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
     return (

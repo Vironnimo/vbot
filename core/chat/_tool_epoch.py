@@ -32,7 +32,12 @@ from typing import Any, Literal, cast
 from core.chat.messages import ChatMessage, JsonObject
 from core.sessions import TOOL_CHANGE_NOTE_PREFIX, is_tool_change_note
 from core.tools import definition_change_announced, is_tool_result_envelope, model_tool_name
-from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME, TOOL_TRANSPORT_NAMES
+from core.tools.on_demand import (
+    CALL_TOOL_NAME,
+    LOAD_TOOLS_TOOL_NAME,
+    TOOL_TRANSPORT_NAMES,
+    is_retired_group_definition,
+)
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("chat")
@@ -86,6 +91,11 @@ _ON_DEMAND_UNSUMMARIZED = (
     "Tool {name} is now available. Load its definition with `{loader}`, then call it through "
     "`call_tool`."
 )
+_APP_AVAILABLE = (
+    "The app {name} is now available. Find its actions with `load_tools` and call the "
+    "returned Tools through `call_tool`."
+)
+_APP_REMOVED = "The app {name} was removed from this Session. Use your other Tools instead."
 _SENTENCE_ENDS = (".", "!", "?", "…")
 # Error codes of the Tool Results of calls that never reached their Tool: refused
 # at dispatch (unknown, not allowed or removed Tool) or never started (Tool calls
@@ -134,6 +144,7 @@ class ToolChange:
     summary: str | None = None
     proxy: bool = False
     shell_name: str | None = None
+    group: bool = False
 
     @property
     def silent(self) -> bool:
@@ -155,6 +166,7 @@ class ToolChange:
             "listed": self.listed,
             "pinned": self.pinned,
             "detail": self.detail,
+            "group": self.group,
         }
         if self.summary is not None:
             payload["summary"] = self.summary
@@ -196,6 +208,8 @@ def tool_change_from_note(message: ChatMessage) -> ToolChange | None:
         or (change == "on_demand" and payload.get("summary") is None)
         or payload.get("shell_name") not in (None, "bash", "powershell")
         or not isinstance(payload.get("proxy", False), bool)
+        or not isinstance(payload.get("group", False), bool)
+        or (payload.get("group") and change not in ("on_demand", "removed"))
     ):
         return None
     description = payload.get("description")
@@ -203,6 +217,10 @@ def tool_change_from_note(message: ChatMessage) -> ToolChange | None:
     definition: JsonObject | None = None
     if change in _DEFINED_KINDS:
         if not isinstance(description, str) or not isinstance(parameters, dict):
+            return None
+        # A pre-group load or addition could otherwise reintroduce its retired
+        # schema on fallback, even after the connection was removed.
+        if "group" not in payload and is_retired_group_definition(tool, parameters):
             return None
         definition = {"name": tool, "description": description, "parameters": parameters}
     return ToolChange(
@@ -217,6 +235,7 @@ def tool_change_from_note(message: ChatMessage) -> ToolChange | None:
         summary=payload.get("summary"),
         proxy=payload.get("proxy", False),
         shell_name=payload.get("shell_name"),
+        group=payload.get("group", False),
     )
 
 
@@ -229,6 +248,11 @@ def render_tool_change(change: ToolChange) -> str:
     name = model_tool_name(change.tool, shell_name=change.shell_name)
     if change.silent:
         return ""
+    if change.group:
+        if change.change == "removed":
+            return _APP_REMOVED.format(name=name)
+        description = f"\nApp description: {change.summary}" if change.summary else ""
+        return _APP_AVAILABLE.format(name=name) + description
     if change.change == "on_demand":
         loader = model_tool_name(LOAD_TOOLS_TOOL_NAME)
         summary = (change.summary or "").strip()
@@ -303,6 +327,8 @@ class LiveToolCatalog:
     announce_changes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     on_demand: Mapping[str, str] = field(default_factory=dict)
     ssh_hidden: frozenset[str] = frozenset()
+    # An app names a group of live actions. It has no callable definition.
+    tool_groups: frozenset[str] = frozenset()
 
     @cached_property
     def offered_by_name(self) -> dict[str, JsonObject]:
@@ -329,6 +355,7 @@ class ToolEpochPin:
     definitions: tuple[JsonObject, ...]
     sources: Mapping[str, str] = field(default_factory=dict)
     on_demand: tuple[tuple[str, str], ...] = ()
+    tool_groups: frozenset[str] = frozenset()
 
     @classmethod
     def start(
@@ -342,7 +369,7 @@ class ToolEpochPin:
         every target. A later addition then needs no change to the Tool list.
         """
 
-        left_out = {name for name in catalog.on_demand if name not in keep}
+        left_out = catalog.on_demand.keys() - set(keep) | catalog.tool_groups
         offered = [
             definition for definition in catalog.offered if definition["name"] not in left_out
         ]
@@ -351,6 +378,7 @@ class ToolEpochPin:
             epoch=uuid.uuid4().hex,
             definitions=tuple(_json_copy(offered)),
             sources={name: catalog.sources[name] for name in names if name in catalog.sources},
+            tool_groups=catalog.tool_groups,
             on_demand=tuple(
                 sorted(
                     ((name, catalog.on_demand[name]) for name in left_out),
@@ -371,6 +399,7 @@ class ToolEpochPin:
             "epoch": self.epoch,
             "definitions": compact_schema(list(self.definitions)),
             "sources": dict(self.sources),
+            "tool_groups": sorted(self.tool_groups),
         }
         if self.on_demand:
             payload["on_demand"] = [[name, summary] for name, summary in self.on_demand]
@@ -408,6 +437,12 @@ class ToolEpochPin:
                 or not isinstance(definition.get("parameters"), dict)
             ):
                 return None
+            # Let the regular pin transaction replace only epochs that used
+            # to advertise a callable app, independent of its current grants.
+            if "tool_groups" not in payload and is_retired_group_definition(
+                name, definition["parameters"]
+            ):
+                return None
             names.add(name)
         if not all(
             isinstance(name, str) and isinstance(source, str) for name, source in sources.items()
@@ -429,11 +464,17 @@ class ToolEpochPin:
                 return None
             names.add(entry[0])
             on_demand.append((entry[0], entry[1]))
+        groups = payload.get("tool_groups", [])
+        if not isinstance(groups, list) or not all(isinstance(name, str) for name in groups):
+            return None
+        if not set(groups).issubset(name for name, _ in on_demand):
+            return None
         return cls(
             epoch=epoch,
             definitions=tuple(definitions),
             sources=dict(sources),
             on_demand=tuple(on_demand),
+            tool_groups=frozenset(groups),
         )
 
 
@@ -447,6 +488,7 @@ class _KnownTool:
     definition: JsonObject | None
     source: str | None
     ssh_hidden: bool = False
+    group: bool = False
 
 
 @dataclass(frozen=True)
@@ -483,7 +525,9 @@ class ToolEpochView:
             for definition in self.pin.definitions
         }
         for name, _summary in self.pin.on_demand:
-            known.setdefault(name, _KnownTool(available=True, definition=None, source=None))
+            known[name] = _KnownTool(
+                available=True, definition=None, source=None, group=name in self.pin.tool_groups
+            )
         for change in self.changes:
             current = known.get(change.tool)
             if change.change == "removed":
@@ -493,7 +537,9 @@ class ToolEpochView:
                 if current is not None:
                     known[change.tool] = replace(current, ssh_hidden=True)
             elif change.change == "on_demand":
-                known[change.tool] = _KnownTool(available=True, definition=None, source=None)
+                known[change.tool] = _KnownTool(
+                    available=True, definition=None, source=None, group=change.group
+                )
             elif change.definition is not None:
                 known[change.tool] = _KnownTool(
                     available=(
@@ -566,7 +612,10 @@ class ToolEpochView:
         for change in self.changes:
             if change.change == "added" and change.listed and change.definition is not None:
                 listed.setdefault(change.tool, change.definition)
-        return [dict(definition) for definition in listed.values()]
+        # An older epoch may still pin a definition for a name now used by an app.
+        return [
+            dict(definition) for name, definition in listed.items() if not self._known[name].group
+        ]
 
     def fallback_request_tools(self, loads: Mapping[str, ToolChange]) -> list[JsonObject]:
         """Keep the first definition of each extra Tool in announcement order.
@@ -589,7 +638,7 @@ class ToolEpochView:
             if change.definition is not None:
                 first.setdefault(change.tool, change.definition)
         for name in self.known_names:
-            if name in listed:
+            if name in listed or self._known[name].group:
                 continue
             definition = first.get(name)
             if definition is None and (load := loads.get(name)) is not None:
@@ -601,8 +650,8 @@ class ToolEpochView:
     def plan(self, catalog: LiveToolCatalog) -> tuple[ToolChange, ...]:
         """Return the changes that bring the Model's knowledge up to *catalog*.
 
-        A Tool the Model may call that is no longer usable is removed; readiness
-        alone never removes one, and a route gate never removes a Tool the Model
+        A Tool the Model may call that is no longer usable is removed. Readiness
+        alone never removes a callable Tool, and a route gate never removes a Tool the Model
         already knows. A Tool the Model may not call is added once it is usable,
         ready and passes the route gates: a pinned Tool is available again, any
         other Tool is announced with its definition.
@@ -620,7 +669,9 @@ class ToolEpochView:
         its definition in this epoch: then it is added with its definition
         again.
 
-        Enabling On-demand during an epoch adds any missing transports
+        App names always stay on demand, even if a previous epoch's connection
+        definition was carried into this one. They never get a load.
+        Enabling On-demand or an app during an epoch adds any missing transports
         before the notes that use them. Otherwise an older pin without
         ``call_tool`` gains it once a Tool is available outside the pin.
         """
@@ -640,9 +691,25 @@ class ToolEpochView:
             # Remember that separately so unloading it cannot restore the stale pin.
             if name in catalog.ssh_hidden and current is not None and not current.ssh_hidden:
                 planned.append(ToolChange(change="ssh_hidden", tool=name, epoch=self.pin.epoch))
+            if name in catalog.tool_groups:
+                if current is None or not current.available or not current.group:
+                    planned.append(
+                        ToolChange(
+                            change="on_demand",
+                            tool=name,
+                            epoch=self.pin.epoch,
+                            summary=catalog.on_demand[name],
+                            group=True,
+                        )
+                    )
+                continue
             if current is not None and current.available:
                 if name not in catalog.usable:
-                    planned.append(ToolChange(change="removed", tool=name, epoch=self.pin.epoch))
+                    planned.append(
+                        ToolChange(
+                            change="removed", tool=name, epoch=self.pin.epoch, group=current.group
+                        )
+                    )
                 elif current.definition is None:
                     if offered is not None and name not in catalog.on_demand:
                         planned.append(self._added(name, offered, source, proxy=proxy))
@@ -736,6 +803,7 @@ class ToolEpochView:
                 definition=_model_definition(offered),
             )
             for name in self.loadable_names
+            if name not in catalog.tool_groups
             if (offered := catalog.offered_by_name.get(name)) is not None
         }
 

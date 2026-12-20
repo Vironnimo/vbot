@@ -16,7 +16,7 @@ from core.projects import (
 from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.tools import current_tool_readiness
 from core.tools.availability import activation_sources
-from core.tools.on_demand import always_loaded_tools
+from core.tools.on_demand import always_loaded_tools, tool_group_names
 from core.utils.workers import OwnerWorkerPools
 from server.rpc._chat_reads import _chat_skill_registry, _display_mention_root, _mention_root
 from server.rpc._session_execution import (
@@ -72,12 +72,23 @@ async def _list_tools(state: Any, params: JsonObject) -> JsonObject:
 
 def _project_tool_catalog(tools: list[Any], ready: dict[str, bool]) -> JsonObject:
     _validate_tool_relationships(tools)
-    return {"tools": [_project_annotated_tool_response(tool, ready[tool.name]) for tool in tools]}
+    apps = tool_group_names(tools)
+    return {
+        "tools": [
+            _project_annotated_tool_response(tool, ready[tool.name], is_app=tool.name in apps)
+            for tool in tools
+        ]
+    }
 
 
-def _project_annotated_tool_response(tool: Any, ready: bool) -> JsonObject:
-    """Project the generic Tool plus whether a Team member's override may name it."""
+def _project_annotated_tool_response(tool: Any, ready: bool, *, is_app: bool) -> JsonObject:
+    """Expose Tool access and loading choices to the editors."""
     response = _tool_response(tool, ready=ready)
+    if is_app:
+        # Access is granted to the app. Its description documents management
+        # calls for the CLI, so access editors use its short label instead.
+        response["is_app"] = True
+        response["summary"] = tool.summary
     reason = project_tool_configurability_reason(
         activation=tool.activation,
         constraints=tool.constraints,
@@ -86,7 +97,7 @@ def _project_annotated_tool_response(tool: Any, ready: bool) -> JsonObject:
     response["project_configurability_reason"] = reason
     # Whether an Agent with On-demand Tools keeps this Tool in its Tool list
     # while neither it nor the shared default chooses its always-loaded Tools.
-    response["loaded_by_default"] = tool.name in _DEFAULT_ALWAYS_LOADED
+    response["loaded_by_default"] = not is_app and tool.name in _DEFAULT_ALWAYS_LOADED
     return response
 
 

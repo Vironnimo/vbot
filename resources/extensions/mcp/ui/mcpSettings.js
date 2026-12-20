@@ -237,10 +237,40 @@ export function createMcpSettings({ onChange, operation }) {
     if (!disposed) onChange(state);
   };
   const invoke = (name, args = {}) => operation('mcp', name, args);
+  function setPreview(preview) {
+    if (state.inspector)
+      publish({ inspector: { ...state.inspector, preview } });
+  }
+  async function readPreview() {
+    const preview = state.inspector?.preview;
+    if (!preview?.jobId || !preview.loading) return;
+    try {
+      const job = await invoke('job', { job_id: preview.jobId });
+      if (state.inspector?.preview !== preview || job.state === 'running')
+        return;
+      if (job.state === 'completed') {
+        setPreview({ key: preview.key, result: job.result.data });
+      } else {
+        setPreview({
+          key: preview.key,
+          error:
+            job.state === 'cancelled'
+              ? t('mcp.readCancelled')
+              : (job.error ??
+                job.result?.error?.message ??
+                t('mcp.readFailed')),
+        });
+      }
+    } catch (error) {
+      if (state.inspector?.preview === preview)
+        setPreview({ key: preview.key, error: error.message });
+    }
+  }
   async function refresh() {
     const request = ++generation;
     const current = () => !disposed && request === generation;
     try {
+      if (state.inspector?.preview?.loading) await readPreview();
       if (state.job) {
         const result = await invoke('job', { job_id: state.job.job_id });
         if (!current()) return;
@@ -319,29 +349,61 @@ export function createMcpSettings({ onChange, operation }) {
       )
         void refreshSoon();
     },
-    async inspect(id, { query = '', offset = 0 } = {}) {
+    async inspect(
+      id,
+      { kind = 'tool', query = '', offset = 0, agent = '' } = {},
+    ) {
       const request = ++inspectionGeneration;
-      publish({
-        inspector: { id, query, offset, loading: true, error: '', data: null },
-      });
+      const params = { id, kind, query, offset, ...(agent ? { agent } : {}) };
+      const inspector = { ...params, loading: false, error: '', data: null };
+      publish({ inspector: { ...inspector, loading: true } });
       try {
-        const data = await invoke('inspect', { id, query, offset });
+        const data = await invoke('inspect', params);
         if (!disposed && request === inspectionGeneration)
-          publish({
-            inspector: { id, query, offset, loading: false, error: '', data },
-          });
+          publish({ inspector: { ...inspector, data } });
       } catch (error) {
         if (!disposed && request === inspectionGeneration)
-          publish({
-            inspector: {
-              id,
-              query,
-              offset,
-              loading: false,
-              error: error.message,
-              data: null,
-            },
-          });
+          publish({ inspector: { ...inspector, error: error.message } });
+      }
+    },
+    // Only the user's explicit read sends anything to the server. The two
+    // operations are fixed here, never supplied by an item in the catalog.
+    async readItem(key, kind, args) {
+      const inspector = state.inspector;
+      if (
+        !inspector?.data?.agent_access?.allowed ||
+        inspector.preview?.loading ||
+        !inspector.agent ||
+        !inspector.data.configuration.enabled
+      )
+        return;
+      const request = inspectionGeneration;
+      setPreview({ key, loading: true });
+      try {
+        const job = await invoke('invoke', {
+          id: inspector.id,
+          agent: inspector.agent,
+          operation: kind === 'prompt' ? 'prompts/get' : 'resources/read',
+          arguments: args,
+        });
+        if (disposed || request !== inspectionGeneration) return;
+        setPreview({ key, loading: true, jobId: job.job_id });
+        // The completion event can arrive before the initial reply.
+        await readPreview();
+      } catch (error) {
+        if (!disposed && request === inspectionGeneration)
+          setPreview({ key, error: error.message });
+      }
+    },
+    async cancelRead() {
+      const preview = state.inspector?.preview;
+      if (!preview?.jobId) return;
+      try {
+        await invoke('cancel-job', { job_id: preview.jobId });
+        await readPreview();
+      } catch (error) {
+        if (state.inspector?.preview === preview)
+          setPreview({ key: preview.key, error: error.message });
       }
     },
     closeInspector() {

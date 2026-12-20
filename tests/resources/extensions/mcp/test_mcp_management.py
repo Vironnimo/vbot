@@ -21,6 +21,7 @@ from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.databases import ExtensionDatabases
 from core.extensions.extensions import ExtensionAPI, ExtensionDeclarations
 from core.storage import SettingsConflictError
+from core.tools.availability import ToolAccess
 from core.tools.tools import ToolRegistry, tool_success
 from resources.extensions.mcp._connectors import load_connectors
 from resources.extensions.mcp._management import register_management
@@ -71,11 +72,6 @@ _DISABLED = (
     "Tell the user to enable it in Settings -> Integrations -> Extensions -> MCP connections "
     "if it is needed.\nretryable: false"
 )
-_DISCONNECTED = (
-    "Error (tool_not_ready): The MCP connection example is not connected, so nothing was run. "
-    "Call this tool again through mcp_example, which reconnects first. If it cannot connect, "
-    "tell the user that the MCP server example cannot be reached.\nretryable: true"
-)
 _REMOVED = (
     "Error (tool_not_ready): The MCP connection example was removed, so nothing was run. "
     "Tell the user if it is needed.\nretryable: false"
@@ -97,13 +93,9 @@ async def test_stopping_a_connection_that_ignores_cancellation_still_retires_its
     service._publish(runner, runner.catalog)
     names = ["mcp_example", remote_tool_name("example", "echo")]
     assert set(names) <= set(await _ready_tool_names(registry))
-    # While the connection is down, its remote Tools are hidden and say how to reconnect.
+    # A transient disconnect leaves known Tools callable. They reconnect on demand.
     runner.state = "failed"
-    assert names[1] not in await _ready_tool_names(registry)
-    result = await registry.dispatch(
-        replace(context(host), tool_name=names[1]), {}, allowed_tools=names
-    )
-    assert model_text(result) == _DISCONNECTED
+    assert names[1] in await _ready_tool_names(registry)
     runner.state = "connected"
     release = asyncio.Event()
 
@@ -658,12 +650,14 @@ async def test_catalog_summary_survives_restarts_and_leaves_with_the_connection(
 async def test_setting_a_credential_logs_its_variable_name_but_never_its_value(
     host, monkeypatch, caplog, referencing
 ):
-    monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
+    started = []
+    monkeypatch.setattr(ConnectionRunner, "start", lambda runner: started.append(runner))
     service, _registry = await start_service(host)
     try:
         await service.management.manage("save", {"connection": referencing})
         status = await service.management.manage("status", {"id": "example"})
         assert status["missing_credentials"] == ["EXAMPLE_TOKEN"]
+        started.clear()
 
         with caplog.at_level(logging.INFO):
             result = await service.management.manage(
@@ -675,6 +669,16 @@ async def test_setting_a_credential_logs_its_variable_name_but_never_its_value(
         assert (await service.management.manage("status", {"id": "example"}))[
             "missing_credentials"
         ] == []
+        assert started == [service.runners["example"]]
+        started.clear()
+        await service.management.manage(
+            "credential", {"id": "example", "key": "EXAMPLE_TOKEN", "value": ""}
+        )
+        await service.management.manage("disable", {"id": "example"})
+        await service.management.manage(
+            "credential", {"id": "example", "key": "EXAMPLE_TOKEN", "value": "secret-sentinel"}
+        )
+        assert not started
         assert "EXAMPLE_TOKEN" in caplog.text
         assert "secret-sentinel" not in caplog.text
     finally:
@@ -702,9 +706,9 @@ async def test_reconnect_restarts_an_enabled_connection_and_refuses_a_disabled_o
         assert started == [first, service.runners["example"]]
         assert service.runners["example"] is not first
         assert "MCP connection restarted (connection=example)" in caplog.text
-        # Its Tools stay registered meanwhile, not ready until it is connected again.
+        # The old catalog stays callable. Dispatch waits for the new handshake.
         assert registry.get(remote) is not None
-        assert remote not in await _ready_tool_names(registry)
+        assert remote in await _ready_tool_names(registry)
         await service.management.manage("save", {"connection": {**_CONNECTION, "enabled": False}})
         with pytest.raises(ValueError, match="disabled"):
             await service.management.manage("reconnect", {"id": "example"})
@@ -910,3 +914,98 @@ async def test_the_protocol_client_loads_only_once_a_connection_exists(host):
     finally:
         for name in [name for name in sys.modules if name.split(".")[0] == package]:
             del sys.modules[name]
+
+
+@pytest.mark.asyncio
+async def test_inspect_pages_the_selected_category_and_limits_cli_previews(context_service):
+    service, _, runner, calls = context_service
+    register_management(service.api, service.management.manage)
+    manage = service.api.operations.invoke
+    runner.catalog.update(
+        resources=[{"name": f"Item {i:02}", "uri": f"test://assets/{i}"} for i in range(11)]
+        + [{"name": "Other", "uri": "test://other"}],
+        resource_templates=[{"name": "Template", "uriTemplate": "test://items/{name}"}],
+        prompts=[{"name": "workflow"}],
+    )
+    preview = await manage("inspect", {"id": "example"})
+    assert preview["total"] == len(preview["tools"]) == 1
+    assert len(preview["resources"]) == 10
+    assert preview["prompts"] == [{"name": "workflow"}]
+
+    request = {"id": "example", "kind": "resource", "query": "test://assets"}
+    first = await manage("inspect", request)
+    assert first["total"] == 11 and first["next_offset"] == 10
+    assert first["resources"] == runner.catalog["resources"][:10]
+    assert first["tools"] == first["prompts"] == first["resource_templates"] == []
+    last = await manage("inspect", {**request, "offset": first["next_offset"]})
+    assert last["resources"] == [runner.catalog["resources"][10]]
+    assert last["previous_offset"] == 0 and last["next_offset"] is None
+    assert not calls
+
+
+@pytest.mark.asyncio
+async def test_inspect_shows_the_selected_agents_policy_and_only_explicit_reads_contact_the_server(
+    context_service, host
+):
+    service, _, runner, calls = context_service
+    register_management(service.api, service.management.manage)
+    manage = service.api.operations.invoke
+    runner.catalog.update(
+        resources=[{"name": "Scene", "uri": "test://scene", "mimeType": "text/plain"}],
+        resource_templates=[{"name": "Object", "uriTemplate": "test://items/{name}"}],
+        prompts=[{"name": "workflow", "arguments": [{"name": "subject", "required": True}]}],
+    )
+    service._publish(runner, runner.catalog)
+    request = {"id": "example", "agent": "alice@studio"}
+    agent = host.resolve_agent("studio", "alice")
+    agent.tool_access = ToolAccess(denied=(remote_tool_name("example", "inspect"),))
+    catalog = await manage("inspect", request)
+    assert catalog["agent_access"] == {"agent": "alice@studio", "allowed": True}
+    assert catalog["tools"][0]["allowed"] is False
+    assert catalog["tools"][0]["inputSchema"]["required"] == ["value"]
+    for key in ("resources", "resource_templates", "prompts"):
+        assert catalog[key] == [{**runner.catalog[key][0], "allowed": True}]
+    assert not calls
+
+    check = await manage("test", {"id": "example"})
+    result = await service.jobs.wait(check["job_id"])
+    assert result["result"]["application_tools_tested"] is False
+    assert calls == [("catalog", {}), ("ping", {})]
+
+    async def run(operation, arguments):
+        task = await manage("invoke", {**request, "operation": operation, "arguments": arguments})
+        return await service.jobs.wait(task["job_id"])
+
+    for operation, arguments in (
+        ("resources/read", {"uri": "test://items/cube"}),
+        ("prompts/get", {"name": "workflow", "arguments": {"subject": "test"}}),
+    ):
+        job = await run(operation, arguments)
+        assert job["state"] == "completed", job
+        assert calls[-1] == (operation, arguments)
+    assert all(operation != "tools/call" for operation, _ in calls)
+
+    agent.tool_access = ToolAccess(
+        denied=(
+            remote_tool_name("example", "resources/read", kind="resource"),
+            remote_tool_name("example", "workflow", kind="prompt"),
+        )
+    )
+    catalog = await manage("inspect", request)
+    assert catalog["agent_access"]["allowed"] is True
+    assert not catalog["resources"][0]["allowed"]
+    assert not catalog["resource_templates"][0]["allowed"]
+    assert not catalog["prompts"][0]["allowed"]
+    calls.clear()
+    assert (await run("resources/read", {"uri": "test://scene"}))["state"] == "failed"
+    assert (await run("prompts/get", {"name": "workflow", "arguments": {"subject": "test"}}))[
+        "state"
+    ] == "failed"
+    assert all(operation == "catalog" for operation, _ in calls)
+
+    calls.clear()
+    agent.tool_access = ToolAccess(mode="selected", allowed=("read",))
+    blocked = await manage("inspect", request)
+    assert blocked["agent_access"]["allowed"] is False
+    assert (await run("resources/read", {"uri": "test://scene"}))["state"] == "failed"
+    assert not calls

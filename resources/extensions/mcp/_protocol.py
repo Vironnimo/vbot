@@ -16,28 +16,33 @@ import mcp.types as types
 from mcp import Client
 from mcp.client.extension import ClaimContext
 from mcp.shared.dispatcher import CallOptions
-from mcp.shared.exceptions import MCPDeprecationWarning
+from mcp.shared.exceptions import MCPDeprecationWarning, MCPError
 from mcp.shared.subscriptions import SUBSCRIPTION_ID_META_KEY
 
 from core.tools.tools import ToolContext
+from core.utils.errors import VBotError
 from core.utils.workers import settle_before_cancelling
 
 from ._calls import (
     _CURRENT_CALL,
     InvalidToolResultError,
+    InvocationNotSentError,
     SubscriptionEndedError,
+    TaskAccessChangedError,
     ToolChangedError,
     UnsupportedOperationError,
     _Call,
 )
-from ._discovery import remote_tool_name, usable_tool
-from ._events import dump
+from ._discovery import prompt_schema, remote_tool_name, usable_tool
+from ._events import dump, session_scope
+from ._invocation import ScopedReply
 from ._tasks import (
     TASKS_EXTENSION,
     TERMINAL_STATUSES,
     ExtensionWire,
     LegacyWire,
     TaskHandle,
+    TaskOwner,
     TaskRun,
     TaskState,
     TaskUnknownError,
@@ -79,6 +84,7 @@ OPERATION_MODELS: dict[str, Any] = {
 }
 
 TASK_OPERATIONS = frozenset({"tasks/get", "tasks/result", "tasks/list", "tasks/cancel"})
+_TASK_OWNER_LIMIT = 256
 
 
 def unsupported_operations(catalog: Mapping[str, Any]) -> frozenset[str]:
@@ -90,8 +96,22 @@ def unsupported_operations(catalog: Mapping[str, Any]) -> frozenset[str]:
     capabilities = catalog.get("capabilities")
     if not isinstance(capabilities, Mapping):
         return TASK_OPERATIONS
+    modern = str(catalog.get("protocol_version") or "") >= DISCOVERY_PROTOCOL_VERSION
+    missing: set[str] = set()
+    resources = capabilities.get("resources")
+    if resources is None and not (catalog.get("resources") or catalog.get("resource_templates")):
+        missing.add("resources/read")
+    if not isinstance(resources, Mapping) or not resources.get("subscribe"):
+        missing.update(("resources/subscribe", "resources/unsubscribe"))
+    if capabilities.get("prompts") is None and not catalog.get("prompts"):
+        missing.add("prompts/get")
+    if capabilities.get("completions") is None:
+        missing.add("completion/complete")
+    # Newer clients request a log level in metadata on each subsequent request.
+    if not modern and capabilities.get("logging") is None:
+        missing.add("logging/setLevel")
     offered: set[str] = set()
-    if str(catalog.get("protocol_version") or "") >= DISCOVERY_PROTOCOL_VERSION:
+    if modern:
         extensions = capabilities.get("extensions")
         if isinstance(extensions, Mapping) and TASKS_EXTENSION in extensions:
             offered = {"tasks/get", "tasks/cancel"}
@@ -101,7 +121,7 @@ def unsupported_operations(catalog: Mapping[str, Any]) -> frozenset[str]:
             offered = {"tasks/get", "tasks/result"} | {
                 f"tasks/{name}" for name in ("list", "cancel") if tasks.get(name) is not None
             }
-    return TASK_OPERATIONS - offered
+    return (TASK_OPERATIONS - offered) | missing
 
 
 @functools.cache
@@ -167,6 +187,7 @@ class ConnectionProtocol:
             weakref.WeakValueDictionary()
         )
         self._task_cancels: set[asyncio.Task[None]] = set()
+        self._task_owners: dict[str, TaskOwner] = {}
         self._catalog_stale = False
         self._transport_warned = False
         self._log_level: str | None = None
@@ -181,7 +202,18 @@ class ConnectionProtocol:
         items: list[dict[str, Any]] = []
         pages: list[dict[str, Any]] = []
         while True:
-            page = await method(cursor=cursor)
+            try:
+                page = await method(cursor=cursor)
+            except MCPError as error:
+                # MCP advertises Resources as a group. Servers with only static
+                # Resources can omit the separate URI-template listing method.
+                if (
+                    field == "resource_templates"
+                    and cursor is None
+                    and error.code == types.METHOD_NOT_FOUND
+                ):
+                    return [], []
+                raise
             # The page's own metadata; its items are kept once, in the catalog's list.
             pages.append(
                 page.model_dump(mode="json", by_alias=True, exclude_none=True, exclude={field})
@@ -341,6 +373,18 @@ class ConnectionProtocol:
         if operation == "resources/read":
             return dump(await client.read_resource(arguments["uri"], meta=self._request_meta()))
         if operation == "prompts/get":
+            call = _CURRENT_CALL.get()
+            if call is not None and call.input_schema is not None:
+                prompt = next(
+                    (
+                        item
+                        for item in self._runner.catalog.get("prompts", [])
+                        if item["name"] == arguments["name"]
+                    ),
+                    None,
+                )
+                if prompt is None or prompt_schema(prompt) != call.input_schema:
+                    raise ToolChangedError(arguments["name"])
             return dump(
                 await client.get_prompt(
                     arguments["name"], arguments.get("arguments"), meta=self._request_meta()
@@ -402,7 +446,7 @@ class ConnectionProtocol:
         if operation == "events":
             return self._runner._events.read(arguments.get("after", 0), context=context)
         if operation.startswith("tasks/"):
-            return await self._task_request(operation, arguments)
+            return await self._task_request(operation, arguments, context)
         raise ValueError(f"Unknown MCP operation: {operation}")
 
     def _request_meta(self) -> types.RequestParamsMeta | None:
@@ -410,7 +454,59 @@ class ConnectionProtocol:
             return None
         return cast(types.RequestParamsMeta, {types.LOG_LEVEL_META_KEY: self._log_level})
 
-    async def _task_request(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _task_request(
+        self, operation: str, arguments: dict[str, Any], context: ToolContext | None
+    ) -> dict[str, Any]:
+        """Management sees the server's Tasks. A Session sees its own permitted calls."""
+        scope = session_scope(context)
+        if context is None or scope is None:
+            return await self._send_task_request(operation, arguments)
+
+        def permitted(allowed: tuple[str, ...] | None) -> dict[str, TaskOwner]:
+            live = set(allowed) if allowed is not None else None
+            if context.catalog_allowed_tools is not None:
+                current = set(context.catalog_allowed_tools())
+                live = current if live is None else live & current
+            return {
+                key: owner
+                for key, owner in self._task_owners.items()
+                if owner.scope == scope
+                and not owner.expired()
+                and (live is None or owner.tool in live)
+                and context.can_call(owner.tool)
+            }
+
+        call = _CURRENT_CALL.get()
+        before = permitted(call.allowed_tools if call else None)
+        key = arguments.get("taskId", "")
+        if operation != "tasks/list" and key not in before:
+            raise InvocationNotSentError("MCP task unavailable", denied=True)
+        if not before:
+            return {"tasks": []}
+        result = await self._send_task_request(operation, arguments)
+        # The server wait can outlive a grant or the original binding of a task ID.
+        try:
+            after = permitted(await self._runner._authorized_tools(context))
+        except (ValueError, VBotError) as error:
+            raise TaskAccessChangedError from error
+        if operation != "tasks/list":
+            if after.get(key) is not before[key]:
+                raise TaskAccessChangedError
+            return ScopedReply(result, (before[key].tool,))
+        tasks = []
+        sources = set()
+        for item in result.get("tasks", []):
+            if not isinstance(item, dict) or not isinstance(task_id := item.get("taskId"), str):
+                continue
+            if (owner := before.get(task_id)) is not None and owner is after.get(task_id):
+                tasks.append(item)
+                sources.add(owner.tool)
+        page: dict[str, Any] = {"tasks": tasks}
+        if "nextCursor" in result:
+            page["nextCursor"] = result["nextCursor"]
+        return ScopedReply(page, tuple(sorted(sources)))
+
+    async def _send_task_request(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         request_types: dict[str, Any] = {
             "tasks/get": types.GetTaskRequest,
             "tasks/result": types.GetTaskPayloadRequest,
@@ -477,9 +573,24 @@ class ConnectionProtocol:
         """
         call = _CURRENT_CALL.get()
         last: tuple[str, str | None] | None = None
+        owner: TaskOwner | None = None
+        task_id = run.state.task_id
+        # An ID can be reused. Invalidate its old binding before storage can yield.
+        self._task_owners.pop(task_id, None)
 
         def observe(state: TaskState) -> None:
-            nonlocal last
+            nonlocal last, owner
+            if last is None and call is not None and call.runner is self._runner:
+                # A resumed handle belongs to this connection only once the
+                # server has confirmed it.
+                scope = session_scope(call.canonical_context or call.context)
+                if scope is not None:
+                    owner = TaskOwner(
+                        scope,
+                        remote_tool_name(self._runner.id, call.arguments["name"]),
+                        None if state.ttl is None else run.seen + state.ttl,
+                    )
+                    self._task_owners[task_id] = owner
             if (state.status, state.message) != last:
                 last = (state.status, state.message)
                 self._runner._events.record(
@@ -513,6 +624,14 @@ class ConnectionProtocol:
             ):
                 await self._runner._recovery.forget(run.receipt_id)
             raise
+        finally:
+            if owner is not None and self._task_owners.get(task_id) is owner:
+                owner.running = False
+                if len(self._task_owners) > _TASK_OWNER_LIMIT:
+                    oldest = next(
+                        key for key, item in self._task_owners.items() if not item.running
+                    )
+                    del self._task_owners[oldest]
 
     def _abandon_task(self, wire: TaskWire, task_id: str) -> None:
         """Cancel the server task of a call that stopped waiting, without blocking it."""

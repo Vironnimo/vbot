@@ -19,6 +19,7 @@ from core.chat._step_outcomes import (
 from core.chat._tool_epoch import (
     LiveToolCatalog,
     ToolChange,
+    ToolChangeKind,
     ToolEpochPin,
     ToolEpochView,
     called_tool_names,
@@ -30,7 +31,9 @@ from core.chat._tool_epoch import (
 from core.chat.messages import ToolCall, ToolCallRejection
 from core.chat.tool_dispatch import TOOL_REMOVED_ERROR_CODE
 from core.providers.adapter import TERMINAL_OUTCOME_OUTPUT_TRUNCATED
+from core.sessions import TOOL_CHANGE_NOTE_PREFIX
 from core.tools import tool_failure, tool_success
+from resources.extensions.mcp.extension import MCP_PARAMETERS
 
 JsonObject = dict[str, Any]
 
@@ -91,6 +94,10 @@ def test_pin_payload_round_trips_and_an_unreadable_pin_counts_as_missing() -> No
     assert payload["on_demand"] == [["fetch", "Fetch a page."], ["zip", "Pack files."]]
     # A pin without On-demand Tools keeps the payload shape of earlier versions.
     assert "on_demand" not in _pin(_definition("read")).to_payload()
+    older = _pin(_definition("mcp_reader"), _definition("unrelated"))
+    before_groups = older.to_payload()
+    before_groups.pop("tool_groups")
+    assert ToolEpochPin.from_payload(before_groups) == older
     for broken in (
         {**payload, "on_demand": {"zip": "Pack files."}},
         {**payload, "on_demand": [["zip"]]},
@@ -310,6 +317,46 @@ def test_a_tool_enabled_mid_epoch_is_announced_for_loading_when_the_agent_loads_
     # while a usable Tool is on demand.
     gone = _catalog(read, _definition("search"), loader, on_demand={"search": "Search."})
     assert _plan(view, gone) == [("removed", "fetch", False, False)]
+
+
+def test_an_app_is_searchable_after_compaction_or_conversion_from_a_callable_tool() -> None:
+    group, caller, loader = _definition("app"), _definition("call_tool"), _definition("load_tools")
+    catalog = replace(
+        _catalog(group, caller, loader, on_demand={"app": "Test app."}),
+        tool_groups=frozenset({"app"}),
+    )
+    pinned = ToolEpochPin.start(catalog, keep=["app"])
+    assert ToolEpochPin.from_payload(pinned.to_payload()) == pinned
+    assert pinned.names == ("call_tool", "load_tools")
+    assert pinned.tool_groups == {"app"}
+    assert pinned.on_demand == (("app", "Test app."),)
+
+    # The older pin listed the connection itself, and a fallback used to list it too.
+    old = _pin(group, caller, loader)
+    changes = ToolEpochView(pin=old).plan(catalog)
+    assert len(changes) == 1 and changes[0].group and changes[0].definition is None
+    view = ToolEpochView.fold(old, [ChatMessage.note(changes[0].note_content())])
+    assert view.allowed_names == ("app", "call_tool", "load_tools")
+    assert view.request_tools() == view.fallback_request_tools({}) == [caller, loader]
+    assert view.loads(catalog) == {}
+    assert view.plan(catalog) == ()
+    revoked = view.with_changes(view.plan(_catalog(caller, loader)))
+    assert "app" not in revoked.allowed_names
+    assert revoked.request_tools() == [caller, loader]
+
+
+def test_retired_group_notes_cannot_restore_a_wrapper_on_fallback() -> None:
+    old = _pin(_definition("read"))
+    legacy = {**_definition("mcp_legacy"), "parameters": MCP_PARAMETERS}
+    kinds: tuple[ToolChangeKind, ...] = ("added", "loaded")
+    for kind in kinds:
+        change = ToolChange(change=kind, tool="mcp_legacy", epoch=old.epoch, definition=legacy)
+        data = json.loads(change.note_content().removeprefix(TOOL_CHANGE_NOTE_PREFIX))
+        del data["group"]
+        note = ChatMessage.note(TOOL_CHANGE_NOTE_PREFIX + json.dumps(data))
+        assert tool_change_from_note(note) is None
+        assert without_other_epoch_tool_changes([note], old.epoch) == []
+        assert ToolEpochView.fold(old, [note]).fallback_request_tools({}) == [_definition("read")]
 
 
 def test_the_proxy_joins_an_epoch_once_a_tool_exists_that_the_pin_does_not_list() -> None:

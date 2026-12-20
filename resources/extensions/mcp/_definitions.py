@@ -228,11 +228,11 @@ MCP_MESSAGES = {
         "The MCP server {connection} refused this request because it receives too many "
         "({detail}), so nothing was run. Wait a moment, then send it again."
     ),
-    "disconnected": (
-        "The MCP connection {connection} is not connected, so nothing was run. Call this tool "
-        "again through mcp_{connection}, which reconnects first. If it cannot connect, tell the "
-        "user that the MCP server {connection} cannot be reached."
+    "reconfigured": (
+        "The MCP connection changed before this call was sent. Check its current tools "
+        "before calling again."
     ),
+    "unsupported": "The MCP server does not support {operation}. Nothing was run.",
     "invalid_result": (
         "The MCP tool {tool} ran, but its result does not match the output schema the tool "
         "declares: {problem}. The result as received:\n{text}\n\nThe call ran, so repeating it "
@@ -285,8 +285,8 @@ MCP_MESSAGES = {
         "says the problem is temporary."
     ),
     "tool_changed": (
-        "The MCP tool {tool} changed while this call was prepared, so it was not sent. Check "
-        "its current arguments with {describe} through mcp_{connection}, then call it again."
+        "The MCP tool {tool} changed while this call was prepared, so it was not sent. "
+        "Load its current definition before calling it again."
     ),
 }
 

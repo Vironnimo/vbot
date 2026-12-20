@@ -638,6 +638,8 @@ export default Object.freeze({
   'toolAccess.family.live': 'Live voice',
   'toolAccess.family.all': 'All {family} Tools',
   'toolAccess.activation.follows': 'Automatic with {source}',
+  'toolAccess.activation.app':
+    'This setting controls access to the app’s Tools. The Agent loads them as needed.',
   'toolAccess.activation.memoryOff': 'Memory is currently off',
   'toolAccess.activation.memoryOn': 'Automatic while Memory is on',
   'toolAccess.activation.session':
@@ -653,7 +655,7 @@ export default Object.freeze({
   'toolAccess.onDemand.description':
     'Only Tools marked Always loaded are sent with every request. The Agent loads the others when it needs them, which saves context.',
   'toolAccess.onDemand.help':
-    'The Agent sees the other allowed Tools by name with a one-line summary and loads their full definitions with the load_tools Tool before it first calls one. Requests stay smaller, so more context is left for the conversation. What the Agent may use does not change.\n\nSome Models handle loading less reliably. If the Agent misses Tools it should use, mark them Always loaded or turn this off.\n\nThe option marked (default) follows the setting and the Always loaded list in the Shared defaults for Agents until you choose otherwise here.',
+    'The Agent sees the other allowed Tools by name with a one-line summary and loads their full definitions with the load_tools Tool before it first calls one. Requests stay smaller, so more context is left for the conversation. What the Agent may use does not change. The Agent loads Tools from apps as needed, even when this option is off.\n\nSome Models handle loading less reliably. If the Agent misses Tools it should use, mark them Always loaded or turn this off.\n\nThe option marked (default) follows the setting and the Always loaded list in the Shared defaults for Agents until you choose otherwise here.',
   'toolAccess.alwaysLoaded.summary':
     '{alwaysLoaded} always loaded, {onDemand} on demand. Use the pin on a Tool to change it.',
   'toolAccess.alwaysLoaded.followsDefault':

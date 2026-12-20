@@ -664,9 +664,16 @@ async def test_tool_list_returns_not_ready_tools_with_ready_false() -> None:
 async def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
     # A tool with a readiness hint + owning extension surfaces both; a default tool
     # reports null for each. A RAISING ready predicate is treated as ready == False.
+    async def refresh(_context: Any) -> None:
+        pytest.fail("Reading Tool access must not connect to the app.")
+
+    app = _tool_stub("design_suite")
+    app.catalog_refresh = refresh
+    app.summary = "Design studio"
     runtime = SimpleNamespace(
         tools=_ToolRegistry(
             [
+                app,
                 _tool_stub(
                     "ha_call_service",
                     ready=lambda: False,
@@ -685,6 +692,11 @@ async def test_tool_list_surfaces_ready_hint_and_extension_fields() -> None:
     result = await rpc_result(state, "tool.list")
 
     by_name = {tool["name"]: tool for tool in result["tools"]}
+    assert by_name["design_suite"]["is_app"] is True
+    assert by_name["design_suite"]["summary"] == app.summary
+    assert by_name["design_suite"]["description"] == app.description
+    assert by_name["design_suite"]["project_configurable"] is True
+    assert by_name["design_suite"]["loaded_by_default"] is False
     assert by_name["ha_call_service"]["ready"] is False
     assert by_name["ha_call_service"]["readiness_hint"] == "hint"
     assert by_name["ha_call_service"]["extension"] == "homeassistant"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from resources.extensions.mcp._discovery import remote_tool_name
+
 DEFAULT_PROVIDER = "ollama-cloud"
 
 
@@ -19,45 +21,27 @@ DEFAULT_IDLE_TIMEOUT_SECONDS = 180.0
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 900.0
 
 
-MCP_CASE_ARGUMENTS: dict[str, dict[str, Any]] = {
-    "search": {"action": "search"},
-    "query": {"action": "search", "query": "scene material"},
-    "offset": {"action": "search", "offset": 10},
-    "limit": {"action": "search", "limit": 2},
-    "describe": {"action": "describe", "targets": ["tool:inspect:test-owned-target"]},
-    "call_empty": {"action": "call", "target": "operation:ping:test-owned-target"},
-    "call_arguments": {
-        "action": "call",
-        "target": "tool:inspect:test-owned-target",
-        "arguments": {"value": "test-owned-value", "nested": {"number": 4}},
-    },
-    "read": {"action": "read", "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-    "pointer": {
-        "action": "read",
-        "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "pointer": "/content/0/text",
-    },
-    "read_offset": {"action": "read", "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "offset": 5},
-    "read_limit": {"action": "read", "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "limit": 12},
-    "fields": {
-        "action": "read",
-        "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "pointer": "/rows",
-        "fields": ["name", "id"],
-    },
-    "fields_empty": {
-        "action": "read",
-        "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "fields": [],
-    },
-    "invalid_extra": {"action": "search", "unknown": True},
-    "invalid_combination": {"action": "describe", "target": "connection", "query": "wrong"},
-    "kind_tool": {"action": "search", "kind": "tool"},
-    "kind_resource": {"action": "search", "kind": "resource"},
-    "kind_template": {"action": "search", "kind": "template"},
-    "kind_prompt": {"action": "search", "kind": "prompt"},
-    "kind_operation": {"action": "search", "kind": "operation"},
-    "kind_connection": {"action": "search", "kind": "connection"},
+_INSPECT = remote_tool_name("example", "inspect")
+_READ = {"action": "read", "id": "res_aaaaaaaaaaaaaaaa"}
+MCP_CASE_ARGUMENTS: dict[str, tuple[str, dict[str, Any]]] = {
+    "search": ("load_tools", {"query": "mcp_example"}),
+    "query": ("load_tools", {"query": "example scene material"}),
+    "offset": ("load_tools", {"query": "mcp_example", "offset": 5}),
+    "describe": ("load_tools", {"names": [_INSPECT]}),
+    "call_empty": ("call_tool", {"name": remote_tool_name("example", "ping", kind="operation")}),
+    "call_arguments": (
+        "call_tool",
+        {"name": _INSPECT, "arguments": {"value": "test-owned-value", "nested": {"number": 4}}},
+    ),
+    "read": ("background_tasks", _READ),
+    "pointer": ("background_tasks", {**_READ, "pointer": "/content/0/text"}),
+    "read_offset": ("background_tasks", {**_READ, "offset": 5}),
+    "read_limit": ("background_tasks", {**_READ, "limit": 12}),
+    "fields": ("background_tasks", {**_READ, "pointer": "/rows", "fields": ["name", "id"]}),
+    "fields_empty": ("background_tasks", {**_READ, "fields": []}),
+    "stop": ("background_tasks", {"action": "stop", "id": "etr_aaaaaaaaaaaaaaaa"}),
+    "invalid_extra": ("load_tools", {"query": "example", "unknown": True}),
+    "invalid_combination": ("load_tools", {"names": [_INSPECT], "offset": 5}),
 }
 
 

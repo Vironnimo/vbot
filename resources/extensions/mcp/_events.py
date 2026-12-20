@@ -139,7 +139,7 @@ class ConnectionEvents:
         self._sequence += 1
         self._events.append(
             (
-                _scope(self._invocation() if context is ... else context),
+                session_scope(self._invocation() if context is ... else context),
                 {"sequence": self._sequence, "kind": kind, "payload": safe_payload},
             )
         )
@@ -149,7 +149,7 @@ class ConnectionEvents:
     ) -> dict[str, Any]:
         """The events after cursor *after*, the current cursor, and how many were dropped."""
         first = self._events[0][1]["sequence"] if self._events else self._sequence + 1
-        scope = _scope(context)
+        scope = session_scope(context)
         visible = []
         for owner, event in self._events:
             if event["sequence"] <= after:
@@ -292,12 +292,17 @@ def _bounded(line: str) -> str:
     return line[: STDERR_LINE_CHARACTERS - 1] + "…"
 
 
-def _scope(context: ToolContext | None) -> str | tuple[str | None, str, str] | None:
+def session_scope(context: ToolContext | None) -> str | tuple[str | None, str, str] | None:
+    """Session generation, with address fallback for hosts without generations."""
     if context is None:
         return None
     if context.session_generation_id:
         return context.session_generation_id
-    if context.result_payloads_available:
+    if (
+        context.result_payloads_available
+        or context.offered_tools is not None
+        or context.programmatic
+    ):
         return (context.project_id, context.agent_id, context.session_id)
     return None
 

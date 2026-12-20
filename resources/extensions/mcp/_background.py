@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from core.database import DatabaseUnavailableError
 from core.secrets.store import SecretStoreError
-from core.tools.tools import ToolContext, tool_success
+from core.tools.tools import ToolContext, tool_failure, tool_success
 
+from ._discovery import remote_tool_name
 from ._invocation import CANONICAL_CONTEXT, RETAIN_CALL
 from ._recovery import (
     TaskRecovery,
@@ -40,6 +41,7 @@ class _Pending:
     context: ToolContext
     invocation: asyncio.Task[dict[str, Any]]
     persisted: asyncio.Event
+    read_tool: str | None
 
 
 class BackgroundCalls:
@@ -63,45 +65,58 @@ class BackgroundCalls:
         self, runner: ConnectionRunner, context: ToolContext, arguments: dict[str, Any]
     ) -> dict[str, Any]:
         canonical = CANONICAL_CONTEXT.get() or context
-        if context.programmatic:
-            # A program consumes the complete result, not a conversational handoff.
-            # Retain its request deadline-free while its owning Run keeps waiting.
-            token = RETAIN_CALL.set(True)
-            try:
-                return await self.finish(
-                    runner, context, arguments, runner.invoke("tools/call", arguments, context)
-                )
-            finally:
-                RETAIN_CALL.reset(token)
+        if canonical.was_cancelled_by_user():
+            return tool_failure(
+                "cancelled_by_user", "The user stopped the call before it was sent."
+            )
+        # A program waits for the complete result. Only a durable Session call
+        # can hand its wait over to a background worker after the timeout.
+        defer = self.host.defer_tool_call
+        database = self.recovery.database
         if (
-            self.recovery.database is None
-            or self.host.defer_tool_call is None
+            context.programmatic
+            or database is None
             or self.host.restore_tool_call is None
             or self.host.deliver_tool_outcome is None
             or canonical.result_persisted_hook is None
         ):
-            return await self.finish(
-                runner, context, arguments, runner.invoke("tools/call", arguments, context)
-            )
-        token = RETAIN_CALL.set(True)
+            defer = None
+        token = RETAIN_CALL.set(context.programmatic or defer is not None)
         try:
             invocation = asyncio.create_task(
                 runner.invoke("tools/call", arguments, context), name=f"mcp-wait:{runner.id}"
             )
         finally:
             RETAIN_CALL.reset(token)
+        persisted = asyncio.Event()
+
+        def cancel_unpublished() -> None:
+            if not persisted.is_set():
+                invocation.cancel()
+                # A cancelled Run can store an interruption in place of the
+                # pending result. Its receipt still owns a Note without a wakeup.
+                persisted.set()
+
         detached = False
         try:
-            done, _ = await _wait({invocation}, timeout=runner.config["timeout"])
-            if done:
+            canonical.on_cancel(cancel_unpublished)
+            if canonical.was_cancelled_by_user() or canonical.is_cancelled():
+                cancel_unpublished()
+            if defer is None or database is None:
                 return await self.finish(runner, context, arguments, invocation)
-            receipt = await self.host.defer_tool_call(canonical)
+            done, _ = await _wait({invocation}, timeout=runner.config["timeout"])
+            if done or persisted.is_set():
+                return await self.finish(runner, context, arguments, invocation)
+            receipt = await defer(canonical)
             if receipt is None:
                 # A caller without a durable Session must keep ownership of its wait.
                 return await self.finish(runner, context, arguments, invocation)
             literals = await self.recovery.seal_literals(receipt, "protected_calls", context)
+            # Delivery retries must reproduce the very same Note across restarts.
+            controls = canonical.can_call("background_tasks")
+            saved = json.dumps({"name": arguments["name"], "background_tasks": controls})
             self.recovery.deferred_receipts.add(receipt)
-            await self.recovery.database.write_async(
+            await database.write_async(
                 lambda connection: connection.execute(
                     "INSERT INTO protected_calls(receipt_id,connection_id,configuration_hash,"
                     "arguments_json,sealed_literals) VALUES(?,?,?,?,?) "
@@ -110,25 +125,15 @@ class BackgroundCalls:
                         receipt,
                         runner.id,
                         configuration_hash(runner.config),
-                        json.dumps({"name": arguments["name"]}),
+                        saved,
                         literals,
                     ),
                 )
             )
-            persisted = asyncio.Event()
             canonical.after_result_persisted(persisted.set)
-
-            def cancel_unpublished() -> None:
-                if not persisted.is_set():
-                    invocation.cancel()
-                    # The Run's cancellation boundary may store an interrupted result
-                    # instead. Its receipt still owns a final note without a wakeup.
-                    persisted.set()
-
-            canonical.on_cancel(cancel_unpublished)
-            if canonical.is_cancelled():
-                cancel_unpublished()
-            pending = _Pending(runner, context, invocation, persisted)
+            pending = _Pending(
+                runner, context, invocation, persisted, "background_tasks" if controls else None
+            )
             self._pending[receipt] = pending
             self._start(receipt, runner.id, self._complete(receipt, pending, arguments))
             detached = True
@@ -136,15 +141,29 @@ class BackgroundCalls:
                 {
                     "state": "running",
                     "result_id": receipt,
-                    "connection_tool": f"mcp_{runner.id}",
                     "message": (
                         "The call is still running in the background. Its final result will "
                         "arrive in this Session. Do not repeat the call while it is running."
                     ),
-                    "read": {"action": "read", "result_id": receipt},
-                    "cancel": {"action": "cancel", "result_id": receipt},
+                    **(
+                        {"stop": {"tool": "background_tasks", "action": "stop", "id": receipt}}
+                        if controls
+                        else {}
+                    ),
                 }
             )
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if (
+                persisted.is_set()
+                and invocation.cancelled()
+                and task is not None
+                and not task.cancelling()
+            ):
+                return unknown_outcome(
+                    "cancellation was requested and remote effects can already exist"
+                )
+            raise
         finally:
             if not detached and not invocation.done():
                 invocation.cancel()
@@ -181,7 +200,7 @@ class BackgroundCalls:
             )
         outcome = await self._save(receipt, outcome, context)
         await pending.persisted.wait()
-        await self._deliver(receipt, pending.runner.id, outcome)
+        await self._deliver(receipt, outcome, pending.read_tool)
 
     async def _save(
         self, receipt: str, outcome: dict[str, Any], context: ToolContext
@@ -213,7 +232,7 @@ class BackgroundCalls:
             except DatabaseUnavailableError, SecretStoreError, OSError:
                 await _sleep(30)
 
-    async def _deliver(self, receipt: str, connection: str, outcome: dict[str, Any]) -> None:
+    async def _deliver(self, receipt: str, outcome: dict[str, Any], read_tool: str | None) -> None:
         assert self.host.restore_tool_call is not None
         assert self.host.deliver_tool_outcome is not None
         assert self.recovery.database is not None
@@ -230,8 +249,13 @@ class BackgroundCalls:
                 "tool": original.tool_name,
                 "result_id": receipt,
                 **outcome_preview(outcome),
-                "read": {"tool": f"mcp_{connection}", "action": "read", "result_id": receipt},
             }
+            if read_tool == "background_tasks":
+                if "preview" in data:
+                    data["read"] = {"tool": read_tool, "action": "read", "id": receipt}
+            elif read_tool:
+                # Match a previously accepted pre-upgrade completion byte for byte.
+                data["read"] = {"tool": read_tool, "action": "read", "result_id": receipt}
             quoted = (
                 json.dumps(data, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
             )
@@ -286,6 +310,10 @@ class BackgroundCalls:
         assert self.host.restore_tool_call is not None
         receipt = row["receipt_id"]
         arguments = recovery_arguments(row["arguments_json"])
+        controls = arguments.get("background_tasks") if arguments else None
+        read_tool = "background_tasks" if controls else None
+        if controls is None:
+            read_tool = f"mcp_{row['connection_id']}"
         context = await retry_storage(self.host.restore_tool_call, receipt)
         if context is None:
             await retry_storage(self._forget, receipt)
@@ -359,7 +387,7 @@ class BackgroundCalls:
                 invocation = asyncio.create_task(recover(), name=f"mcp-resumed:{runner.id}")
                 persisted = asyncio.Event()
                 persisted.set()
-                pending = _Pending(runner, context, invocation, persisted)
+                pending = _Pending(runner, context, invocation, persisted, read_tool)
                 self._pending[receipt] = pending
                 await self._complete(receipt, pending, arguments)
                 return
@@ -370,7 +398,7 @@ class BackgroundCalls:
                     else unknown_outcome()
                 )
             outcome = await self._save(receipt, outcome, context)
-        await self._deliver(receipt, row["connection_id"], outcome)
+        await self._deliver(receipt, outcome, read_tool)
 
     async def _present_received(
         self,
@@ -388,16 +416,49 @@ class BackgroundCalls:
             self.recovery.unseal(row["receipt_id"], field, sealed),
         )
 
+    async def list_tasks(
+        self, context: ToolContext, connection: str, allowed: Collection[str]
+    ) -> list[dict[str, Any]]:
+        """List only active, readable calls of this Session and connection."""
+        candidates = []
+        for receipt, owner in tuple(self._connections.items()):
+            if owner != connection:
+                continue
+            document = await self.load_result(receipt, context, connection)
+            if not document or document["payload"].get("state") != "running":
+                continue
+            source = document["source"]
+            if not source:
+                continue
+            candidates.append((remote_tool_name(connection, source), receipt, source))
+        return [
+            {
+                "id": receipt,
+                "type": "tool",
+                "_source_tool": tool,
+                "title": f"{connection} / {source}",
+                "status": "cancellation_requested" if receipt in self._cancellations else "running",
+            }
+            for tool, receipt, source in candidates
+            if tool in allowed and context.can_call(tool)
+        ]
+
     async def load_result(
         self, receipt: str, context: ToolContext, connection: str
     ) -> dict[str, Any] | None:
         if self.recovery.database is None or self.host.restore_tool_call is None:
             return None
         original = await self.host.restore_tool_call(receipt)
-        if original is None or (original.project_id, original.agent_id, original.session_id) != (
+        if original is None or (
+            original.project_id,
+            original.agent_id,
+            original.session_id,
+            original.session_generation_id,
+        ) != (
             context.project_id,
             context.agent_id,
             context.session_id,
+            context.session_generation_id,
         ):
             return None
         row = await self.recovery.database.read_async(
@@ -445,7 +506,7 @@ class BackgroundCalls:
             {
                 "state": "finished",
                 "result_id": receipt,
-                "read": {"action": "read", "result_id": receipt},
+                "read": {"tool": "background_tasks", "action": "read", "id": receipt},
             }
         )
 

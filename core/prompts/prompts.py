@@ -262,6 +262,7 @@ class SystemPromptManager:
         read_paths: list[FileRead] | None = None,
         effective_tool_definitions: Sequence[Mapping[str, Any]] | None = None,
         on_demand_tools: Sequence[tuple[str, str]] | None = None,
+        tool_groups: Collection[str] = (),
         session_tool_grants: Sequence[str] = (),
         pinned_blocks: Mapping[str, RenderedBlock | str] | None = None,
         pinned_block_order: Sequence[str] = (),
@@ -325,7 +326,8 @@ class SystemPromptManager:
         ``tool_available`` because the Agent can call them. ``None`` with
         ``effective_tool_definitions`` means none; ``None`` without them
         classifies the Agent's live Tools (``core.tools.on_demand``), and the
-        live ``tool_list`` leaves them out.
+        live ``tool_list`` leaves them out. ``tool_groups`` identifies the pinned
+        entries that represent apps, keeping their labels independent of live changes.
 
         ``pinned_blocks`` maps the ids of Tool and Extension dynamic blocks and of
         ``core:channels`` and temporary Session blocks to their epoch snapshots or fixed texts.
@@ -344,6 +346,7 @@ class SystemPromptManager:
             agent,
             effective_tool_definitions=effective_tool_definitions,
             on_demand_tools=on_demand_tools,
+            tool_groups=tool_groups,
             session_tool_grants=session_tool_grants,
         )
         effective_tool_names = _tool_names(effective_tool_definitions, on_demand)
@@ -437,6 +440,7 @@ class SystemPromptManager:
         subagent_session: bool = False,
         effective_tool_definitions: Sequence[Mapping[str, Any]] | None = None,
         on_demand_tools: Sequence[tuple[str, str]] | None = None,
+        tool_groups: Collection[str] = (),
         session_tool_grants: Sequence[str] = (),
         skill_registry: SkillPromptRegistry | None = None,
         skill_catalog: PinnedSkillCatalog | None = None,
@@ -470,6 +474,7 @@ class SystemPromptManager:
             agent,
             effective_tool_definitions=effective_tool_definitions,
             on_demand_tools=on_demand_tools,
+            tool_groups=tool_groups,
             session_tool_grants=session_tool_grants,
         )
         effective_tool_names = _tool_names(effective_tool_definitions, on_demand)
@@ -909,7 +914,10 @@ class SystemPromptManager:
         session_tool_grants: Sequence[str] = (),
         ready_only: bool = True,
     ) -> list[dict[str, Any]]:
-        """Return provider tool definitions filtered by the agent allowlist.
+        """Return the allowed Tool catalog before routing and On-demand loading.
+
+        This includes app registrations so Chat can check access and pin their
+        names. Only the callable Tools in the resulting Tool list go to the Model.
 
         ``skill`` and ``skill_manage`` are ordinary allow-list tools, so they are
         offered exactly when the agent allows them — toggleable per agent like any

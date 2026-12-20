@@ -28,6 +28,7 @@
     setToolAlwaysLoaded,
     setToolsOnDemand,
     toolCatalogForEditor,
+    toolHasLoadingChoice,
     toolIsAlwaysLoaded,
     toolLoadingInheritsList,
   } from '$lib/toolAccess.js';
@@ -59,13 +60,8 @@
     toPayload: buildToolLoadingDefaultPayload,
   });
 
-  // Session-granted Tools are always sent while the Session grants them, so
-  // they have no "Always loaded" choice; the Live call Tools are never on
-  // demand.
   let catalog = $derived(
-    toolCatalogForEditor(tools).filter(
-      (tool) => tool.activation !== 'session_grant',
-    ),
+    toolCatalogForEditor(tools).filter(toolHasLoadingChoice),
   );
   let builtIn = $derived(completeToolLoading(null, catalog));
   let items = $derived(

@@ -5,8 +5,8 @@ of a fresh Runtime, and the Tool definitions are the ones that Agent's Provider
 request carries. While the Agent loads Tools on demand, its Tool list keeps
 the always-loaded Tools, ``call_tool`` and ``load_tools``. The On-demand Tools are
 counted apart, by the System Prompt block that lists them and by the
-definitions ``load_tools`` returns. ``--all`` adds every registered Tool,
-including internal, opt-in and Session-scoped ones, so a Tool outside the
+definitions ``load_tools`` returns. Apps appear only in the System Prompt.
+``--all`` adds internal, opt-in and Session-scoped Tools so a Tool outside the
 default allowlist can be reviewed too.
 """
 
@@ -20,7 +20,7 @@ from core.chat.wire_shaping import model_facing_request
 from core.projects.resolver import runtime_agent_body
 from core.runtime.runtime import Runtime
 from core.tools.model_names import model_tool_name
-from core.tools.on_demand import LOAD_TOOLS_TOOL_NAME, on_demand_tools
+from core.tools.on_demand import LOAD_TOOLS_TOOL_NAME, on_demand_tools, tool_group_names
 from core.utils.tokens import estimate_json_tokens, estimate_tokens
 from scripts.tool_lab._lab_runtime import lab_runtime
 
@@ -87,20 +87,27 @@ async def tool_definitions(
 ) -> tuple[frozenset[str], dict[str, dict[str, Any]]]:
     """The names the Agent is offered, and the definitions by name.
 
-    With ``include_all`` the definitions also cover every registered Tool,
-    including internal, opt-in and Session-scoped ones.
+    With ``include_all`` the definitions also cover internal, opt-in and
+    Session-scoped Tools. Apps only contribute a System Prompt entry.
     """
     agent = runtime.agent_resolver.resolve_agent(None, agent_id)
     offered = await runtime.system_prompts.provider_tool_definitions_async(agent)
-    definitions = {str(definition["name"]): definition for definition in offered}
+    registry = runtime.tools
+    registered = registry.list_tools(include_internal=True)
+    groups = tool_group_names(registered)
+    definitions = {
+        str(definition["name"]): definition
+        for definition in offered
+        if definition["name"] not in groups
+    }
+    offered_names = frozenset(definitions)
     if include_all:
-        registry = runtime.tools
-        names = [tool.name for tool in registry.list_tools(include_internal=True)]
+        names = [tool.name for tool in registered if tool.name not in groups]
         for definition in registry.provider_definitions(
             names, include_internal=True, session_grants=names, ready_only=False
         ):
             definitions.setdefault(str(definition["name"]), definition)
-    return frozenset(str(definition["name"]) for definition in offered), definitions
+    return offered_names, definitions
 
 
 def summary(view: AgentView) -> str:

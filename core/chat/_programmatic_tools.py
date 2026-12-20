@@ -47,7 +47,6 @@ class ProgrammaticTools(_EmittingToolRegistry):
     def __init__(
         self, context: ToolDispatchContext, config: ToolExecutionConfig, parent: ToolContext
     ) -> None:
-        self._context = context
         self._parent = parent
         self._activate_skill = config.skill_activation_hook
         self._skill_notes: dict[str, ChatMessage] = {}
@@ -55,17 +54,12 @@ class ProgrammaticTools(_EmittingToolRegistry):
         self._message_ids: dict[str, str] = {}
         self._active_calls: set[str] = set()
         super().__init__(
-            context.registry,
-            context.run,
-            context.extension_registry,
+            context,
+            extension_registry=context.extension_registry,
             note_hook=config.note_hook,
             denial_resolver=context.dispatch_denial(config.allowed_tools or ()),
-            tool_restriction=context.tool_restriction,
-            result_payloads=context,
-            removed_tool_names=context.removed_tool_names,
             parent_tool_call_id=parent.tool_call_id,
             assistant_message_ids=self._message_ids,
-            tool_repetition_observer=context.tool_repetition_observer,
         )
 
         def record_proxy_load(_call_id: str, names: Sequence[str]) -> None:
