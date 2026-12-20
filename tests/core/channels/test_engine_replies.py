@@ -78,7 +78,7 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
 @pytest.mark.parametrize(
     ("make_run", "reply"),
     [
-        (lambda: make_completed_run(output_text="final reply"), "final reply"),
+        (lambda: make_completed_run(output_text="    Red\n    Blue\n"), "    Red\n    Blue\n"),
         (make_empty_completed_run, content_module._EMPTY_ASSISTANT_REPLY),
         # The silent answer settles the owed reply without a message.
         (lambda: make_completed_run(output_text=" [SILENT] "), None),
@@ -110,6 +110,24 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
         # A recovered Run forwards partial and continuation without added text.
         (_recovered_run, "preserved partial continuation"),
         (
+            _ended_after(
+                "completed",
+                {"content": "Let ", "interrupted": True},
+                {"content": "me check.", "tool_calls": [{"id": "call-1"}]},
+                {"content": "Blue."},
+            ),
+            "Blue.",
+        ),
+        (
+            _ended_after(
+                "completed",
+                {"content": "Checking.", "interrupted": True},
+                {"content": "", "tool_calls": [{"id": "call-1"}]},
+                {"content": "[SILENT]"},
+            ),
+            None,
+        ),
+        (
             _ended_after("shutdown", {"content": "before steer"}, _STEERED_INPUT),
             content_module._INTERRUPTED_REPLY,
         ),
@@ -140,6 +158,8 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
         "cancelled-after-steered-input",
         "interrupted",
         "recovered",
+        "recovered-tool-preamble",
+        "empty-tool-continuation",
         "shutdown-after-steered-input",
         "cancelled-after-recovered-answer",
         "steered-after-partial",
