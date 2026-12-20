@@ -585,6 +585,76 @@ describe('ArchiveEntriesPanel', () => {
     },
   );
 
+  it('follows the selected row across refresh pages and checks again before confirmation', async () => {
+    const cursor = { archived_at: NOTES.archived_at, entry_id: NOTES.entry_id };
+    listMock
+      .mockResolvedValueOnce(page([CODER]))
+      .mockResolvedValueOnce(page([NOTES], { next_cursor: cursor }))
+      .mockResolvedValueOnce(page([CODER]))
+      .mockResolvedValueOnce(page([NOTES]));
+    const props = reactiveProps({ archiveRefreshToken: 0 });
+    mountView(props);
+    await waitForCondition(() => row(CODER.entry_id));
+    select('Coder');
+    props.archiveRefreshToken += 1;
+    flushSync();
+    await waitForCondition(() => rowIds().length === 2);
+    expect(listMock).toHaveBeenLastCalledWith({
+      ...NO_FILTERS,
+      cursor,
+      limit: 200,
+    });
+    expect(
+      row(CODER.entry_id)
+        .querySelector('[role="checkbox"]')
+        .getAttribute('aria-checked'),
+    ).toBe('true');
+    select('Notes');
+    button(t('archive.deletePermanently')).click();
+    await waitForCondition(() => document.querySelector('[role="dialog"]'));
+    expect(document.querySelector('[role="dialog"]').textContent).toContain(
+      t('archive.purgeMany.confirmTitleOne'),
+    );
+    expect(rowIds()).toEqual([NOTES.entry_id]);
+  });
+
+  it('reports the confirmed and uncertain parts separately when a later batch fails', async () => {
+    const items = Array.from({ length: 101 }, (_, i) => ({
+      ...NOTES,
+      entry_id: 'note-' + i,
+    }));
+    listMock.mockResolvedValue(page(items));
+    purgeMock
+      .mockResolvedValueOnce({ purged: items.slice(0, 100) })
+      .mockRejectedValueOnce(new Error('offline'));
+    const onToast = vi.fn();
+    mountView({ onToast });
+    await waitForCondition(() => rowIds().length === items.length);
+    document.querySelector('.archive-list-head [role="checkbox"]').click();
+    flushSync();
+    button(t('archive.deletePermanently')).click();
+    await waitForCondition(() => document.querySelector('[role="dialog"]'));
+    dialogButton(t('archive.deletePermanently')).click();
+    await waitForCondition(() => onToast.mock.calls.length === 1);
+    expect(onToast).toHaveBeenCalledWith({
+      title: t('archive.purge.incomplete'),
+      message: expect.stringContaining(
+        t('archive.purge.batchReport', {
+          purged: 100,
+          pending: 0,
+          skipped: 0,
+          gone: 0,
+          unknown: 1,
+          unsent: 0,
+        }),
+      ),
+      variant: 'error',
+    });
+    expect(document.body.textContent).toContain(
+      t('archive.selection.count', { count: 1 }),
+    );
+  });
+
   it('deletes a selection or every matching entry only after a confirmation', async () => {
     listMock.mockResolvedValue(page([CODER, NOTES, LEGACY]));
     previewPurgeMock.mockResolvedValue({
@@ -613,7 +683,7 @@ describe('ArchiveEntriesPanel', () => {
       t('archive.selection.count', { count: 2 }),
     );
     button(t('archive.deletePermanently')).click();
-    flushSync();
+    await waitForCondition(() => document.querySelector('[role="dialog"]'));
     const selectedDialog = document.querySelector('[role="dialog"]');
     expect(selectedDialog.textContent).toContain(
       t('archive.purgeMany.confirmTitle', { count: 2 }),
@@ -626,7 +696,7 @@ describe('ArchiveEntriesPanel', () => {
     expect(purgeMock).not.toHaveBeenCalled();
 
     button(t('archive.deletePermanently')).click();
-    flushSync();
+    await waitForCondition(() => document.querySelector('[role="dialog"]'));
     dialogButton(t('archive.deletePermanently')).click();
     await waitForCondition(() => onToast.mock.calls.length === 1);
     expect(purgeMock).toHaveBeenCalledWith({

@@ -239,15 +239,39 @@
     const limit = keepCount
       ? Math.min(LIST_LIMIT_MAX, Math.max(ARCHIVE_PAGE_SIZE, entries.length))
       : ARCHIVE_PAGE_SIZE;
-    if (!keepCount) listLoading = true;
+    listLoading = true;
     try {
-      const result = await listArchiveEntries({
+      let result = await listArchiveEntries({
         ...archiveFilters(filters),
         limit,
       });
       if (disposed || request !== listRequest) return;
+      const refreshed = [...(result.entries ?? [])];
+      // A new entry can push even a previously full page's last selection
+      // beyond the first response. Walk through the oldest selected position
+      // in archive.list's descending (archived_at, entry_id) order.
+      while (result.next_cursor && selectedIds.size) {
+        const cursor = result.next_cursor;
+        const last = entries.findLast((entry) =>
+          selectedIds.has(entry.entry_id),
+        );
+        if (
+          !last ||
+          cursor.archived_at < last.archived_at ||
+          (cursor.archived_at === last.archived_at &&
+            cursor.entry_id <= last.entry_id)
+        )
+          break;
+        result = await listArchiveEntries({
+          ...archiveFilters(filters),
+          cursor,
+          limit: LIST_LIMIT_MAX,
+        });
+        if (disposed || request !== listRequest) return;
+        refreshed.push(...result.entries);
+      }
       resetPagination();
-      entries = Array.isArray(result?.entries) ? result.entries : [];
+      entries = refreshed;
       nextCursor = result?.next_cursor ?? null;
       adoptRetention(result);
       listError = '';
@@ -258,6 +282,7 @@
       for (const id of [...selectedIds]) {
         if (!listed.has(id)) selectedIds.delete(id);
       }
+      return true;
     } catch (error) {
       if (disposed || request !== listRequest) return;
       listError = [t('archive.loadError'), errorText(error)]
@@ -269,7 +294,7 @@
   }
 
   async function loadMore() {
-    if (!nextCursor || loadingMore) return;
+    if (!nextCursor || loadingMore || listLoading) return;
     const request = {};
     moreRequest = request;
     loadingMore = true;
@@ -489,8 +514,19 @@
     };
   }
 
-  function requestPurgeSelected() {
+  async function requestPurgeSelected() {
     if (busy || selectedIds.size === 0) return;
+    const visit = ++bulkPreviewVisit;
+    if (
+      !(await loadList({ keepCount: true })) ||
+      visit !== bulkPreviewVisit ||
+      disposed ||
+      !active ||
+      shownEntryId ||
+      busy ||
+      !selectedIds.size
+    )
+      return;
     const selected = entries.filter((entry) => selectedIds.has(entry.entry_id));
     purgeConfirm = {
       mode: 'selected',
@@ -555,15 +591,16 @@
     }
   }
 
-  async function purgeInBatches(entryIds) {
-    const result = { purged: [], pending: [], skipped: [], gone: [] };
+  async function purgeInBatches(entryIds, progress) {
+    const result = progress.result;
     for (let start = 0; start < entryIds.length; start += ARCHIVE_PURGE_BATCH) {
-      const batch = await purgeArchiveEntries({
-        entryIds: entryIds.slice(start, start + ARCHIVE_PURGE_BATCH),
-      });
+      const ids = entryIds.slice(start, start + ARCHIVE_PURGE_BATCH);
+      const batch = await purgeArchiveEntries({ entryIds: ids });
       for (const key of Object.keys(result)) {
         result[key].push(...(batch?.[key] ?? []));
       }
+      progress.confirmed += ids.length;
+      for (const id of ids) selectedIds.delete(id);
     }
     return result;
   }
@@ -574,27 +611,48 @@
     if (!confirm || busy) return;
     if (confirm.mode === 'all' && (!active || shownEntryId)) return;
     busy = true;
+    const progress = {
+      confirmed: 0,
+      result: { purged: [], pending: [], skipped: [], gone: [] },
+    };
     try {
       const result =
         confirm.mode === 'all'
           ? await purgeArchiveEntries({
               confirmationToken: confirm.confirmationToken,
             })
-          : await purgeInBatches(confirm.entryIds);
+          : await purgeInBatches(confirm.entryIds, progress);
       onToast(
         purgeResultToast(result, {
           name: confirm.mode === 'one' ? confirm.name : '',
         }),
       );
       if (confirm.mode === 'all') selectedIds.clear();
-      else for (const id of confirm.entryIds) selectedIds.delete(id);
       if (confirm.mode === 'one' && shownEntryId === confirm.entryIds[0]) {
         navigation.up([]);
       }
     } catch (error) {
+      const partial =
+        confirm.mode === 'selected' && confirm.count > ARCHIVE_PURGE_BATCH;
+      const remaining = confirm.count - progress.confirmed;
+      const { purged, pending, skipped, gone } = progress.result;
       onToast({
-        title: t('archive.purge.error'),
-        message: archiveErrorText(error),
+        title: partial
+          ? t('archive.purge.incomplete')
+          : t('archive.purge.error'),
+        message: partial
+          ? [
+              t('archive.purge.batchReport', {
+                purged: purged.length,
+                pending: pending.length,
+                skipped: skipped.length,
+                gone: gone.length,
+                unknown: Math.min(remaining, ARCHIVE_PURGE_BATCH),
+                unsent: Math.max(0, remaining - ARCHIVE_PURGE_BATCH),
+              }),
+              archiveErrorText(error),
+            ].join(' ')
+          : archiveErrorText(error),
         variant: 'error',
       });
     } finally {
@@ -681,7 +739,7 @@
             >
             <Button
               variant="danger"
-              disabled={busy}
+              disabled={busy || listLoading}
               onClick={requestPurgeSelected}
               >{t('archive.deletePermanently')}</Button
             >
@@ -713,7 +771,7 @@
             <Button
               variant="secondary"
               loading={loadingMore}
-              disabled={loadingMore}
+              disabled={loadingMore || listLoading}
               onClick={loadMore}>{t('archive.loadMore')}</Button
             >
           </div>
