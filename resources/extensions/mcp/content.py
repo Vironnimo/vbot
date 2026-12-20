@@ -26,6 +26,7 @@ from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 from core.tools.tools import ToolContext, ToolRegistry, read_media_artifact, run_tool_worker
 from core.utils.ids import is_safe_id, new_id
 
+from ._invocation import CANONICAL_CONTEXT
 from ._views import Part, body_parts, compact, error_text, join_parts, payload_view, view_size
 
 RESULT_VIEW_CHARACTERS = 6000
@@ -214,13 +215,17 @@ class ContentStore:
         identifier = self.attach(preserved, context, connection, source)
         rendered = body_parts(preserved)
         if rendered is None:
-            return {
+            receipt = {
                 "result_id": identifier,
                 "complete": False,
                 "preview": self._preview(preserved),
                 "read": {"action": "read", "result_id": identifier},
-            }, artifacts
-        return self._text_start(identifier, view, rendered[0]), artifacts
+            }
+        else:
+            receipt = self._text_start(identifier, view, rendered[0])
+        if (CANONICAL_CONTEXT.get() or context).tool_name != f"mcp_{connection}":
+            receipt["read_tool"] = f"mcp_{connection}"
+        return receipt, artifacts
 
     async def error_report(
         self,
@@ -251,7 +256,7 @@ class ContentStore:
         omitted = tail - head
         return (
             f"{text[:head]}\n[... {omitted} characters omitted; read the "
-            f"complete report with {compact(call)} ...]\n{text[tail:]}"
+            f"complete report with mcp_{connection} {compact(call)} ...]\n{text[tail:]}"
         ), artifacts
 
     @staticmethod

@@ -22,6 +22,7 @@ from core.sessions import (
     ToolResultPayload,
 )
 from core.tools import (
+    TOOL_ALLOWLIST_WILDCARD,
     ChangeTracker,
     ToolContext,
     ToolContract,
@@ -33,6 +34,7 @@ from core.tools import (
 )
 from core.tools._tool_context import WorkedPath
 from core.tools.availability import (
+    activation_sources,
     resolve_tool_access,
 )
 from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME
@@ -268,6 +270,31 @@ class ToolDispatchContext:
             for call_id, fact in facts.items()
         }
 
+    def dispatch_denial(self, allowed_tools: Sequence[str]) -> Callable[[str], str | None] | None:
+        """Recheck a deferred Tool's admitted sources when the Run can revoke access."""
+        resolve = self.tool_denial_resolver
+        if resolve is None:
+            return None
+        allowed = set(allowed_tools)
+        sources = {
+            tool.name: tuple(name for name in activation_sources(tool) if name in allowed)
+            for tool in self.registry.list_tools(allowed_tools)
+            if tool.deferred
+        }
+        if not sources:
+            return resolve
+
+        def denial(name: str) -> str | None:
+            reason = resolve(name)
+            if reason is None:
+                for source in sources.get(name, ()):
+                    reason = resolve(source)
+                    if reason is None:
+                        break
+            return reason
+
+        return denial
+
     def record_tool_load(self, tool_call_id: str, names: Sequence[str]) -> None:
         """Keep the Tools a successful ``load_tools`` call loaded, for its Result's batch."""
         self._tool_loads.append((tool_call_id, tuple(names)))
@@ -295,22 +322,6 @@ class ToolDispatchContext:
         return self._turn_end_requested
 
 
-def _runtime_allowed_tools(
-    agent: Any,
-    tool_registry: ToolRegistry,
-    *,
-    session_tool_grants: Sequence[str] = (),
-) -> Sequence[str]:
-    return resolve_tool_access(
-        agent.tool_access,
-        tool_registry.list_tools(),
-        getattr(agent, "memory_prompt_mode", "agent_user"),
-        workspace=getattr(agent, "workspace", "") or "",
-        project_memory_enabled=getattr(agent, "project_memory_enabled", False),
-        session_tool_grants=session_tool_grants,
-    ).allowed_tools
-
-
 def _dispatch_allowed_tools(
     agent: Any,
     tool_registry: ToolRegistry,
@@ -318,60 +329,56 @@ def _dispatch_allowed_tools(
     *,
     base_allowed_tools: Sequence[str] | None = None,
     session_tool_grants: Sequence[str] = (),
-) -> Sequence[str] | None:
+) -> Sequence[str]:
     """Return the dispatch allowlist, narrowed by an optional per-run restriction.
 
-    Without a restriction this is ``base_allowed_tools``, the Tools the Model was
-    told about, else ``_runtime_allowed_tools``. With one, the run may dispatch
-    only tools present in **both** the effective allowlist and the restriction —
-    an intersection, so a tool named in the restriction but not effectively
-    allowed stays denied. A ``None``/``["*"]`` effective allowlist is expanded to
-    every registered normal tool name (exactly how ``ToolRegistry.list_tools``
-    reads it) before the intersection, so the restriction narrows a wildcard
-    agent too.
-
-    This is enforcement-only: it feeds ``ToolExecutionConfig.allowed_tools`` (the
-    dispatch gate) and never the provider tool definitions or the system prompt,
-    so a restricted run keeps a byte-identical prompt prefix (the prompt-cache
-    invariant). A restricted-out call fails through the existing
-    ``ToolNotAllowedError`` → ``tool_not_allowed`` path — no new denial code.
+    Start from the Tools the Model was told about or, outside a request, the
+    Agent's effective policy. A deferred follower is absent from the Tool pin.
+    It needs both its own permission and an admitted source in this request.
+    Neither these additional dispatch names nor a Run restriction change the
+    Provider request or the System Prompt.
 
     The file edit Tools (``apply_patch``, ``edit``, ``write``) count as one: a
     route offers one dialect of them, and a call to a sibling it did not offer
     runs as that Tool when the Agent's Tool policy allows it. A restriction that
-    names one of them admits all three. ``load_tools`` stays allowed under a
-    restriction: it grants nothing and loads only Tools the restriction allows.
+    names one of them admits all three. The transports keep their own access
+    under a restriction and check each target separately.
     """
-    if base_allowed_tools is None:
-        effective = list(
-            _runtime_allowed_tools(
-                agent,
-                tool_registry,
-                session_tool_grants=session_tool_grants,
-            )
-        )
+    tools = tool_registry.list_tools()
+    policy = resolve_tool_access(
+        agent.tool_access,
+        tools,
+        getattr(agent, "memory_prompt_mode", "agent_user"),
+        workspace=getattr(agent, "workspace", "") or "",
+        project_memory_enabled=getattr(agent, "project_memory_enabled", False),
+        session_tool_grants=session_tool_grants,
+    ).allowed_tools
+    permitted = set(policy)
+    if base_allowed_tools is None or TOOL_ALLOWLIST_WILDCARD in base_allowed_tools:
+        effective = list(policy)
     else:
         effective = list(base_allowed_tools)
-        if siblings := edit_tool_siblings(effective):
-            permitted = set(
-                _runtime_allowed_tools(
-                    agent,
-                    tool_registry,
-                    session_tool_grants=session_tool_grants,
-                )
-            )
-            effective.extend(name for name in siblings if name in permitted)
-    if tool_restriction is None:
-        return effective
-    restriction = {*tool_restriction, *edit_tool_siblings(tool_restriction)}
-    allowed = [
-        tool.name for tool in tool_registry.list_tools(effective) if tool.name in restriction
-    ]
-    if LOAD_TOOLS_TOOL_NAME in effective:
-        allowed.append(LOAD_TOOLS_TOOL_NAME)
-    if CALL_TOOL_NAME in effective:
-        allowed.append(CALL_TOOL_NAME)
-    return allowed
+        effective.extend(name for name in edit_tool_siblings(effective) if name in permitted)
+    if tool_restriction is not None:
+        restriction = {*tool_restriction, *edit_tool_siblings(tool_restriction)}
+        permitted.intersection_update(restriction)
+        admitted = set(effective)
+        effective = [
+            tool.name for tool in tools if tool.name in restriction and tool.name in admitted
+        ]
+        effective.extend(
+            name for name in (LOAD_TOOLS_TOOL_NAME, CALL_TOOL_NAME) if name in admitted
+        )
+    deferred = {tool.name: activation_sources(tool) for tool in tools if tool.deferred}
+    if deferred:
+        effective = [name for name in effective if name not in deferred]
+        sources = permitted.intersection(effective)
+        effective.extend(
+            name
+            for name, parents in deferred.items()
+            if name in permitted and not sources.isdisjoint(parents)
+        )
+    return effective
 
 
 def _agent_workspace(agent: Any, data_root: Path) -> Path:

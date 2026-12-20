@@ -33,6 +33,7 @@ from core.tools import (
 )
 from core.tools.call_tool import register_call_tool
 from core.tools.load_tools import register_load_tools_tool
+from resources.extensions.mcp.extension import remote_tool_name
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -1187,6 +1188,61 @@ async def test_on_demand_tools_are_listed_in_the_system_prompt_and_loaded_when_n
         "- search: already callable; call it directly when your Tool list shows it, "
         "otherwise through call_tool\n- fetch: loaded\n\nTool: fetch\n"
     )
+
+
+@pytest.mark.asyncio
+async def test_search_and_call_use_live_deferred_tools_without_pinning_their_definitions(
+    tmp_path: Path,
+) -> None:
+    tools, dispatched = _on_demand_tools()
+    operations = ExtensionOperations("mcp")
+    operations.bind(tools)
+    name = remote_tool_name("sample", "orbit")
+    connection = {
+        "name": "mcp_sample",
+        "description": "Sample connection.",
+        "parameters": {"type": "object"},
+        "handler": _recording_handler(dispatched),
+    }
+    remote = {
+        **connection,
+        "name": name,
+        "description": "Orbit around the origin.",
+        "summary": "orbit",
+        "deferred": True,
+        "catalog_visible": False,
+        "activation": "follows",
+        "activation_source": "mcp_sample",
+    }
+    operations.replace_tools("sample", [connection, remote])
+    runtime = tool_runtime(
+        tmp_path,
+        tools,
+        [
+            tool_turn(("find", "load_tools", {"query": "orbit"})),
+            tool_turn(("use", "call_tool", {"name": name})),
+            final("done"),
+            tool_turn(("again", "load_tools", {"query": "orbit"})),
+            final("updated"),
+        ],
+        allowed_tools=["mcp_sample"],
+        tool_loading=_ON_DEMAND,
+    )
+    loop = build_chat_loop(runtime)
+    await loop.send("coder", "Orbit", session_id="session-one")
+    updated = {**remote, "description": "Orbit around the selection."}
+    operations.replace_tools("sample", [connection, updated])
+    await loop.send("coder", "Search again", session_id="session-one")
+
+    first, called, second = tool_results([m for m in history(runtime) if not m.programmatic])
+    assert name in _loaded_text(first) and "origin" in _loaded_text(first)
+    assert called["ok"] and dispatched == [name]
+    assert name in _loaded_text(second) and "selection" in _loaded_text(second)
+    assert _announced(runtime) == []
+    for request in runtime.adapter.requests:
+        system = request["messages"][0]["content"]
+        assert "mcp_sample" in system and name not in system
+        assert _offered(request) == {"call_tool", "load_tools"}
 
 
 @pytest.mark.asyncio

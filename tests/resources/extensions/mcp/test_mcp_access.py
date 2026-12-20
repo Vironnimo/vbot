@@ -86,15 +86,20 @@ async def test_tools_published_later_follow_the_connection_and_explicit_denials_
 
 
 @pytest.mark.asyncio
-async def test_direct_remote_dispatch_rechecks_revoked_parent(context_service, host):
+@pytest.mark.parametrize("restriction", ["agent", "run", "live"])
+async def test_direct_remote_dispatch_rechecks_revoked_parent(context_service, host, restriction):
     service, registry, runner, calls = context_service
     stale_allowed = allowed_tools(registry, host)
-    host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
-    result = await registry.dispatch(
-        replace(context(host), tool_name=remote_tool_name("example", "inspect")),
-        {"value": "sentinel"},
-        stale_allowed,
-    )
+    ctx = replace(context(host), tool_name=remote_tool_name("example", "inspect"))
+    if restriction == "agent":
+        host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
+    elif restriction == "run":
+        ctx = replace(ctx, tool_restriction=(ctx.tool_name,))
+    else:
+        ctx = replace(
+            ctx, tool_denial_resolver=lambda name: "denied" if name == "mcp_example" else None
+        )
+    result = await registry.dispatch(ctx, {"value": "sentinel"}, stale_allowed)
     assert result["error"]["code"] == "mcp_access_denied"
     assert calls == []
 

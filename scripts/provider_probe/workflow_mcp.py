@@ -36,7 +36,7 @@ async def _probe_mcp_workflow(adapter: Any, args: argparse.Namespace) -> dict[st
     from resources.extensions.mcp._transport import ConnectionTransport
     from resources.extensions.mcp.client import ConnectionRunner
     from resources.extensions.mcp.config import validate_connection
-    from resources.extensions.mcp.extension import MCP_GUIDANCE, MCPService
+    from resources.extensions.mcp.extension import MCPService
 
     observed: list[str] = []
     rendered = False
@@ -182,7 +182,7 @@ async def _probe_mcp_workflow(adapter: Any, args: argparse.Namespace) -> dict[st
                 "role": "system",
                 "content": (
                     "Complete the user's task using the available tools. "
-                    "Report only verified results.\n\n" + MCP_GUIDANCE
+                    "Report only verified results."
                 ),
             },
             {"role": "user", "content": prompt},

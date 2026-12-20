@@ -121,7 +121,7 @@ def on_demand_tool_entries(
             if hasattr(tool, "summary")
             else first_sentence_summary(description)
         )
-        entries.append((name, summary))
+        entries.append((name, "" if summary == name else summary))
     return tuple(sorted(entries, key=lambda entry: (model_tool_name(entry[0]), entry[0])))
 
 

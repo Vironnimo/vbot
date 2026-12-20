@@ -8,6 +8,7 @@ epoch is Chat's contract (``tests/core/chat/test_chat_loop_tool_definitions.py``
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -131,6 +132,77 @@ async def test_loading_returns_each_definition_and_how_to_call_it() -> None:
 
 
 @pytest.mark.asyncio
+async def test_action_search_loads_matching_definitions_and_combines_known_names() -> None:
+    result = await _load({"query": "find titles and links", "names": ["web_fetch"]})
+    assert result["ok"]
+    assert _text(result).endswith("\n\n".join([_FETCH_SECTION, _SEARCH_SECTION, _CALL_LOADED]))
+    assert _SEARCH_SECTION in _text(await _load({"query": "web_search"}))
+    assert _SEARCH_SECTION not in _text(
+        await _load({"query": "titles"}, allowed=("load_tools", "web_fetch"))
+    )
+    miss = await _load({"query": "unrelated"})
+    assert miss["ok"]
+    assert not any(name in _text(miss) for name in _ON_DEMAND)
+
+
+@pytest.mark.asyncio
+async def test_search_limits_results_to_matching_permitted_live_actions() -> None:
+    registry = _registry()
+    for index in range(10):
+        registry.register(
+            f"remote_{index}",
+            "Capture an image." if index != 8 else "Panorama. " + "details " * 1600,
+            _FETCH_PARAMETERS,
+            lambda _c, _a: tool_success({}),
+            summary=f"takeWindowScreenshot{index}",
+            deferred=True,
+            catalog_visible=False,
+            activation="follows",
+            activation_source="web_search" if index == 9 else "web_fetch",
+            ready=(lambda: False) if index == 0 else None,
+            open_input_schema=True,
+        )
+    registry.register(
+        "hidden",
+        "Capture an image.",
+        _FETCH_PARAMETERS,
+        lambda _c, _a: tool_success({}),
+        deferred=True,
+        open_input_schema=True,
+    )
+    names = ["load_tools", *_ON_DEMAND]
+    definitions = registry.provider_definitions(names, include_internal=True)
+    config = make_execution_config(
+        allowed_tools=[*names, "hidden", *(f"remote_{i}" for i in range(10) if i != 1)],
+        input_contracts=registry.contracts_for_provider_definitions(definitions),
+        loadable_tools={str(d["name"]): d for d in definitions if d["name"] in _ON_DEMAND},
+    )
+
+    async def load(*, programmatic: bool = False, **arguments: Any) -> str:
+        [result] = await ToolExecutor(registry).execute_many(
+            [ToolCall(id="find", name="load_tools", arguments=arguments)],
+            replace(config, programmatic=programmatic),
+        )
+        assert result["ok"]
+        return _text(result)
+
+    text = await load(query="web fetch window screenshot")
+    assert text.count("Parameters (JSON Schema)") == 5
+    assert "remote_2" in text and "takeWindowScreenshot2" in text and '"url"' in text
+    assert not any(name in text for name in ("remote_0", "remote_1", "remote_9", "hidden"))
+    assert "remote_9" not in await load(query="web fetch takeWindowScreenshot9")
+    assert "remote_8" not in await load(query="web search panorama")
+    complete = await load(query="web fetch window screenshot", programmatic=True)
+    assert complete.count("Parameters (JSON Schema)") == 7 and complete.count("details") == 1600
+    oversized = await load(query="panorama")
+    assert "remote_8" in oversized and "details " not in oversized
+    assert (await load(names=["remote_8"])).count("details") == 1600
+    combined = await load(query="takeWindowScreenshot9", names=["web_search"])
+    assert "remote_9" in combined and _SEARCH_SECTION in combined
+    assert "takeWindowScreenshot2" in await load(names=["remote_2"])
+
+
+@pytest.mark.asyncio
 async def test_each_name_reports_its_outcome_in_call_order() -> None:
     result = await _load({"names": ["read", "WebSearch", "nope", "web_search"]})
 
@@ -188,6 +260,7 @@ async def test_already_available_tools_succeed_with_nothing_to_load() -> None:
             id="json-array-equal-keys",
         ),
         pytest.param({"query": "select:web_search,web_fetch"}, id="claude-code-select"),
+        pytest.param({"query": "web_search,web_fetch"}, id="legacy-query-names"),
         pytest.param({"tools": ["web_search", "web_fetch"]}, id="tools-alias"),
         pytest.param({"name": "web_search\nweb_fetch"}, id="name-alias-lines"),
         pytest.param({"tool_names": ["`web_search`", "'web_fetch'"]}, id="quoted-names"),
@@ -269,7 +342,8 @@ async def test_ambiguous_or_unrecognized_selector_refuses_the_whole_load(selecto
             (),
             (),
             "invalid_arguments",
-            "Nothing was loaded: the call named no Tool. Tools you can load: web_fetch, "
+            'Nothing was loaded. Provide an action in "query" or Tool names in "names". '
+            "Tools you can load: web_fetch, "
             'web_search. Call load_tools again with "names" set to the Tools the task needs '
             'from that list, for example {"names": ["web_fetch"]}.',
             id="no-names",

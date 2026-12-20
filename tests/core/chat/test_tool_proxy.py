@@ -188,6 +188,53 @@ async def test_following_calls_wait_for_direct_and_proxied_file_changes(tmp_path
 
 
 @pytest.mark.parametrize(
+    ("gate", "restriction"),
+    [
+        ("allowed", ("connection", "remote")),
+        ("withheld", None),
+        ("revoked", None),
+        ("source only", ("connection",)),
+        ("target only", ("remote",)),
+    ],
+)
+async def test_deferred_call_needs_both_the_connection_and_its_own_permission(
+    tmp_path: Path, gate: str, restriction: tuple[str, ...] | None
+) -> None:
+    tools = ToolRegistry()
+    register_call_tool(tools)
+    seen: list[str] = []
+
+    def target(context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        seen.append(context.tool_name)
+        return tool_success({})
+
+    tools.register("connection", "test connection", {"type": "object"}, target)
+    tools.register(
+        "remote",
+        "test remote",
+        {"type": "object"},
+        target,
+        deferred=True,
+        catalog_visible=False,
+        activation="follows",
+        activation_source="connection",
+    )
+    harness = ToolDispatchHarness(
+        tmp_path, tools, allowed_tools=[] if gate == "revoked" else ["connection"]
+    )
+    result = await harness.dispatch(
+        [_proxy("remote", {})],
+        base_allowed_tools=["call_tool"] if gate == "withheld" else ["call_tool", "connection"],
+        tool_restriction=restriction,
+    )
+    if gate == "allowed":
+        assert seen == ["remote"] and result.results == [tool_success({})]
+    else:
+        assert not seen
+        assert result.results[0]["error"]["code"] == "tool_not_allowed"
+
+
+@pytest.mark.parametrize(
     "denial", [None, "transport", "restriction", "live", "removed", "arguments"]
 )
 async def test_proxy_preserves_target_validation_authority_and_result(

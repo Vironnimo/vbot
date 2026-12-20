@@ -39,13 +39,17 @@ from tests.resources.extensions.mcp.mcp_test_support import (
 
 
 @pytest.mark.asyncio
-async def test_large_result_is_kept_with_the_tool_result_and_readable_in_chunks(host):
+@pytest.mark.parametrize("direct", [False, True])
+async def test_large_result_is_kept_with_the_tool_result_and_readable_in_chunks(host, direct):
     store = ContentStore(host)
     payload = {
         "content": [{"type": "text", "text": "test-owned-text-ä" * 2000}],
         "_meta": {"keep": True, "io.modelcontextprotocol/serverInfo": {"name": "test"}},
     }
-    receipt, _ = await store.present(payload, context(host), "example")
+    ctx = context(host)
+    if direct:
+        ctx = replace(ctx, tool_name=remote_tool_name("example", "inspect"))
+    receipt, _ = await store.present(payload, ctx, "example")
     restored = ContentStore(host)
     document = await restored.load_result(receipt["result_id"], context(host), "example")
     text = payload["content"][0]["text"]
@@ -66,6 +70,8 @@ async def test_large_result_is_kept_with_the_tool_result_and_readable_in_chunks(
 
     # The view shows the text start and names the read that continues it; it holds no
     # file path: read is the only way to the saved payload.
+    if direct:
+        assert receipt.pop("read_tool") == "mcp_example"
     assert set(receipt) == {"result_id", "_meta", "note", "content"}
     # Keys MCP reserves in _meta are protocol metadata; the server's own key stays.
     assert receipt["_meta"] == {"keep": True}
@@ -311,6 +317,7 @@ async def test_large_error_keeps_full_payload_and_bounded_receipt(
     assert message.startswith("The MCP tool inspect reported an error:\nstart failure")
     assert "NameError: final line\n\nWhether the tool inspect changed the application" in message
     assert '"pointer":"/content/0/text","offset":1000' in message
+    assert "mcp_example" in message
     assert len(message) < 4000
     assert saved["payload"] == payload
     assert page["data"]["content"] == report[:4000]
