@@ -156,6 +156,8 @@ describe('CustomProviderModal', () => {
     expect(params.expected_revision).toBe('rev-1');
     expect(params.api_key).toBeUndefined();
     expect(params.provider.name).toBe('Renamed Gateway');
+    expect(params.provider.models_endpoint).toBeNull();
+    expect(params.provider.models.model.name).toBe('Model');
     expect(params.provider.defaults).toEqual({ temperature: 0 });
     expect(params.provider).not.toHaveProperty('wire');
   });

@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
 
   import {
     getSettings,
@@ -69,10 +70,12 @@
   let dirty = $state(false);
   let saving = $state(false);
   let loadingModels = $state(false);
-  let loadingProviders = $state(false);
   let selectedModelId = $state('');
   let models = $state([]);
-  let providerOptionsByScope = $state({});
+  const providerOptionsByScope = new SvelteMap();
+  let loadingProviders = $derived(
+    providerOptionsByScope.get(selectedModelId) === null,
+  );
   let customProviderSlug = $state('');
   let lastProviderRouting = $state('');
 
@@ -86,7 +89,7 @@
       : (routing.models[selectedModelId] ?? routing.default),
   );
   let currentProviderOptions = $derived(
-    providerOptionsByScope[selectedModelId] ?? [],
+    providerOptionsByScope.get(selectedModelId) ?? [],
   );
   let addableProviderOptions = $derived(
     currentProviderOptions
@@ -162,21 +165,12 @@
     untrack(loadOpenRouterModels);
   });
 
+  // Retry failures when the scope becomes active again. Reading the cache
+  // untracked keeps a failed request from triggering its own retry loop.
   $effect(() => {
-    if (active && !providerOptionsByScope[''] && !loadingProviders) {
-      void loadProviderOptions('');
-    }
-  });
-
-  $effect(() => {
-    if (
-      active &&
-      selectedModelId &&
-      !providerOptionsByScope[selectedModelId] &&
-      !loadingProviders
-    ) {
-      void loadProviderOptions(selectedModelId);
-    }
+    if (!active) return;
+    const scope = selectedModelId;
+    untrack(() => loadProviderOptions(scope));
   });
 
   function normalizePolicy(value) {
@@ -340,22 +334,21 @@
   }
 
   async function loadProviderOptions(modelId) {
-    loadingProviders = true;
+    if (providerOptionsByScope.has(modelId)) return;
+    providerOptionsByScope.set(modelId, null);
     try {
       const params = { provider_id: 'openrouter' };
       if (modelId) {
         params.model_id = modelId;
       }
       const result = await listProviderRoutingOptions(params);
-      providerOptionsByScope = {
-        ...providerOptionsByScope,
-        [modelId]: Array.isArray(result?.providers) ? result.providers : [],
-      };
+      providerOptionsByScope.set(
+        modelId,
+        Array.isArray(result?.providers) ? result.providers : [],
+      );
     } catch (error) {
+      providerOptionsByScope.delete(modelId);
       onError(error?.message || String(error));
-      providerOptionsByScope = { ...providerOptionsByScope, [modelId]: [] };
-    } finally {
-      loadingProviders = false;
     }
   }
 
