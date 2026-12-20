@@ -19,7 +19,7 @@ _TEXT = (
 )
 _HAS_TEXT = (
     "EXISTS (SELECT 1 FROM entry_text AS t WHERE t.entry_key = e.entry_key "
-    "AND length(COALESCE(t.content, t.search_text, '')) > 0)"
+    "AND octet_length(COALESCE(t.content, t.search_text, '')) > 0)"
 )
 _CONVERSATION = f"e.role IN ('user', 'assistant') AND {_HAS_TEXT}"
 _SENDER_KIND = "(SELECT s.source_kind FROM user_entry_senders AS s WHERE s.entry_key = e.entry_key)"
@@ -67,7 +67,7 @@ def conversation_page(
     ranges = _store_lineage.view_ranges(connection, int(state["session_key"]))
     columns = (
         "e.entry_key, e.seq, e.entry_id, e.role, e.created_at, e.cron_approval_scope, "
-        f"substr({_TEXT}, 1, {max_text_chars + 1}) AS text, "
+        f"session_slice({_TEXT}, 0, {max_text_chars + 1}) AS text, "
         f"{_SENDER_KIND} AS sender_kind, {_SENDER_ID} AS sender_id, e.subagent_reply_target, "
         f"{_SENDER_ROLE} AS sender_role, {_RUN_KIND} AS run_kind, "
         f"{_SCHEDULE_ID} AS schedule_id, {_INPUT_SOURCE} AS input_source_id, {_RUN_ID} AS run_id"

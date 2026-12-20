@@ -865,7 +865,7 @@ _RECALL_TEXT = (
 )
 _RECALL_HAS_TEXT = (
     "EXISTS (SELECT 1 FROM entry_text AS t WHERE t.entry_key = e.entry_key "
-    "AND length(COALESCE(t.content, t.search_text, '')) > 0)"
+    "AND octet_length(COALESCE(t.content, t.search_text, '')) > 0)"
 )
 
 
@@ -926,7 +926,7 @@ def recall_context(
             f"CASE WHEN e.seq = {seq} THEN {_RECALL_TEXT} END" if include_source else "NULL"
         )
     else:
-        text_column = _RECALL_TEXT if include_source else f"substr({_RECALL_TEXT}, 1, 801)"
+        text_column = _RECALL_TEXT if include_source else f"session_slice({_RECALL_TEXT}, 0, 801)"
     rows = [
         row
         for value in sorted(wanted)

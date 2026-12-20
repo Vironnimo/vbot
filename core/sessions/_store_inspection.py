@@ -66,7 +66,7 @@ def read(
     where, params = _ROLES, []
     if summary:
         where += (
-            f" AND (e.role <> 'assistant' OR length({_TEXT}) > 0 OR EXISTS "
+            f" AND (e.role <> 'assistant' OR octet_length({_TEXT}) > 0 OR EXISTS "
             "(SELECT 1 FROM tool_calls c WHERE c.entry_key=e.entry_key "
             f"AND NOT EXISTS ({visible_result[0]})))"
         )
@@ -81,7 +81,7 @@ def read(
     width = 600 if summary else (3200 if entry is not None else 1400)
     columns = (
         f"e.entry_key, e.session_key, e.seq, e.role, e.created_at, {_RUN} AS run_id, "
-        f"substr({_TEXT}, {offset + 1}, {width + 1}) AS text, "
+        f"session_slice({_TEXT}, {offset}, {width + 1}) AS text, "
         "(SELECT r.status FROM runs r WHERE r.end_entry_key=e.entry_key) AS run_status"
     )
     rows = _store_lineage.ordered_rows(
@@ -144,7 +144,7 @@ def read(
                 connection,
                 ranges,
                 columns=columns,
-                where=f"{where} AND e.role = '{role}' AND length({_TEXT}) > 0",
+                where=f"{where} AND e.role = '{role}' AND octet_length({_TEXT}) > 0",
                 params=params,
                 descending=descending,
                 limit=1,

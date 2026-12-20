@@ -644,8 +644,8 @@ async def test_lone_surrogates_are_stored_as_replacement_characters(manager, tmp
 @pytest.mark.parametrize("programmatic", [False, True])
 def test_recall_context_is_bounded_and_a_missing_anchor_has_none(manager, programmatic) -> None:
     session = manager.create("coder", session_id="long")
-    question = ChatMessage.user("Q" * 10000)
-    answer = ChatMessage.assistant(model="test", content="answer")
+    question = ChatMessage.user("Q\x00" * 5000)
+    answer = ChatMessage.assistant(model="test", content="\x00answer")
     session.append_many([question, answer])
     if programmatic:
         child = replace(
