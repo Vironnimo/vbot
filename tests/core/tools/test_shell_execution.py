@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
 from functools import partial
@@ -21,7 +22,7 @@ from core.storage.temp_files import TemporaryFileManager
 from core.tools import _shell_definition as shell_definition
 from core.tools import _shell_launch
 from core.tools import shell as shell_module
-from core.tools._command_launch import PipeLauncher, launch_pipe_process
+from core.tools._command_launch import PipeLauncher
 from core.tools._interpreter_host import InterpreterHost
 from core.tools._powershell import (
     PowerShellCulture,
@@ -42,6 +43,7 @@ from core.tools.shell import (
 from core.tools.shell_environment import CommandEnvironment, terminal_environment
 from core.tools.tools import JsonObject, ToolContext, ToolRegistry
 from core.tools.update_handoff import UpdateHandoffs
+from core.utils.process_flags import subprocess_creation_flags
 from tests.core.tools.command_manager_helpers import (
     OWNER,
     FakeSink,
@@ -322,8 +324,7 @@ async def test_a_shell_without_system_ripgrep_searches_ignored_and_hidden_files(
     sys.platform != "win32" or shutil.which("powershell.exe") is None,
     reason="Windows PowerShell 5.1",
 )
-@pytest.mark.asyncio
-async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
+def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
     tmp_path: Path,
 ) -> None:
     native = shutil.which("powershell.exe")
@@ -362,31 +363,40 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
     }
     assert start.request.ssh_prefix
     ready = start.request.ssh_prefix + b"R\r\n"
-    finished = b"command-finished\r\n"
-    output = bytearray()
-
-    process = await launch_pipe_process(
-        [native, *start.argv[-1].split()[1:]],
-        tmp_path,
-        env,
-        track_process_tree,
-        request_pipe=True,
-    )
-    try:
-        process.send(start.request.data)  # Keep the raw SSH frames in the output.
-        # A descendant can inherit stdout and delay EOF past the selector's
-        # exit. The diagnostic can arrive after the last command's stdout.
-        async with asyncio.timeout(20):
-            while finished not in output or b"invalid-number" not in output:
-                chunk = await process.read()
-                assert chunk, bytes(output)
-                output.extend(chunk)
-            exit_code = await process.wait()
-    except TimeoutError:
-        pytest.fail(f"SSH PowerShell did not finish, output so far: {bytes(output)!r}")
-    finally:
-        process.kill()
-    assert output.startswith(ready), bytes(output)
+    # The selector's child needs the complete request and EOF before it can
+    # acknowledge startup. Give it both from the outset and read the raw frames
+    # after selector exit. test_command_launch covers the SSH client's pipes.
+    request = tmp_path / "request"
+    transcript = tmp_path / "transcript"
+    request.write_bytes(start.request.data)
+    with (
+        request.open("rb") as stdin,
+        transcript.open("wb") as stdout,
+        subprocess.Popen(
+            [native, *start.argv[-1].split()[1:]],
+            stdin=stdin,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            cwd=tmp_path,
+            env=env,
+            # CREATE_SUSPENDED keeps the selector and compiler in the same Job.
+            creationflags=subprocess_creation_flags(new_process_group=True) | 0x00000004,
+        ) as process,
+    ):
+        try:
+            with contextlib.closing(track_process_tree(process.pid)):
+                psutil.Process(process.pid).resume()
+                exit_code = process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            pytest.fail(
+                f"SSH PowerShell did not finish, output so far: {transcript.read_bytes()!r}"
+            )
+        finally:
+            if process.poll() is None:
+                process.kill()
+    output = transcript.read_bytes()
+    assert output.startswith(ready), output
+    assert b"command-finished\r\n" in output and b"invalid-number" in output
     assert output.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
     assert exit_code == 13, output
     assert b"command-shell-5" in output
