@@ -173,14 +173,18 @@ export function appendProjectGroupPage(groups, projectId, page) {
     }
     const unique = new Map();
     for (const session of [
+      ...group.pinned,
       ...group.sessions,
+      ...normalizeSessions(page?.pinned),
       ...normalizeSessions(page?.sessions),
     ]) {
       unique.set(`${session.agent_address ?? ''}::${session.id}`, session);
     }
+    const rows = normalizeSessions([...unique.values()]);
     return {
       ...group,
-      sessions: normalizeSessions([...unique.values()]),
+      pinned: rows.filter((row) => row.pinned_at),
+      sessions: rows.filter((row) => !row.pinned_at),
       nextCursor: isPlainObject(page?.next_cursor) ? page.next_cursor : null,
       totalCount: Number.isSafeInteger(page?.total_count)
         ? page.total_count

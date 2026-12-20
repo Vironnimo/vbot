@@ -515,7 +515,11 @@ export function createChatViewActions(context) {
     );
   };
 
-  const handleEditQueuedMessage = async (queuedMessageId, newContent) => {
+  const handleEditQueuedMessage = async (
+    queuedMessageId,
+    newContent,
+    expectedContent,
+  ) => {
     const sessionState = context.target.activeSessionState;
     if (!sessionState) {
       return false;
@@ -524,6 +528,7 @@ export function createChatViewActions(context) {
       sessionState,
       queuedMessageId,
       newContent,
+      expectedContent,
     );
   };
 

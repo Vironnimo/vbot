@@ -123,6 +123,23 @@ def test_failed_and_restart_entries_stay_until_dismissed_or_run_again() -> None:
     work.monitor.update()
     assert work.states() == [("local_setup:local/granite", "action_required")]
 
+    # Missing evidence from one owner preserves its dismissal. Another owner
+    # reporting the end of an installation clears only its own dismissal.
+    work.monitor.dismiss("local_setup:local/granite")
+
+    def unavailable() -> None:
+        raise RuntimeError
+
+    speech = work.runtime.speech.local_activities
+    work.runtime.speech.local_activities = unavailable
+    embeddings = work.embeddings
+    work.embeddings = []
+    work.monitor.update()
+    work.runtime.speech.local_activities = speech
+    work.embeddings = embeddings
+    work.monitor.update()
+    assert work.states() == [("local_setup:local/granite", "action_required")]
+
     # Retrying shows it again, and a later failure is not hidden by the old dismissal.
     work.speech = [_INSTALL]
     work.monitor.update()

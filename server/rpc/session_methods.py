@@ -50,7 +50,7 @@ from core.tools.update_plan import PLAN_META_KEY
 from core.utils.errors import StorageError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
-from core.utils.timestamps import canonical_timestamp, format_canonical_timestamp
+from core.utils.timestamps import format_canonical_timestamp, is_canonical_timestamp
 from server.events import (
     RESOURCE_KIND_AGENTS,
     RESOURCE_KIND_PROJECTS,
@@ -630,8 +630,8 @@ async def _list_sessions(state: Any, params: JsonObject) -> JsonObject:
         _optional_positive_integer(params, "limit", max_value=SESSION_LIST_MAX_LIMIT)
         or SESSION_LIST_DEFAULT_LIMIT
     )
-    cursor = _session_list_cursor(params.get("cursor"))
     filters = _session_list_filters(params)
+    cursor = _session_list_cursor(params.get("cursor"), split_pinned=filters.split_pinned)
     if "working_project_id" in params:
         if "parent_session_id" in params or "parent_agent_id" in params:
             raise RpcError(
@@ -859,45 +859,45 @@ async def _session_change_stats(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
 
 
-def _session_list_cursor(value: Any) -> SessionListCursor | None:
+def _session_list_cursor(value: Any, *, split_pinned: bool) -> SessionListCursor | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != {
-        "last_activity_at",
-        "agent_id",
-        "session_id",
-    }:
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            "params.cursor must be a session.list cursor object",
+
+    def position(data: Any, key: str) -> tuple[str, SessionAddress]:
+        if not isinstance(data, dict) or set(data) != {key, "agent_id", "session_id"}:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST, "params.cursor must be a session.list cursor object"
+            )
+        if not is_canonical_timestamp(data[key]):
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.cursor.{key} is invalid")
+        agent_id, project_id = _required_agent_address(data, "agent_id")
+        return data[key], SessionAddress(project_id, agent_id, _required_string(data, "session_id"))
+
+    if split_pinned and isinstance(value, dict) and "pinned" in value:
+        activity = dict(value)
+        pinned = position(activity.pop("pinned"), "pinned_at")
+        return SessionListCursor(
+            position(activity, "last_activity_at") if activity else None, pinned
         )
-    last_activity_at = value.get("last_activity_at")
-    try:
-        valid = isinstance(last_activity_at, str) and (
-            canonical_timestamp(last_activity_at) == last_activity_at
-        )
-    except ValueError:
-        valid = False
-    if not valid:
-        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.cursor.last_activity_at is invalid")
-    agent_id, project_id = _required_agent_address(value, "agent_id")
-    session_id = _required_string(value, "session_id")
-    return SessionListCursor(
-        last_activity_at=str(last_activity_at),
-        project_id=project_id,
-        agent_id=agent_id,
-        session_id=session_id,
-    )
+    return SessionListCursor(position(value, "last_activity_at"))
 
 
 def _session_list_cursor_payload(cursor: SessionListCursor | None) -> JsonObject | None:
     if cursor is None:
         return None
-    return {
-        "last_activity_at": cursor.last_activity_at,
-        "agent_id": format_agent_address(cursor.agent_id, cursor.project_id),
-        "session_id": cursor.session_id,
-    }
+
+    def position(key: str, item: tuple[str, SessionAddress]) -> JsonObject:
+        timestamp, address = item
+        return {
+            key: timestamp,
+            "agent_id": format_agent_address(address.agent_id, address.project_id),
+            "session_id": address.session_id,
+        }
+
+    data = position("last_activity_at", cursor.activity) if cursor.activity else {}
+    if cursor.pinned:
+        data["pinned"] = position("pinned_at", cursor.pinned)
+    return data
 
 
 def _session_list_required_address(value: Any) -> SessionAddress | None:

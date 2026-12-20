@@ -119,6 +119,7 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
             "session_id",
             "item_id",
             "content",
+            "expected_content",
             "input_origin",
             "file_mentions",
             "expected_file_root",
@@ -130,6 +131,9 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
     address = _required_session_address(params)
     item_id = _required_string(params, "item_id")
     content = _parse_chat_content(params, "content")
+    expected_content = params.get("expected_content")
+    if "expected_content" in params and not isinstance(expected_content, str):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_content must be a string")
     input_origin = _optional_chat_input_origin(params)
     reply_surface = _chat_reply_surface(params) if "reply_surface" in params else None
     file_mentions, expected_file_root = _optional_file_mentions(params)
@@ -171,6 +175,7 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
             input_origin=input_origin,
             reply_surface=reply_surface,
             file_reads=file_reads,
+            expected_content=expected_content,
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc

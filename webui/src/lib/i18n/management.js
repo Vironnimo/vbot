@@ -1426,6 +1426,9 @@ export default Object.freeze({
     '{count} items that may hold folders of your own were kept. Delete each by itself to remove it.',
   'archive.purge.nothing': 'Nothing was deleted.',
   'archive.purge.error': 'Could not delete',
+  'archive.purge.incomplete': 'Deletion interrupted',
+  'archive.purge.batchReport':
+    'Deleted: {purged}. Pending: {pending}. Skipped: {skipped}. Already gone: {gone}. Outcome unknown: {unknown}. Not started: {unsent}.',
   'archive.purgeAll.everything': 'Empty Archive…',
   'archive.purgeAll.everythingTitle': 'Empty the Archive?',
   'archive.purgeAll.everythingAction': 'Empty Archive',

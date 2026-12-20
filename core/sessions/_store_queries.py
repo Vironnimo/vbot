@@ -610,9 +610,15 @@ def list_summaries_page(
         cursor=cursor,
     )
     pinned_rows: list[sqlite3.Row] = []
+    more_pins = False
     if filters.split_pinned:
-        pinned_rows, pinned_total = _pinned_rows(
-            connection, live_scope_sql, scope_params, first_page=cursor is None
+        pinned_rows, pinned_total, more_pins = _ordered_page(
+            connection,
+            f"{live_scope_sql} AND {_pinned_sql()}",
+            scope_params,
+            limit=_PINNED_READ_LIMIT,
+            cursor=cursor,
+            pinned=True,
         )
         total += pinned_total
     required_row: sqlite3.Row | None = None
@@ -635,7 +641,13 @@ def list_summaries_page(
     listed_rows = [*rows, *pinned_rows, *([] if required_row is None else [required_row])]
     changes = change_totals(connection, [int(row["session_key"]) for row in listed_rows])
     return lambda: _summaries_page(
-        rows, required_row, total, changes, has_more=has_more, pinned_rows=pinned_rows
+        rows,
+        required_row,
+        total,
+        changes,
+        has_more=has_more,
+        pinned_rows=pinned_rows,
+        more_pins=more_pins,
     )
 
 
@@ -648,34 +660,6 @@ def _pinned_sql() -> str:
     return f"s.pinned_at IS NOT NULL AND {_store_values._session_list_listable_sql()}"
 
 
-def _pinned_rows(
-    connection: sqlite3.Connection,
-    base_where: str,
-    base_params: Sequence[Any],
-    *,
-    first_page: bool,
-) -> tuple[list[sqlite3.Row], int]:
-    """Select the pinned rows of ``base_where``, newest pin first, and how many exist.
-
-    The list's filters do not apply: a pin keeps a Session in view whatever kind
-    it is. Only the first page carries the rows.
-    """
-    where = f"{base_where} AND {_pinned_sql()}"
-    total = int(
-        connection.execute(
-            f"SELECT COUNT(*) FROM sessions AS s WHERE {where}", base_params
-        ).fetchone()[0]
-    )
-    if not first_page or total == 0:
-        return [], total
-    rows = connection.execute(
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS} {_LIST_FROM} WHERE {where} "
-        "ORDER BY s.pinned_at DESC, s.project_id, s.agent_id, s.session_id LIMIT ?",
-        (*base_params, _PINNED_READ_LIMIT),
-    ).fetchall()
-    return rows, total
-
-
 def _ordered_page(
     connection: sqlite3.Connection,
     base_where: str,
@@ -683,33 +667,31 @@ def _ordered_page(
     *,
     limit: int,
     cursor: SessionListCursor | None,
+    pinned: bool = False,
 ) -> tuple[list[sqlite3.Row], int, bool]:
-    """Select one keyset page of ``base_where``: its rows, total count and whether more follow."""
-    page_where = ""
-    page_params: list[Any] = []
-    if cursor is not None:
-        page_where = (
-            " AND (s.last_activity_at < ? OR (s.last_activity_at = ? AND "
-            "(s.project_id, s.agent_id, s.session_id) > (?, ?, ?)))"
-        )
-        page_params.extend(
-            (
-                cursor.last_activity_at,
-                cursor.last_activity_at,
-                cursor.project_id or "",
-                cursor.agent_id,
-                cursor.session_id,
-            )
-        )
+    """Page one order independently, counting it even if its cursor is exhausted."""
     total = int(
         connection.execute(
             f"SELECT COUNT(*) FROM sessions AS s WHERE {base_where}", base_params
         ).fetchone()[0]
     )
+    column = "s.pinned_at" if pinned else "s.last_activity_at"
+    page_where = ""
+    page_params: list[Any] = []
+    if cursor is not None:
+        position = cursor.pinned if pinned else cursor.activity
+        if position is None:
+            return [], total, False
+        timestamp, address = position
+        page_where = (
+            f" AND ({column} < ? OR ({column} = ? AND "
+            "(s.project_id, s.agent_id, s.session_id) > (?, ?, ?)))"
+        )
+        page_params.extend((timestamp, timestamp, *_store_values._scope(address)))
     fetched = connection.execute(
         f"SELECT {_store_values._SESSION_LIST_COLUMNS} {_LIST_FROM} "
         f"WHERE {base_where}{page_where} "
-        "ORDER BY s.last_activity_at DESC, s.project_id, s.agent_id, s.session_id LIMIT ?",
+        f"ORDER BY {column} DESC, s.project_id, s.agent_id, s.session_id LIMIT ?",
         (*base_params, *page_params, limit + 1),
     ).fetchall()
     return fetched[:limit], total, len(fetched) > limit
@@ -832,6 +814,7 @@ def list_project_groups(
                 changes,
                 has_more=unpinned_total > len(group_rows),
                 pinned_rows=group_pinned,
+                more_pins=pinned_total > len(group_pinned),
             )
         return pages
 
@@ -878,17 +861,20 @@ def list_project_page(
         cursor=cursor,
     )
     pinned_rows: list[sqlite3.Row] = []
+    more_pins = False
     if filters.split_pinned:
-        pinned_rows, pinned_total = _pinned_rows(
+        pinned_rows, pinned_total, more_pins = _ordered_page(
             connection,
-            where,
+            f"{where} AND {_pinned_sql()}",
             params,
-            first_page=cursor is None,
+            limit=_PINNED_READ_LIMIT,
+            cursor=cursor,
+            pinned=True,
         )
         total += pinned_total
     changes = change_totals(connection, [int(row["session_key"]) for row in (*rows, *pinned_rows)])
     return lambda: _summaries_page(
-        rows, None, total, changes, has_more=has_more, pinned_rows=pinned_rows
+        rows, None, total, changes, has_more=has_more, pinned_rows=pinned_rows, more_pins=more_pins
     )
 
 
@@ -900,6 +886,7 @@ def _summaries_page(
     *,
     has_more: bool,
     pinned_rows: Sequence[sqlite3.Row] = (),
+    more_pins: bool = False,
 ) -> SessionListPage:
     summaries = [_with_changes(_summary(row), row, changes) for row in rows]
     if required_row is not None and _store_values._address(required_row) not in {
@@ -909,17 +896,19 @@ def _summaries_page(
         if not required_row["counted"]:
             selected["selection_only"] = True
         summaries.append(selected)
-    last = rows[-1] if has_more and rows else None
+    cursor = None
+    if has_more or more_pins:
+        cursor = SessionListCursor(
+            activity=(str(rows[-1]["last_activity_at"]), _store_values._address(rows[-1]))
+            if has_more
+            else None,
+            pinned=(str(pinned_rows[-1]["pinned_at"]), _store_values._address(pinned_rows[-1]))
+            if more_pins
+            else None,
+        )
     return SessionListPage(
         sessions=tuple(summaries),
-        next_cursor=None
-        if last is None
-        else SessionListCursor(
-            last_activity_at=str(last["last_activity_at"]),
-            project_id=str(last["project_id"]) or None,
-            agent_id=str(last["agent_id"]),
-            session_id=str(last["session_id"]),
-        ),
+        next_cursor=cursor,
         total_count=total_count,
         pinned=tuple(_with_changes(_summary(row), row, changes) for row in pinned_rows),
     )

@@ -14,6 +14,8 @@ Read this reference only for work on the Archive page of Settings (the retention
 
 The bulk-delete preview belongs to the visible list, its filters and its selection. Entering a detail view, hiding the list or changing its filters or selection retires the preview. Archive refreshes keep a displayed confirmation bound to its original targets.
 
+Refreshes and selected-entry previews follow additional pages through the oldest selected position in descending archive time and id order. Only the refreshed, still purgeable selection reaches confirmation. A failed batch stops the operation and reports previous outcomes, the uncertain batch and unsubmitted count separately. A retry rechecks the remaining selection.
+
 Saving a retention period invalidates in-flight list and pagination responses even before the first page loads and while the list is hidden. Otherwise an older response can change the period shown by delete dialogs throughout the app.
 
 - Page: Settings page `archive` (label "Archive", between Integrations and System) with the sections "Automatic deletion" (`archive_retention`, `SettingsArchivePanel`) and "Archived items" (`archive_entries`, `ArchiveEntriesPanel`). Settings search finds the page, both sections and the retention rows; the archived items themselves are not indexed (they use no Settings label classes). The panel loads its list only when the page is first shown (`active`), so opening another Settings page reads no archive; archive changes while the page is hidden reload the list once it is shown again.

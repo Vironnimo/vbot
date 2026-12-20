@@ -305,6 +305,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       // Complete server work projection, independent of the loaded History.
       workProjection: null,
       queue: [],
+      queueSyncError: '',
       status: CHAT_STATUS_IDLE,
       error: null,
       actionEpoch: 0,

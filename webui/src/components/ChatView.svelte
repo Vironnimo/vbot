@@ -1324,7 +1324,7 @@
           />
         </div>
         <div class="chat-view__footer-stack">
-          {#if chatState.historyError || chatState.actionError || chatState.commandsError || target.activeSessionState?.actionError || target.activeSessionState?.streamError}
+          {#if chatState.historyError || chatState.actionError || chatState.commandsError || target.activeSessionState?.actionError || target.activeSessionState?.queueSyncError || target.activeSessionState?.streamError}
             <div class="chat-view__composer-feedback" aria-live="polite">
               <div class="chat-view__measure chat-view__feedback-inner">
                 {#if chatState.historyError}
@@ -1353,6 +1353,11 @@
                 {#if target.activeSessionState?.actionError}
                   <Banner variant="error"
                     >{target.activeSessionState.actionError}</Banner
+                  >
+                {/if}
+                {#if target.activeSessionState?.queueSyncError}
+                  <Banner variant="error"
+                    >{target.activeSessionState.queueSyncError}</Banner
                   >
                 {/if}
                 {#if target.activeSessionState?.streamError}

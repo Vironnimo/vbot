@@ -200,9 +200,10 @@ def admit_run(
         )
         state = _store_values._require_live(connection, address)
     cursor = connection.execute(
-        "INSERT INTO runs (session_key, run_id, work_id, run_kind, contributes_to_activity, "
-        "status, started_at, start_seq, history_edit, auto_resume_of, auto_resume_checked) "
-        "VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)",
+        "INSERT INTO runs (run_key, session_key, run_id, work_id, run_kind, "
+        "contributes_to_activity, status, started_at, start_seq, history_edit, "
+        "auto_resume_of, auto_resume_checked) "
+        f"VALUES ({_store_values.RUN_KEY_HIGH_WATER} + 1, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)",
         (
             session_key,
             admission.run_id,

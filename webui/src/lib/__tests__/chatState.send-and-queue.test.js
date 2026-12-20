@@ -1229,9 +1229,14 @@ describe('Queue', () => {
     listQueue.mockRejectedValueOnce(error);
 
     await controller.syncSessionQueue(sessionState);
+    expect(sessionState.queueSyncError).toBe(`${t('queue.syncError')} offline`);
+    sessionState.actionError = 'another action';
+    listQueue.mockResolvedValueOnce({ items: [] });
+    await controller.syncSessionQueue(sessionState);
     controller.destroy();
 
-    expect(sessionState.actionError).toBe(`${t('queue.syncError')} offline`);
+    expect(sessionState.queueSyncError).toBe('');
+    expect(sessionState.actionError).toBe('another action');
     expect(chatState.actionError).toBe('');
     expect(runStream.closeSubscriptions).toHaveBeenCalledOnce();
   });
@@ -1315,7 +1320,12 @@ describe('Queue', () => {
     expect(updateQueueItem).not.toHaveBeenCalled();
     expect(sessionState.queue[0].content).toBe('Original');
     expect(
-      await controller.updateQueued(sessionState, 'queued-one', content),
+      await controller.updateQueued(
+        sessionState,
+        'queued-one',
+        content,
+        'Original',
+      ),
     ).toBe(true);
     expect(listFiles).toHaveBeenCalledWith('alpha', {
       sessionId: 'session-one',
@@ -1325,7 +1335,11 @@ describe('Queue', () => {
       'session-one',
       'queued-one',
       content,
-      { fileMentions: ['notes.md'], expectedFileRoot: '/work' },
+      {
+        fileMentions: ['notes.md'],
+        expectedFileRoot: '/work',
+        expectedContent: 'Original',
+      },
     );
     expect(sessionState.queue[0]).toMatchObject({
       content,

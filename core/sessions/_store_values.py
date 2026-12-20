@@ -27,6 +27,14 @@ _LOGGER = logging.getLogger("vbot.sessions")
 _DESCRIPTOR_SOURCE_BATCH_SIZE = 900
 JsonObject = dict[str, Any]
 
+# Run keys escape the store as Schedule read markers. Generation 1 uses a
+# plain INTEGER PRIMARY KEY, so preserve its high-water mark before a cascade
+# can remove the highest row. Both admission and detachment allocate above it.
+RUN_KEY_HIGH_WATER = (
+    "MAX(COALESCE((SELECT MAX(run_key) FROM runs), 0), "
+    "COALESCE((SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'run_key_floor'), 0))"
+)
+
 # Chat History display sources. Copied Runs retain a label but have neither
 # notification records nor Accessor receipts of their own. The caller aliases the Run r.
 RUN_HISTORY_SCHEDULE_ID = (

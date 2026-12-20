@@ -348,6 +348,43 @@ async def test_schema_errors_identify_fields_before_any_canonical_handler_runs(
 
 
 @pytest.mark.asyncio
+async def test_session_list_service_can_continue_mixed_and_pinned_only_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.sessions import _store_queries
+
+    monkeypatch.setattr(_store_queries, "_PINNED_READ_LIMIT", 1)
+    state = make_state(tmp_path, StubAdapter())
+    services, close = _bind(state)
+    try:
+        for i in range(5):
+            address = {"agent_id": "coder", "session_id": f"s{i}"}
+            await services.execute("session.create", address)
+            if i < 3:
+                await services.execute("session.set_pinned", {**address, "pinned": True})
+        params = {"agent_id": "coder", "limit": 1, "split_pinned": True}
+        first = await services.query("session.list", params)
+        mixed = first["next_cursor"]
+        assert "pinned" in mixed and "last_activity_at" in mixed
+        second = await services.query("session.list", {**params, "cursor": mixed})
+        pins = second["next_cursor"]
+        assert set(pins) == {"pinned"}
+        last = await services.query("session.list", {**params, "cursor": pins})
+        assert last["next_cursor"] is None
+        assert {page["pinned"][0]["id"] for page in (first, second, last)} == {"s0", "s1", "s2"}
+        for invalid in (
+            {"cursor": pins},
+            {**params, "cursor": {**pins, "agent_id": "coder"}},
+            {**params, "cursor": {"pinned": {**pins["pinned"], "unknown": True}}},
+        ):
+            with pytest.raises(ExtensionServiceError) as error:
+                await services.query("session.list", invalid)
+            assert error.value.data["validator"]
+    finally:
+        close()
+
+
+@pytest.mark.asyncio
 async def test_memory_services_preserve_canonical_content_and_validation(
     tmp_path: Path,
 ) -> None:

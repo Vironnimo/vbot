@@ -510,6 +510,7 @@ describe('RPC wrappers', () => {
           ...o,
           fileMentions: ['notes.md'],
           expectedFileRoot: '/work',
+          expectedContent: ' Original ',
         }),
       {
         agent_id: 'agent-1',
@@ -518,6 +519,7 @@ describe('RPC wrappers', () => {
         content: '@notes.md',
         file_mentions: ['notes.md'],
         expected_file_root: '/work',
+        expected_content: ' Original ',
       },
     ],
     [

@@ -238,16 +238,20 @@ _SESSION_FILTERS = {
         "split_pinned",
     )
 }
-_LIST_CURSOR = obj(
-    {
-        **_ADDRESS,
-        "last_activity_at": {
-            **string("Canonical UTC timestamp from next_cursor."),
-            "format": "date-time",
-        },
-    },
-    ("last_activity_at", *_ADDRESS_REQUIRED),
+_LIST_TIMESTAMP = {**string("Canonical UTC timestamp from next_cursor."), "format": "date-time"}
+_PINNED_POSITION = obj(
+    {**_ADDRESS, "pinned_at": _LIST_TIMESTAMP},
+    ("pinned_at", *_ADDRESS_REQUIRED),
 )
+_LIST_CURSOR = {
+    "oneOf": [
+        obj(
+            {**_ADDRESS, "last_activity_at": _LIST_TIMESTAMP, "pinned": _PINNED_POSITION},
+            ("last_activity_at", *_ADDRESS_REQUIRED),
+        ),
+        obj({"pinned": _PINNED_POSITION}, ("pinned",)),
+    ]
+}
 _INSPECTION_CURSOR = obj(
     {
         "history_id": _ID,
@@ -527,6 +531,14 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                     **_SESSION_FILTERS,
                 }
             ),
+            "if": {
+                "required": ["cursor"],
+                "properties": {"cursor": {"type": "object", "required": ["pinned"]}},
+            },
+            "then": {
+                "required": ["split_pinned"],
+                "properties": {"split_pinned": {"const": True}},
+            },
             "allOf": [
                 {"not": {"required": pair}}
                 for pair in (
