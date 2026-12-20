@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,7 @@ from core.chat.model_resolution import (
     resolve_model_target,
 )
 from core.chat.streaming import stream_model_response
+from core.database import DatabaseUnavailableError
 from core.debug import DebugContext
 from core.models.pricing import TokenPricing
 from core.providers.accounts import ConnectionRef
@@ -461,10 +463,21 @@ class SessionTitleService:
                 exc_info=True,
             )
             return local_title
-        applied = await sessions.set_temporary_group_title_async(
-            owner_name=owner_name, group_id=group_id, title=title, expected_revision=revision
-        )
+        try:
+            applied = await sessions.set_temporary_group_title_async(
+                owner_name=owner_name, group_id=group_id, title=title, expected_revision=revision
+            )
+        except (DatabaseUnavailableError, sqlite3.IntegrityError, OSError) as error:
+            _LOGGER.warning(
+                "Automatic group title replacement failed (owner=%s group=%s error=%s)",
+                owner_name,
+                group_id,
+                type(error).__name__,
+            )
+            applied = None
         if applied is None:
+            # The local write committed, but another request or a deletion can
+            # supersede it. Report only the title that can still be verified.
             current = await sessions.temporary_group_titles_async(
                 owner_name=owner_name, group_ids=[group_id]
             )
