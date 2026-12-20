@@ -402,7 +402,7 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
             ["provider", "custom", "show", provider] if provider else ["provider", "custom", "list"]
         )
     if area == "prompt":
-        return ["prompt", "list", "--scope", args.scope]
+        return ["prompt", "list", "--scope", args.scope] if args.scope else ["prompt", "list"]
     if area == "skill" and getattr(args, "scope", None):
         if args.scope == "own":
             # This Run shorthand belongs to install, not the read command.
