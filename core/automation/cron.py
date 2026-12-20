@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, tzinfo
 from functools import partial
@@ -1081,6 +1081,7 @@ class CronService:
         owner: str | None = None,
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
         expected_before_conversion: CronJob | None = None,
+        expected_triggers: Mapping[str, CronWatch | CronEmailTrigger | None] | None = None,
         **fields: Any,
     ) -> CronJob:
         """Update mutable cron job fields and persist changes.
@@ -1098,6 +1099,7 @@ class CronService:
             actor=actor,
             allowed_ssh_directory=allowed_ssh_directory,
             expected_before_conversion=expected_before_conversion,
+            expected_triggers=expected_triggers,
         )
         if set(changed_fields) - {"operator_approval"} == {"status"} and updated.status in {
             "active",
@@ -1296,6 +1298,7 @@ class CronService:
         fields: dict[str, Any],
         *,
         expected_before_conversion: CronJob | None = None,
+        expected_triggers: Mapping[str, CronWatch | CronEmailTrigger | None] | None = None,
         rename: bool = False,
         actor: str = _DEFAULT_ACTOR,
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
@@ -1308,6 +1311,15 @@ class CronService:
         """
         async with self._edits:
             current = self._jobs.get(job_id)
+            if current is not None and expected_triggers:
+                # A partial edit was completed from a detached read. Compare only
+                # the trigger settings it retained, never unrelated Run state.
+                for field, expected in expected_triggers.items():
+                    if field not in {"watch", "email"} or getattr(current, field) != expected:
+                        raise CronJobValidationError(
+                            "The Automation trigger changed. "
+                            "Read the Automation again before editing."
+                        )
             if current is not None and current.pending_task_id is not None:
                 await self.tasks.reconcile(current)
             job, candidate, changed_fields, restart_task = self._stage_update(

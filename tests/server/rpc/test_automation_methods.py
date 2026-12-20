@@ -548,6 +548,17 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
         ),
         pytest.param({"watch": None}, {"watch": None}, id="no-watch"),
         pytest.param(
+            {
+                "watch": {"command": "git status", "always": True},
+                "trigger_base": {"watch": {"command": "git status"}},
+            },
+            {
+                "watch": CronWatch("command", "git status", always=True),
+                "expected_triggers": {"watch": CronWatch("command", "git status")},
+            },
+            id="watch-mode",
+        ),
+        pytest.param(
             {"email": {"channel_id": "mail-main", "subject": " Invoice "}},
             {"email": CronEmailTrigger("mail-main", subject="Invoice")},
             id="email",
@@ -738,6 +749,7 @@ async def test_a_jobs_unread_alert_is_returned_until_acknowledged() -> None:
         ),
         ("automation.update", {"id": "job-1", "watch": {"url": "ftp://files.example/status"}}),
         ("automation.update", {"id": "job-1", "watch": {"command": "ls", "always": "yes"}}),
+        ("automation.update", {"id": "job-1", "trigger_base": {"email": None}}),
         ("automation.create", {**_CRON_PARAMS, "schedule_type": "email"}),
         (
             "automation.update",
