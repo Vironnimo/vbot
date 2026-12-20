@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -56,7 +55,7 @@ async def cron_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any]
             request["id"] = seed.id
         if case["id"] == "create_once_iso":
             request["schedule"] = (datetime.now(UTC) + timedelta(days=10)).isoformat()
-        before = [asdict(job) for job in service.list_jobs()]
+        before = [job.to_dict() for job in service.list_jobs()]
         registry = ToolRegistry()
         register_cron_tool(registry, service, reference_lock=asyncio.Lock())
         raw = await adapter.send(
@@ -108,10 +107,10 @@ async def cron_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any]
                 results.append(await registry.dispatch(context, call["arguments"], ["cron"]))
             except ValueError as error:
                 results.append(tool_failure("invalid_arguments", str(error)))
-        stored = [asdict(job) for job in CronService(Mock(), root, tz="UTC").list_jobs()]
+        stored = [job.to_dict() for job in CronService(Mock(), root, tz="UTC").list_jobs()]
         checks = {
             "one_call": len(calls) == len(results) == 1,
-            "persisted": stored == [asdict(job) for job in service.list_jobs()],
+            "persisted": stored == [job.to_dict() for job in service.list_jobs()],
         }
         if not case.get("success", True):
             checks["rejected_without_effect"] = (
