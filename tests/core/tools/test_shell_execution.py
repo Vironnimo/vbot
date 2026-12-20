@@ -341,6 +341,7 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
         "Get-ChildItem | ForEach-Object { $_.Name }; "
         "try { Move-Item -LiteralPath (Get-Location).Path -Destination ../moved } "
         "catch { $_.FullyQualifiedErrorId }; "
+        "try { Copy-Item -LiteralPath missing -Destination canary } catch { 'caught-copy' }; "
         "[int]'invalid-number'; "
         "function Invoke-Native { cmd.exe /d /c 'echo command-finished& exit 13' }; Invoke-Native",
     )
@@ -390,6 +391,7 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
     assert exit_code == 13, output
     assert b"command-shell-5" in output
     assert b"canary" in output and b"VBotProtectedFolder" in output
+    assert b"caught-copy" in output
     assert canary.read_text(encoding="utf-8") == "preserved"
 
 

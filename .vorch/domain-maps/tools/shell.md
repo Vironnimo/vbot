@@ -29,6 +29,10 @@ History: 2026-09-09 (8edafd3d5) closed the shell's stdin and removed `process` i
 
 An SSH working directory routes the Session's shell and Project watch commands through OpenSSH. The Windows target chooses installed PowerShell 7 or the built-in Windows PowerShell and loads the same variable and filesystem guards in the command process from stdin. Only the Windows selector disables module discovery while looking for `pwsh.exe`. The chosen shell starts in its own process with stdin intact. The POSIX target runs Bash. Before binding a Windows directory, Session and Project setup run the same one-shot launcher and verify its guarded Remove-Item cmdlet. A host policy that admits plain PowerShell but refuses the command bootstrap fails setup. The remote account supplies the environment, cwd and executable lookup. vBot invokes only the local SSH client in the server account's home, without the server's command environment. No command is replayed on disconnect. The CommandManager owns the client process and retained output. A requested stop identifies who closed the connection. An SSH exit of 255 cannot confirm the remote outcome. A Windows command's bootstrap emits its per-request receipt before user output, so a POSIX server can recognize a confirmed preflight refusal despite eight-bit process exit codes. Even a startup banner longer than the pipe reader's buffer streams into the transcript intact. Only complete request-specific control frames are removed. The selected host and current unrestricted Session access gate foreground output, background task operations and completion delivery. `background_tasks status` takes `offset` and `limit` to read an authorized command's server-side transcript in pages (the `read` line and long-line continuation conventions). SSH command results offer transcript pages when the Run can call `background_tasks`; the Terminal offers its retained history. They omit server spool paths. Revoking access after launch withholds output and preserves the fact that the command was already submitted. Authority failures log the command id, stage and error type. Expected refusals and repeated diagnostic failures stay at DEBUG.
 
+> User decision 2026-12-20 extends the Windows mistake guards to unhandled
+> errors from `Set-Content`, `Out-File`, file redirection and `Copy-Item`. The
+> shell stops the script by default. No error-triggered background handoff.
+
 ## Ownership
 
 - `core/tools/shell.py` owns the shell Tool's Agent-facing behavior: call preparation, authorization, launch, the foreground wait, background handoff and registration. `_shell_launch.py` prepares local and SSH launches. `_ssh_process_definitions.py` projects the process Tool family for SSH Sessions. `_shell_display.py` holds the command details shared by shell calls and `background_tasks` status and stop. `_shell_call_result.py` confirms the handoff checkpoint and builds the immediate result; `_shell_definition.py` owns its definition and granted-credential prompt. `_shell_start_errors.py` translates launch failures. `_shell_results.py` describes a `CommandReport` to Agents for both Tools: the ended and running results, output shaping, stop texts, the delivery body and the durable status fold. `_shell_arguments.py` prepares typed calls and workdirs, reads other harnesses' argument shapes, the `env` object, timeout units and the no-effect notes, and builds the display parts. `_powershell.py` builds the Windows bootstrap and each command's request; `_powershell_host.cs` holds its C# console host, variable checks and guarded cmdlets; `_powershell_host.py` owns their disposable compiled-assembly cache (PowerShell bootstrap below), `shell_hints.py` selects one failure `hint` from internal diagnostic families (`_shell_hint_programs.py`, `_shell_hint_syntax.py`, `_shell_hint_pipeline.py`, `_shell_hint_python.py`, `_shell_hint_guards.py`), sharing bounded failure facts (`_shell_hint_common.py`) and linear PowerShell lexical analysis (`_shell_hint_code.py`), `shell_environment.py` builds the environment of every shell vBot starts (commands and interactive terminals), `_workdir.py` resolves `project:<id>` workdirs for this Tool and `terminal`, and `update_handoff.py` owns the `vbot update` token (`cli/application.md`).
@@ -254,9 +258,10 @@ than waiting for an answer.
   `-WhatIf`, filtered-out names, computed names, and a binding failure leave
   the call to PowerShell. Other exemptions include `$env:HOME`, `$null`,
   `$input`, `$args`, `$PSItem`, member and index targets and `[ref]` arguments.
-- **Guards (user decision 2026-11-16):** `_powershell_host.cs` holds the host,
+- **Guards (user decisions 2026-11-16 and 2026-12-20):** `_powershell_host.cs` holds the host,
   `VBotUnassignedVariables` and the guarded subclasses of PowerShell's own
-  `Remove-Item`, `Move-Item`, `Set-Location`, `Push-Location` and `Get-ChildItem`.
+  `Remove-Item`, `Move-Item`, `Set-Location`, `Push-Location`, `Get-ChildItem`,
+  `Set-Content`, `Copy-Item` and `Out-File`.
   The parser check refuses a variable absent from the fresh runspace when the
   command never assigns it, with strict mode's own message and nothing run.
   This is not definite-assignment analysis: a write anywhere in the command,
@@ -288,13 +293,29 @@ than waiting for an answer.
   with PowerShell's binding message. An explicitly empty literal location also
   stops the command. For direct arguments, the host observes PowerShell's own
   binding exception during pipeline invocation and marks it as thrown only for
-  the two guarded location cmdlets in that Runspace. An unhandled binding error
+  the guarded location and write cmdlets in that Runspace. An unhandled binding error
   ends the script under the default error preference. A typed catch receives the
   original exception. For pipeline input and the actual location change, the
   cmdlets promote their implicit `Continue` to `Stop` in `BeginProcessing`;
   explicit `-ErrorAction` and other preferences retain their meaning. If the runtime
   does not expose a writable error action, the cmdlet retains its native behavior.
-  Guard refusals behave like `throw`: `try/catch` can
+  Write and copy errors also stop the command when PowerShell would end only
+  the failing statement, even on a read-only destination. The host keeps
+  the original exception for `try/catch`. After binding, an explicit
+  `-ErrorAction` permitting continuation or a non-default preference retains
+  its behavior. The guard leaves a pipeline's own `&&` or `||` and a following
+  `if` or assignment that directly tests or saves `$?` in control. Only
+  PowerShell 7 passes the final pipeline's status through `(...)`, `$(...)`
+  or `@(...)`. An outer check never covers earlier writes inside the expression.
+  File redirects (including append) use `Out-File` or PowerShell's native byte
+  pipe. A failure to open the target stops either path. A native exit code,
+  native stderr or an upstream read error does not establish a failed write.
+  With multiple file redirects on one expression, PowerShell 7 can mask an
+  open error during cleanup. The host restores the original error at that
+  instruction. Windows PowerShell 5.1 can crash in the same case before
+  `catch` or the following command runs.
+  No guard reverses a partial write or an earlier side effect.
+  Protected-root refusals behave like `throw`: `try/catch` can
   catch them; `-ErrorAction` cannot silence a protected-root refusal.
   These guards prevent mistakes, not deliberate bypass: child-by-child pipelines
   (`Get-ChildItem folder | Remove-Item`), native programs, .NET calls and
@@ -302,7 +323,8 @@ than waiting for an answer.
   POSIX bash do not use these guards. A variable check that itself fails refuses
   nothing. The runner must load the guarded cmdlets before confirming receipt.
   An import error refuses the whole command with `guards_unavailable` (SSH
-  refusal frame `3`). The built-in Management module comes from `$PSHOME`.
+  refusal frame `3`). Load both Management and Utility from `$PSHOME` before the
+  guards so later module autoload cannot displace them.
 - **Execution owner:** `VBotPowerShellHost`, loaded from the validated cache or
   compiled through public `Add-Type`,
   delegates to the existing ConsoleHost while recording real native starts,
@@ -311,8 +333,9 @@ than waiting for an answer.
   variables, `$PROFILE`, modules and preferences match a new no-profile shell;
   `$Error` is empty and `$LASTEXITCODE` is unset. Keeping the original host in the
   outer runspace avoids recursive host delegation and keeps runner bookkeeping
-  usable when the command restricts its own language mode. No private reflection
-  or security-policy bypass is used.
+  usable when the command restricts its own language mode. The guards inspect
+  PowerShell's internal error action and invocation position to preserve
+  explicit handling. They do not change language or execution policy.
 - **Input semantics:** ConsoleHost treats a lexical root reference to `$input`
   as an input stream. With stdin closed, its `process` block must not run. Only
   in that case an empty upstream pipeline stage reproduces the same behavior;

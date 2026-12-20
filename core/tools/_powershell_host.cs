@@ -100,6 +100,7 @@ public sealed class VBotErrorObservation {
 // classes. The runner selects them after resolving the original cmdlet.
 public sealed class VBotObservedOutDefault : OutDefaultCommand {
     protected override void ProcessRecord() {
+        VBotGuard.CheckRedirection(InputObject);
         if (VBotErrorObservation.Current != null) VBotErrorObservation.Current.Observe(InputObject);
         base.ProcessRecord();
     }
@@ -167,23 +168,64 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
         }
         catch { Record = null; NativeExit = null; }
     }
-    // Direct arguments bind before BeginProcessing. Keep PowerShell's own
-    // exception and position, but let it escape the statement like a throw.
-    // A script can still catch it. Observe only the command pipeline's invoke.
-    public void WatchLocationBinding(bool enabled) {
-        if (enabled) AppDomain.CurrentDomain.FirstChanceException += GuardLocationBinding;
-        else AppDomain.CurrentDomain.FirstChanceException -= GuardLocationBinding;
+    // Direct arguments bind before BeginProcessing. A provider can also end
+    // just the statement even with -ErrorAction Stop. Preserve the original
+    // exception and typed catches, but let an unhandled failure escape like throw.
+    public void WatchFileErrors(bool enabled) {
+        if (enabled) AppDomain.CurrentDomain.FirstChanceException += GuardFileError;
+        else AppDomain.CurrentDomain.FirstChanceException -= GuardFileError;
     }
-    void GuardLocationBinding(object sender, FirstChanceExceptionEventArgs args) {
-        var error = args.Exception as ParameterBindingException;
-        var cmd = error != null && error.CommandInvocation != null
-            ? error.CommandInvocation.MyCommand as CmdletInfo : null;
-        if (cmd != null &&
-            (cmd.ImplementingType == typeof(VBotSetLocation) ||
-             cmd.ImplementingType == typeof(VBotPushLocation)) &&
-            System.Management.Automation.Runspaces.Runspace.DefaultRunspace == CommandRunspace) {
+    [ThreadStatic] static bool inspectingError;
+    void GuardFileError(object sender, FirstChanceExceptionEventArgs args) {
+        var error = args.Exception as RuntimeException;
+        if (error == null || inspectingError || error.WasThrownFromThrowStatement ||
+            error is PipelineStoppedException ||
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace != CommandRunspace) return;
+        inspectingError = true;
+        try {
+            // A provider earlier in the pipeline can wrap a failure from
+            // ForEach-Object in its own error, attributed to e.g. Get-Item.
+            if (error is CmdletProviderInvocationException && VBotGuard.WrapsWriteFailure(error)) {
+                error.WasThrownFromThrowStatement = true;
+                return;
+            }
+            var binding = error as ParameterBindingException;
+            var invocation = binding != null ? binding.CommandInvocation :
+                error is CmdletInvocationException ? error.ErrorRecord.InvocationInfo : null;
+            var cmd = invocation == null ? null : invocation.MyCommand as CmdletInfo;
+            var type = cmd == null ? null : cmd.ImplementingType;
+            if (binding != null && (type == typeof(VBotSetLocation) || type == typeof(VBotPushLocation))) {
+                error.WasThrownFromThrowStatement = true;
+                return;
+            }
+            if (type == typeof(VBotSetContent) || type == typeof(VBotOutFile) ||
+                type == typeof(VBotCopyItem)) {
+                if (binding == null && VBotGuard.ContinuesOnError(invocation)) return;
+            } else if (!RedirectionFailure(error)) return;
+            var preference = Variables.GetValue("ErrorActionPreference");
+            if (preference != null &&
+                LanguagePrimitives.ConvertTo<ActionPreference>(preference) != ActionPreference.Continue) return;
+            var frame = CommandRunspace.Debugger.GetCallStack().FirstOrDefault();
+            if (VBotGuard.ChecksStatus(frame, invocation)) return;
             error.WasThrownFromThrowStatement = true;
+            VBotGuard.RememberWriteFailure(error,
+                frame != null && (type == null || type == typeof(VBotOutFile)) ? frame.Position : null);
         }
+        catch { } // A failed inspection must never replace the engine's exception.
+        finally { inspectingError = false; }
+    }
+    static bool RedirectionFailure(RuntimeException error) {
+        // Native stdout goes straight to a byte pipe. Its open error has no
+        // cmdlet, as do failures to resolve a drive before Out-File starts.
+        if (!(error is System.Management.Automation.DriveNotFoundException) &&
+            !(error is ProviderNotFoundException) &&
+            error.GetType() != typeof(RuntimeException)) return false;
+        var frames = new System.Diagnostics.StackTrace().GetFrames();
+        return frames != null && frames.Any(frame => {
+            var method = frame.GetMethod();
+            return method != null && method.DeclaringType != null &&
+                method.DeclaringType.FullName == "System.Management.Automation.FileRedirection";
+        });
     }
     public EventHandler<CommandLookupEventArgs> LookupHook { get { return OnCommandLookup; } }
     static bool? LookingUpCommandProcessor() {
@@ -673,10 +715,143 @@ public static class VBotGuard {
             (missing ? "null." : "an empty string."), "ParameterArgumentValidationError",
             ErrorCategory.InvalidData, null);
     }
+    // A thrown cmdlet error has a copy of MyInvocation without its bound
+    // arguments. The copy shares the engine's script extent. Track explicit
+    // opt-outs only, refreshing the decision on each visit (e.g. splatting).
+    static readonly PropertyInfo Position = typeof(InvocationInfo).GetProperty(
+        "ScriptPosition", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    [ThreadStatic] static HashSet<object> optedOut;
+    internal static bool ContinuesOnError(InvocationInfo invocation) {
+        return optedOut != null && optedOut.Contains(Position.GetValue(invocation, null));
+    }
+    internal static void GuardWrite(PSCmdlet cmdlet) {
+        try {
+            var invocation = cmdlet.MyInvocation;
+            object action;
+            var allow = invocation.BoundParameters.TryGetValue("ErrorAction", out action) &&
+                LanguagePrimitives.ConvertTo<ActionPreference>(action) != ActionPreference.Stop;
+            if (Position != null && (allow || optedOut != null)) {
+                var key = Position.GetValue(invocation, null);
+                if (allow) {
+                    if (optedOut == null) optedOut = new HashSet<object>();
+                    optedOut.Add(key);
+                } else optedOut.Remove(key);
+            }
+            if (allow) return;
+            var frame = Runspace.DefaultRunspace.Debugger.GetCallStack().FirstOrDefault();
+            if (!ChecksStatus(frame, invocation)) StopOnError(cmdlet);
+        }
+        catch { } // Unavailable invocation metadata must not break a valid write.
+    }
+    [ThreadStatic] static RuntimeException failedWrite;
+    [ThreadStatic] static IScriptExtent redirectPosition;
+    internal static void RememberWriteFailure(RuntimeException error, IScriptExtent position) {
+        failedWrite = error;
+        redirectPosition = position;
+    }
+    internal static bool WrapsWriteFailure(RuntimeException error) {
+        if (failedWrite == null) return false;
+        for (var inner = error.InnerException; inner != null; inner = inner.InnerException)
+            if (object.ReferenceEquals(inner, failedWrite)) return true;
+        return false;
+    }
+    // With multiple file redirects on an expression, PowerShell 7 can mask
+    // the open failure with a NullReferenceException while completing the
+    // uninitialized redirect. Restore the real error only at that instruction.
+    internal static void CheckRedirection(PSObject value) {
+        if (redirectPosition == null || value == null) return;
+        var record = value.BaseObject as ErrorRecord;
+        if (record == null || !(record.Exception is NullReferenceException)) return;
+        var frame = Runspace.DefaultRunspace.Debugger.GetCallStack().FirstOrDefault();
+        if (frame == null || !object.ReferenceEquals(frame.Position, redirectPosition)) return;
+        var error = failedWrite;
+        failedWrite = null;
+        redirectPosition = null;
+        throw error;
+    }
+    // Leave a pipeline's own success/failure handling in control. The debugger
+    // can point at the whole assignment for the first command inside $(...).
+    // For an implicit Out-File or native byte pipe with no command position,
+    // find the command owning the redirect before looking inside its arguments.
+    internal static bool ChecksStatus(CallStackFrame frame, InvocationInfo invocation) {
+        if (frame == null || frame.Position == null) return false;
+        var command = frame.InvocationInfo.MyCommand;
+        var script = command is ScriptInfo ? ((ScriptInfo)command).ScriptBlock :
+            command is FunctionInfo ? ((FunctionInfo)command).ScriptBlock :
+            command is ExternalScriptInfo ? ((ExternalScriptInfo)command).ScriptBlock : null;
+        if (script == null) return false;
+        var pos = invocation == null || Position == null ? null : Position.GetValue(invocation, null) as IScriptExtent;
+        var statement = pos != null && pos.EndOffset > pos.StartOffset
+            ? script.Ast.Find(node => node is CommandAst &&
+                node.Extent.StartOffset == pos.StartOffset && node.Extent.EndOffset == pos.EndOffset, true)
+            : script.Ast.Find(node => node is CommandBaseAst &&
+                node.Extent.StartOffset >= frame.Position.StartOffset &&
+                node.Extent.EndOffset <= frame.Position.EndOffset &&
+                ((CommandBaseAst)node).Redirections.Any(r => r is FileRedirectionAst), true);
+        while (statement != null && !(statement is PipelineAst) && !(statement is AssignmentStatementAst))
+            statement = statement.Parent;
+        if (statement == null) return false;
+        return PipelineStatusChecked(statement);
+    }
+    // PowerShell 7 introduced both pipeline chains and status propagation
+    // through (...), $(...) and @(...). Windows PowerShell resets $? to true.
+    static readonly Type PipelineChain = typeof(Ast).Assembly.GetType(
+        "System.Management.Automation.Language.PipelineChainAst");
+    static bool PipelineStatusChecked(Ast statement) {
+        var parent = statement.Parent;
+        while (parent != null) {
+            // A later operand of a left-associative chain can have several chain parents.
+            if (parent.GetType() == PipelineChain) {
+                if (statement.Extent.EndOffset < parent.Extent.EndOffset) return true;
+            } else if (PipelineChain != null && parent is StatementBlockAst &&
+                (parent.Parent is SubExpressionAst || parent.Parent is ArrayExpressionAst) &&
+                ((StatementBlockAst)parent).Statements.LastOrDefault() == statement) {
+                // Only the last statement in $(...) or @(...) can pass its
+                // status to an enclosing assignment or pipeline.
+                parent = parent.Parent;
+            } else if (!(parent is AssignmentStatementAst || (PipelineChain != null && parent is ParenExpressionAst) ||
+                parent is CommandExpressionAst ||
+                (parent is PipelineAst && ((PipelineAst)parent).PipelineElements.Count == 1))) break;
+            statement = parent;
+            parent = parent.Parent;
+        }
+        var statements = parent is NamedBlockAst ? ((NamedBlockAst)parent).Statements :
+            parent is StatementBlockAst ? ((StatementBlockAst)parent).Statements : null;
+        if (statements == null) return false;
+        var index = statements.IndexOf(statement as StatementAst);
+        if (index < 0 || index + 1 >= statements.Count) return false;
+        return ReadsStatus(statements[index + 1]);
+    }
+    static bool ReadsStatus(StatementAst next) {
+        var check = next as IfStatementAst;
+        var save = next as AssignmentStatementAst;
+        // A command earlier in the condition can already have replaced the
+        // status being tested. Only skip constants on the left, e.g. $false -eq $?.
+        Ast expression = check != null ? (Ast)check.Clauses[0].Item1 : save != null ? save.Right : null;
+        while (expression != null) {
+            if (expression is PipelineAst) expression = ((PipelineAst)expression).GetPureExpression();
+            else if (expression is CommandExpressionAst) expression = ((CommandExpressionAst)expression).Expression;
+            else if (expression is ParenExpressionAst) expression = ((ParenExpressionAst)expression).Pipeline;
+            else if (expression is UnaryExpressionAst) expression = ((UnaryExpressionAst)expression).Child;
+            else if (expression is ConvertExpressionAst) expression = ((ConvertExpressionAst)expression).Child;
+            else if (expression is BinaryExpressionAst) {
+                var binary = (BinaryExpressionAst)expression;
+                var variable = binary.Left as VariableExpressionAst;
+                var name = variable == null ? "" : variable.VariablePath.UserPath.ToLowerInvariant();
+                expression = (binary.Left is ConstantExpressionAst || name == "true" || name == "false" || name == "null") &&
+                    (binary.Operator == TokenKind.Ieq || binary.Operator == TokenKind.Ine ||
+                     binary.Operator == TokenKind.Ceq || binary.Operator == TokenKind.Cne)
+                    ? binary.Right : binary.Left;
+            }
+            else return expression is VariableExpressionAst &&
+                ((VariableExpressionAst)expression).VariablePath.UserPath == "?";
+        }
+        return false;
+    }
     // Set the cmdlet's error action before pipeline input binds, so errors
     // written by that binder or by the provider end the command.
     // PowerShell exposes ErrorAction on its command runtime only internally.
-    public static void GuardLocation(PSCmdlet cmdlet) {
+    public static void StopOnError(PSCmdlet cmdlet) {
         try {
             if (Bound(cmdlet, "ErrorAction")) return;
             var runtime = cmdlet.CommandRuntime;
@@ -688,6 +863,30 @@ public static class VBotGuard {
             }
         }
         catch { } // A runtime without a writable error action keeps its ordinary behavior.
+    }
+}
+[Cmdlet(VerbsCommon.Set, "Content", DefaultParameterSetName = "Path", SupportsShouldProcess = true,
+    SupportsTransactions = true, HelpUri = "https://go.microsoft.com/fwlink/?LinkID=2097142")]
+public class VBotSetContent : SetContentCommand {
+    protected override void BeginProcessing() {
+        VBotGuard.GuardWrite(this);
+        base.BeginProcessing();
+    }
+}
+[Cmdlet(VerbsCommon.Copy, "Item", DefaultParameterSetName = "Path", SupportsShouldProcess = true,
+    SupportsTransactions = true, HelpUri = "https://go.microsoft.com/fwlink/?LinkID=2096990")]
+public class VBotCopyItem : CopyItemCommand {
+    protected override void BeginProcessing() {
+        VBotGuard.GuardWrite(this);
+        base.BeginProcessing();
+    }
+}
+[Cmdlet(VerbsData.Out, "File", DefaultParameterSetName = "ByPath", SupportsShouldProcess = true,
+    HelpUri = "https://go.microsoft.com/fwlink/?LinkID=2096621")]
+public class VBotOutFile : OutFileCommand {
+    protected override void BeginProcessing() {
+        VBotGuard.GuardWrite(this);
+        base.BeginProcessing();
     }
 }
 [Cmdlet(VerbsCommon.Remove, "Item", DefaultParameterSetName = "Path", SupportsShouldProcess = true,
@@ -713,7 +912,7 @@ public class VBotMoveItem : MoveItemCommand {
 [OutputType(typeof(PathInfo), typeof(PathInfoStack))]
 public class VBotSetLocation : SetLocationCommand {
     protected override void BeginProcessing() {
-        VBotGuard.GuardLocation(this);
+        VBotGuard.StopOnError(this);
         base.BeginProcessing();
     }
     protected override void ProcessRecord() {
@@ -725,7 +924,7 @@ public class VBotSetLocation : SetLocationCommand {
     HelpUri = "https://go.microsoft.com/fwlink/?LinkID=2097105")]
 public class VBotPushLocation : PushLocationCommand {
     protected override void BeginProcessing() {
-        VBotGuard.GuardLocation(this);
+        VBotGuard.StopOnError(this);
         base.BeginProcessing();
     }
     protected override void ProcessRecord() {

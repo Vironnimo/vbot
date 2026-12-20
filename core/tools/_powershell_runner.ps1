@@ -81,9 +81,13 @@ param($__vbotRequestInput, [int]$__vbotNotRun)
         try {
             $guards = [PowerShell]::Create()
             $guards.Runspace = $state.Runspace
-            $management = [IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Management')
+            # Load both first. Autoloading Utility later would shadow guarded Out-File.
+            $modules = [string[]]@(
+                [IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Management')
+                [IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility')
+            )
             $null = $guards.AddCommand('Microsoft.PowerShell.Core\Import-Module').AddParameter(
-                'Name', $management).AddStatement().AddCommand(
+                'Name', $modules).AddStatement().AddCommand(
                 'Microsoft.PowerShell.Core\Import-Module').AddParameter(
                 'Assembly', [VBotGuard].Assembly).Invoke()
             if ($guards.HadErrors) { return $false }
@@ -344,9 +348,9 @@ param($__vbotRequestInput, [int]$__vbotNotRun)
         [System.Diagnostics.DebuggerHidden()] param()
         $runner = [AppDomain]::CurrentDomain.GetData('vBot.PowerShell')
         try {
-            $runner.Host.WatchLocationBinding($true)
+            $runner.Host.WatchFileErrors($true)
             try { $null = $runner.Pipeline.Invoke($null, $runner.Settings) }
-            finally { $runner.Host.WatchLocationBinding($false) }
+            finally { $runner.Host.WatchFileErrors($false) }
         } catch {
             & $runner.Finish $_
         }

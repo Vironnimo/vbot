@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import stat
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -244,7 +245,7 @@ async def test_guards_keep_protected_folders_and_end_a_command_that_lost_its_tar
         # does not open configured roots to discover other target spellings.
         "try { Test-Guard '..\\other' -Literal; 'other-ok' } catch { 'other-refused' }\n"
         "Remove-Item -Recurse plain; Remove-Item -Recurse project -WhatIf | Out-Null\n"
-        "try { [VBotGuard]::GuardLocation([VBotSetLocation]::new()); 'no-runtime-ok' } catch {}\n"
+        "try { [VBotGuard]::StopOnError([VBotSetLocation]::new()); 'no-runtime-ok' } catch {}\n"
         "try { cd -lp '' } catch [System.Management.Automation.ParameterBindingException] "
         "{ 'caught-' + $_.Exception.ParameterName }\n"
         # Binding errors from other cmdlets retain their ordinary statement scope.
@@ -293,6 +294,90 @@ async def test_invalid_location_argument_ends_before_relative_work(
     code, output = await _run(tmp_path, change + "\nSet-Content wrong-folder.txt ran")
     assert code == 1 and "LiteralPath" in output, output
     assert not (tmp_path / "wrong-folder.txt").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "write",
+    [
+        "'fresh' | Set-Content -LiteralPath task.ps1",
+        "Get-Item task.ps1 | ForEach-Object { Set-Content $_.FullName fresh }",
+        "$result = $(Set-Content task.ps1 fresh; 'next'); if (!$?) { 'checked-too-late' }",
+        "Set-Content -LiteralPath '' -Value fresh",
+        "'fresh' | Out-File task.ps1",
+        "'fresh' > task.ps1",
+        "& { 'x' > inner.txt; if (!$?) { 'handled' } } > missing/task.ps1",
+        "'fresh' > missing/task.ps1 2>$null",
+        "cmd /d /c echo fresh > missing/task.ps1",
+        "Copy-Item -LiteralPath missing.ps1 -Destination task.ps1",
+    ],
+    ids=[
+        "set-content",
+        "provider-pipeline",
+        "outer-status-check",
+        "binding",
+        "out-file",
+        "redirect",
+        "outer-redirect",
+        "two-redirects",
+        "native-redirect",
+        "copy-item",
+    ],
+)
+async def test_failed_write_stops_before_running_a_stale_script(tmp_path: Path, write: str) -> None:
+    script = tmp_path / "task.ps1"
+    script.write_text("'stale-script'")
+    script.chmod(stat.S_IREAD)
+    try:
+        code, output = await _run(tmp_path, f"'before-write'\n{write}\n& .\\task.ps1")
+    finally:
+        script.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+    assert code == 1 and "before-write" in output, output
+    assert "task.ps1" in output or "LiteralPath" in output or "missing.ps1" in output, output
+    assert "stale-script" not in output
+    assert script.read_text() == "'stale-script'"
+
+
+@pytest.mark.asyncio
+async def test_handled_write_failures_allow_recovery(tmp_path: Path) -> None:
+    result = await _run(
+        tmp_path,
+        "try { Set-Content missing/file.txt fresh } catch { 'caught-write' }\n"
+        "Copy-Item missing.txt destination.txt -ErrorAction SilentlyContinue\n"
+        "Set-Content source.txt fresh\n"
+        "Copy-Item source.txt destination.txt\n"
+        "Get-Content destination.txt | Out-File copy.txt\n"
+        "Get-Content copy.txt > final.txt\n"
+        "Get-Content final.txt",
+    )
+    assert result == (0, "caught-write\nfresh\n")
+
+
+@pytest.mark.asyncio
+async def test_explicit_write_status_checks_keep_control(tmp_path: Path) -> None:
+    code, output = await _run(
+        tmp_path,
+        "$null = Copy-Item missing.txt x.txt || Write-Host 'fallback'\n"
+        "'ready' && Set-Content missing/x.txt data || Write-Output 'second-fallback'\n"
+        "'data' > missing/out.txt\nif (-not $?) { 'redirect-failed' }\n"
+        "Set-Content missing/file.txt data\n$ok = [bool]$?\nif (!$ok) { 'write-failed' }\n"
+        "$status = $(Copy-Item missing.txt x.txt; if ($false -eq $?) { 'copy-failed' }); $status\n"
+        "$result = @(Copy-Item missing.txt x.txt); if (!$?) { 'nested-copy-failed' }\n"
+        "'value' | Out-File missing/file.txt -ErrorAction Continue\n"
+        "'end-of-script'",
+    )
+    assert code == 0, output
+    for marker in (
+        "fallback",
+        "second-fallback",
+        "redirect-failed",
+        "write-failed",
+        "copy-failed",
+        "nested-copy-failed",
+        "end-of-script",
+    ):
+        assert marker in output.splitlines(), output
 
 
 async def _run_protected(cwd: Path, command: str, protected: list[str]) -> tuple[int | None, str]:

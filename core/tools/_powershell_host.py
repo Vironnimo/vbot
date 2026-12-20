@@ -29,6 +29,8 @@ def cache_directory(home: Path) -> Path:
 _CMDLET_REFERENCES = r"""$cmdlets = @(
         (Get-Command Microsoft.PowerShell.Management\Get-Location
             ).ImplementingType.Assembly.Location
+        (Get-Command Microsoft.PowerShell.Utility\Out-File
+            ).ImplementingType.Assembly.Location
         [psobject].Assembly.Location
         'netstandard', 'System.Runtime', 'System.Collections', 'System.Linq', 'System.Console',
         'System.Runtime.Extensions', 'System.Runtime.InteropServices', 'System.ObjectModel',
@@ -50,7 +52,7 @@ _LOAD_HOST = r"""& {
     $cmdlets = $null
     $compile = {
         if ($null -eq $source) { $source = [IO.File]::ReadAllText({source_path}) }
-        # The assembly of the file cmdlets the guards extend.
+        # The assemblies of the file cmdlets the guards extend.
         # Naming one reference drops Add-Type's default ones, so all are named.
         if ($null -eq $cmdlets) {
             {cmdlet_references}
@@ -166,6 +168,8 @@ def in_memory_host_statement() -> str:
         + "if ($PSVersionTable.PSVersion.Major -lt 6) {\n"
         + "$cmdlets = @([psobject].Assembly.Location, 'System.Core', 'System', "
         + "(Get-Command Microsoft.PowerShell.Management\\Get-Location)"
+        + ".ImplementingType.Assembly.Location, "
+        + "(Get-Command Microsoft.PowerShell.Utility\\Out-File)"
         + ".ImplementingType.Assembly.Location)\n"
         + "} else {\n"
         + _CMDLET_REFERENCES
