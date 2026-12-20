@@ -202,12 +202,14 @@ def prompt_reset_layout(instance: ServerInstance, scope: str = "default") -> Com
 
 
 def prompt_preview(
-    instance: ServerInstance, agent_id: str, scope: str = "default"
+    instance: ServerInstance, agent_id: str, scope: str | None = None
 ) -> CommandResult:
     """Render one agent's complete system prompt via `prompt.preview` RPC."""
 
     try:
-        params = {"agent_id": agent_id, **_scope_params(scope)}
+        params: dict[str, Any] = {"agent_id": agent_id}
+        if scope is not None:
+            params["scope"] = _prompt_scope(scope)
     except ValueError as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance)
     payload = _rpc_call(instance, "prompt.preview", params)

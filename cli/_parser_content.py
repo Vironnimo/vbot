@@ -208,15 +208,19 @@ def _add_prompt_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
         metavar="<agent>",
         help="Agent whose system prompt to render, as agent or agent@project",
     )
-    _add_prompt_scope_argument(preview_parser)
+    _add_prompt_scope_argument(preview_parser, preview=True)
 
 
-def _add_prompt_scope_argument(parser: argparse.ArgumentParser) -> None:
+def _add_prompt_scope_argument(parser: argparse.ArgumentParser, *, preview: bool = False) -> None:
     parser.add_argument(
         "--scope",
-        default="default",
+        default=None if preview else "default",
         metavar="<default|agent:id>",
-        help="Editable prompt scope (default: default)",
+        help=(
+            "Omit for the Agent's effective prompt. Use --scope default for the defaults."
+            if preview
+            else "Editable prompt scope (default: default)"
+        ),
     )
 
 

@@ -78,7 +78,7 @@ def run(
     list_prompts_fn: Callable[[ServerInstance, str], CommandResult] | None = None,
     update_prompt_fn: Callable[[ServerInstance, str, str, str], CommandResult] | None = None,
     reset_prompt_fn: Callable[[ServerInstance, str, str], CommandResult] | None = None,
-    preview_prompt_fn: Callable[[ServerInstance, str, str], CommandResult] | None = None,
+    preview_prompt_fn: Callable[[ServerInstance, str, str | None], CommandResult] | None = None,
     list_logs_fn: Callable[[ServerInstance], CommandResult] | None = None,
     read_log_fn: Callable[[ServerInstance, str], CommandResult] | None = None,
     list_providers: Callable[..., CommandResult] | None = None,
