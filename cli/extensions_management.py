@@ -836,7 +836,7 @@ def _read_document(key: str, source: str, *, stdin_used: bool) -> str:
 
     Errors never repeat *source*: text pasted in place of a path can hold credentials.
     """
-    flag = "--" + key.replace("_", "-")
+    flag = "--" + key
     if source == "-":
         if stdin_used:
             raise ValueError(f"--stdin already reads standard input; name a file for {flag}")

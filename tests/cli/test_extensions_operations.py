@@ -365,12 +365,16 @@ def test_bound_tool_reviews_all_document_files_before_opening_any(
 
 def test_unreadable_document_argument_is_not_echoed(rpc: FakeRpc, run_cli: RunCli) -> None:
     document = {"type": "string", "contentMediaType": "text/plain"}
-    rpc.reply("extensions.operation", {"operations": [_operation("import", {"source": document})]})
+    op = _operation("import", {"input_file": document, "input-file": document})
+    rpc.reply("extensions.operation", {"operations": [op]})
 
     # Setup text pasted where a path belongs can hold credentials.
-    code, out, err = run_cli("extensions", "mcp", "import", "TOKEN=secret-sentinel npx server")
+    code, out, err = run_cli(
+        "extensions", "mcp", "import", "--input_file", "TOKEN=secret-sentinel npx server"
+    )
 
     assert code == 2
     assert _operation_calls(rpc) == ["describe"]
+    assert "--input_file" in out and "--input-file" not in out
     assert "- to read standard input" in out
     assert "secret-sentinel" not in out + err
