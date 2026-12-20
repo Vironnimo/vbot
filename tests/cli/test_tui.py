@@ -438,9 +438,43 @@ async def test_terminal_stop_uses_a_bounded_timeline_to_find_the_active_run() ->
 
 
 @pytest.mark.asyncio
+async def test_queue_picker_shows_current_steer_and_owner_status_before_selection() -> None:
+    server = Server()
+    server.queued.extend(
+        [
+            {"id": "steered", "content": "Queue text", "steering": True},
+            {"id": "parked", "content": "Queue text", "unavailable": True},
+        ]
+    )
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("f6")
+        await pilot.pause()
+        assert isinstance(app.screen, Picker)
+        before = app.screen.choices
+        assert len({label for label, _ in before}) == 3
+        assert [entry["id"] for _, entry in before] == [row["id"] for row in server.queued]
+        await pilot.press("escape")
+        await pilot.pause()
+        server.queued[1]["steering"] = False
+        server.queued[2].pop("unavailable")
+        await pilot.press("f6")
+        await pilot.pause()
+        assert isinstance(app.screen, Picker)
+        assert [label for label, _ in app.screen.choices] == [before[0][0]] * 3
+        await pilot.press("escape")
+        await pilot.pause()
+    assert not any(
+        method in {"chat.queue_steer", "chat.queue_update", "chat.queue_remove"}
+        for method, _ in server.calls
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "edited",
-    ["Edited @first.txt", "/secret NPM_TOKEN npm_value", "Example `@first.txt`"],
+    ["Edited @first.txt", "/secret NPM_TOKEN npm_value", "Example `@first.txt`", "Queue text"],
 )
 async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
     edited: str, monkeypatch: pytest.MonkeyPatch
@@ -469,6 +503,13 @@ async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
         await pilot.press("down", "enter")
         await pilot.pause()
         assert isinstance(app.screen, TextDialog)
+        if edited == "Queue text":
+            server.queued[0]["content"] = "Updated elsewhere"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert not any(method == "chat.queue_update" for method, _ in server.calls)
+            assert server.queued[0]["content"] == "Updated elsewhere"
+            return
         app.screen.query_one(TextArea).load_text(edited)
         await pilot.press("ctrl+s")
         await pilot.pause()
@@ -487,6 +528,9 @@ async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
             updates = [p for method, p in server.calls if method == "chat.queue_update"]
             assert [update["file_mentions"] for update in updates] == [["first.txt"]]
         assert server.queued[0]["content"] == ("Queue text" if secret else edited)
+        assert [p["expected_content"] for m, p in server.calls if m == "chat.queue_update"] == (
+            [] if secret else ["Queue text"]
+        )
         assert not server.sent.is_set()
         assert app.query_one("#composer", TextArea).text == "Do not send"
 

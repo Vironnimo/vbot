@@ -67,6 +67,16 @@ def short_model(reference: str) -> str:
     return base.rpartition("/")[2] or base
 
 
+def _queue_label(item: JsonObject) -> str:
+    if item.get("unavailable"):
+        state = "waiting for Session owner"
+    elif item.get("steering"):
+        state = "steering"
+    else:
+        state = "queued"
+    return f"{state} · {content_text(item.get('content'))}"
+
+
 def compact_tokens(value: int) -> str:
     if value >= 1_000_000:
         return f"{value / 1_000_000:.1f}".removesuffix(".0") + "M"
@@ -798,10 +808,7 @@ class ConversationApp(App[int]):
             return
         self.queue_items = response.get("items", [])
         self._header()
-        choices = [
-            (f"{item.get('status', 'queued')} · {content_text(item.get('content'))}", item)
-            for item in self.queue_items
-        ]
+        choices = [(_queue_label(item), item) for item in self.queue_items]
         if not choices:
             self._notice("The Queue is empty.")
             return
@@ -818,10 +825,11 @@ class ConversationApp(App[int]):
             return
         params = {**view.params(), "item_id": item["id"]}
         if action == "update":
-            draft = content_text(item.get("content"))
+            original = content_text(item.get("content"))
+            draft = original
             while True:
                 text = await self.push_screen_wait(TextDialog("Edit queued message", draft))
-                if text is None or not still_active():
+                if text is None or text == original or not still_active():
                     return
                 if holds_secret(text):
                     # The Queue keeps its messages; the composer sends the command alone.
@@ -842,6 +850,7 @@ class ConversationApp(App[int]):
                 if not still_active():
                     return
                 params["content"] = text
+                params["expected_content"] = item["content"]
                 params["reply_surface"] = "tui"
                 if mentions:
                     params["file_mentions"] = mentions
