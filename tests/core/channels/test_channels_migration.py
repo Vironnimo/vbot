@@ -169,6 +169,8 @@ async def test_migration_waits_for_an_in_flight_disable_and_keeps_it_disabled(
     "replacement",
     [
         "restart",
+        "restart-new-owner",
+        "enable-new-owner",
         "agent-change",
         "failed-agent-change",
         "platform-change",
@@ -180,8 +182,11 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
 ) -> None:
     change_platform = "platform" in replacement
+    new_owner = replacement.endswith("-new-owner")
     storage = ChannelStorage(tmp_path)
     config = make_config(enabled=True, allowed_chat_ids=["-500"])
+    if new_owner:
+        config.telegram_grants = {"other": ["-500"]}
     storage.save(config)
     service = make_service(tmp_path, known_agent_ids={"assistant", "other"})
     await service._state.grant_group_admin(config.id, "-500", "owner")
@@ -218,16 +223,27 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
 
     monkeypatch.setattr(service, "_create_adapter", create_adapter)
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
-    service.start()
-    updating: asyncio.Task[None] | None = None
-    try:
-        await asyncio.wait_for(adapters[0].started.wait(), timeout=5)
+
+    async def replace_adapter() -> None:
+        if new_owner:
+            monkeypatch.setattr(service, "_agent_identity", lambda _agent: "replacement")
+            if replacement == "restart-new-owner":
+                assert await service.restart_channel(config.id)
+            else:
+                await service.enable_channel(config.id)
+            return
         fields: dict[str, Any] = (
             {"platform": "discord"} if change_platform else {"response_mode": "all"}
         )
         if replacement.endswith("agent-change"):
             fields = {"agent_id": "other"}
-        updating = asyncio.create_task(service.update_channel(config.id, **fields))
+        await service.update_channel(config.id, **fields)
+
+    service.start()
+    updating: asyncio.Task[None] | None = None
+    try:
+        await asyncio.wait_for(adapters[0].started.wait(), timeout=5)
+        updating = asyncio.create_task(replace_adapter())
         await asyncio.wait_for(stopping.wait(), timeout=5)
         if replacement == "restart":
             await asyncio.wait_for(updating, timeout=5)
@@ -271,8 +287,10 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
             assert service._state.role_for(config.id, "-100500", "owner") == "member"
         else:
             assert saved.response_mode == (
-                config.response_mode if replacement == "agent-change" else "all"
+                "all" if replacement == "restart" else config.response_mode
             )
+            if new_owner:
+                assert saved.telegram_grants == {"other": ["-100500"]}
             assert saved.agent_id == ("other" if replacement == "agent-change" else "assistant")
             assert saved.allowed_chat_ids == ["-100500"]
             assert service._state.role_for(config.id, "-100500", "owner") == "admin"

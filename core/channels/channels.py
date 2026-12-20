@@ -373,7 +373,7 @@ class ChannelService:
             await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
             self._preflight_adapter_start(config)
 
-            await self._refresh_conversation_owner(config)
+            config = await self._refresh_conversation_owner(config)
             if not config.enabled:
                 return False
 
@@ -597,7 +597,7 @@ class ChannelService:
             async with self._config_change(channel_id):
                 if self._storage.cached(channel_id) != config:
                     raise ChannelError("Channel changed while preparing a restart")
-                await self._refresh_conversation_owner(config)
+                config = await self._refresh_conversation_owner(config)
         return config
 
     async def channel_access(self, channel_id: str) -> JsonObject:
@@ -940,7 +940,7 @@ class ChannelService:
             await self._state.database.run_async(self._validate_config_agents, config)
             if config.enabled:
                 # Nothing to persist; (re)start a stopped or failed adapter.
-                await self._refresh_conversation_owner(config)
+                config = await self._refresh_conversation_owner(config)
                 self._connections.start_validated_channel(config)
                 return
             self._platforms.validate(config)
@@ -1104,11 +1104,11 @@ class ChannelService:
             return None
         return previous, current
 
-    async def _refresh_conversation_owner(self, config: ChannelConfig) -> None:
-        """Recheck a disabled or restarted Channel before opening its adapter."""
+    async def _refresh_conversation_owner(self, config: ChannelConfig) -> ChannelConfig:
+        """Recheck ownership and return the config to use after draining the adapter."""
         change = await self._state.run_async(self._owner_change, config)
         if change is None:
-            return
+            return config
         # A deferred restart runs inside the final phase of the stop task.
         # Its engine already drained and its pending request must stay live.
         if self._connections.stopping(config.id) is not asyncio.current_task():
@@ -1117,11 +1117,15 @@ class ChannelService:
             stopping = self._connections.stopping(config.id)
             if stopping is not None:
                 await asyncio.shield(stopping)
+                if config.platform == "telegram":
+                    # Draining handlers publish migrated chat ids and grants
+                    # after the lease is released, before this stop finishes.
+                    config = self._storage.cached(config.id)
         if await self._state.run_async(
             self._state.bind_platform, config.id, config.platform, config.agent_id
         ):
             await self._state.run_async(self._state.claim_conversations, config.id, change[1])
-            return
+            return config
         switch = await self._chat_sessions.run_async(
             channel_session_choices, self._chat_sessions, *change
         )
@@ -1131,6 +1135,7 @@ class ChannelService:
             (config.agent_id, *config.telegram_grants),
             switch=switch,
         )
+        return config
 
     def _reconcile_conversations(self, config: ChannelConfig) -> None:
         """Recover a switch interrupted between channel.json and channels.db."""
@@ -1467,7 +1472,7 @@ class ChannelService:
                         )
                     await self._state.database.run_async(clear_routes, switch)
                 if platform_changed:
-                    await self._refresh_conversation_owner(updated)
+                    updated = await self._refresh_conversation_owner(updated)
             if updated.enabled:
                 try:
                     await self._start_saved_channel(updated)
