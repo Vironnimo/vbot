@@ -50,7 +50,9 @@ _PERMANENT_429_MARKERS = (
     "blackusagelimiterror",
     "monthly limit",
     "weekly limit",
-    "usage limit",
+    "monthly usage limit",
+    "weekly usage limit",
+    "daily usage limit",
     "quota exceeded",
 )
 

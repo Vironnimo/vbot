@@ -21,6 +21,7 @@ from core.providers._chat_completions_wire import (
     _extract_stream_usage,
     _find_openai_reasoning,
     _normalize_openai_finish_reason,
+    _openai_choice,
     _openai_transport_failure,
 )
 from core.providers.errors import (
@@ -51,7 +52,7 @@ def _normalize_openai_stream_chunk(
 
     normalized_deltas: list[dict[str, Any]] = []
     state = normalization_state if normalization_state is not None else {}
-    for choice in _stream_choices(chunk):
+    if choice := _openai_choice(chunk):
         delta = choice.get("delta", {})
         if isinstance(delta, dict):
             normalized_deltas.extend(
@@ -97,13 +98,6 @@ def _normalize_openai_stream_chunk(
         normalized_deltas.append(usage_delta)
 
     return normalized_deltas
-
-
-def _stream_choices(chunk: dict[str, Any]) -> list[dict[str, Any]]:
-    choices = chunk.get("choices", [])
-    if not isinstance(choices, list):
-        return []
-    return [choice for choice in choices if isinstance(choice, dict)]
 
 
 def _normalize_openai_message_delta(

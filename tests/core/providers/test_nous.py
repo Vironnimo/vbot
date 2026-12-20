@@ -131,14 +131,20 @@ def test_catalog_requires_explicit_capability_evidence_and_caps_output() -> None
         {
             "id": "vendor/agent-model",
             "name": "Agent Model",
-            "supported_parameters": ["tools", "reasoning", "response_format"],
+            "supported_parameters": [" tools ", "Reasoning", "RESPONSE_FORMAT"],
             "context_length": 200000,
             "top_provider": {"max_completion_tokens": 64000},
         },
         {},
     )
 
+    flags = NousAdapter.normalize_catalog_entry(
+        {"id": "vendor/flags", "supported_parameters": [" "], "supports_tools": True},
+        {},
+    )
+
     assert unknown.capabilities.tools is False
+    assert flags.capabilities.tools is True
     assert unknown.capabilities.reasoning.supported is False
     assert unknown.max_output_tokens == NOUS_MAX_OUTPUT_TOKENS
     assert rich.capabilities.tools is True

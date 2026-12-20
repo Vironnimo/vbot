@@ -52,7 +52,7 @@ class NousAdapter(OpenAICompatibleAdapter):
                 f"Nous model '{model.model_id}' is not recommended for agentic Tool use"
             )
 
-        supported_parameters = _catalog_string_set(raw.get("supported_parameters"))
+        supported_parameters = frozenset(model.capabilities.supported_parameters)
         capabilities = replace(
             model.capabilities,
             tools=(
@@ -141,12 +141,6 @@ class NousAdapter(OpenAICompatibleAdapter):
             detail=detail,
             response_headers=response_headers,
         )
-
-
-def _catalog_string_set(value: Any) -> frozenset[str]:
-    if not isinstance(value, list):
-        return frozenset()
-    return frozenset(item for item in value if isinstance(item, str) and item)
 
 
 def _catalog_capability(raw: Mapping[str, Any], name: str) -> bool:

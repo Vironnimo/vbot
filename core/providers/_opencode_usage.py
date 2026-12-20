@@ -88,7 +88,6 @@ def apply_opencode_tokens(
             chat = (
                 prompt_style == "chat"
                 and prompt == uncached
-                and prompt > 0
                 and native_read is None
                 and native_write is None
             )

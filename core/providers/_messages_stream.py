@@ -12,6 +12,7 @@ from core.providers._messages_constants import (
     ANTHROPIC_TOOL_STOP_REASONS,
     ANTHROPIC_TRUNCATED_STOP_REASONS,
     REASONING_META_CONTENT_BLOCKS,
+    TEXT_BLOCK_TYPE,
     THINKING_BLOCK_TYPE,
     TOOL_USE_BLOCK_TYPE,
 )
@@ -183,6 +184,8 @@ class AnthropicMessagesStreamDecoder:
         if reasoning_block:
             block_state["block"] = reasoning_block
         self.content_blocks_by_index[index] = block_state
+        if block_type == TEXT_BLOCK_TYPE:
+            return self._normalize_text_delta(content_block, block_state)
         return []
 
     def _normalize_content_block_delta(self, event: dict[str, Any]) -> list[dict[str, Any]]:

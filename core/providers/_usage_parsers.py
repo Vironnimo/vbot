@@ -171,26 +171,23 @@ def _parse_ollama_balance(
         raise UsageFetchError("Unsupported response shape")
 
     windows: list[UsageWindow] = []
-    if "session" in included or "weekly" in included:
-        for key, label, window_seconds in (
-            ("session", "5h", _FIVE_HOUR_SECONDS),
-            ("weekly", "Week", _WEEK_SECONDS),
-        ):
-            raw = included.get(key)
-            if raw is None:
-                continue
-            window = _ollama_limit_window(raw, label, window_seconds)
-            if window is None:
-                raise UsageFetchError("Unsupported response shape")
-            windows.append(window)
-    else:
+    for key, label, window_seconds in (
+        ("session", "5h", _FIVE_HOUR_SECONDS),
+        ("weekly", "Week", _WEEK_SECONDS),
+    ):
+        raw = included.get(key)
+        if raw is None:
+            continue
+        window = _ollama_limit_window(raw, label, window_seconds)
+        if window is None:
+            raise UsageFetchError("Unsupported response shape")
+        windows.append(window)
+    if not windows:
         window = _ollama_credit_window(included)
         if window is None:
             raise UsageFetchError("Unsupported response shape")
         windows.append(window)
 
-    if not windows:
-        raise UsageFetchError("Unsupported response shape")
     return ProviderUsageSnapshot(
         connection=connection_id,
         account=account,

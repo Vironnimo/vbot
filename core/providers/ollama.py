@@ -72,7 +72,7 @@ from core.providers._ollama_wire import (
     _find_ollama_reasoning,
     _normalize_ollama_done_reason,
     _ollama_openai_base_url,
-    _ollama_stream_tool_calls,
+    _ollama_tool_calls,
     _to_ollama_messages,
 )
 from core.providers._wire_learning import (
@@ -663,8 +663,7 @@ class OllamaAdapter(ProviderAdapter):
         )
         reasoning_fields = self._reasoning_fields(model_id)
         observed_reasoning_field = False
-        has_tool_calls = False
-        tool_call_count = 0
+        tool_call_ids: set[str] = set()
         seen_done = False
         try:
             async for line in iter_stream_lines(response):
@@ -688,17 +687,17 @@ class OllamaAdapter(ProviderAdapter):
                     content = message.get("content")
                     if isinstance(content, str) and content:
                         yield {"type": "content_delta", "text": content}
-                    for tool_call in _ollama_stream_tool_calls(
-                        message.get("tool_calls"), start_index=tool_call_count
+                    for call_id, function in _ollama_tool_calls(
+                        message.get("tool_calls"), tool_call_ids
                     ):
-                        tool_call_count += 1
-                        has_tool_calls = True
+                        name = function.get("name")
+                        arguments = function.get("arguments")
                         yield {
                             "type": "tool_call_delta",
-                            "id": tool_call["id"],
-                            "name_delta": tool_call["name"],
+                            "id": call_id,
+                            "name_delta": name if isinstance(name, str) else "",
                             "arguments_delta": json.dumps(
-                                tool_call["arguments"], separators=(",", ":")
+                                arguments if arguments is not None else {}, separators=(",", ":")
                             ),
                         }
 
@@ -710,7 +709,7 @@ class OllamaAdapter(ProviderAdapter):
                     yield {
                         "type": "finish",
                         "reason": _normalize_ollama_done_reason(
-                            parsed.get("done_reason"), has_tool_calls=has_tool_calls
+                            parsed.get("done_reason"), has_tool_calls=bool(tool_call_ids)
                         ),
                     }
                     break

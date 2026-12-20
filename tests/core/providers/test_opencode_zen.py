@@ -607,10 +607,13 @@ async def test_every_wire_reports_zen_entitlement_errors_without_refreshing_cred
         pytest.param(
             CHAT_MODEL,
             429,
-            "RateLimitError: burst limit",
+            '{"error":{"type":"RateLimitError","message":"Per-minute usage limit reached."}}',
             ProviderRateLimitError,
             True,
             id="rate-limit",
+        ),
+        pytest.param(
+            CHAT_MODEL, 429, "Weekly usage limit reached.", ProviderError, False, id="weekly-limit"
         ),
         pytest.param(CHAT_MODEL, 529, "overloaded", ProviderError, False, id="chat-529"),
         pytest.param(CHAT_MODEL, 500, "server error", ProviderError, False, id="chat-500"),
@@ -640,10 +643,15 @@ async def test_zen_error_policy_separates_auth_region_allowance_and_retryable_fa
     adapter = zen_adapter()
 
     with respx.mock, caller_owns_retries():
-        respx.route(method="POST").mock(return_value=httpx.Response(status, text=body))
+        headers = {"Retry-After": "15"} if status == 429 else {}
+        respx.route(method="POST").mock(
+            return_value=httpx.Response(status, text=body, headers=headers)
+        )
         with pytest.raises(ProviderError) as caught:
             await _request(adapter, model_id, streaming=streaming)
     await adapter.aclose()
 
     assert type(caught.value) is error_type
     assert caught.value.retryable is retryable
+    if error_type is ProviderRateLimitError:
+        assert caught.value.retry_after == 15

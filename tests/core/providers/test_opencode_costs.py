@@ -101,6 +101,12 @@ async def test_completed_and_streamed_requests_keep_go_allowance_separate(wire: 
     ("native", "billed", "expected"),
     [
         pytest.param(
+            {"prompt_tokens": 0},
+            {"input": 0, "cache_read": 8000, "cache_write_5m": 0, "cache_write_1h": 0},
+            {"input_tokens": 8000, "cache_read_tokens": 8000, "cache_write_tokens": 0},
+            id="entire-prompt-cached",
+        ),
+        pytest.param(
             {
                 "prompt_tokens": 12,
                 "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},

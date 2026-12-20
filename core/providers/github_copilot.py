@@ -540,7 +540,8 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
         """Normalize one captured GitHub Copilot ``/models`` entry."""
 
         del defaults
-        skip_reason = _copilot_catalog_skip_reason(raw)
+        endpoints = _copilot_endpoints(raw)
+        skip_reason = _copilot_catalog_skip_reason(raw, endpoints)
         if skip_reason is not None:
             raise CatalogEntrySkipped(skip_reason)
         capabilities = _read_mapping(raw, "capabilities")
@@ -574,7 +575,7 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
             # read-side default chain; no fake ``0`` baked into the catalog.
             context_window=_read_optional_token_limit(limits, "max_context_window_tokens"),
             max_output_tokens=_read_optional_token_limit(limits, "max_output_tokens"),
-            metadata=_copilot_runtime_metadata(raw, capabilities, limits, supports),
+            metadata=_copilot_runtime_metadata(raw, capabilities, limits, supports, endpoints),
         )
 
 
@@ -629,11 +630,19 @@ def _copilot_supported_parameters(
     return supported_parameters
 
 
+def _copilot_endpoints(raw: Mapping[str, Any]) -> list[str]:
+    values = raw.get("supported_endpoints")
+    if not isinstance(values, list):
+        return []
+    return [value.strip() for value in values if isinstance(value, str) and value.strip()]
+
+
 def _copilot_runtime_metadata(
     raw: Mapping[str, Any],
     capabilities: Mapping[str, Any],
     limits: Mapping[str, Any],
     supports: Mapping[str, Any],
+    endpoints: list[str],
 ) -> Mapping[str, Any]:
     metadata: dict[str, Any] = {}
     for source_key in ("vendor", "version"):
@@ -644,11 +653,8 @@ def _copilot_runtime_metadata(
     if isinstance(family, str) and family:
         metadata["family"] = family
 
-    supported_endpoints = raw.get("supported_endpoints")
-    if isinstance(supported_endpoints, list):
-        endpoints = [endpoint for endpoint in supported_endpoints if isinstance(endpoint, str)]
-        if endpoints:
-            metadata["supported_endpoints"] = endpoints
+    if endpoints:
+        metadata["supported_endpoints"] = endpoints
 
     reasoning_effort = supports.get("reasoning_effort")
     if isinstance(reasoning_effort, list):
@@ -697,7 +703,7 @@ def _copilot_runtime_metadata(
     return {COPILOT_METADATA_KEY: metadata} if metadata else {}
 
 
-def _copilot_catalog_skip_reason(raw: Mapping[str, Any]) -> str | None:
+def _copilot_catalog_skip_reason(raw: Mapping[str, Any], endpoints: list[str]) -> str | None:
     model_id = raw.get("id")
     label = model_id if isinstance(model_id, str) and model_id else "unknown"
     if raw.get("model_picker_enabled") is False:
@@ -709,20 +715,9 @@ def _copilot_catalog_skip_reason(raw: Mapping[str, Any]) -> str | None:
         if isinstance(model_type, str) and model_type and model_type.lower() != "chat":
             return f"Copilot catalog entry '{label}' is not a chat Model"
 
-    supported_endpoints = raw.get("supported_endpoints")
-    if isinstance(supported_endpoints, list):
-        endpoints = {
-            endpoint.strip()
-            for endpoint in supported_endpoints
-            if isinstance(endpoint, str) and endpoint.strip()
-        }
-        supported_chat_endpoints = {
-            CHAT_COMPLETIONS_ENDPOINT,
-            RESPONSES_ENDPOINT,
-            MESSAGES_ENDPOINT,
-        }
-        if endpoints and endpoints.isdisjoint(supported_chat_endpoints):
-            return f"Copilot catalog entry '{label}' has no supported chat endpoint"
+    supported_chat_endpoints = {CHAT_COMPLETIONS_ENDPOINT, RESPONSES_ENDPOINT, MESSAGES_ENDPOINT}
+    if endpoints and supported_chat_endpoints.isdisjoint(endpoints):
+        return f"Copilot catalog entry '{label}' has no supported chat endpoint"
     return None
 
 

@@ -431,6 +431,38 @@ async def test_completed_http_200_can_carry_a_generation_failure(
     assert route.call_count == 1
 
 
+@pytest.mark.parametrize(
+    ("error", "message", "partial_first"),
+    [
+        (
+            {
+                "code": 400,
+                "type": "invalid_request_error",
+                "message": "Unsupported parameter: 'temperature'",
+            },
+            {"content": "partial output"},
+            True,
+        ),
+        ({"code": 503, "message": "unavailable"}, {"reasoning": "partial output"}, False),
+        ({"code": 503, "message": "unavailable"}, {"tool_calls": [{"id": "one"}]}, True),
+    ],
+)
+@respx.mock
+@pytest.mark.asyncio
+async def test_unselected_choice_output_blocks_buffered_retries(
+    error: dict[str, Any], message: dict[str, Any], partial_first: bool
+) -> None:
+    choices = [{"index": 0, "finish_reason": "error"}, {"index": 1, "message": message}]
+    if partial_first:
+        choices.reverse()
+    route = respx.post(CHAT_URL).respond(200, json={"error": error, "choices": choices})
+    with caller_owns_retries(), pytest.raises(ProviderPartialResponseError) as caught:
+        await openrouter_adapter().send(HELLO, model_id="stealth/ox-alpha", n=2, temperature=0.4)
+    assert not caught.value.retryable
+    assert "partial output" not in str(caught.value)
+    assert route.call_count == 1
+
+
 @pytest.mark.parametrize("url", [CHAT_URL, RESPONSES_URL])
 @pytest.mark.parametrize("partial", [False, True])
 @respx.mock

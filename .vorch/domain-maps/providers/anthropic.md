@@ -79,7 +79,7 @@ The native `anthropic:api-key` Messages route opts into gzip HTTP request bodies
 
 ## Response Normalization
 
-- `text` blocks concatenate into `content`.
+- `text` blocks concatenate into `content`, including any initial text delivered with a streamed block start.
 - Readable `thinking` blocks concatenate into visible `reasoning`; redacted thinking remains opaque metadata only.
 - `tool_use` blocks map to canonical `tool_calls`.
 - A streamed `tool_use` start registers an addressable Call even when its name is malformed and no input deltas follow, so canonical validation can reject it and preserve sibling/Result order (`test_anthropic_streaming.py`).

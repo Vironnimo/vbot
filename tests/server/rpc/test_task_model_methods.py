@@ -12,7 +12,6 @@ import pytest
 from core.model_tasks import (
     TASK_TEXT_TO_SPEECH,
     TaskModelBinding,
-    TaskModelError,
     TaskModelService,
 )
 from core.model_tasks.speech_setup import LocalSpeechSetup
@@ -358,8 +357,18 @@ async def test_task_model_status_reports_live_binding_readiness(
     configured: bool,
     usable: bool,
 ) -> None:
-    state = SimpleNamespace(
-        runtime=SimpleNamespace(model_tasks=_StatusModelTasks(configured=configured, usable=usable))
+    task = "speech_to_text"
+    binding = {"target": "openrouter/openai/gpt-4o-transcribe::api-key"}
+    storage = MagicMock()
+    # A second read would see a concurrent removal of the configured binding.
+    storage.load_model_task_settings.side_effect = [{task: binding} if configured else {}, {}]
+    state = _settings_state(
+        TaskModelService(
+            _Providers(),
+            _Models([_model("openai/gpt-4o-transcribe", (task,))]),
+            _Credentials() if usable else _Credentials(set()),
+            storage,
+        )
     )
 
     result = await dispatch_rpc(
@@ -465,23 +474,6 @@ class _ModelTasks:
         options = {**self._binding.options, **set_values}
         self._binding = TaskModelBinding(task_type, self._binding.target, options)
         return self.settings()
-
-
-class _StatusModelTasks:
-    def __init__(self, *, configured: bool, usable: bool) -> None:
-        self._configured = configured
-        self._usable = usable
-
-    def binding_for(self, _task_type: str) -> object:
-        if not self._configured:
-            raise TaskModelError("No task model configured")
-        return TaskModelBinding(
-            task_type=_task_type,
-            target="openrouter/openai/gpt-4o-transcribe::api-key",
-        )
-
-    def binding_is_usable(self, _task_type: str) -> bool:
-        return self._usable
 
 
 @pytest.mark.asyncio
