@@ -219,13 +219,16 @@ def performance_history(
         params["names"] = list(metrics or _HISTORY_NAMES)
     windows: list[dict[str, Any]] = []
     overlap = 0
-    complete = True
+    complete: bool | None = True
     incomplete_days: set[str] = set()
     while True:
         payload = _rpc_call(instance, "performance.history", params)
         if not payload.ok:
             return payload.to_command_result()
-        complete = complete and payload.data.get("complete", True) is True
+        if payload.data.get("complete") is False:
+            complete = False
+        elif complete and payload.data.get("complete") is not True:
+            complete = None
         incomplete_days.update(
             inline_text(day)
             for day in _sequence(payload.data.get("incomplete_days"))
@@ -251,7 +254,11 @@ def performance_history(
         # The RPC takes an inclusive upper bound on window start times. Keep its
         # overlapping boundary rows exactly once, including equal timestamps.
         first_start = batch[0].get("started_at")
-        if not isinstance(first_start, str) or first_start == params.get("until"):
+        first_time = _local_datetime(first_start)
+        if first_time is not None and first_time < datetime.fromisoformat(params["since"]):
+            # The oldest window already straddles the inclusive lower bound.
+            break
+        if first_time is None or first_start == params.get("until"):
             return CommandResult(
                 False, "The server could not advance to older performance windows.", instance
             )
@@ -277,11 +284,13 @@ def _format_history(
     interval: object,
     metrics: Sequence[str],
     at: str | None,
-    complete: bool,
+    complete: bool | None,
     days: Sequence[str],
 ) -> str:
     lines = []
-    if not complete:
+    if complete is None:
+        lines.append("The server did not report whether performance history is complete.")
+    elif not complete:
         missing = f" (UTC days: {', '.join(days)})" if days else ""
         lines.append(f"Incomplete performance history{missing}. Retry after checking read access.")
     if not windows:

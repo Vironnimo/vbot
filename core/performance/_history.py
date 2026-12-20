@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from core.performance._metrics import HistogramData
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("performance")
+_RETENTION_ERRORS = LoggedConditions()
 
 HISTORY_DIRECTORY = "history"
 REASON_INTERVAL = "interval"
@@ -130,7 +132,15 @@ def prune_history(directory: Path, *, today: date, retention_days: int, max_byte
     Reserve the current day's space first, even after a clock correction.
     """
     total = 0
-    files = _day_files(directory)
+    try:
+        files = _day_files(directory)
+    except OSError:
+        # The window is already written. Retry retention on the next append.
+        if _RETENTION_ERRORS.started(directory):
+            _LOGGER.warning("Could not list performance history for retention")
+        return
+    if _RETENTION_ERRORS.ended(directory):
+        _LOGGER.info("Performance history listing for retention recovered")
     # Keep the remaining days in newest-first order.
     files.sort(key=lambda item: item[0] != today)
     for day, path in files:

@@ -406,7 +406,12 @@ def test_history_prints_window_health_or_metric_series(
 ) -> None:
     rpc.reply(
         "performance.history",
-        {"interval_seconds": 600, "retention_days": 14, "windows": [HISTORY_WINDOW]},
+        {
+            "interval_seconds": 600,
+            "retention_days": 14,
+            "complete": True,
+            "windows": [HISTORY_WINDOW],
+        },
     )
 
     code, out, _err = run_cli("performance", "history", "--hours", "6", *options)
@@ -427,27 +432,38 @@ def test_history_reads_through_the_inclusive_server_limit(
 ) -> None:
     from cli import performance_management
 
+    class FixedTime(datetime):
+        @classmethod
+        @override
+        def now(cls, tz: tzinfo | None = None) -> FixedTime:
+            return cls(2026, 9, 29, 14, 5, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(performance_management, "datetime", FixedTime)
     monkeypatch.setattr(performance_management, "MAX_HISTORY_WINDOWS", 3)
     windows = [
         {**HISTORY_WINDOW, "started_at": f"2026-09-28T14:{minute}:00+00:00"}
-        for minute in ("00", "10", "20", "30")
+        for minute in ("00", "10", "20", "30", "40")
     ]
     rpc.reply(
         "performance.history",
-        {"windows": windows[1:], "complete": False, "incomplete_days": ["2026-09-29"]},
-    ).reply("performance.history", {"windows": windows[:2]})
+        {"windows": windows[2:], "complete": False, "incomplete_days": ["2026-09-29"]},
+    ).reply("performance.history", {"windows": windows[:3]})
     code, out, _ = run_cli("performance", "history", "--all", "--json")
     assert code == 0
     result = json.loads(out)["result"]
     assert result["windows"] == windows
     assert not result["complete"] and result["incomplete_days"] == ["2026-09-29"]
-    assert rpc.calls[-1][1]["until"] == windows[1]["started_at"]
+    assert len(rpc.calls) == 2
+    assert rpc.calls[-1][1]["until"] == windows[2]["started_at"]
 
 
 def test_unreadable_history_identifies_the_missing_day(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("performance.history", {"windows": []})
     rpc.reply(
         "performance.history", {"windows": [], "complete": False, "incomplete_days": ["2026-09-29"]}
     )
+    code, out, _ = run_cli("performance", "history", "--json")
+    assert code == 0 and json.loads(out)["result"]["complete"] is None
     code, out, _ = run_cli("performance", "history")
     assert code == 0 and "2026-09-29" in out
 
@@ -457,7 +473,12 @@ def test_history_at_prints_the_full_windows_containing_a_local_time(
 ) -> None:
     rpc.reply(
         "performance.history",
-        {"interval_seconds": 600, "retention_days": 14, "windows": [HISTORY_WINDOW]},
+        {
+            "interval_seconds": 600,
+            "retention_days": 14,
+            "complete": True,
+            "windows": [HISTORY_WINDOW],
+        },
     )
     moment = _local("2026-09-28T14:35:00+00:00")
 
@@ -546,7 +567,10 @@ def test_history_distinguishes_offsets_during_clock_change_and_dates_at_midnight
 def test_history_reports_an_empty_period_or_an_unreadable_time(
     rpc: FakeRpc, run_cli: RunCli, options: tuple[str, ...], expected: str
 ) -> None:
-    rpc.reply("performance.history", {"interval_seconds": 600, "retention_days": 14, "windows": []})
+    rpc.reply(
+        "performance.history",
+        {"interval_seconds": 600, "retention_days": 14, "complete": True, "windows": []},
+    )
 
     _code, out, _err = run_cli("performance", "history", *options)
 

@@ -200,10 +200,12 @@ async def test_history_reports_unreadable_days_until_they_can_be_read(
     assert missing["incomplete_days"] == ["2026-09-20", "2026-09-21"]
     deny_access(directory)
     assert not (await service.history())["complete"]
+    # A directory can still accept appends while retention cannot list it.
+    _append(directory, _window(DAY + timedelta(days=2)))
     monkeypatch.undo()
     recovered = await service.history()
     assert recovered["complete"] and recovered["incomplete_days"] == []
-    assert len(recovered["windows"]) == 2
+    assert len(recovered["windows"]) == 3
     await service.aclose()
 
 
