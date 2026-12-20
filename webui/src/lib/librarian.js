@@ -35,6 +35,13 @@ export function librarianTriggerText(pass) {
 
 // How the merge step of a pass ended, with what it changed.
 export function librarianMergeText(pass) {
+  const result = mergeResult(pass);
+  return pass?.history_incomplete
+    ? `${result} · ${t('skills.librarian.incompleteHistory')}`
+    : result;
+}
+
+function mergeResult(pass) {
   const merged = pass?.merged ?? 0;
   const changed = pass?.changed ?? 0;
   const created = pass?.created ?? 0;

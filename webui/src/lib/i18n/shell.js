@@ -356,6 +356,8 @@ export default Object.freeze({
   'skills.librarian.mergeFailed':
     'Did not finish: {merged} merged away, {changed} changed, {created} created',
   'skills.librarian.mergeOff': 'Off',
+  'skills.librarian.incompleteHistory':
+    'The counts come from the saved pass. Some Skill revisions may be missing.',
   'skills.librarian.mergeRan':
     '{merged} merged away, {changed} changed, {created} created',
   'skills.librarian.mergeTooFew': 'Skipped; fewer than two Skills to compare',

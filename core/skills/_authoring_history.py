@@ -196,7 +196,7 @@ class SkillRevisions:
                     else:
                         folder = history.last_package(skill_name) or skill_name
                 if revert_pending(root):
-                    revisions = _settled_revisions(history, package=folder)
+                    revisions, _ = _settled_revisions(history, package=folder)
                     return page(revisions)
                 intent = read_intent(root)
                 if folder is not None and skill_name is not None:
@@ -212,17 +212,13 @@ class SkillRevisions:
                         names.discard(intent.package_name)
                     for name in sorted(names):
                         history.observe(name, _live_package(root, name))
-                revisions = _settled_revisions(history, package=folder)
+                revisions, _ = _settled_revisions(history, package=folder)
             except OSError as error:
                 raise SkillAuthoringError(f"The Skill history cannot be read: {error}") from error
             return page(revisions)
 
-    def recorded_revisions(self, target_root: Path) -> list[SkillRevision]:
-        """Return the revisions a home's history holds, oldest first.
-
-        Unlike :meth:`history`, this reads only the history: outside changes of
-        the packages not noticed yet are not recorded first.
-        """
+    def recorded_history(self, target_root: Path) -> tuple[list[SkillRevision], int]:
+        """Read settled revisions and the skipped line count without observing outside writes."""
         with self._owner._write_lock:
             history = SkillHistory(self._owner._resolve(target_root))
             try:
@@ -369,18 +365,20 @@ class SkillRevisions:
             return None
 
 
-def _settled_revisions(history: SkillHistory, *, package: str | None = None) -> list[SkillRevision]:
+def _settled_revisions(
+    history: SkillHistory, *, package: str | None = None
+) -> tuple[list[SkillRevision], int]:
     journal = read_journal(history.home)
     restore = read_intent(history.home)
-    revisions = history.revisions(package=package)
+    revisions, skipped = history.read_revisions(package=package)
     if journal is None and restore is None:
-        return revisions
+        return revisions, skipped
     return [
         revision
         for revision in revisions
         if (journal is None or revision.revert_transaction != journal.transaction)
         and (restore is None or revision.restore_transaction != restore.transaction)
-    ]
+    ], skipped
 
 
 @contextmanager

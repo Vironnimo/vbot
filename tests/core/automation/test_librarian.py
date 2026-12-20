@@ -377,6 +377,15 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     path = harness.storage.data_dir / "agents" / "main" / "librarian.json"
     assert validate_librarian_state_file(path).diagnostics == ()
 
+    # A missing aging revision does not turn a retirement into an empty pass.
+    history_path = root.parent / skill_history_module.HISTORY_FILE_NAME
+    saved = history_path.read_bytes()
+    history_path.write_bytes(b"")
+    partial = await harness.service.status("main")
+    assert partial["last_pass"]["archived"] == 6 and partial["changes"] == []
+    assert partial["last_pass"]["history_incomplete"] is True
+    history_path.write_bytes(saved)
+
     # Aging has no Model Run; its recorded revisions still undo together.
     harness.agents["other"] = harness.agent(name="Other")
     deny_access(harness.home("other").parent)
@@ -516,13 +525,30 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
     }
 
     # A shared owner's missing contribution must not turn into a smaller count.
-    deny_access(shared.parent / skill_history_module.HISTORY_FILE_NAME)
+    history_path = shared.parent / skill_history_module.HISTORY_FILE_NAME
+    deny_access(history_path)
     with pytest.raises(LibrarianStateError):
         await harness.service.status("main")
     with pytest.raises(LibrarianStateError):
         await harness.service.overview()
     monkeypatch.undo()
-    assert (await harness.service.status("main"))["changes"] == status["changes"]
+
+    # A skipped line must reach the reports even when the visible counts still
+    # match. Ordinary history readers keep the readable rows, also from cache.
+    saved = history_path.read_bytes()
+    for data, readable in ((saved + b"{", 2), (saved[:-12], 1), (b"", 0)):
+        history_path.write_bytes(data)
+        assert len(harness.authoring.recorded_revisions(shared)) == readable
+        partial = await harness.service.status("main")
+        overview = await harness.service.overview()
+        assert partial["last_pass"] == partial["passes"][0]
+        for row in (partial["last_pass"], overview["passes"][0]):
+            assert row["changed"] == 2 and row["merged"] == 1
+            assert row["history_incomplete"] is True and row["counts_source"] == "saved_pass"
+        assert len(partial["changes"]) == (3 if readable == 2 else 2)
+    history_path.write_bytes(saved)
+    restored = await harness.service.status("main")
+    assert restored["changes"] == status["changes"] and restored["last_pass"] == last_pass
     assert (await harness.service.overview())["passes"][0]["changed"] == 2
 
     # Unchanged candidates are not consolidated again.
@@ -617,6 +643,11 @@ async def test_pass_undo_keeps_aging_and_all_skill_owners_together(
     assert {
         (change.get("skill_owner_id", "main"), change["id"]) for change in status["changes"]
     } == {("main", 4), ("main", 5), ("owner", 4)}
+    # A removed shared owner can make revision details unavailable after a pass.
+    owner = harness.agents.pop("owner")
+    partial = await harness.service.status("main")
+    assert partial["last_pass"]["changed"] == 2 and partial["last_pass"]["history_incomplete"]
+    harness.agents["owner"] = owner
     # Reconstruct counts for passes persisted before shared writes were counted.
     document = harness.state()
     document["last_pass"]["changed"] = 1

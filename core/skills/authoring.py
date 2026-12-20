@@ -636,7 +636,12 @@ class SkillAuthoringService:
         Unlike :meth:`history`, this reads only the history: outside changes of
         the packages not noticed yet are not recorded first.
         """
-        return self._revisions.recorded_revisions(target_root)
+        revisions, _ = self.recorded_history(target_root)
+        return revisions
+
+    def recorded_history(self, target_root: Path) -> tuple[list[SkillRevision], int]:
+        """Return recorded revisions and the number of unreadable lines skipped in this home."""
+        return self._revisions.recorded_history(target_root)
 
     def check_revert(
         self,

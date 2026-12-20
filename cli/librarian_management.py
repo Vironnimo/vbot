@@ -54,6 +54,7 @@ _OUTCOME_TEXT = {
     "failed": "stopped early by an error",
     "interrupted": "stopped early because vBot stopped",
 }
+_INCOMPLETE_HISTORY = "The counts come from the saved pass. Some Skill revisions may be missing."
 # Each consolidation runs in a kept Session of the Librarian agent.
 _SESSION_HINT = (
     "read a pass's session in the WebUI under Settings > Memory > Skill maintenance, or ask the "
@@ -246,7 +247,8 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
         lines.extend(f"- {_pass_line(record, agent=False)}" for record in earlier)
     changes = _records(data.get("changes"))
     if not changes:
-        lines.append("the last pass changed no skill")
+        if not last_pass.get("history_incomplete"):
+            lines.append("the last pass changed no skill")
     else:
         lines.append(f"recorded changes of the last pass: {len(changes)} revisions, newest first")
         for revision in changes:
@@ -318,6 +320,8 @@ def _format_pass(last_pass: Mapping[str, Any]) -> list[str]:
         lines.append(f"  session {last_pass['session_id']}, run {last_pass.get('run_id')}")
     if isinstance(last_pass.get("error"), str):
         lines.append(f"  error: {last_pass['error']}")
+    if last_pass.get("history_incomplete"):
+        lines.append(f"  {_INCOMPLETE_HISTORY}")
     return lines
 
 
@@ -344,6 +348,8 @@ def _pass_line(record: Mapping[str, Any], *, agent: bool) -> str:
         )
     if isinstance(record.get("session_id"), str):
         parts.append(f"session {record['session_id']}")
+    if record.get("history_incomplete"):
+        parts.append(_INCOMPLETE_HISTORY)
     return "; ".join(parts)
 
 
