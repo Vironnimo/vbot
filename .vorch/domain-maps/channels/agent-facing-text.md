@@ -21,5 +21,5 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | Text | Reason |
 |---|---|
 | `Tool access denied for this group request.` | Identifies the request's group authority as the refusal, including a revoked admin and a policy changed after ingress; calling every refusal a current member role was inaccurate after a role grant. |
-| `Allowed by group access: <Tool names>.` | Names the intersection of admitted and live group ceilings so the Agent can choose permitted work; the former fixed web-only list becomes false with configurable member access. Agent permissions still apply. Discovery is omitted from the suggested task Tools. |
+| `Allowed by group access: <Tool names>.` | Names the visible registered Tools within both the admitted and live group ceilings so the Agent can choose permitted work. The app name covers its deferred actions without listing hidden registry names. Agent permissions still apply. |
 | `No Tools are allowed by group access.` | Makes an empty intersection explicit instead of suggesting a different Tool call when the request has no permitted task Tools. |

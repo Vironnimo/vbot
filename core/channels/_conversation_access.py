@@ -155,13 +155,17 @@ class ChannelAccessPolicy:
         registry = self._access_registry
 
         admitted_policy = conversation.member_tools or DEFAULT_MEMBER_TOOLS
+        catalog = self._tool_catalog()
         admitted_names = (
-            member_tool_names(admitted_policy, self._tool_catalog())
-            if admitted_role == "member"
-            else None
+            member_tool_names(admitted_policy, catalog) if admitted_role == "member" else None
         )
+        admitted = None if admitted_names is None else frozenset(admitted_names)
+        # Discovery checks the same graph once per action and source. Reuse
+        # only the expansion of an unchanged selection on an immutable catalog.
+        cached = (catalog, admitted_policy if admitted_role == "member" else None, admitted)
 
         def denial_resolver(tool_name: str) -> str | None:
+            nonlocal cached
             current_role = (
                 registry.role_for(self._config.id, access_scope_id, user_id)
                 if registry is not None
@@ -172,21 +176,27 @@ class ChannelAccessPolicy:
                 if registry is not None
                 else admitted_policy
             )
-            current_names = (
-                member_tool_names(current_policy, self._tool_catalog())
-                if current_role == "member"
-                else None
-            )
-            allowed = admitted_names
-            if current_names is not None:
-                allowed = (
-                    current_names
-                    if allowed is None
-                    else tuple(name for name in allowed if name in current_names)
-                )
-            if allowed is None or tool_name in allowed:
+            live = self._tool_catalog()
+            current = None
+            if current_role == "member" and current_policy.mode != "all":
+                source, previous, current = cached
+                if live is not source or not isinstance(live, tuple) or current_policy != previous:
+                    current = frozenset(member_tool_names(current_policy, live) or ())
+                    cached = (live, current_policy, current)
+            if (admitted is None or tool_name in admitted) and (
+                current is None or tool_name in current
+            ):
                 return None
-            choices = ", ".join(model_tool_name(name) for name in sorted(allowed))
+            # Suggest the app once, without its hidden actions or stale names.
+            visible = (
+                tool.name
+                for tool in live
+                if getattr(tool, "catalog_visible", True)
+                and not getattr(tool, "deferred", False)
+                and (admitted is None or tool.name in admitted)
+                and (current is None or tool.name in current)
+            )
+            choices = ", ".join(model_tool_name(name) for name in sorted(visible))
             return "Tool access denied for this group request. " + (
                 f"Allowed by group access: {choices}."
                 if choices
