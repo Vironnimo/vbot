@@ -394,6 +394,8 @@ class ProviderConfig:
         catalog_scope: Whether the catalog is shared across installations or
             belongs to this instance. Only shared catalogs may ship with vBot;
             local inventories and Custom Providers are instance-scoped.
+        zdr: The Provider explicitly declares Zero Data Retention across
+            all Models, Connections and Accounts.
         context_window: Optional per-provider read-side default context window,
             applied when a model on this provider has no window of its own
             (``Model.context_window is None``). This is a READ-SIDE FACT
@@ -423,6 +425,7 @@ class ProviderConfig:
     # on the exact same registration without a process-wide mutable registry.
     extension_adapter: type[ProviderAdapter] | None = field(default=None, repr=False, compare=False)
     registration_active: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    zdr: bool = False
 
     def ensure_available(self) -> None:
         """Refuse retained configurations after their Extension registration retires."""
@@ -501,6 +504,16 @@ def context_capacity(context_window: int, input_limit: int | None) -> int:
     if input_limit is None or input_limit <= 0:
         return context_window
     return min(context_window, input_limit)
+
+
+def model_has_zdr(provider: ProviderConfig | None, model_metadata: Mapping[str, Any]) -> bool:
+    """Only an explicit declaration for this Provider and Model qualifies."""
+    if provider is None:
+        return False
+    facts = model_metadata.get(provider.id.replace("-", "_"))
+    if isinstance(facts, Mapping) and "zdr" in facts:
+        return facts["zdr"] is True
+    return getattr(provider, "zdr", False) is True
 
 
 def model_is_local(model_metadata: Mapping[str, Any] | None) -> bool:
@@ -959,6 +972,9 @@ class ProviderRegistry:
             raise ConfigError(
                 f"Provider '{provider_id}' context_window must be a positive integer when set"
             )
+        zdr = data.get("zdr", False)
+        if not isinstance(zdr, bool):
+            raise ConfigError(f"Provider '{provider_id}' zdr must be a boolean")
         raw_catalog_exclusions = data.get("catalog_exclusions", [])
         if not isinstance(raw_catalog_exclusions, list) or not all(
             isinstance(model_id, str) and model_id.strip() for model_id in raw_catalog_exclusions
@@ -986,6 +1002,7 @@ class ProviderRegistry:
             catalog_exclusions=frozenset(model_id.strip() for model_id in raw_catalog_exclusions),
             catalog_scope=catalog_scope,
             custom=custom,
+            zdr=zdr,
         )
 
     @staticmethod

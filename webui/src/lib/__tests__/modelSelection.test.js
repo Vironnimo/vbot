@@ -511,6 +511,38 @@ describe('buildModelSelectOptions', () => {
     expect(automatic.suitable).toBe(false);
   });
 
+  it('keeps ZDR in confirmed Model tooltips with the full route and suitability warnings', () => {
+    const options = buildModelSelectOptions({
+      models: [
+        {
+          ...catalogModel('demo/chat', 'demo'),
+          zdr: true,
+          effective_context_window: 8192,
+        },
+        { ...catalogModel('demo/unknown', 'demo'), zdr: 'true' },
+        catalogModel('other/chat', 'other'),
+      ],
+      connections: [
+        usableConnection('demo:key', 'demo', 'Key', [
+          account('one'),
+          account('two'),
+        ]),
+        usableConnection('other:key', 'other', 'Key'),
+      ],
+      selectedModelValue: 'demo/chat::key:unavailable',
+    });
+    const confirmed = options.filter((option) => option.tooltip);
+    expect(confirmed.map((option) => option.value)).toEqual([
+      'demo/chat::key:one',
+      'demo/chat::key:two',
+    ]);
+    for (const option of confirmed) {
+      expect(option.tooltip.text).toContain(option.label);
+      expect(option.tooltip.text).toContain(t('models.filter.belowMinContext'));
+      expect(option.tooltip.rows).toEqual([{ value: t('models.zdr') }]);
+    }
+  });
+
   it('marks a Model with the latest verification of its usable Connections', () => {
     const withProfiles = (id, profiles) => ({
       ...catalogModel(id, 'demo'),

@@ -412,6 +412,42 @@ async def test_model_list_filters(
 
 
 @pytest.mark.asyncio
+async def test_model_catalog_only_reports_explicit_zdr_for_its_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    providers = ProviderRegistry.load(Path(__file__).resolve().parents[3] / "resources")
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key")
+    for provider_id in ("opencode-go", "opencode-zen", "ollama-cloud"):
+        state.runtime.providers.add(providers.get(provider_id))
+    confirmed = _model("shared", "Shared", metadata={"opencode_go": {"zdr": True}})
+    state.runtime.models._models = {
+        "opencode-go": [
+            confirmed,
+            _model("unknown", "Unknown"),
+            _model("malformed", "Malformed", metadata={"opencode_go": {"zdr": "true"}}),
+        ],
+        "opencode-zen": [confirmed],
+        "ollama-cloud": [
+            _model("first", "First"),
+            _model("second", "Second"),
+            _model("excepted", "Excepted", metadata={"ollama_cloud": {"zdr": False}}),
+        ],
+    }
+    for compact in (False, True):
+        rows = (await rpc_result(state, "model.list", compact=compact))["models"]
+        assert len(rows) == 7
+        assert {row["id"]: row["zdr"] for row in rows if "zdr" in row} == {
+            "opencode-go/shared": True,
+            "ollama-cloud/first": True,
+            "ollama-cloud/second": True,
+        }
+    detail = await rpc_result(state, "model.get", model="opencode-go/shared::api-key")
+    assert detail["model"]["zdr"] is True
+
+
+@pytest.mark.asyncio
 async def test_model_list_outputs_per_model_connections_allowlist(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

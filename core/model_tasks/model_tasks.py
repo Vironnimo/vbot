@@ -41,7 +41,7 @@ from core.model_tasks.options import (
 from core.models import ModelQuery
 from core.providers.account_catalogs import account_model_routes
 from core.providers.accounts import compose_connection_id, validate_account_id
-from core.providers.providers import model_is_local
+from core.providers.providers import model_has_zdr, model_is_local
 from core.providers.wire_profile import WireProfile
 from core.providers.wire_profiles import standalone_wire_binding
 from core.utils.errors import ConfigError, StorageError, VBotError
@@ -844,6 +844,13 @@ class TaskModelService:
                     label = f"{provider.name} / {model_label}"
                     if multiple_connections:
                         label = f"{label} ({connection_label})"
+                    facts = (
+                        _decision_target_facts(decision)
+                        if decision is not None
+                        else _target_facts(task_type, model.model_id, model=model)
+                    )
+                    if model_has_zdr(provider, model.metadata):
+                        facts["zdr"] = True
                     targets.append(
                         TaskModelTarget(
                             id=public_provider_target_id(
@@ -859,11 +866,7 @@ class TaskModelService:
                                 dict.fromkeys((*model.capabilities.task_types, task_type))
                             ),
                             usable=True,
-                            facts=(
-                                _decision_target_facts(decision)
-                                if decision is not None
-                                else _target_facts(task_type, model.model_id, model=model)
-                            ),
+                            facts=facts,
                         )
                     )
         return targets
@@ -930,10 +933,9 @@ def _target_facts(
 
     *model* is the Provider Model behind a provider target; a local target has
     none, costs nothing, and may declare its engine's own input limit
-    (*engine_limit*), which then replaces the Model family's. Only
-    ``text_embedding`` targets carry facts today: whether the Model runs on
-    this machine, its curated embedding profile facts, its input limit per
-    text, and its input price in USD per million tokens when known.
+    (*engine_limit*), which then replaces the Model family's. Embedding
+    facts cover local execution, the curated embedding profile, the input
+    limit per text and the input price in USD per million tokens when known.
     """
 
     if task_type != TASK_TEXT_EMBEDDING:

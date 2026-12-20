@@ -145,6 +145,7 @@ export default Object.freeze({
   'models.filter.unreachable': 'service not running',
   'models.wire.verified': 'Wire profile verified',
   'models.wire.verifiedOn': 'Wire profile verified on {date}',
+  'models.zdr': 'Zero Data Retention (ZDR) per the provider’s last update',
   'projects.order.saveError': 'Project order could not be saved.',
   'secrets.duration.1d': 'For 1 day',
   'secrets.duration.1h': 'For 1 hour',

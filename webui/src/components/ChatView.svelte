@@ -178,6 +178,7 @@
     // Session's pending requests are read again.
     agentSecretsRefreshToken = 0,
     channelsRefreshToken = 0,
+    modelsRefreshToken = 0,
     connectionSnapshot = null,
     providers = [],
     providerObservations = [],
@@ -415,6 +416,9 @@
     },
     get agentsRefreshToken() {
       return agentsRefreshToken;
+    },
+    get modelsRefreshToken() {
+      return modelsRefreshToken;
     },
     get sessionsRefreshToken() {
       return sessionsRefreshToken;
@@ -1599,8 +1603,7 @@
                         onSelectFastMode={sessionSettings.selectFastMode}
                         onSelectThinkingEffort={sessionSettings.selectThinkingEffort}
                         onSelectExecution={sessionSettings.selectExecution}
-                        onModelPickerOpen={() =>
-                          void sessionSettings.loadCatalog().catch(() => {})}
+                        onModelPickerOpenChange={sessionSettings.setModelPickerOpen}
                       />
                     {/if}
                   {/snippet}

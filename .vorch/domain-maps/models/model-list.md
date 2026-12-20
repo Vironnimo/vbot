@@ -21,6 +21,8 @@ An Agent told to "use deepseek flash" finds that Model at several Providers, and
 
 ## Compact accessor projection
 
+Both `model.list` projections and `model.get` include `zdr: true` only on explicit Provider confirmation for that Model (`providers/connections.md` -> Configuration model). Absence makes no statement about retention. This reports the loaded catalog and Provider declaration, without changing routing or certifying a Session, fallback or past request.
+
 `model.list` and `model.get` keep the Settings read lease while querying and projecting the catalog on `model-access` workers. They retry the projection if a background catalog publication overtakes it. Each read checks Connection Settings once and uses the live resolver's individual checks if that read fails. The usage counts are read and grouped before acquiring the lease so route selection and filtering share the same preference.
 
 `model.list {compact: true}` serves the WebUI pickers. Capability filters and Connection eligibility still evaluate the full facts. This projection leaves supported parameters, JSON mode and output modalities to `model.get`. An omitted effective context window equals the advertised window, an omitted `local` means false, and absent sampling recommendations and verification dates mean none. With usage order, omitted `usage` means zero calls and omitted `preferred_id` selects the bare id. Default list replies, including CLI JSON and Extension Services, carry the complete list fields.

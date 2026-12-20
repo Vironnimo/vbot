@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, replace
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -44,7 +44,7 @@ from core.projects.resolver import effective_project_allowed_skills
 from core.prompts import SystemPromptManager
 from core.prompts.prompts import ProjectPromptContext
 from core.providers.account_catalogs import account_model_routes
-from core.providers.providers import ProviderRegistry
+from core.providers.providers import ProviderConfig, ProviderRegistry, model_has_zdr
 from core.runs import (
     ChatRunManager,
     Run,
@@ -1312,35 +1312,31 @@ class ExtensionHostFactory:
         }
 
     def _extension_catalog_models(self) -> list[dict[str, Any]]:
-        usable_connections_by_provider: dict[str, dict[str, Callable[[str], str | None]]] = {}
-
-        def usable_connections(provider_id: str) -> dict[str, Callable[[str], str | None]]:
-            cached = usable_connections_by_provider.get(provider_id)
-            if cached is not None:
-                return cached
+        @cache
+        def provider_routes(
+            provider_id: str,
+        ) -> tuple[ProviderConfig | None, dict[str, Callable[[str], str | None]]]:
             try:
                 provider = self.providers.get(provider_id)
             except KeyError:
-                connection_routes: dict[str, Callable[[str], str | None]] = {}
-            else:
-                connection_routes = {
-                    connection.id: account_model_routes(
-                        self.provider_credentials, provider_id, f"{provider_id}:{connection.id}"
-                    )
-                    for connection in provider.connections
-                    if self.provider_credentials.is_usable(
-                        provider_id, f"{provider_id}:{connection.id}"
-                    )
-                }
-            usable_connections_by_provider[provider_id] = connection_routes
-            return connection_routes
+                return None, {}
+            return provider, {
+                connection.id: account_model_routes(
+                    self.provider_credentials, provider_id, f"{provider_id}:{connection.id}"
+                )
+                for connection in provider.connections
+                if self.provider_credentials.is_usable(
+                    provider_id, f"{provider_id}:{connection.id}"
+                )
+            }
 
         models: list[dict[str, Any]] = []
         for provider_id, model in self.models.query(ModelQuery()):
+            provider, routes = provider_routes(provider_id)
             # An empty ``connections`` allowlist lets the Model run on every Connection.
             connections = [
                 connection_id
-                for connection_id, route in usable_connections(provider_id).items()
+                for connection_id, route in routes.items()
                 if model.allows_connection(connection_id) and route(model.model_id) is not None
             ]
             if connections:
@@ -1348,6 +1344,7 @@ class ExtensionHostFactory:
                     {
                         "id": f"{provider_id}/{model.model_id}",
                         "name": model.name,
+                        **({"zdr": True} if model_has_zdr(provider, model.metadata) else {}),
                         "connections": connections,
                         # The window of the Connection a bare binding resolves
                         # to: the first usable one the Model allows.

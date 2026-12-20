@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { ApiClientError } from '../../lib/apiErrors.js';
+import { t } from '../../lib/i18n.js';
 
 import {
   agentPill,
@@ -981,6 +982,73 @@ describe('ChatView Session settings', () => {
   });
 
   describe('existing Session', () => {
+    it('fills an open Model picker when discovery supersedes the first catalog read', async () => {
+      const first = Promise.withResolvers();
+      const base = settingsRpcMock({
+        agents: [createAgent({ model: SONNET })],
+      });
+      const props = reactiveProps({ modelsRefreshToken: 0 });
+      rpcMock.mockImplementation((method, params) =>
+        method === 'model.list' && props.modelsRefreshToken === 0
+          ? first.promise
+          : base(method, params),
+      );
+      await chat.mountChat(props);
+      await openPicker('Model');
+      props.modelsRefreshToken++;
+      flushSync();
+      first.resolve({ models: [{ ...MODELS[0], zdr: true }] });
+      await waitForCondition(() =>
+        listedOptions().some((row) => optionLabel(row) === MINI),
+      );
+      expect(pickerText('Model')).toBe(SONNET_NAME);
+    });
+
+    it('shows ZDR only in Model tooltips while the selection and catalog confirm it', async () => {
+      const details = Promise.withResolvers();
+      getSessionMock.mockReturnValue(details.promise);
+      const catalog = {
+        agents: [createAgent({ model: SONNET })],
+        models: [{ ...MODELS[0], zdr: true }, MODELS[1]],
+      };
+      rpcMock.mockImplementation(settingsRpcMock(catalog));
+      const props = reactiveProps({ modelsRefreshToken: 0 });
+      await chat.mountChat(props);
+      await waitForCondition(() => pickerText('Model') === SONNET_NAME);
+      const hint = t('models.zdr');
+      const tooltip = () => document.querySelector('#app-tooltip').textContent;
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+      );
+      picker('Model').focus();
+      expect(tooltip()).toContain(SONNET);
+      expect(tooltip()).not.toContain(hint);
+      details.resolve({
+        session: { id: 'session-1', agent_overrides: { model: SONNET } },
+      });
+      await waitForCondition(() => tooltip().includes(hint));
+      expect(footer().textContent).not.toContain(hint);
+
+      await openPicker('Model');
+      const option = listedOptions().find((row) => optionLabel(row) === SONNET);
+      expect(option.textContent).not.toContain(hint);
+      option.focus();
+      expect(tooltip()).toContain(SONNET);
+      expect(tooltip()).toContain(hint);
+      const reads = rpcCalls('model.list').length;
+      catalog.models = MODELS;
+      props.modelsRefreshToken++;
+      flushSync();
+      expect(tooltip()).not.toContain(hint);
+      expect(rpcCalls('model.list')).toHaveLength(reads);
+      picker('Model').click();
+      await waitForCondition(() => rpcCalls('model.list').length > reads);
+      await settle();
+      picker('Model').focus();
+      expect(tooltip()).toContain(SONNET);
+      expect(tooltip()).not.toContain(hint);
+    });
+
     it('refreshes the displayed Compaction Policy after a scoped change without reading History again', async () => {
       rpcMock.mockImplementation(settingsRpcMock());
       let effective = { enabled: true, strategy: 'summary_tail' };

@@ -173,17 +173,48 @@ function suitabilityBadgeLabel(reasons) {
     .join(' · ');
 }
 
-// Option fields every catalog Model option carries: its suitability and, when
+// A custom tooltip replaces the dropdown's clipped-label hint. Keep the full
+// route and any suitability warnings alongside the Provider's statement.
+export function withModelRetention(option, zdr) {
+  if (zdr !== true) return option;
+  const retentionHint = t('models.zdr');
+  return {
+    ...option,
+    retentionHint,
+    tooltip: {
+      text: [
+        option.label,
+        option.secondaryLabel,
+        typeof option.tooltip === 'string' && option.tooltip,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      rows: [{ value: retentionHint }],
+    },
+  };
+}
+
+// Every catalog Model option carries its suitability and, when
 // at least one of its usable Connections has a verified wire profile
 // (model.list `wire_profiles`), a quiet "verified" check naming the latest
 // verification date. Inferred and configured Models carry no marker. The
 // favorite fields make every Model picker offer the star.
-function modelOptionFields(model, localId = '') {
-  return {
-    ...suitabilityFields(model, localId),
-    ...wireProfileFields(model),
-    ...modelFavoriteFields(model?.id),
-  };
+function modelOption(
+  model,
+  { value = model.id, label = model.id, localId = '' } = {},
+) {
+  return withModelRetention(
+    {
+      value,
+      label,
+      labelLead: modelIdLead(model.id),
+      isUnavailable: false,
+      ...suitabilityFields(model, localId),
+      ...wireProfileFields(model),
+      ...modelFavoriteFields(model.id),
+    },
+    model.zdr,
+  );
 }
 
 function wireProfileFields(model) {
@@ -249,9 +280,6 @@ export function buildModelSelectOptions({
     selectedModel.model,
     selectedModel.connectionLocalId,
   );
-  const modelExistsInCatalog = models.some(
-    (model) => model.id === selectedModel.model,
-  );
   const selectedCatalogModel = models.find(
     (model) => model.id === selectedModel.model,
   );
@@ -261,14 +289,8 @@ export function buildModelSelectOptions({
   const selectedModelOption =
     selectedModel.model &&
     !selectedModel.connectionLocalId &&
-    modelExistsInCatalog
-      ? {
-          value: selectedModel.model,
-          label: selectedModel.model,
-          labelLead: modelIdLead(selectedModel.model),
-          isUnavailable: false,
-          ...modelOptionFields(selectedCatalogModel),
-        }
+    selectedCatalogModel
+      ? modelOption(selectedCatalogModel)
       : null;
   const emptyOption = {
     value: '',
@@ -277,13 +299,7 @@ export function buildModelSelectOptions({
   };
   const catalogOptions = models.flatMap((model) => {
     if (modelOnly) {
-      const option = {
-        value: model.id,
-        label: model.id,
-        labelLead: modelIdLead(model.id),
-        isUnavailable: false,
-        ...modelOptionFields(model),
-      };
+      const option = modelOption(model);
       // The Session picker offers automatic routing, but a saved route can
       // still pin a usable Connection or Account. Keep that exact selection
       // alongside the ordinary option that lets the user release the pin.
@@ -307,17 +323,14 @@ export function buildModelSelectOptions({
       )
         return [option];
       return [
-        {
-          ...modelOptionFields(model, localId),
-          labelLead: option.labelLead,
-          isUnavailable: false,
+        modelOption(model, {
+          localId,
           value: selectedValue,
           label: `${model.id} (${connectionDisplayLabel(selectedConnectionId, connections)})`,
-        },
-        {
-          ...option,
+        }),
+        modelOption(model, {
           label: `${model.id} (${t('chat.sessionSettings.automaticConnection')})`,
-        },
+        }),
       ];
     }
     const providerConnections = connectionsAllowedForModel(
@@ -544,13 +557,11 @@ function connectionModelOptions(
 ) {
   const localId = connectionLocalIdFromConnectionId(connection.id);
   const usableAccounts = usableConnectionAccounts(connection, model);
-  const automatic = {
+  const automatic = modelOption(model, {
+    localId,
     value: modelSelectionValue(model.id, localId),
     label: modelOptionLabel(model, connection, showConnectionLabel),
-    labelLead: modelIdLead(model.id),
-    isUnavailable: false,
-    ...modelOptionFields(model, localId),
-  };
+  });
 
   if (usableAccounts.length === 1) {
     // Keep an existing pin exact, but leave new selections on automatic routing.
@@ -562,19 +573,21 @@ function connectionModelOptions(
     return [automatic];
   }
 
-  const pins = usableAccounts.map((account) => ({
-    ...automatic,
-    value:
-      !model.available_accounts && account.id === DEFAULT_ACCOUNT_ID
-        ? automatic.value
-        : `${automatic.value}:${account.id}`,
-    label: accountModelOptionLabel(
-      model,
-      connection,
-      account.id,
-      showConnectionLabel,
-    ),
-  }));
+  const pins = usableAccounts.map((account) =>
+    modelOption(model, {
+      localId,
+      value:
+        !model.available_accounts && account.id === DEFAULT_ACCOUNT_ID
+          ? automatic.value
+          : `${automatic.value}:${account.id}`,
+      label: accountModelOptionLabel(
+        model,
+        connection,
+        account.id,
+        showConnectionLabel,
+      ),
+    }),
+  );
   return model.available_accounts ? [automatic, ...pins] : pins;
 }
 

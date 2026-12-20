@@ -22,6 +22,7 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v49: `ProviderConfig.zdr` and optional `zdr: true` on Model entries in `host.catalog()` use the same Provider declaration as `model.list` (`providers/connections.md` -> Configuration model).
 - v48: asynchronous credential writes with an optional expected value through the owner-bound host (`extensions/host.md` -> Credentials). `api.register_provider` also rejects invalid OAuth Provider and Connection id pairs and collisions in the original hyphenated key space, such as `a-b:c` and `a:b-c` (`providers/connections.md`). `ToolContext.temporary_agent` identifies calls by a temporary Agent (`tools/registry-dispatch.md` -> ToolContext).
 - v47: `ui.writable-session-chats` supports host-composed input and draft resolution for opted-in owner-managed Sessions. Private Tools can require explicit binding grants. Identity bindings can suppress personal Memory. Management operations can require an operator. Exported Services can request the verified caller name (`extensions/host.md`, `agent/temporary-agents.md`, Managed operations and live catalogs below).
 - v46: Calendar reads distinguish personal point reminders from appointments. Automation results report exact reminder conversion eligibility, and the `automation.convert_to_reminder` Service converts an eligible job in place.

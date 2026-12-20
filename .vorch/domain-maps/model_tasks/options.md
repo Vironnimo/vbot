@@ -4,7 +4,8 @@ Read when changing Task Model option schemas and their fields, how targets are l
 
 ## Target listing
 
-- Target listing sorts by kind/label/id and expands task-capable Models only over usable, Model-allowed Connections; Decisions also need a native wire route (`model_tasks/decisions.md`; media filters: `model_tasks/media-profiles.md`). A Provider with several Connections names each Connection in its labels. Visible namesakes use wire ids as labels, keeping versions and aliases distinct; hidden Models do not change those labels. Accessors use descriptor ids, never parse labels for Connection identity. Selection `facts` are defined for `text_embedding` (`model_tasks/embeddings.md`) and `decision` (`model_tasks/decisions.md`); other tasks carry `{}`.
+- Target listing sorts by kind/label/id and expands task-capable Models only over usable, Model-allowed Connections. Decisions also need a native wire route (`model_tasks/decisions.md`, media filters in `model_tasks/media-profiles.md`). A Provider with several Connections names each Connection in its labels. Visible namesakes use wire ids as labels, keeping versions and aliases distinct. Hidden Models do not change those labels. Accessors use descriptor ids, never parse labels for Connection identity.
+- Provider targets include `facts.zdr: true` on the same confirmation as `model.list` (`models/model-list.md`). Additional selection facts are defined for `text_embedding` (`model_tasks/embeddings.md`) and `decision` (`model_tasks/decisions.md`).
 
 ## Option schemas
 

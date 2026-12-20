@@ -80,7 +80,7 @@
     onSelectFastMode = noop,
     onSelectThinkingEffort = noop,
     onSelectExecution = noop,
-    onModelPickerOpen = noop,
+    onModelPickerOpenChange = noop,
   } = $props();
 
   let showAllModels = $state(false);
@@ -342,6 +342,11 @@
       return { title: t('chat.sessionSettings.model'), text, placement: 'top' };
     }
     const parts = modelSelectionParts(value, connections);
+    // A Session can temporarily display the Agent's default while its actual
+    // selection is loading. Only a known, available route can claim ZDR.
+    const retentionHint =
+      view.modelKnown !== false &&
+      modelOptions.find((option) => option.value === value)?.retentionHint;
     return {
       text,
       rows: [
@@ -352,6 +357,7 @@
         ...(parts.connection
           ? [{ label: t('agents.details.connection'), value: parts.connection }]
           : []),
+        ...(retentionHint ? [{ value: retentionHint }] : []),
       ],
       placement: 'top',
     };
@@ -750,11 +756,7 @@
       panelMinWidth={300}
       footerActionLabel={modelFilterFooter}
       onFooterAction={() => (showAllModels = !showAllModels)}
-      onOpenChange={(open) => {
-        if (open) {
-          onModelPickerOpen();
-        }
-      }}
+      onOpenChange={onModelPickerOpenChange}
       onValueChange={(next) => onSelectModel(next)}
     />
   </span>

@@ -974,6 +974,7 @@
     {:else}
       <ChatWorkspace
         {...sessionViewEvents}
+        {modelsRefreshToken}
         onToast={desktop.showToast}
         active={activeViewId === 'chat'}
         sharedRoster={selection}

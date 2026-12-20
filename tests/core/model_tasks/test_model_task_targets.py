@@ -160,10 +160,12 @@ def test_list_targets_for_image_understanding_filters_by_capability() -> None:
         _Storage(),
     )
 
+    models.get("opencode-go", "kimi-k2.5").metadata = {"opencode_go": {"zdr": True}}
     targets = service.list_targets(TASK_IMAGE_UNDERSTANDING)
 
     assert [target.id for target in targets] == ["opencode-go/kimi-k2.5::api-key"]
     assert TASK_IMAGE_UNDERSTANDING in targets[0].task_types
+    assert targets[0].facts["zdr"] is True
 
 
 def test_binding_is_usable_validates_live_image_understanding_target() -> None:
