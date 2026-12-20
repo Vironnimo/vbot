@@ -6,8 +6,6 @@ import json
 from typing import Any, override
 from urllib.parse import urlsplit
 
-import httpx
-
 from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._websocket import ChannelConnection
 from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData, retry_send_part
@@ -229,10 +227,4 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                 progress.delivered()
 
     async def _upload_bytes(self, url: str, data: bytes) -> None:
-        try:
-            response = await self._http.post(url, content=data)
-        except httpx.RequestError:
-            raise ChannelError(
-                "Slack upload could not be confirmed", possibly_delivered=True
-            ) from None
-        self.check_response(response, write=True)
+        await self._request_response("POST", url, write=True, content=data)

@@ -37,10 +37,7 @@ _FILE_TOO_LARGE_REPLY = "Sorry, this file is too large to process."
 _MEDIA_FAILED_REPLY = "Sorry, I couldn't process the attached file. Please try again."
 
 
-_MEDIA_DOWNLOAD_FAILED_REPLY = (
-    "Sorry, the messaging platform couldn't download the attached file after several "
-    "attempts. Please resend it."
-)
+_MEDIA_DOWNLOAD_FAILED_REPLY = "Sorry, I couldn't retrieve the attached file. Please resend it."
 
 
 _SENDER_TAG_UNSAFE_CHARACTERS = str.maketrans("", "", "[]|\r\n")
