@@ -344,6 +344,10 @@ describe('FactoryPage', () => {
     vi.stubGlobal('crypto', {});
     const { bridge, operation } = createFactoryBridge({ established: false });
     bridge.readModelFavorites.mockResolvedValue({ models: ['demo/reviewer'] });
+    bridge.viewMemory = {
+      read: () => ({ route: '/project/project-b', catalog: { projects: [] } }),
+      write: vi.fn(),
+    };
     await render(bridge, '/project/project-b');
 
     expect(document.body.textContent).toContain(t('factory.noFactory'));

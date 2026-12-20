@@ -296,7 +296,8 @@ export function createFactoryPageModel(bridgeClient) {
     selectedRun = null;
     factory = null;
     loading = !(initial && restore(normalized));
-    await refresh();
+    // View memory can predate Projects registered while this page was away.
+    await refresh({ full: initial });
   }
 
   async function navigate(next) {

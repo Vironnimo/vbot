@@ -105,7 +105,7 @@ Python receives full outcome text on assignment and Job Run list pages, includin
 
 ## Attention and WebUI
 
-Setup and Team use the SDK's shared Model picker with automatic routing. The page declares `model.list` for Model data, with favorites and invalidation supplied by the page client (`webui/extension-pages.md`). The management catalog keeps its CLI contract.
+Setup and Team use the SDK's shared Model picker with automatic routing. The page declares `model.list` for Model data, with favorites and invalidation supplied by the page client (`webui/extension-pages.md`). The management catalog keeps its CLI contract. On entry, the page refreshes that catalog even after restoring a Project list from view memory.
 
 - The Job dialog rebases the draft on each newer dashboard revision, including the refresh after a rejected save. Previously saved values win conflicts with a warning. Other edits stay in place. Save submits only edited fields against that revision, treating trigger definitions as a single field and excluding live trigger status.
 - The badge includes actionable Job questions and failures, required decisions, blocked assignments and reviews, and live host approvals. Optional questions stay discoverable without demanding attention. Permission requests link to the original Session. Notifications and page invalidations follow committed changes.
