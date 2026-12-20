@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from core.providers._ollama_constants import (
@@ -230,17 +230,11 @@ def _flatten_text_content(content: Any) -> str:
 
 
 def _extract_ollama_tool_calls(raw_tool_calls: Any) -> list[dict[str, Any]] | None:
-    if not raw_tool_calls:
-        return None
-    raw_call_values = raw_tool_calls if isinstance(raw_tool_calls, list) else [raw_tool_calls]
     tool_calls: list[dict[str, Any]] = []
-    for position, raw_call_value in enumerate(raw_call_values):
-        raw_call = raw_call_value if isinstance(raw_call_value, Mapping) else {}
-        function_value = raw_call.get("function")
-        function = function_value if isinstance(function_value, Mapping) else {}
+    for position, (call_id, function) in enumerate(_ollama_tool_calls(raw_tool_calls, set())):
         tool_calls.extend(
             normalize_tool_call_candidates(
-                tool_call_id=raw_call.get("id"),
+                tool_call_id=call_id,
                 name=function.get("name"),
                 arguments=function.get("arguments"),
                 fallback_id=f"tool_call_{position}",
@@ -249,30 +243,28 @@ def _extract_ollama_tool_calls(raw_tool_calls: Any) -> list[dict[str, Any]] | No
     return tool_calls or None
 
 
-def _ollama_stream_tool_calls(raw_tool_calls: Any, *, start_index: int = 0) -> list[dict[str, Any]]:
-    """Preserve malformed wire values so Chat can reject rather than dispatch them."""
+def _ollama_tool_calls(
+    raw_tool_calls: Any, used_ids: set[str]
+) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Every native Call is whole. Never reuse an id already emitted in this response."""
 
     if not raw_tool_calls:
-        return []
+        return
     raw_call_values = raw_tool_calls if isinstance(raw_tool_calls, list) else [raw_tool_calls]
-    tool_calls: list[dict[str, Any]] = []
-    for position, raw_call_value in enumerate(raw_call_values):
+    for raw_call_value in raw_call_values:
         raw_call = raw_call_value if isinstance(raw_call_value, Mapping) else {}
         function_value = raw_call.get("function")
         function = function_value if isinstance(function_value, Mapping) else {}
         tool_call_id = raw_call.get("id")
-        if not isinstance(tool_call_id, str) or not tool_call_id:
-            tool_call_id = f"tool_call_{start_index + position}"
-        name = function.get("name")
-        arguments = function.get("arguments")
-        tool_calls.append(
-            {
-                "id": tool_call_id,
-                "name": name if isinstance(name, str) else "",
-                "arguments": arguments if arguments is not None else {},
-            }
-        )
-    return tool_calls
+        if not isinstance(tool_call_id, str) or not tool_call_id or tool_call_id in used_ids:
+            base = f"tool_call_{len(used_ids)}"
+            tool_call_id = base
+            suffix = 0
+            while tool_call_id in used_ids:
+                suffix += 1
+                tool_call_id = f"{base}_{suffix}"
+        used_ids.add(tool_call_id)
+        yield tool_call_id, function
 
 
 def _extract_ollama_usage(response: Mapping[str, Any]) -> dict[str, Any] | None:

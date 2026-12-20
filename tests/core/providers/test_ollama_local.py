@@ -485,7 +485,9 @@ async def test_completed_response_and_stream_share_fail_closed_terminal_outcome(
 async def test_native_stream_idless_calls_survive_chat_accumulation(batched: bool) -> None:
     calls = [
         {"function": {"name": "read", "arguments": {"path": "a"}}},
-        {"function": {"name": "search", "arguments": {"q": "b"}}},
+        {"id": "tool_call_0", "function": {"name": "search", "arguments": {"q": "b"}}},
+        {"id": "tool_call_3", "function": {"name": "read", "arguments": {"path": "d"}}},
+        {"function": {"name": "search", "arguments": {"q": "e"}}},
         {"id": "real_call", "function": {"name": "read", "arguments": {"path": "c"}}},
     ]
     chunks = [
@@ -497,17 +499,23 @@ async def test_native_stream_idless_calls_survive_chat_accumulation(batched: boo
     )
     accumulator = StreamingAccumulator()
 
-    async for delta in local_adapter().stream(SAMPLE_MESSAGES, model_id="ministral-3:8b"):
+    adapter = local_adapter()
+    async for delta in adapter.stream(SAMPLE_MESSAGES, model_id="ministral-3:8b"):
         accumulator.add_delta(delta)
 
     fields = accumulator.finalize_assistant_fields()
     normalized = fields.tool_calls
     assert normalized is not None
-    # Fallback ids count Calls across the whole response, not per NDJSON chunk.
-    assert len({call["id"] for call in normalized}) == 3
+    # Explicit ids can collide with a previous or future positional fallback.
+    assert len({call["id"] for call in normalized}) == len(calls)
+    assert (
+        normalized == adapter.normalize_response({"message": {"tool_calls": calls}})["tool_calls"]
+    )
     assert [(call["name"], call["arguments"]) for call in normalized] == [
         ("read", {"path": "a"}),
         ("search", {"q": "b"}),
+        ("read", {"path": "d"}),
+        ("search", {"q": "e"}),
         ("read", {"path": "c"}),
     ]
     assert normalized[-1]["id"] == "real_call"
