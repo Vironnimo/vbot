@@ -821,4 +821,6 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | `extensions list` shows `/name (registered=yes/no)` and `interaction_handlers` prefixes. | Loading a record does not establish that the Extension owns a particular Slash Command. Prefixes identify declared interaction routes independently of management operations. |
 | `Ambiguous Extension argument. Use --stdin with the exact JSON property names.` | Two distinct schema keys can share a dashed alias. Guessing would send data under the wrong key. |
 | Unreadable Extension catalog, local Model state, member Tool or favorite response | Without the server's returned catalog or resulting state the CLI cannot perform or confirm the requested operation. |
+| `added: yes/no` when supplied and `unlimited` on live and recorded usage windows | A disabled Connection may already be enrolled. Zero reported usage alone cannot distinguish a fresh allowance from an unlimited one. |
+| `(waiting)` / `See tool show <name>` | A registered Tool may still need configuration. Its exact detail explains why. |
 | `tool show` with the exact name and readiness, and the missing-Tool message | Tool names in the overview lack the live activation rules and reason a Tool is unavailable; the exact read can provide both. |

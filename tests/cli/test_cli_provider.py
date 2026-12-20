@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -107,6 +108,24 @@ def test_provider_list_details_show_each_account_state(rpc: FakeRpc, run_cli: Ru
         assert text in out
 
 
+@pytest.mark.parametrize("command", [("list", "--details"), ("status", "ollama")])
+def test_provider_details_preserve_explicit_connection_enrollment(
+    rpc: FakeRpc, run_cli: RunCli, command: tuple[str, ...]
+) -> None:
+    connections = [
+        _connection("ollama:fresh", type="none", added=False, enabled=False, usable=False),
+        _connection("ollama:disabled", type="none", added=True, enabled=False, usable=False),
+        _connection("ollama:active", type="none", added=True),
+        _connection("ollama:unknown", type="none"),
+    ]
+    rpc.reply("connection.list", {"connections": connections})
+    code, out, _ = run_cli("provider", *command)
+    assert code == 0
+    assert out.count("added: yes") == 2 and out.count("added: no") == 1
+    code, out, _ = run_cli("provider", *command, "--json")
+    assert code == 0 and json.loads(out)["result"]["connections"] == connections
+
+
 def test_provider_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("connection.list", {"connections": []})
 
@@ -210,6 +229,24 @@ def test_provider_status_shows_the_provider_connections(
             },
             ["- GitHub Copilot (github-copilot:oauth)  plan: -", "  error: Network error"],
             id="provider-error",
+        ),
+        pytest.param(
+            (),
+            {},
+            {
+                "connection": "github-copilot:oauth",
+                "display_name": "GitHub Copilot",
+                "windows": [
+                    {"label": "Chat", "used_percent": 0, "unlimited": True},
+                    {"label": "Premium", "used_percent": 0, "unlimited": False},
+                ],
+            },
+            [
+                "- GitHub Copilot (github-copilot:oauth)  plan: -",
+                "  - Chat: unlimited reset_at=-",
+                "  - Premium: used=0% remaining=100% reset_at=-",
+            ],
+            id="unlimited-chat",
         ),
         pytest.param(
             ("--connection", "openrouter:api-key:work"),
@@ -375,6 +412,10 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                             "windows": [],
                         },
                         {"connection": "broken:api-key", "error": "timeout"},
+                        {
+                            "connection": "github-copilot:oauth",
+                            "windows": [{"label": "Chat", "used_percent": 0, "unlimited": True}],
+                        },
                     ],
                 },
                 {
@@ -394,6 +435,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                 "  openai:subscription:work: - 5h: used=42% remaining=58% reset_at=-",
                 "  openrouter:api-key: credits: 14.25 USD",
                 "  broken:api-key: error: timeout",
+                "  github-copilot:oauth: - Chat: unlimited reset_at=-",
                 "- 2026-08-01T11:00:00+00:00",
                 "  openrouter:api-key: credits: 11.50 USD",
             ],
