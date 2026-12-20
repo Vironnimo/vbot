@@ -237,10 +237,9 @@ def _music_payload(
             payload[name] = value
     merge_extra_options(payload, options)
     if "n" in payload and (type(payload["n"]) is not int or payload["n"] != 1):
-        raise ProviderError(
-            "Music generation produces one track. Remove n from extra_options or set it to 1.",
-            retryable=False,
-        )
+        from core.model_tasks.music import MusicTrackCountError
+
+        raise MusicTrackCountError("Music generation produces one track per call.")
     return payload
 
 

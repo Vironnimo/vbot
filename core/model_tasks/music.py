@@ -50,6 +50,10 @@ class MusicConfigurationError(MusicError):
     """Raised when Music generation is not configured or usable."""
 
 
+class MusicTrackCountError(MusicConfigurationError):
+    """The saved track count is incompatible with single-track generation."""
+
+
 class MusicOptionError(MusicError):
     """Raised when a call asks for input the configured Music Model does not accept."""
 
@@ -163,6 +167,9 @@ class MusicService:
                     options=options,
                     input_images=images,
                 )
+            except MusicTrackCountError:
+                # An explicit track count must not turn into one track on a fallback.
+                raise
             except ProviderContentRefusedError as exc:
                 raise MusicRefusedError(exc.reason) from exc
             except ProviderOutcomeUnknownError as exc:

@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
-from typing import override
+from typing import Any, cast, override
+from unittest.mock import patch
 
 import httpx
 import pytest
 import respx
 
 from core.model_tasks.model_tasks import TaskModelBinding, parse_task_model_target_id
-from core.model_tasks.music import MusicConfigurationError
+from core.model_tasks.music import MusicConfigurationError, MusicService
 from core.model_tasks.music_providers import ProviderMusicClient
 from core.model_tasks.task_execution import TaskBindingResolver, TaskUsage
 from core.providers.errors import (
@@ -21,8 +23,11 @@ from core.providers.errors import (
     ProviderOutcomeUnknownError,
 )
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
+from core.tools import ToolRegistry
+from core.tools.media_generation import GENERATE_MUSIC_TOOL_NAME, register_generate_music_tool
 from core.usage import UsageRecorder
-from tests.core.model_tasks.model_tasks_test_support import configured_task_target
+from tests.core.model_tasks.model_tasks_test_support import _model, configured_task_target
+from tests.core.tools.image_test_support import make_context
 from tests.core.usage.usage_test_support import read_ledger
 
 
@@ -143,12 +148,28 @@ async def test_repeated_stop_frames_preserve_audio_and_transcript(
 @pytest.mark.asyncio
 @respx.mock
 async def test_multiple_music_choices_are_rejected_before_sending(
-    client: ProviderMusicClient,
+    client: ProviderMusicClient, tmp_path: Path
 ) -> None:
     route = respx.post("https://openrouter.ai/api/v1/chat/completions")
-    with pytest.raises(ProviderError) as exc:
-        await client.generate("Music", options={"extra_options": {"n": 2}})
-    assert not exc.value.retryable
+    backup = TaskModelBinding("music_generation", "openrouter/backup::key", {})
+    primary = TaskModelBinding(
+        "music_generation", "openrouter/primary::key", {"extra_options": {"n": 2}}, (backup,)
+    )
+    model_tasks = SimpleNamespace(
+        binding_for=lambda task_type: primary,
+        validate_execution_target=configured_task_target,
+        options_with_defaults=lambda binding: binding.options,
+        model_for_target=lambda target: _model(target.model_id, ("music_generation",)),
+    )
+    registry = ToolRegistry()
+    register_generate_music_tool(registry, MusicService(model_tasks, cast(Any, None)))
+    with patch.object(ProviderMusicClient, "from_runtime", return_value=client):
+        result = await registry.dispatch(
+            make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME), {"prompt": "Music"}
+        )
+    assert result["error"]["code"] == "music_error"
+    assert result["error"]["retryable"] is False
+    assert "attempts_made" not in result["error"]
     assert route.call_count == 0
 
 

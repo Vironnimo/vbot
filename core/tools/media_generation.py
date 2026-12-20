@@ -21,6 +21,7 @@ from core.model_tasks import (
     VideoRefusedError,
 )
 from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
+from core.model_tasks.music import MusicTrackCountError
 from core.model_tasks.video import VideoProfile
 from core.model_tasks.video_recovery import VideoDelivery
 from core.permissions import PermissionDenied
@@ -37,6 +38,7 @@ from core.tools._media_failures import (
     output_failure_message,
     provider_failure_message,
     refusal_message,
+    settings_place,
     unavailable_message,
     unfinished_job_message,
 )
@@ -229,6 +231,11 @@ def _media_failure(
         message = outcome_unknown_message(task=task, product=product)
     elif isinstance(error, (VideoExecutionError, MusicExecutionError)):
         message = provider_failure_message(error, task=task, setting=setting)
+    elif isinstance(error, MusicTrackCountError):
+        message = (
+            f"Nothing was generated. {error} Ask the user to open {settings_place(setting)} "
+            f"and remove n from the {setting} model's Extra options or set it to the integer 1."
+        )
     elif isinstance(error, (VideoConfigurationError, MusicConfigurationError)):
         message = unavailable_message(error, setting=setting)
     return tool_failure(
