@@ -31,6 +31,7 @@ from core.providers.errors import (
     ProviderError,
     ProviderOutcomeUnknownError,
     ProviderRateLimitError,
+    exhausted_quota_code,
 )
 from core.providers.http import (
     ProviderHTTPTransportScope,
@@ -801,6 +802,20 @@ def classify_task_response(
         )
         if budget_error is not None:
             raise budget_error
+    if response.status_code == 429:
+        error = _response_error(response, json_document)
+        if isinstance(error, Mapping):
+            metadata = error.get("metadata")
+            if isinstance(metadata, Mapping) and metadata.get("error_type"):
+                error = {**error, "error_type": metadata["error_type"]}
+            if quota := exhausted_quota_code(error):
+                reason = error.get("message")
+                message = f"Quota exhausted ({quota})"
+                if isinstance(reason, str) and reason.strip():
+                    message += f": {reason.strip()}"
+                exhausted = ProviderError(message, retryable=False)
+                exhausted.status_code = response.status_code
+                raise exhausted
     classify_status(
         response.status_code,
         idempotent=idempotent,

@@ -457,6 +457,14 @@ _VERIFIED_503_POLICY = TaskRequestRetryPolicy(
             None,
             id="non-idempotent-retries-rate-limit",
         ),
+        pytest.param(
+            [httpx.Response(429, json={"error": {"type": "insufficient_quota"}})],
+            DEFAULT_TASK_REQUEST_RETRY_POLICY,
+            ProviderError,
+            1,
+            "insufficient_quota",
+            id="exhausted-quota",
+        ),
         # OpenRouter rejects a request that its in-flight budget cannot hold
         # before any provider sees it; credits and key limits need the user.
         pytest.param(
@@ -965,8 +973,34 @@ async def test_stream_records_usage_read_by_its_consumer_even_when_the_result_is
         (httpx.Response(500, text="boom"), False, False, "500 boom"),
         (httpx.Response(500, text="boom"), True, True, "500 boom"),
         (httpx.Response(503), False, True, "503"),
+        (
+            httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "message": "Spending limit",
+                        "metadata": {"error_type": "insufficient_quota", "raw": "private"},
+                    }
+                },
+            ),
+            False,
+            False,
+            "Spending limit",
+        ),
+        (
+            httpx.Response(429, json={"error": {"message": "insufficient_quota"}}),
+            False,
+            True,
+            "429",
+        ),
     ],
-    ids=["generation-server-error", "replay-safe-server-error", "bare-status"],
+    ids=[
+        "generation-server-error",
+        "replay-safe-server-error",
+        "bare-status",
+        "quota-code",
+        "free-text",
+    ],
 )
 def test_task_error_response_carries_status_body_and_idempotency_aware_retry(
     response: httpx.Response, idempotent: bool, retryable: bool, detail: str
@@ -975,4 +1009,6 @@ def test_task_error_response_carries_status_body_and_idempotency_aware_retry(
         classify_task_response(response, idempotent=idempotent)
 
     assert raised.value.retryable is retryable
+    assert raised.value.status_code == response.status_code
     assert detail in str(raised.value)
+    assert "private" not in str(raised.value)
