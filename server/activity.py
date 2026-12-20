@@ -63,6 +63,8 @@ class ActivityMonitor:
         self._running: dict[str, JsonObject] = {}
         self._completed: dict[str, tuple[float, JsonObject]] = {}
         self._dismissed: set[str] = set()
+        # A read failure cannot establish that this owner's dismissed work ended.
+        self._dismissible: dict[str, set[str]] = {}
         self._activities: list[JsonObject] = []
         self._task: asyncio.Task[None] | None = None
 
@@ -93,7 +95,8 @@ class ActivityMonitor:
         ids = {entry["id"] for entry in current}
         self._running = {entry["id"]: entry for entry in current if entry["state"] == "running"}
         # Running work clears its dismissal, and so does work that is no longer reported.
-        self._dismissed &= ids - self._running.keys()
+        self._dismissed.intersection_update(set().union(*self._dismissible.values()))
+        self._dismissed.difference_update(self._running)
         self._completed = {
             activity_id: (since, entry)
             for activity_id, (since, entry) in self._completed.items()
@@ -110,31 +113,43 @@ class ActivityMonitor:
 
     def _collect(self) -> list[JsonObject]:
         entries: list[JsonObject] = []
+
+        def record(source: str, rows: list[JsonObject]) -> None:
+            self._dismissible[source] = {
+                row["id"] for row in rows if row["state"] in {"failed", "action_required"}
+            }
+            entries.extend(rows)
+
         for owner in ("speech", "embeddings"):
             try:
                 reports = getattr(self._runtime, owner).local_activities()
             except RuntimeError:
                 continue
-            for report in reports:
-                entries.append(
+            record(
+                owner,
+                [
                     _entry(f"local_setup:{report['target']}", "local_model_install", report)
-                )
+                    for report in reports
+                ],
+            )
         try:
             setups = self._runtime.channel_service.setup_activities()
         except RuntimeError, DatabaseUnavailableError:
-            setups = []
-        for report in setups:
-            channel = report["channel_id"]
-            entries.append(
-                _entry(
-                    f"whatsapp_setup:{channel}",
-                    "whatsapp_setup",
-                    {**report, "label": channel, "target": channel},
+            pass
+        else:
+            channels = []
+            for report in setups:
+                channel = report["channel_id"]
+                channels.append(
+                    _entry(
+                        f"whatsapp_setup:{channel}",
+                        "whatsapp_setup",
+                        {**report, "label": channel, "target": channel},
+                    )
                 )
-            )
+            record("channels", channels)
         recall = self._recall_activity()
-        if recall is not None:
-            entries.append(recall)
+        record("recall", [recall] if recall is not None else [])
         return entries
 
     def _recall_activity(self) -> JsonObject | None:
