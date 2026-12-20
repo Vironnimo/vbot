@@ -185,10 +185,12 @@ async def test_rejected_base64_value_falls_back_to_float_for_the_same_route(stat
 
 
 @pytest.mark.parametrize("fallback", ["float", None])
+@pytest.mark.parametrize("status", [400, 200])
 @respx.mock
 @pytest.mark.asyncio
 async def test_rejection_of_a_remembered_format_restores_the_route_default(
     fallback: str | None,
+    status: int,
 ) -> None:
     accepted = fallback
 
@@ -196,17 +198,20 @@ async def test_rejection_of_a_remembered_format_restores_the_route_default(
         body = json.loads(request.content)
         if "dimensions" in body:
             return httpx.Response(
-                400, json={"error": {"message": "Unsupported parameter: dimensions"}}
+                status,
+                json={
+                    "error": {"code": 400, "param": "dimensions", "message": "Unsupported value."}
+                },
             )
         sent = body.get("encoding_format")
         if sent == accepted:
             return httpx.Response(200, json=_vectors_for(["x"]))
-        message = (
-            "encoding_format is required"
-            if sent is None
-            else f"Unsupported encoding format: {sent}"
-        )
-        return httpx.Response(400, json={"error": {"message": message}})
+        if accepted == "base64":
+            message = "Field required." if sent is None else "Value must be 'base64'."
+            error = {"code": 400, "param": "encoding_format", "message": message}
+        else:
+            error = {"code": 400, "message": f"Unsupported encoding format: {sent}"}
+        return httpx.Response(status, json={"error": error})
 
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(side_effect=respond)
     preference = EmbeddingEncodingPreference()

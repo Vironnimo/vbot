@@ -530,7 +530,7 @@ def classify_in_band_provider_error(
     numeric_code = code if isinstance(code, int) and not isinstance(code, bool) else None
 
     availability = error.get("availability")
-    return classify_in_band_error_type(
+    classified = classify_in_band_error_type(
         detail,
         classifier=classifier,
         numeric_code=numeric_code,
@@ -538,6 +538,12 @@ def classify_in_band_provider_error(
         lenient_unknown=lenient_unknown,
         classify_rejection=classify_rejection,
     )
+    # Keep the rejected field available for request repair even if the
+    # caller omitted the raw body from the failure message.
+    parameter = error.get("param")
+    if isinstance(parameter, str) and parameter:
+        classified._in_band_rejected_parameter = parameter
+    return classified
 
 
 def classify_in_band_error_type(

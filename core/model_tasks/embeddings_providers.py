@@ -132,7 +132,19 @@ _FLOAT_REJECTION = re.compile(
 def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncoding) -> bool:
     if error.status_code not in (400, 415, 422) and not error._in_band_request_rejection:
         return False
+    if error._in_band_rejected_parameter is not None:
+        return error._in_band_rejected_parameter == "encoding_format"
     message = str(error)
+    # HTTP refusals include the structured error in the status detail.
+    # A field can be rejected for being absent as well as for its value.
+    try:
+        body, _ = json.JSONDecoder().raw_decode(message[message.index("{") :])
+    except ValueError, RecursionError:
+        body = None
+    item = body.get("error") if isinstance(body, dict) else None
+    parameter = item.get("param") if isinstance(item, dict) else None
+    if isinstance(parameter, str) and parameter:
+        return parameter == "encoding_format"
     omitted = encoding is None
     if omitted:
         if re.search(
@@ -149,14 +161,6 @@ def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncodi
     ):
         return True
     # FastAPI/Pydantic reports the field path and reason in one validation entry.
-    detail = message[message.find("{") :]
-    try:
-        body, _ = json.JSONDecoder().raw_decode(detail)
-    except ValueError:
-        return False
-    item = body.get("error") if isinstance(body, dict) else None
-    if not omitted and isinstance(item, dict) and item.get("param") == "encoding_format":
-        return True
     errors = body.get("detail") if isinstance(body, dict) else None
     permitted_types = ("missing",) if omitted else ("extra_forbidden", "literal_error", "enum")
     return isinstance(errors, list) and any(

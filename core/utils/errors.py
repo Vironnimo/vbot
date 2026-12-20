@@ -89,6 +89,7 @@ class ProviderError(VBotError):
     public_error_kind: str | None = None
     fallback_scope: Literal["route", "connection"] | None = None
     _in_band_request_rejection: bool = False
+    _in_band_rejected_parameter: str | None = None
 
     def __init__(self, message: str = "", retryable: bool = False) -> None:
         super().__init__(message)
