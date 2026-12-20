@@ -15,6 +15,7 @@
   import Button from '../ui/Button.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
   import { t } from '$lib/i18n.js';
+  import { logEntrySummary } from '$lib/logsView.js';
   import { tooltip } from '$lib/tooltip.js';
 
   let { entry, levelLabel } = $props();
@@ -30,7 +31,7 @@
       ? `${entry.message}\n${entry.continuation}`
       : entry.message,
   );
-  let summary = $derived(entry.message.replace(/\s+/g, ' ').trim());
+  let summary = $derived(logEntrySummary(entry));
   // Prefer the verbatim source line(s) the backend captured so the clipboard
   // gets the entry exactly as written to the file; fall back to the body only
   // if an entry somehow lacks it.

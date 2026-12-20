@@ -38,6 +38,7 @@ const searchHaystacks = new WeakMap();
 // every entry has a unique byte `offset` that increases with that order.
 class LogEntryWindow {
   constructor() {
+    this.file = '';
     this.entries = [];
     // The entries that match the level and search filters.
     this.visible = [];
@@ -103,7 +104,10 @@ export function selectLogFile(state, file) {
 export function replaceLogEntries(state, result) {
   state.selectedFile =
     typeof result?.file === 'string' ? result.file : state.selectedFile;
-  resetWindow(state, logEntriesOf(result), nextBeforeOf(result));
+  resetWindow(state, logEntriesOf(result), nextBeforeOf(result), {
+    preserveLevel: state.entryWindow.file === state.selectedFile,
+  });
+  state.entryWindow.file = state.selectedFile;
   state.loadError = '';
 }
 
@@ -116,7 +120,7 @@ export function mergeLogStreamEvent(state, event) {
   }
 
   if (event?.type === 'reset') {
-    resetWindow(state, logEntriesOf(event), nextBeforeOf(event));
+    replaceLogEntries(state, event);
     return true;
   }
 
@@ -466,6 +470,10 @@ function normalizeSearchText(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+export function logEntrySummary(entry) {
+  return entry.message.replace(/\s+/g, ' ').trim();
+}
+
 function searchHaystack(entry) {
   let haystack = searchHaystacks.get(entry);
   if (haystack !== undefined) {
@@ -479,6 +487,10 @@ function searchHaystack(entry) {
     }
   }
   haystack = parts.join(' ').toLowerCase();
+  if (typeof entry.message === 'string') {
+    const summary = logEntrySummary(entry);
+    if (summary !== entry.message) haystack += '\n' + summary.toLowerCase();
+  }
   searchHaystacks.set(entry, haystack);
   return haystack;
 }

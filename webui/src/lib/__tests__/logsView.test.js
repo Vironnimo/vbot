@@ -158,7 +158,7 @@ describe('logsView state', () => {
     expect(logEntryCount(state)).toBe(0);
   });
 
-  it('keeps the level filter only while the loaded entries include that level', () => {
+  it('keeps the level across snapshots of a file even if its last match ages out', () => {
     const state = createLogsViewState();
     replaceLogEntries(state, {
       file: FILE,
@@ -171,16 +171,26 @@ describe('logsView state', () => {
     setLevelFilter(state, 'warn');
     replaceLogEntries(state, {
       file: FILE,
-      entries: [entry(0, { level: 'info' })],
+      entries: [entry(20, { level: 'info' })],
+      next_before: 20,
     });
-    expect(state.levelFilter).toBe('all');
+    expect(state.levelFilter).toBe('warn');
+    expect(renderedLogEntries(state)).toEqual([]);
 
-    setLevelFilter(state, 'info');
     mergeLogStreamEvent(state, {
       type: 'reset',
       file: FILE,
-      entries: [entry(0, { level: 'warn' })],
+      entries: [entry(30, { level: 'info' })],
+      next_before: 30,
     });
+    expect(state.levelFilter).toBe('warn');
+    expect(renderedLogEntries(state)).toEqual([]);
+    prependOlderLogEntries(state, startOlderLogEntriesLoad(state), {
+      entries: [entry(0, { level: 'warn', message: 'older' })],
+    });
+    expect(messages(state)).toEqual(['older']);
+    selectLogFile(state, 'another');
+    replaceLogEntries(state, { file: 'another', entries: [entry(0)] });
     expect(state.levelFilter).toBe('all');
   });
 
@@ -256,7 +266,7 @@ describe('logsView visible entries', () => {
         entry(20, {
           level: 'warn',
           logger_name: 'vbot.core.worker',
-          message: 'Retry soon',
+          message: 'Retry\t  soon',
         }),
       ],
     });
@@ -266,7 +276,11 @@ describe('logsView visible entries', () => {
 
     setLevelFilter(state, levelOptionValue());
     setSearchText(state, '  WORKER retry ');
-    expect(messages(state)).toEqual(['Retry soon']);
+    expect(messages(state)).toEqual(['Retry\t  soon']);
+    for (const needle of ['retry soon', 'retry\t  soon']) {
+      setSearchText(state, needle);
+      expect(messages(state)).toEqual(['Retry\t  soon']);
+    }
 
     for (const needle of ['09:00:01', 'error', 'failed', 'traceback']) {
       setSearchText(state, needle);
