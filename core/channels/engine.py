@@ -293,6 +293,7 @@ class ChannelConversationEngine:
         conversation: ConversationFacts,
         message_text: str,
         *,
+        rendered_text: str | None = None,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: InboundClaim | None = None,
@@ -302,7 +303,7 @@ class ChannelConversationEngine:
         prepared_command = self._command_dispatcher.prepare(message_text)
         if await self._reject_group_keys(
             conversation,
-            ((conversation, message_text),),
+            ((conversation, message_text), (conversation, rendered_text)),
             observed_context,
             command=prepared_command,
         ):
@@ -364,11 +365,13 @@ class ChannelConversationEngine:
                 return False
             return True
 
+        # Hidden link targets are content, never Command arguments or wake words.
+        content = rendered_text or message_text
         if not self._access.should_respond(conversation, (message_text,)):
             if self._config.observe_unaddressed and conversation.kind == "group":
                 return await self._enqueue_observed_message(
                     conversation,
-                    _format_observed_message(conversation, message_text),
+                    _format_observed_message(conversation, content),
                     inbox_claim=inbox_claim,
                 )
             return False
@@ -378,7 +381,7 @@ class ChannelConversationEngine:
             conversation.chat_id,
             _QueuedInboundMessage(
                 conversation=conversation,
-                message=MessageFacts(content=message_text),
+                message=MessageFacts(content=content),
                 raw_message=raw_message,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
@@ -395,6 +398,7 @@ class ChannelConversationEngine:
         *,
         quote_source: Any | None = None,
         companion_text: str | None = None,
+        rendered_companion: str | None = None,
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
         observation_body: str | None = None,
@@ -424,6 +428,7 @@ class ChannelConversationEngine:
             conversation,
             (
                 (companion, normalized_companion),
+                (companion, rendered_companion),
                 *(
                     (replace(conversation, message_id=source), caption)
                     for source, caption in zip(sources, caption_texts, strict=True)
@@ -471,7 +476,9 @@ class ChannelConversationEngine:
                 messages=tuple(raw_messages),
                 message_ids=sources,
                 raw_message=quote_source,
-                companion_text=normalized_companion,
+                companion_text=rendered_companion.strip()
+                if rendered_companion
+                else normalized_companion,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
             inbox_claim,

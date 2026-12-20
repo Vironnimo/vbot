@@ -15,7 +15,7 @@ from core.channels.adapter import (
 from core.utils.logging import get_logger
 
 from ._telegram_inbox import TelegramInboxClaim
-from ._telegram_messages import _parse_message_id, _telegram_message_id
+from ._telegram_messages import _linked_text, _parse_message_id, _telegram_message_id
 
 _LOGGER = get_logger("channels.telegram")
 _ALBUM_FLUSH_SECONDS = 0.5
@@ -29,6 +29,7 @@ type _AlbumKey = tuple[str, str]
 class _PendingForwardComment:
     conversation: ConversationFacts
     text: str
+    rendered: str | None
     message_id: int
     raw_message: Any
     claim: TelegramInboxClaim | None
@@ -160,6 +161,7 @@ class TelegramInboundBuffer:
             messages,
             message_ids=tuple(_telegram_message_id(message) for message in messages),
             companion_text=comment.text if comment else None,
+            rendered_companion=comment.rendered if comment else None,
             companion_message_id=comment.conversation.message_id if comment else None,
             inbox_claim=claim,
         )
@@ -196,11 +198,17 @@ class TelegramInboundBuffer:
         claim: TelegramInboxClaim | None = None,
     ) -> None:
         message_id = _parse_message_id(conversation.message_id)
+        rendered = (
+            _linked_text(message_text, getattr(raw_message, "entities", None))
+            if message_text == getattr(raw_message, "text", None)
+            else None
+        )
         if message_id is None:
             await self.flush_chat(conversation.chat_id)
             await self._text_handler(
                 conversation,
                 message_text,
+                rendered_text=rendered,
                 raw_message=raw_message,
                 inbox_claim=claim,
             )
@@ -213,6 +221,7 @@ class TelegramInboundBuffer:
         self._pending_forward_comments[conversation.chat_id] = _PendingForwardComment(
             conversation=conversation,
             text=message_text,
+            rendered=rendered,
             message_id=message_id,
             raw_message=raw_message,
             claim=claim,
@@ -271,6 +280,7 @@ class TelegramInboundBuffer:
         await self._text_handler(
             pending.conversation,
             pending.text,
+            rendered_text=pending.rendered,
             raw_message=pending.raw_message,
             inbox_claim=pending.claim,
         )

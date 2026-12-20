@@ -442,7 +442,7 @@ class TelegramTransport:
         """Convert one raw Telegram message into canonical content blocks."""
         blocks: list[ContentBlock] = []
 
-        caption = _extract_caption(raw_message)
+        caption = _extract_caption(raw_message, include_links=True)
         if caption is not None:
             blocks.append(TextBlock(type="text", text=caption))
 

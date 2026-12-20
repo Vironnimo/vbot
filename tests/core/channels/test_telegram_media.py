@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import NetworkError
 
+import core.channels._conversation_content as content
 import core.channels._telegram_inbound as telegram_inbound
 from core.attachments import AttachmentStore
 from core.channels._telegram_transport import _INBOUND_FILE_READ_TIMEOUT_SECONDS
@@ -165,7 +166,14 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     )
     bot.get_file.return_value = telegram_file(payload)
 
-    await adapter._handle_inbound_media(make_media_update(caption=" check this ", **media), None)
+    update = make_media_update(
+        caption=" \U0001f4d8 check this ",
+        caption_entities=[
+            SimpleNamespace(type="text_link", offset=4, length=10, url="https://east.test")
+        ],
+        **media,
+    )
+    await adapter._handle_inbound_media(update, None)
     await drain_chat_queue(adapter, 12345)
 
     # Telegram may answer getFile only after fetching a fresh upload, so it gets
@@ -173,7 +181,7 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     bot.get_file.assert_awaited_once_with(file_id, read_timeout=_INBOUND_FILE_READ_TIMEOUT_SECONDS)
     assert _INBOUND_FILE_READ_TIMEOUT_SECONDS > 5
     [[caption, block]] = _run_contents(trigger)
-    assert caption == TextBlock(type="text", text="check this")
+    assert caption == TextBlock(type="text", text="\U0001f4d8 [check this](https://east.test)")
     assert isinstance(block, block_type)
     assert (block.media_type, block.filename) == (media_type, filename)
     assert store.get(block.attachment_id).media_type == media_type
@@ -215,15 +223,14 @@ async def test_a_group_text_upload_with_a_key_is_refused_before_storage(
             "persistent-network-error",
             {"voice": _media()},
             4,
-            "Sorry, the messaging platform couldn't download the attached file after "
-            "several attempts. Please resend it.",
+            content._MEDIA_DOWNLOAD_FAILED_REPLY,
         ),
-        ("oversized", {"photo": photo("u1")}, 1, "Sorry, this file is too large to process."),
+        ("oversized", {"photo": photo("u1")}, 1, content._FILE_TOO_LARGE_REPLY),
         (
             "unsupported-type",
             {"document": _media(file_name="archive.zip")},
             1,
-            "Sorry, this file type isn't supported yet.",
+            content._UNSUPPORTED_FILE_REPLY,
         ),
     ],
     ids=["transient-network-error", "persistent-network-error", "oversized", "unsupported-type"],

@@ -321,11 +321,18 @@ async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
         tmp_path, monkeypatch, allowed_chat_ids=[12345], trigger_run=trigger, clock=clock
     )
 
-    await adapter._handle_inbound_message(make_update(text="hello", message_id=700), None)
+    update = make_update(text="\U0001f4d8 Plan / Plan", message_id=700)
+    update.effective_message.entities = [
+        SimpleNamespace(type="text_link", offset=3, length=4, url="https://east.test"),
+        SimpleNamespace(type="text_link", offset=10, length=4, url="https://west.test"),
+    ]
+    await adapter._handle_inbound_message(update, None)
     await clock.advance(telegram_inbound._FORWARD_COMMENT_SETTLE_SECONDS)
     await drain_chat_queue(adapter, 12345)
 
-    assert _run_texts(trigger) == ["hello"]
+    assert _run_texts(trigger) == [
+        "\U0001f4d8 [Plan](https://east.test) / [Plan](https://west.test)"
+    ]
     await adapter.stop()
 
 
@@ -486,9 +493,44 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
             },
             "[poll] Lunch?\n- Yes\n- No",
         ),
+        (
+            {
+                "poll": SimpleNamespace(
+                    question="Lunch?",
+                    is_closed=True,
+                    options=[
+                        SimpleNamespace(text="Yes", voter_count=4),
+                        SimpleNamespace(text="No", voter_count=1),
+                    ],
+                )
+            },
+            "[poll] Lunch? (closed)\n- Yes (4 votes)\n- No (1 vote)",
+        ),
+        (
+            {
+                "poll": SimpleNamespace(
+                    question="Lunch?",
+                    is_closed=False,
+                    options=[
+                        SimpleNamespace(text="Yes", voter_count=0),
+                        SimpleNamespace(text="No"),
+                    ],
+                )
+            },
+            "[poll] Lunch? (open)\n- Yes (0 votes)\n- No",
+        ),
         ({}, None),
     ],
-    ids=["location", "venue", "contact", "contact-name-only", "poll", "nothing-renderable"],
+    ids=[
+        "location",
+        "venue",
+        "contact",
+        "contact-name-only",
+        "poll",
+        "closed-poll",
+        "open-poll",
+        "nothing-renderable",
+    ],
 )
 async def test_structured_messages_reach_the_agent_as_text(
     tmp_path: Path,

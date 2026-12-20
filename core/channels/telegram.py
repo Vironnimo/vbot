@@ -62,6 +62,7 @@ from ._telegram_messages import (
     _parse_message_id,
     _parse_platform_target,
     _parse_start_command,
+    _render_poll,
     _render_structured_message,
     _telegram_bot_display_name,
     _telegram_message_id,
@@ -622,14 +623,18 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message is None:
             return
 
-        rendered_text = _render_structured_message(message)
-        if rendered_text is None:
+        text = _render_structured_message(message)
+        if text is None:
             return
 
         conversation = await self._with_reply_origin(conversation, message)
         await self._inbound.flush_chat(conversation.chat_id)
         await self._engine.handle_inbound_text(
-            conversation, rendered_text, raw_message=message, inbox_claim=claim
+            conversation,
+            text,
+            rendered_text=_render_poll(getattr(message, "poll", None)),
+            raw_message=message,
+            inbox_claim=claim,
         )
 
     async def _handle_chat_migration(self, update: Any, claim: TelegramInboxClaim | None) -> None:
