@@ -1294,7 +1294,9 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
             "nb.ipynb",
             ipynb_bytes(),
             "(Jupyter notebook)]:\n# Cell 1 [markdown]\n# Title\nintro\n\n# Cell 2 [code]\n"
-            "print('hi')\n\n# Output of cell 2\nsaved text\n\n# Output of cell 2\nvalue42",
+            "print('hi')\n\n# Output of cell 2\nsaved text\n\n# Output of cell 2\nvalue42"
+            "\n\n# Output of cell 2\nline 1\nValueError: ProbeSouth"
+            "\n\n# Output of cell 2\nOSError: ProbeFallback",
         ),
         (
             "paper.pdf",
@@ -1370,13 +1372,14 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
     path = tmp_path / "partial.xlsx"
     extra = (
         '<row r="3"><c t="s"><v>-1</v></c><c t="s"><v>-2</v></c>'
-        '<c t="s"><v>2</v></c><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>'
+        '<c t="s"><v>2</v></c><c t="s"><v>0_1</v></c><c t="s"><v>\u0661</v></c>'
+        '<c t="s"><v>00</v></c><c t="s"><v>+001</v></c></row>'
     )
     path.write_bytes(xlsx_bytes(extra_rows=extra, missing_sheet=True))
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
     result = await read(tmp_path, {"path": path.name}, context=ctx)
-    assert result["data"]["content"].endswith("\n\t\t\tName\tAge")
-    for part in ("South", "People!A3", "People!B3", "People!C3"):
+    assert result["data"]["content"].endswith("\n\t\t\t\t\tName\tAge")
+    for part in ("South", "People!A3", "People!B3", "People!C3", "People!D3", "People!E3"):
         assert part in result["data"]["note"]
     for pattern in ("South", "Bob"):
         search = await read(tmp_path, {"path": path.name, "pattern": pattern}, context=ctx)

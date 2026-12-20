@@ -267,6 +267,17 @@ def _notebook_text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _notebook_error(output: dict[str, object]) -> str:
+    # Unlike a stream's text fragments, traceback entries are distinct lines.
+    trace = output.get("traceback")
+    if isinstance(trace, list):
+        text = "\n".join(line for line in trace if isinstance(line, str))
+        if text.strip():
+            return text
+    parts = (_notebook_text(output.get(key)) for key in ("ename", "evalue"))
+    return ": ".join(part for part in parts if part)
+
+
 def _extract_ipynb(data: bytes) -> str:
     """Render a notebook as ``# Cell N [type]`` blocks joined by blank lines."""
     try:
@@ -298,6 +309,8 @@ def _extract_ipynb(data: bytes) -> str:
                 continue
             if output.get("output_type") == "stream":
                 text = _notebook_text(output.get("text"))
+            elif output.get("output_type") == "error":
+                text = _notebook_error(output)
             elif isinstance(bundle := output.get("data"), dict):
                 text = _notebook_text(bundle.get("text/plain"))
             else:
@@ -609,11 +622,15 @@ def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | No
     if not value and formula:
         return "=" + formula
     if cell_type == "s":
+        # Python int also accepts digit separators and non-ASCII numerals.
+        digits = value.strip(" \t\r\n").removeprefix("+")
+        if not digits.isascii() or not digits.isdecimal():
+            return None
         try:
-            index = int(value)
+            index = int(digits.lstrip("0") or "0")
         except ValueError:
             return None
-        return shared_strings[index] if 0 <= index < len(shared_strings) else None
+        return shared_strings[index] if index < len(shared_strings) else None
     if cell_type == "inlineStr":
         return inline
     return value

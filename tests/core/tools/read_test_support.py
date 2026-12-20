@@ -213,6 +213,18 @@ def ipynb_bytes() -> bytes:
                         "output_type": "execute_result",
                         "data": {"text/plain": "value42", "image/png": "ignored"},
                     },
+                    {
+                        "output_type": "error",
+                        "ename": "ValueError",
+                        "evalue": "ProbeSouth",
+                        "traceback": ["line 1", "ValueError: ProbeSouth"],
+                    },
+                    {
+                        "output_type": "error",
+                        "ename": "OSError",
+                        "evalue": "ProbeFallback",
+                        "traceback": [],
+                    },
                 ],
             },
         ]
