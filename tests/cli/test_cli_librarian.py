@@ -93,7 +93,12 @@ _STATUS = {
 def test_librarian_status_reports_the_passes_and_how_to_undo_the_last_one(
     rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance
 ) -> None:
-    failed = {**_LAST_PASS, "outcome": "failed", "consolidation": "failed"}
+    failed = {
+        **_LAST_PASS,
+        "outcome": "failed",
+        "consolidation": "failed",
+        "history_incomplete": True,
+    }
     rpc.reply("librarian.status", {**_STATUS, "passes": [_LAST_PASS, _EARLIER_PASS]})
     rpc.reply("librarian.status", {**_STATUS, "last_pass": failed, "changes": []})
 
@@ -147,6 +152,7 @@ def test_librarian_status_reports_the_passes_and_how_to_undo_the_last_one(
         "  archived 1 unused skills",
     ]
     assert "  merge: did not finish (3 skills it may change)" in out.splitlines()
+    assert "saved pass" in out and "changed no skill" not in out
 
 
 @pytest.mark.parametrize("as_json", [False, True])

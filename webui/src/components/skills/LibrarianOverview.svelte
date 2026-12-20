@@ -94,6 +94,8 @@
       parts.push(t('skills.overview.mergedCount', { count: pass.merged }));
     if (pass.archived)
       parts.push(t('skills.overview.archivedCount', { count: pass.archived }));
+    if (pass.history_incomplete)
+      parts.push(t('skills.librarian.incompleteHistory'));
     return parts.join(' · ') || t('skills.overview.noChanges');
   }
 

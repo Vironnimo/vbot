@@ -138,6 +138,9 @@ export default Object.freeze({
   'calendar.dayRun': '1 Run',
   'calendar.dayRuns': '{count} Runs',
   'calendar.convert': 'Convert to calendar reminder',
+  'calendar.convertFixedZone': 'Convert to reminder (fixed to {zone})',
+  'calendar.conversionZoneNotice':
+    'A converted reminder stays on {zone} time even if the application time zone changes.',
   'calendar.converted': 'Calendar reminder created.',
   'calendar.errors.convert': 'The Automation could not be converted.',
   'calendar.form.appointment': 'Appointment',

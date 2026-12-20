@@ -350,31 +350,14 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     if action in WINDOW_ACTIONS:
         _read_window(normalized, problems)
     elif action in {"get", "search"}:
-        if action == "get" and original_start is not None:
-            normalized["original_start"] = original_start
-        if action == "search" and "id" in normalized:
-            normalized["action"] = "get"
         if "title" in normalized and "query" not in normalized:
             normalized["query"] = normalized.pop("title")
-        if action == "search" and any(
-            name in normalized for name in ("time_min", "time_max", "start", "end", WHEN_FIELD)
-        ):
-            # A bounded text search asks for matching occurrences.
-            normalized["action"] = "list"
-            _read_window(normalized, problems)
-        else:
-            for name in CHANGE_FIELDS:
-                normalized.pop(name, None)
+        for name in CHANGE_FIELDS:
+            normalized.pop(name, None)
     else:
         _read_event(normalized, original_start, problems)
-    if (
-        action == "list"
-        and "id" in normalized
-        and not any(name in normalized for name in ("time_min", "time_max", WHEN_FIELD))
-    ):
-        normalized["action"] = "get"
-        if original_start is not None:
-            normalized["original_start"] = original_start
+    if action in ("get", "list") and "id" in normalized and original_start is not None:
+        normalized["original_start"] = original_start
     if problems.texts or problems.choice:
         known = set(contract.input_schema["properties"])
         for key in normalized:
@@ -769,7 +752,13 @@ def _read_action(arguments: dict[str, Any], reminder: dict[str, str] | None) -> 
             action = "search"
         else:
             action = "list"
-        arguments["action"] = action
+    if action in ("list", "search"):
+        # Settle the read before interpreting local bounds in the requested zone.
+        if any(name in arguments for name in ("time_min", "time_max", "start", "end", WHEN_FIELD)):
+            action = "list"
+        elif "id" in arguments:
+            action = "get"
+    arguments["action"] = action
     if reminder is not None and action in {"create", "update"}:
         when = arguments.pop(WHEN_FIELD, None)
         if isinstance(when, str) and "schedule" not in reminder:
@@ -811,8 +800,15 @@ def _read_event(arguments: dict[str, Any], original_start: str | None, problems:
     """create, update and delete: an event's times, rule and the occurrence they name."""
     action = arguments["action"]
     when = arguments.pop(WHEN_FIELD, None)
-    if isinstance(when, str) and "start" not in arguments and _is_time(when):
-        arguments["start"] = when.strip()
+    if isinstance(when, str) and _is_time(when):
+        when = when.strip()
+        if "start" not in arguments:
+            arguments["start"] = when
+        elif action in {"create", "update"} and not _same_time(arguments["start"], when):
+            raise ToolContractError(
+                REFUSAL_PREFIX + f'start "{arguments["start"]}" and when "{when}" disagree. '
+                "Send only the intended start."
+            )
     for name in ("time_min", "time_max", "query"):
         arguments.pop(name, None)
     if original_start is not None:
@@ -917,8 +913,12 @@ __all__ = [
 ]
 
 
-def _same_time(left: Any, right: str) -> bool:
+def _same_time(left: object, right: str) -> bool:
     if not isinstance(left, str):
+        return False
+    left = left.strip()
+    # A date and midnight on that date have different calendar semantics.
+    if bool(_DATE.match(left)) != bool(_DATE.match(right)):
         return False
     try:
         return datetime.fromisoformat(left) == datetime.fromisoformat(right)

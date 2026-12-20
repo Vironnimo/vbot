@@ -29,10 +29,12 @@ _CHAT = CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat-42
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["offline", "unsent", "uncertain", "interrupted"])
+@pytest.mark.parametrize("failure", ["offline", "unsent", "throttled", "uncertain", "interrupted"])
 async def test_notifications_survive_restart_without_repeating_a_completed_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
+    now = cron_timing._utc_now()
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: now)
     service, trigger = make_service(tmp_path)
     chats = FakeChats()
     service.set_chat_delivery(chats)
@@ -51,7 +53,12 @@ async def test_notifications_survive_restart_without_repeating_a_completed_run(
         send_error = (
             asyncio.CancelledError()
             if failure == "interrupted"
-            else ChannelError("Transport unavailable", possibly_delivered=failure == "uncertain")
+            else ChannelError(
+                "Transport unavailable",
+                possibly_delivered=failure == "uncertain",
+                retryable=failure == "throttled",
+                retry_after=172800 if failure == "throttled" else None,
+            )
         )
         monkeypatch.setattr(chats, "send", AsyncMock(side_effect=send_error))
     assert (await service._execution._trigger_job_run(job)).succeeded
@@ -76,9 +83,9 @@ async def test_notifications_survive_restart_without_repeating_a_completed_run(
     recovered, recovered_trigger = make_service(tmp_path)
     recovered_chats = FakeChats()
     recovered.set_chat_delivery(recovered_chats)
-    now = cron_timing._utc_now()
-    monkeypatch.setattr(cron_timing, "_utc_now", lambda: now + timedelta(seconds=60))
+    retry = now + timedelta(seconds=172800 if failure == "throttled" else 30)
     if failure == "offline":
+        now = retry
         delivered = asyncio.Event()
         original_send = recovered_chats.send
 
@@ -93,6 +100,11 @@ async def test_notifications_survive_restart_without_repeating_a_completed_run(
         await asyncio.wait_for(delivered.wait(), timeout=1)
     else:
         recovered.list_jobs()
+        if failure in {"unsent", "throttled"}:
+            now = retry - timedelta(seconds=1)
+            await recovered._notifications.flush()
+            assert recovered_chats.sent == []
+        now = retry
     await recovered._notifications.flush()
     if failure in {"uncertain", "interrupted"}:
         assert recovered_chats.sent == []

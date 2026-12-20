@@ -346,7 +346,7 @@
           >{t('skills.revert.togetherAction')}</Button
         >
       </details>
-    {:else}
+    {:else if !lastPass.history_incomplete}
       <p class="skills-page-note">{t('skills.librarian.noChanges')}</p>
     {/if}
   {/if}

@@ -116,7 +116,7 @@ class LibrarianUnavailableError(LibrarianError):
 
 
 class LibrarianStateError(LibrarianError):
-    """The Agent's ``librarian.json`` cannot be read; no pass runs until it is fixed."""
+    """The Agent's pass state or the Skill history needed for a report cannot be read."""
 
 
 @dataclass(frozen=True)

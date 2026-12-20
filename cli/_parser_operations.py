@@ -178,7 +178,8 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         "id",
         metavar="<job-id>",
         help="Exact Automation id. In automation show, can_convert_to_reminder "
-        "indicates an eligible schedule.",
+        "indicates an eligible schedule. For recurring jobs, reminder_fixed_timezone "
+        "is the time zone the reminder keeps if the application time zone changes.",
     )
 
     create_parser = _add_command_parser(

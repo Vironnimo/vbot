@@ -355,7 +355,11 @@ async def test_reminder_creation_and_conversion_preserve_the_job(
         schedule_type="cron",
         cron_expression="0 10 15 * *",
     )
+    jobs = (await rpc_result(state, "automation.list"))["jobs"]
+    offered = next(item for item in jobs if item["id"] == job.id)
+    assert offered["reminder_fixed_timezone"] == "Europe/Berlin"
     result = await rpc_result(state, "automation.convert_to_reminder", id=job.id)
+    assert result["event"]["tz_name"] == offered["reminder_fixed_timezone"]
     assert result["event"]["rrule"] == "FREQ=MONTHLY;BYMONTHDAY=15"
     assert result["event"]["kind"] == "reminder"
     assert result["job"]["id"] == job.id and result["job"]["prompt"] == job.prompt
@@ -382,6 +386,39 @@ async def test_reminder_creation_and_conversion_preserve_the_job(
         await rpc_error(state, "automation.convert_to_reminder", id=skipped.id)
         assert cron.get_job(skipped.id) == skipped
     assert len(service.list_events()) == 3
+    service.set_timezone("America/New_York")
+    cron.set_timezone("America/New_York")
+    assert service.get_event(result["event"]["id"]).tz_name == offered["reminder_fixed_timezone"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start", "eligible"),
+    [
+        ("9000-12-31T22:59:00Z", True),
+        ("9000-12-31T23:00:00Z", False),  # Already January in the event zone.
+        ("9999-12-31T23:00:00Z", False),
+    ],
+)
+async def test_reminder_conversion_checks_calendar_year_in_the_event_zone(
+    state: SimpleNamespace, tmp_path: Path, start: str, eligible: bool
+) -> None:
+    from tests.core.automation.cron_test_support import make_service
+
+    service = state.runtime.calendar_service
+    cron, _ = make_service(tmp_path, calendar=service, tz="Europe/Berlin")
+    state.runtime.cron_service = cron
+    job = await cron.create_job(agent_id="main", prompt="Call", schedule_type="once", run_at=start)
+    [offered] = (await rpc_result(state, "automation.list"))["jobs"]
+    assert offered["can_convert_to_reminder"] is eligible
+    assert "reminder_fixed_timezone" not in offered
+    if eligible:
+        converted = await rpc_result(state, "automation.convert_to_reminder", id=job.id)
+        assert converted["event"]["start"] == "9000-12-31T23:59:00"
+    else:
+        await rpc_error(state, "automation.convert_to_reminder", id=job.id)
+        assert cron.get_job(job.id) == job
+        assert not service.list_events()
 
 
 @pytest.mark.asyncio

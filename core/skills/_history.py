@@ -290,6 +290,7 @@ class _Lineage:
 @dataclass
 class _Log:
     signature: tuple[int, int, int, int] | None
+    skipped: int = 0
     revisions: list[SkillRevision] = field(default_factory=list)
     by_id: dict[int, SkillRevision] = field(default_factory=dict)
     # Byte span of each revision's line, for reading its stored texts back.
@@ -318,11 +319,18 @@ class SkillHistory:
         self, skill: str | None = None, *, package: str | None = None
     ) -> list[SkillRevision]:
         """Return revisions by package or recorded Skill name, oldest first."""
+        revisions, _ = self.read_revisions(skill, package=package)
+        return revisions
+
+    def read_revisions(
+        self, skill: str | None = None, *, package: str | None = None
+    ) -> tuple[list[SkillRevision], int]:
+        """Return readable revisions and the number of skipped lines in the same log."""
         with self._lock():
-            revisions = self._load().revisions
+            log = self._load()
             if package is not None:
-                return [r for r in revisions if r.package_name == package]
-            return [r for r in revisions if skill is None or r.skill == skill]
+                return [r for r in log.revisions if r.package_name == package], log.skipped
+            return [r for r in log.revisions if skill is None or r.skill == skill], log.skipped
 
     def revision(self, revision_id: int) -> SkillRevision | None:
         with self._lock():
@@ -575,20 +583,19 @@ class SkillHistory:
                 content = self.path.read_bytes()
             except OSError as exc:
                 raise SkillHistoryError(f"failed to read Skill history {self.path}: {exc}") from exc
-            skipped = 0
             start = 0
             for line in content.split(b"\n"):
                 end = start + len(line)
                 if line.strip():
                     revision = _parse_revision(line)
                     if revision is None or revision.id in log.by_id:
-                        skipped += 1
+                        log.skipped += 1
                     else:
                         _advance(log, revision, (start, end))
                 start = end + 1
-            if skipped:
+            if log.skipped:
                 _LOGGER.warning(
-                    "Skipped %d unreadable Skill history lines in %s", skipped, self.path
+                    "Skipped %d unreadable Skill history lines in %s", log.skipped, self.path
                 )
         self._logs[self._key] = log
         return log

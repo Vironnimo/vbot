@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from core.automation import _cron_schedule
 from core.automation._cron_jobs import MAX_EVENT_OFFSET_MINUTES, CronJobValidationError
 from core.calendar import CalendarValidationError
+from core.calendar.recurrence import is_event_year
 from core.utils.timestamps import named_timezone
 
 if TYPE_CHECKING:
@@ -119,18 +120,22 @@ def convertible_reminder(
     if start.microsecond:
         return None
     fields: dict[str, Any] = {"title": job.name, "kind": "reminder", "start": next_fire}
+    zone = "UTC" if job.schedule_type == "interval" else cron.system_timezone_name()
     if job.schedule_type != "once":
         rule = _calendar_rule(job)
         if rule is None:
             return None
         fields["rrule"] = rule
-    if job.schedule_type == "interval":
-        fields["timezone"] = "UTC"
-    elif job.schedule_type == "cron":
+        fields["timezone"] = zone
+    try:
+        local = start.astimezone(named_timezone(zone))
+    except OverflowError:
+        return None
+    if not is_event_year(local.year):
+        return None
+    if job.schedule_type == "cron":
         # A gap-shifted first tick must retain its nominal hour for later occurrences.
-        fields["timezone"] = cron.system_timezone_name()
         minute, hour, *_ = (job.cron_expression or "").split()
-        local = start.astimezone(named_timezone(fields["timezone"]))
         if (local.hour, local.minute) != (int(hour), int(minute)):
             return None
     if not cron.ready_for_reminder_conversion(job):

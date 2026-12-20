@@ -116,7 +116,8 @@ def _normalize(arguments: Any) -> Any:
         arguments,
         enum_fields=("action",),
         field_aliases=_FIELDS,
-        placeholder_as_omitted=("id", "cursor", "limit", "timeout", "project"),
+        placeholder_as_omitted=("id", "cursor", "limit", "timeout"),
+        empty_as_omitted=("project",),
         wrapping_fields=("arguments", "parameters"),
     )
     if isinstance(normalized, dict):
@@ -130,7 +131,7 @@ def _normalize(arguments: Any) -> Any:
             }
             for field in unused.get(action, ()):
                 normalized.pop(field, None)
-        for field in ("cursor", "limit", "timeout", "project"):
+        for field in ("cursor", "limit", "timeout"):
             if is_placeholder(normalized.get(field)):
                 normalized.pop(field, None)
         for key in ("agent", "agent_id"):

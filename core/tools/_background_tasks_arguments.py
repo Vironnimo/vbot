@@ -199,11 +199,11 @@ def _set_aside_no_effect_fields(arguments: dict[str, Any]) -> None:
     no_effect: dict[str, str] = dict(earlier) if isinstance(earlier, dict) else {}
     waits = not any(spelling(key) == "block" and not _asks(value) for key, value in fields.items())
     for key, value in fields.items():
-        if not _asks(value):
-            continue
         if spelling(key) in _FILTER_FIELDS:
-            no_effect[key] = NO_EFFECT_FILTER
-        elif waits:
+            # Even "false", "0" or punctuation can be the requested pattern.
+            if (isinstance(value, str) and value) or _asks(value):
+                no_effect[key] = NO_EFFECT_FILTER
+        elif waits and _asks(value):
             no_effect[key] = NO_EFFECT_WAIT
     if no_effect:
         arguments[NO_EFFECT_FIELDS] = no_effect

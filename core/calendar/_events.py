@@ -20,7 +20,12 @@ from typing import Any, cast
 
 from core.calendar._time import _resolve_zone, _utc_now_iso, endpoints_match_zone
 from core.calendar.errors import CalendarReadError, CalendarStorageError, CalendarValidationError
-from core.calendar.recurrence import FIRST_EVENT_YEAR, LAST_EVENT_YEAR, normalize_rrule
+from core.calendar.recurrence import (
+    FIRST_EVENT_YEAR,
+    LAST_EVENT_YEAR,
+    is_event_year,
+    normalize_rrule,
+)
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -639,7 +644,7 @@ def _check_span(start: datetime, end: datetime, *, all_day: bool, point: bool) -
 
 
 def _check_year(year: int, field_name: str) -> None:
-    if not FIRST_EVENT_YEAR <= year <= LAST_EVENT_YEAR:
+    if not is_event_year(year):
         raise CalendarValidationError(
             f"{field_name} must be between the years {FIRST_EVENT_YEAR} and {LAST_EVENT_YEAR}"
         )

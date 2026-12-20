@@ -708,6 +708,7 @@ def _event_time_fields(event_time: str) -> JsonObject:
 def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
     event = cron_service.bound_event(job) if job.schedule_type == "event" else None
     next_fire = cron_service.next_fire_at(job)
+    reminder = convertible_reminder(cron_service, job, next_fire)
     return {
         "id": job.id,
         "agent_id": job.agent_id,
@@ -766,7 +767,12 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
         "last_check_error": job.last_check_error,
         "consecutive_failures": job.consecutive_failures,
         "next_fire_at": next_fire,
-        "can_convert_to_reminder": convertible_reminder(cron_service, job, next_fire) is not None,
+        "can_convert_to_reminder": reminder is not None,
+        **(
+            {"reminder_fixed_timezone": reminder["timezone"]}
+            if reminder is not None and "timezone" in reminder
+            else {}
+        ),
         "created_at": job.created_at,
         # A webhook job's URL and requests; null for another schedule.
         "webhook": _webhook_response(cron_service, job),

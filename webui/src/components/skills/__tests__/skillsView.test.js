@@ -1548,7 +1548,12 @@ describe('Skills manager', () => {
           running: true,
           running_since: '2026-10-01T09:00:00.000000Z',
           running_session_id: 'lib-2',
-          last_pass: { ...mainStatus.last_pass, outcome: 'interrupted' },
+          last_pass: {
+            ...mainStatus.last_pass,
+            outcome: 'interrupted',
+            history_incomplete: true,
+          },
+          changes: [],
         };
       if (method === 'librarian.run')
         throw Object.assign(new Error('busy-sentinel'), {
@@ -1692,6 +1697,12 @@ describe('Skills manager', () => {
       'Result',
       t('skills.librarian.resultInterrupted'),
     ]);
+    expect(section().textContent).toContain(
+      t('skills.librarian.incompleteHistory'),
+    );
+    expect(section().textContent).not.toContain(
+      t('skills.librarian.noChanges'),
+    );
     expect(button('Run now', section()).disabled).toBe(true);
 
     // Another Agent with no pass yet; its Run is refused while it works.

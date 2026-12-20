@@ -936,6 +936,13 @@ async def test_an_unconfirmed_stop_names_what_still_ran_and_how_to_retry(
         ),
         ({"task_id": "{id}", "block": False, "timeout": 30000}, "looked-at", ()),
         ({"bash_id": "{id}", "filter": "error"}, "looked-at", (("filter",),)),
+        (
+            {"action": "status", "id": "{id}", "filter": "false", "block": False},
+            "running",
+            (("filter",),),
+        ),
+        ({"action": "status", "id": "{id}", "grep": "0"}, "running", (("grep",),)),
+        ({"action": "status", "id": "{id}", "filter": "null"}, "running", (("filter",),)),
         ({"task_id": "sub_child", "filter": "error"}, "subagent-looked-at", (("filter",),)),
         ({"action": "status", "id": "{id}", "wait": True}, "running", (("wait",),)),
     ],
@@ -949,6 +956,9 @@ async def test_an_unconfirmed_stop_names_what_still_ran_and_how_to_retry(
         "TaskOutput-block",
         "TaskOutput-no-block",
         "BashOutput-filter",
+        "filter-literal-false",
+        "grep-literal-zero",
+        "filter-literal-null",
         "TaskOutput-filter-subagent",
         "wait-field",
     ],
@@ -986,7 +996,7 @@ async def test_other_harnesses_shapes_reach_the_intended_action(
     if subagent:
         # What the Sub-Agent did is in its activity log, where the Agent can search it.
         assert "/tmp/sub_child.md" in notes[0]
-    elif "filter" in sent:
+    elif "filter" in sent or "grep" in sent:
         # The complete output is where the Agent can search it.
         output_file(notes[0])
 

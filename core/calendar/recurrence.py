@@ -71,6 +71,11 @@ _MAX_YEAR = 9999
 _RULE_EXAMPLE = "such as FREQ=WEEKLY;BYDAY=MO,WE"
 
 
+def is_event_year(year: int) -> bool:
+    """Whether Calendar accepts a start in this year in the event's own zone."""
+    return FIRST_EVENT_YEAR <= year <= LAST_EVENT_YEAR
+
+
 def parse_date_string(value: object, *, field_name: str) -> date:
     """Parse a strict ``YYYY-MM-DD`` calendar date."""
     if not isinstance(value, str) or not value.strip():
@@ -407,7 +412,7 @@ def _check_first_occurrence(rule: rrulebase, parts: dict[str, str], start: datet
     keeping enough years for both the calendar and the rule's interval phase
     to repeat. Large intervals can need more than one 400-year cycle to match.
     """
-    if not FIRST_EVENT_YEAR <= start.year <= LAST_EVENT_YEAR:
+    if not is_event_year(start.year):
         raise CalendarValidationError(
             f"a repeating event must start between the years {FIRST_EVENT_YEAR} and "
             f"{LAST_EVENT_YEAR}"
@@ -440,6 +445,7 @@ __all__ = [
     "MAX_RRULE_INTERVAL",
     "RRULE_FREQUENCIES",
     "build_rule",
+    "is_event_year",
     "iter_rule_keys",
     "normalize_rrule",
     "parse_date_string",

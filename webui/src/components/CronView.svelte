@@ -452,7 +452,11 @@
     if (job.can_convert_to_reminder)
       items.push({
         id: 'reminder',
-        label: t('calendar.convert'),
+        label: job.reminder_fixed_timezone
+          ? t('calendar.convertFixedZone', {
+              zone: job.reminder_fixed_timezone,
+            })
+          : t('calendar.convert'),
         group: 'job',
         disabled: busy || Boolean(editor.mutatingJobId),
         onSelect: () => editor.convertToReminder(job),
@@ -465,7 +469,11 @@
       disabled: busy,
       onSelect: () => editor.deleteJob(job),
     });
-    return { label: t('cron.menu.label', { name: job.name }), items };
+    return {
+      label: t('cron.menu.label', { name: job.name }),
+      items,
+      wrapLabels: true,
+    };
   }
 
   function openMenu(job, event) {
@@ -680,6 +688,13 @@
                 {:else if editor.isCreating}
                   <div class="detail-sub">
                     {t('cron.detail.createSubtitle')}
+                  </div>
+                {/if}
+                {#if !editor.isCreating && editor.selectedJob?.can_convert_to_reminder && editor.selectedJob.reminder_fixed_timezone}
+                  <div class="detail-sub">
+                    {t('calendar.conversionZoneNotice', {
+                      zone: editor.selectedJob.reminder_fixed_timezone,
+                    })}
                   </div>
                 {/if}
               </div>

@@ -1089,6 +1089,7 @@ describe('CronView', () => {
           id: 'job-active',
           status: 'active',
           can_convert_to_reminder: true,
+          reminder_fixed_timezone: 'Europe/Berlin',
         }),
         cronJob({ id: 'job-paused', status: 'paused' }),
         cronJob({
@@ -1126,6 +1127,10 @@ describe('CronView', () => {
     expect(enableCronJobMock).toHaveBeenCalledWith('job-paused');
 
     await waitForCondition(() => !buttonByText(t('calendar.convert')).disabled);
+    const zone = 'Europe/Berlin';
+    expect(document.querySelector('.cron-detail-pane').textContent).toContain(
+      t('calendar.conversionZoneNotice', { zone }),
+    );
     const converted = cronJob({
       id: 'job-active',
       schedule_type: 'event',
@@ -1147,7 +1152,10 @@ describe('CronView', () => {
     });
     items = openRowMenu('job-active');
     items
-      .find((item) => item.textContent.trim() === t('calendar.convert'))
+      .find(
+        (item) =>
+          item.textContent.trim() === t('calendar.convertFixedZone', { zone }),
+      )
       .click();
     await waitForCondition(
       () => convertCronToReminderMock.mock.calls.length === 1,

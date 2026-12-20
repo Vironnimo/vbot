@@ -296,7 +296,8 @@ class LibrarianService:
 
         Raises ``AgentNotFoundError`` unless ``agent_id`` is an Identity Agent,
         :class:`LibrarianUnavailableError` for the Librarian itself and
-        :class:`LibrarianStateError` when the state document cannot be read.
+        :class:`LibrarianStateError` when the state document or a required Skill
+        history cannot be read.
         """
         agent = await self._identity_agent(agent_id)
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
@@ -322,8 +323,8 @@ class LibrarianService:
             "running": active is not None,
             "running_since": None if active is None else active.started_at,
             "running_session_id": None if active is None else active.session_id,
-            "last_pass": None if last_pass is None else last_pass.to_dict(),
-            "passes": [record.to_dict() for record in passes],
+            "last_pass": last_pass,
+            "passes": passes,
             "next_due_at": next_due,
             "changes": [
                 {
@@ -345,7 +346,8 @@ class LibrarianService:
         (at most ``LIBRARIAN_OVERVIEW_PASSES`` unless all retained passes were
         requested), each with its ``agent_id`` and ``agent_name``. An Agent
         whose state cannot be read is listed in ``unreadable_agents`` in the
-        recent overview. An all-retained read fails instead.
+        recent overview. An all-retained read fails instead. Either read fails
+        when a Skill history needed to reconstruct counts is unavailable.
         """
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
         problem, passes, unreadable = await _LIBRARIAN_WORKERS.run(
@@ -408,7 +410,14 @@ class LibrarianService:
         active.task = asyncio.get_running_loop().create_task(
             self._guarded_pass(agent_id, active), name=f"librarian-pass:{agent_id}"
         )
-        return await self.status(agent_id)
+        return await self._status_after_change(agent_id, "The Librarian pass started.")
+
+    async def _status_after_change(self, agent_id: str, outcome: str) -> dict[str, Any]:
+        """An unavailable report must not imply the operator can repeat the mutation."""
+        try:
+            return await self.status(agent_id)
+        except LibrarianStateError as error:
+            raise LibrarianStateError(f"{outcome} {error}") from error
 
     async def undo(self, agent_id: str, started_at: str, *, actor: str = "rpc") -> dict[str, Any]:
         """Undo one retained pass, including aging and every shared Skill owner."""
@@ -430,7 +439,7 @@ class LibrarianService:
                 )
             except LearningUndoFailedError:
                 # A failed compensation can leave changes in any participating home.
-                homes = await _LIBRARIAN_WORKERS.run(self._recorded_homes, agent_id)
+                homes, _ = await _LIBRARIAN_WORKERS.run(self._recorded_homes, agent_id)
                 for owner in homes:
                     self._skills_changed(owner)
                 self._announce()
@@ -438,7 +447,7 @@ class LibrarianService:
             for owner in owners:
                 self._skills_changed(owner)
             self._announce()
-            return await self.status(agent_id)
+            return await self._status_after_change(agent_id, "The Librarian pass was undone.")
 
         task = asyncio.create_task(undo_and_publish(), name=f"librarian-undo:{agent_id}")
         self._undo_tasks.add(task)
@@ -469,12 +478,8 @@ class LibrarianService:
     ) -> set[str]:
         with self._runtime.agents.lifecycle_guard():
             record = self._pass_to_undo(agent_id, started_at, agent_created_at)
-            owners = {
-                owner
-                for owner, _revision in self._pass_revisions(
-                    agent_id, record, self._recorded_homes(agent_id)
-                )
-            }
+            history, _ = self._recorded_homes(agent_id)
+            owners = {owner for owner, _revision in self._pass_revisions(agent_id, record, history)}
 
         def validate() -> None:
             # Learning owns the lock order: undo lock, Agent guard, Project guard,
@@ -707,18 +712,18 @@ class LibrarianService:
             if agent.id not in running:
                 state = state.settled()
             passes.extend((agent.id, agent.name, record) for record in state.passes)
-        passes.sort(key=lambda item: item[2].started_at, reverse=True)
+        passes.sort(key=lambda item: parse_timestamp(item[2].started_at), reverse=True)
         recent = passes if all_retained else passes[:LIBRARIAN_OVERVIEW_PASSES]
         records = [record for _, _, record in recent]
-        history = (
-            self._recorded_homes(*(owner for owner, _, _ in recent))
+        history, incomplete = (
+            self._recorded_homes(*(owner for owner, _, _ in recent), report=records)
             if any(record.run_id is not None for record in records)
-            else {}
+            else ({}, False)
         )
         reported = [
-            {"agent_id": owner, "agent_name": name, **record.to_dict()}
+            {"agent_id": owner, "agent_name": name, **record}
             for (owner, name, _), record in zip(
-                recent, self._reported_passes(records, history), strict=True
+                recent, self._reported_passes(records, history, incomplete), strict=True
             )
         ]
         return problem, reported, unreadable
@@ -1073,7 +1078,8 @@ class LibrarianService:
 
     def _run_counts(self, agent_id: str, run_id: str) -> tuple[int, int, int]:
         """Count the Skills a consolidation Run created, changed and merged away."""
-        return _counts_by_run(self._recorded_homes(agent_id), {run_id})[run_id]
+        history, _ = self._recorded_homes(agent_id)
+        return _counts_by_run(history, {run_id})[run_id]
 
     # -- state -------------------------------------------------------------------
 
@@ -1161,49 +1167,87 @@ class LibrarianService:
         ]
         return sorted(revisions, key=lambda item: (item[1].at, item[1].id, item[0]), reverse=True)
 
-    def _recorded_homes(self, *agent_ids: str) -> dict[str, list[SkillRevision]]:
-        """Read each current owner's history once, independent of current shares."""
-        with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
-            owners = {agent.id for agent in self._runtime.agents.list_with_builtins()} | set(
-                agent_ids
-            )
-            return {owner: self._recorded_revisions(owner) for owner in sorted(owners)}
+    def _recorded_homes(
+        self, *agent_ids: str, report: Sequence[LibrarianPass] | None = None
+    ) -> tuple[dict[str, list[SkillRevision]], bool]:
+        """Read the owners' histories and whether any revisions were unreadable.
 
-    def _recorded_revisions(self, agent_id: str) -> list[SkillRevision]:
-        """The revisions the history of the Agent's private Skill home holds, oldest first.
-
-        Reads the history only, without the Agent lifecycle guard: a home that is
-        gone or unreadable has none.
+        Saving the outcome of a pass and invalidating caches after undo must
+        still work when an owner's history is temporarily inaccessible.
         """
-        try:
-            return self._authoring.recorded_revisions(self._skills_dir(agent_id))
-        except SkillAuthoringError:
-            return []
+        # Only consolidation Runs can write across homes. Aging revisions
+        # belong to the pass subject and only the latest pass lists changes.
+        shared = report is None or any(record.run_id is not None for record in report)
+        if not shared and not (report and report[0].archived_revisions):
+            return {}, False
+        with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
+            owners = set(agent_ids)
+            if shared:
+                owners.update(agent.id for agent in self._runtime.agents.list_with_builtins())
+            history: dict[str, list[SkillRevision]] = {}
+            incomplete = False
+            for owner in sorted(owners):
+                try:
+                    history[owner], skipped = self._authoring.recorded_history(
+                        self._skills_dir(owner)
+                    )
+                    if skipped:
+                        incomplete = True
+                except SkillAuthoringError as error:
+                    if report is not None:
+                        raise LibrarianStateError(
+                            f"Cannot read the Skill history of Agent {owner}. "
+                            "Retry the Librarian status when the history is available."
+                        ) from error
+                    history[owner] = []
+                    incomplete = True
+            return history, incomplete
 
     def _status_passes(
         self, agent_id: str, passes: Sequence[LibrarianPass]
-    ) -> tuple[tuple[LibrarianPass, ...], list[tuple[str, SkillRevision]]]:
+    ) -> tuple[list[dict[str, Any]], list[tuple[str, SkillRevision]]]:
         if not passes:
-            return (), []
-        history = self._recorded_homes(agent_id)
-        reported = self._reported_passes(passes, history)
-        return reported, self._pass_revisions(agent_id, reported[0], history)
+            return [], []
+        history, incomplete = self._recorded_homes(agent_id, report=passes)
+        changes = self._pass_revisions(agent_id, passes[0], history)
+        reported = self._reported_passes(passes, history, incomplete)
+        if set(passes[0].archived_revisions).difference(
+            revision.id for owner, revision in changes if owner == agent_id
+        ):
+            reported[0] = {
+                **passes[0].to_dict(),
+                "history_incomplete": True,
+                "counts_source": "saved_pass",
+            }
+        return reported, changes
 
     def _reported_passes(
-        self, passes: Sequence[LibrarianPass], history: dict[str, list[SkillRevision]]
-    ) -> tuple[LibrarianPass, ...]:
+        self,
+        passes: Sequence[LibrarianPass],
+        history: dict[str, list[SkillRevision]],
+        incomplete: bool,
+    ) -> list[dict[str, Any]]:
         """Reconstruct Run counts, including shared writes absent from older pass records."""
         wanted = {record.run_id for record in passes if record.run_id is not None}
-        if not wanted:
-            return tuple(passes)
-        counts = _counts_by_run(history, wanted)
-        reported: list[LibrarianPass] = []
+        counts = _counts_by_run(history, wanted) if wanted and not incomplete else {}
+        reported = []
         for record in passes:
+            item = record.to_dict()
             if record.run_id is not None:
-                created, changed, merged = counts[record.run_id]
-                record = replace(record, created=created, changed=changed, merged=merged)
-            reported.append(record)
-        return tuple(reported)
+                # A missing owner or a log cut at a line boundary leaves no parse error.
+                # Counts can grow when we recover old shared writes, never shrink.
+                recovered = counts.get(record.run_id)
+                if (
+                    recovered is None
+                    or recovered[0] < record.created
+                    or recovered[1] < record.changed
+                    or recovered[2] < record.merged
+                ):
+                    item.update(history_incomplete=True, counts_source="saved_pass")
+                else:
+                    item.update(created=recovered[0], changed=recovered[1], merged=recovered[2])
+            reported.append(item)
+        return reported
 
 
 # A history limit that reads every revision of a home.

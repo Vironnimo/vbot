@@ -405,18 +405,14 @@ class CronNotifications:
     async def _defer(self, job_id: str, item: CronNotification, error: Exception) -> None:
         message = self._owner._secret_masker().mask(str(error) or type(error).__name__)[:500]
         hint = getattr(error, "retry_after", None)
-        delay = (
-            max(_RETRY_SECONDS, min(hint, 86400))
-            if isinstance(hint, (int, float))
-            else _RETRY_SECONDS
-        )
+        delay = max(_RETRY_SECONDS, hint) if isinstance(hint, (int, float)) else _RETRY_SECONDS
         if item.error != message:
             _LOGGER.warning(
                 "Cron notification waiting for delivery (job=%s channel=%s)",
                 job_id,
                 item.channel_id,
             )
-        retry_after_at = format_canonical_timestamp(_timing._utc_now() + timedelta(seconds=delay))
+        retry_after_at = format_canonical_timestamp(_timing._retry_at(delay))
         updated = replace(item, state="pending", error=message, retry_after_at=retry_after_at)
         job = self._owner._jobs.get(job_id)
         stored = None
