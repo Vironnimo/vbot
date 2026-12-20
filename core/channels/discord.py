@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import json
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -14,7 +15,7 @@ from typing import Any, override
 
 from core.attachments import AttachmentStore
 from core.channels._discord_uploads import DiscordUploads
-from core.channels._group_attachments import store_inbound_attachment
+from core.channels._group_attachments import GroupAttachmentKeyError, store_inbound_attachment
 from core.channels._message_chunks import split_message
 from core.channels.adapter import (
     ChannelAdapter,
@@ -241,19 +242,25 @@ class DiscordChannelAdapter(ChannelAdapter):
 
     async def build_media_blocks(self, raw_message: Any) -> list[ContentBlock]:
         """Convert Discord attachments into canonical content blocks."""
-        if isinstance(raw_message, _InboundAttachment):
-            record = await self._store_inbound_attachment(
-                raw_message.attachment, raw_message.message
-            )
-            return content_blocks_for_attachment(record)
         blocks: list[ContentBlock] = []
-        content = _message_content(raw_message)
-        if content is not None:
-            blocks.append(TextBlock(type="text", text=content))
-
-        attachments = _message_attachments(raw_message)
+        attachments: tuple[Any, ...]
+        if isinstance(raw_message, _InboundAttachment):
+            message = raw_message.message
+            attachments = (raw_message.attachment,)
+        else:
+            message = raw_message
+            attachments = _message_attachments(message)
+            if content := _message_content(message):
+                blocks.append(TextBlock(type="text", text=content))
+        group = getattr(message, "guild", None) is not None
         for attachment in attachments:
-            record = await self._store_inbound_attachment(attachment, raw_message)
+            description = getattr(attachment, "description", None)
+            if isinstance(description, str) and description.strip():
+                if group and self._engine.is_sensitive_input_text(description):
+                    raise GroupAttachmentKeyError(_snowflake_string(getattr(message, "id", None)))
+                quoted = json.dumps(description, ensure_ascii=False)
+                blocks.append(TextBlock(type="text", text=f"[media description] {quoted}"))
+            record = await self._store_inbound_attachment(attachment, message)
             blocks.extend(content_blocks_for_attachment(record))
         return blocks
 
@@ -365,21 +372,17 @@ class DiscordChannelAdapter(ChannelAdapter):
             should_backfill = self._should_backfill(conversation, content)
             observed_context = await self._backfill_history(message) if should_backfill else []
 
-            if len(attachments) > 1 and self._engine.should_respond(conversation, (content,)):
-                # Keep one addressed turn but let the engine process each file
-                # independently. Unaddressed posts keep one observation per post.
+            if attachments:
+                # One observation per post, independent downloads after admission.
+                multiple = len(attachments) > 1
                 admitted = await self._engine.handle_inbound_media(
                     conversation,
-                    tuple(_InboundAttachment(message, attachment) for attachment in attachments),
+                    tuple(_InboundAttachment(message, attachment) for attachment in attachments)
+                    if multiple
+                    else (message,),
                     quote_source=quote_source,
-                    companion_text=content,
-                    observed_context=observed_context,
-                )
-            elif attachments:
-                admitted = await self._engine.handle_inbound_media(
-                    conversation,
-                    (message,),
-                    quote_source=quote_source,
+                    companion_text=content if multiple else None,
+                    observation_body=_observed_message_body(message),
                     observed_context=observed_context,
                 )
             elif content is not None:

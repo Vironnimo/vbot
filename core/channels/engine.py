@@ -397,6 +397,7 @@ class ChannelConversationEngine:
         companion_text: str | None = None,
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
+        observation_body: str | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: InboundClaim | None = None,
     ) -> bool:
@@ -433,6 +434,18 @@ class ChannelConversationEngine:
             return False
         if not self._access.should_respond(conversation, gating_texts):
             if self._config.observe_unaddressed and conversation.kind == "group":
+                if observation_body is not None:
+                    # An adapter can supply the same one-post summary as its history.
+                    # Check this additional text without treating it as a wake word.
+                    if await self._reject_group_keys(
+                        conversation, (), ((conversation, observation_body),)
+                    ):
+                        return False
+                    return await self._enqueue_observed_message(
+                        conversation,
+                        _format_observed_message(conversation, observation_body),
+                        inbox_claim=inbox_claim,
+                    )
                 notes = []
                 for caption in gating_texts:
                     body = (

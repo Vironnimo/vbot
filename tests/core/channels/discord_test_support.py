@@ -136,9 +136,11 @@ class FakeAttachment:
         filename: str,
         data: bytes,
         size: int | None = None,
+        description: str | None = None,
     ) -> None:
         self.id = attachment_id
         self.filename = filename
+        self.description = description
         # Discord populates size from metadata; default to the real byte length.
         self.size = len(data) if size is None else size
         self.read = AsyncMock(return_value=data)
