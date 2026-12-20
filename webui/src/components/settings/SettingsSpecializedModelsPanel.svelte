@@ -4,6 +4,7 @@
 
   import LocalSpeechSupport from './LocalSpeechSupport.svelte';
   import TaskModelOptions from './TaskModelOptions.svelte';
+  import TaskModelLoadErrors from './TaskModelLoadErrors.svelte';
   import TaskModelFallbacks from './TaskModelFallbacks.svelte';
   import { createTaskModelEditor } from './taskModelEditor.svelte.js';
   import ModelPicker from '../ModelPicker.svelte';
@@ -255,6 +256,7 @@
       </div>
     </div>
 
+    <TaskModelLoadErrors {editor} {row} />
     {#if expandable}
       <!-- The chosen target's options, local speech setup and fallback
            chain continue its row once opened. They stay mounted, so settings

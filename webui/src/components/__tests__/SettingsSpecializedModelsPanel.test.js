@@ -445,14 +445,12 @@ describe('SettingsSpecializedModelsPanel', () => {
   });
 
   it('loads every task type including image understanding, reports a failed load, and reloads on modelsRefreshToken', async () => {
-    const onError = vi.fn();
     api.listTaskModelTargets.mockRejectedValueOnce(
       new Error('targets offline'),
     );
     const props = reactiveProps({
       settings: {},
       modelsRefreshToken: 0,
-      onError,
     });
     mountPanel(props);
     await waitForCondition(() =>
@@ -463,9 +461,9 @@ describe('SettingsSpecializedModelsPanel', () => {
     expect(
       document.querySelector('#settings-specialized-image_understanding'),
     ).toBeTruthy();
-    await waitForCondition(() => onError.mock.calls.length > 1);
-    expect(onError).toHaveBeenLastCalledWith(
-      `${t('settings.specializedModels.loadError')} targets offline`,
+    await waitForCondition(() => button(t('common.retry')));
+    expect(document.querySelector('[role="alert"]').textContent).toContain(
+      'targets offline',
     );
     const before = api.listTaskModelTargets.mock.calls.length;
 
@@ -475,7 +473,62 @@ describe('SettingsSpecializedModelsPanel', () => {
     await waitForCondition(
       () => api.listTaskModelTargets.mock.calls.length > before,
     );
-    expect(onError).toHaveBeenLastCalledWith('');
+    expect(button(t('common.retry'))).toBeUndefined();
+  });
+
+  it.each([
+    ['speech_to_text', 'targets'],
+    ['text_to_speech', 'targets'],
+    ['speech_to_text', 'options'],
+    ['text_to_speech', 'options'],
+  ])('isolates and retries only failed %s %s reads', async (failed, part) => {
+    const tasks = ['speech_to_text', 'text_to_speech'];
+    const healthy = tasks.find((task) => task !== failed);
+    let offline = true;
+    api.listTaskModelTargets.mockImplementation(async (task) => {
+      if (task === failed && part === 'targets' && offline)
+        throw new Error('test-failure');
+      return { targets: [{ id: `test/${task}`, label: `Target ${task}` }] };
+    });
+    api.getTaskModelOptions.mockImplementation(async (task) => {
+      if (task === failed && part === 'options' && offline)
+        throw new Error('test-failure');
+      return { fields: [{ name: 'setting', type: 'text' }] };
+    });
+    mountPanel({
+      taskTypes: tasks,
+      settings: {
+        model_tasks: Object.fromEntries(
+          tasks.map((task) => [task, { target: `test/${task}` }]),
+        ),
+      },
+    });
+    await settle();
+    const checkLoaded = (task) => {
+      expect(
+        document.getElementById(`settings-specialized-${task}`).textContent,
+      ).toContain(`Target ${task}`);
+      expect(
+        document.getElementById(`task-model-${task}-setting`),
+      ).toBeTruthy();
+    };
+    checkLoaded(healthy);
+    expect(document.querySelector('[role="alert"]').textContent).toContain(
+      'test-failure',
+    );
+    api.listTaskModelTargets.mockClear();
+    api.getTaskModelOptions.mockClear();
+    offline = false;
+    button(t('common.retry')).click();
+    await settle();
+    expect(api.listTaskModelTargets.mock.calls).toEqual(
+      part === 'targets' ? [[failed]] : [],
+    );
+    expect(api.getTaskModelOptions.mock.calls).toEqual(
+      part === 'options' ? [[failed, `test/${failed}`]] : [],
+    );
+    checkLoaded(failed);
+    expect(button(t('common.retry'))).toBeUndefined();
   });
 
   it('renders every task-model target picker as searchable and filters by target id', async () => {
@@ -947,13 +1000,16 @@ describe('SettingsSpecializedModelsPanel', () => {
       expect(await choose('Provider default', 2)).toEqual({});
     });
 
-    it.each([false, true])(
-      'keeps compatible options when saving a target change (delayed schema: %s)',
-      async (delayed) => {
+    it.each(['direct', 'delayed', 'overlap', 'retry'])(
+      'keeps compatible options when saving a target change (%s)',
+      async (scenario) => {
+        const delayed = scenario === 'delayed';
+        let offline = scenario === 'retry';
         const schemaReady = deferred();
         const targets = [
           { id: 'openai/gpt-image-1::api-key', label: 'GPT Image 1' },
           { id: 'openai/gpt-image-1.5::api-key', label: 'GPT Image 1.5' },
+          { id: 'test/intermediate', label: 'Intermediate' },
         ].map((target) => ({ ...target, kind: 'provider', usable: true }));
         targetsFor('image_generation', targets);
         const quality = (values) => ({
@@ -965,6 +1021,9 @@ describe('SettingsSpecializedModelsPanel', () => {
         });
         api.getTaskModelOptions.mockImplementation(
           async (_taskType, target) => {
+            if (target === targets[2].id) await schemaReady.promise;
+            if (offline && target === targets[1].id)
+              throw new Error('schema offline');
             if (delayed && target === targets[1].id) await schemaReady.promise;
             return {
               fields:
@@ -998,7 +1057,20 @@ describe('SettingsSpecializedModelsPanel', () => {
           document.getElementById('task-model-image_generation-quality'),
         );
 
+        if (scenario === 'overlap') {
+          selectTarget('image_generation', 'Intermediate');
+          button('Save').click();
+          await settle();
+        }
         selectTarget('image_generation', 'GPT Image 1.5');
+        if (offline) {
+          await settle();
+          button('Save').click();
+          await settle();
+          expect(api.updateTaskModelSettings).not.toHaveBeenCalled();
+          offline = false;
+          button(t('common.retry')).click();
+        }
         if (delayed) {
           expect(
             document.getElementById('task-model-image_generation-quality'),
@@ -1017,10 +1089,12 @@ describe('SettingsSpecializedModelsPanel', () => {
               .getElementById('task-model-image_generation-quality')
               ?.textContent.includes('high'),
         );
-        if (!delayed) button('Save').click();
+        if (!delayed && scenario !== 'overlap') button('Save').click();
         await waitForCondition(
           () => api.updateTaskModelSettings.mock.calls.length === 1,
         );
+        schemaReady.resolve();
+        await settle();
         // The count is out of the new range and the other Model's option is unknown.
         expect(api.updateTaskModelSettings.mock.calls[0][0]).toEqual({
           image_generation: {
