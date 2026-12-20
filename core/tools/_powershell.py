@@ -103,9 +103,8 @@ sourcing, ``Invoke-Expression``, ``Import-Module``, ``Set-Variable``,
 ``New-Variable``, ``using``, the ``Variable:`` drive and ``PSVariable``.
 An external script called by name or through a computed target can assign
 globals. Reads after its pipeline in the same statement sequence are exempt.
-While it runs, the command's ``Remove-Item``, ``Move-Item``, ``Set-Location``,
-``Push-Location`` and ``Get-ChildItem`` are classes derived from PowerShell's
-own, imported after their module so that they and their aliases resolve first.
+While it runs, the guarded cmdlets are subclasses of PowerShell's own, imported
+after Management and Utility so that they and their aliases resolve first.
 ``Remove-Item`` and ``Move-Item`` refuse a protected folder, a folder that
 contains one, and everything directly in either at once (``folder\\*`` without
 ``-Include`` or ``-Filter``); files and subfolders named singly pass, and so
@@ -119,10 +118,15 @@ when the location change fails, unless the command passed ``-ErrorAction``
 or changed ``$ErrorActionPreference``. A refusal ends the command as ``throw``
 does: ``try``/``catch`` catches it. A direct binding error in either guarded location
 cmdlet keeps its original exception and stops the script under the default
-error preference. Pipeline binding uses the cmdlet's error action. The
-guards are against mistakes, not intent: native programs, .NET calls and a
-module-qualified cmdlet name pass them. A guard that fails itself refuses
-nothing.
+error preference. Pipeline binding uses the cmdlet's error action.
+
+Failed ``Set-Content``, ``Copy-Item``, ``Out-File`` and file redirections
+stop the script by default (user decision 2026-12-20). A failed write must
+not leave the next statement running an old file. The host preserves explicit
+error handling and immediate pipeline status checks. Redirection covers
+PowerShell opening a native program's output file too. The guard does not
+undo earlier effects or cover a native program's own file operations, .NET
+calls or module-qualified cmdlets.
 
 Running. The command's text runs unchanged as its own script in a fresh
 runspace, in its global scope, as in ``pwsh -Command``:
