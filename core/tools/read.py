@@ -600,6 +600,13 @@ def make_read_handler(
         async def check_ssh_access() -> None:
             await context.revalidate_permissions(force_refresh=True)
 
+        # Line 1 addresses an existing transcript, but has no effect on the
+        # file read itself (even a whole-image read or directory listing).
+        positioned = "offset" in arguments or "character" in arguments
+        if arguments.get("offset") == 1:
+            arguments = arguments.copy()
+            del arguments["offset"]
+
         observation = None
         if context.ssh_directory is None:
             prepared = await run_tool_worker(prepare_read, context, arguments)
@@ -615,9 +622,7 @@ def make_read_handler(
                 prepared.label,
                 prepared.digest,
             )
-            transcript = (
-                transcripts.get(key) if "offset" in arguments or "character" in arguments else None
-            )
+            transcript = transcripts.get(key) if positioned else None
             fresh = transcript is None
             if transcript is None:
                 recognized = await _read_audio(speech_service, prepared)
@@ -958,7 +963,7 @@ def _read_line_range_facts(
 ) -> tuple[JsonObject, ...]:
     """Describe an explicitly bounded read without coupling the UI to read arguments."""
     arguments = _normalized_for_display(arguments)
-    if not {"offset", "limit", "lines"}.intersection(arguments):
+    if arguments.get("offset", 1) == 1 and "limit" not in arguments and "lines" not in arguments:
         return ()
 
     raw_offset = arguments.get("offset", 1)

@@ -395,8 +395,8 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
             raise _conflict(f"offset={given_offset}", f"offset={-tail} (the last {tail} lines)")
         result["offset"] = -tail
 
-    if _is_int(result.get("offset")) and result["offset"] in (0, 1):
-        # Line 1 is where every read starts; 0 is the same start counted from 0.
+    if _is_int(result.get("offset")) and result["offset"] == 0:
+        # Zero means the default start. An explicit line 1 can revisit a transcript.
         del result["offset"]
     if _is_int(limit) and limit <= 0 and result.get("limit") == limit:
         # 0 or a negative count asks for no bound; the default bound still applies.
