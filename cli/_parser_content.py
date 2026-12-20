@@ -262,6 +262,11 @@ def _add_log_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
         help="Continue before the byte offset from the previous page.",
     )
     read_parser.add_argument(
+        "--cursor",
+        metavar="TOKEN",
+        help="With --before, verify the file using the previous page's cursor.",
+    )
+    read_parser.add_argument(
         "--level",
         choices=("debug", "info", "warn", "error", "critical", "unknown"),
         help="Show only this exact log level",

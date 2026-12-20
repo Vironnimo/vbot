@@ -37,6 +37,7 @@ def log_read(
     level: str | None = None,
     query: str | None = None,
     before: int | None = None,
+    cursor: str | None = None,
     json_output: bool = False,
     paged: bool = False,
 ) -> CommandResult:
@@ -59,12 +60,14 @@ def log_read(
 
     def continuation(offset: int) -> str:
         operand = ("--", file_name) if file_name.startswith("-") else (file_name,)
-        return format_command((*base, "--before", str(offset), *operand))
+        anchor = ("--cursor", cursor) if cursor else ()
+        return format_command((*base, "--before", str(offset), *anchor, *operand))
 
     def next_line(offset: int) -> str:
         command = continuation(offset)
         if len(command) > 5_000 or inline_text(command) != command:
-            return f"Continue the same log read with --before {offset}."
+            anchor = f" --cursor {inline_text(cursor)}" if cursor else ""
+            return f"Continue the same log read with --before {offset}{anchor}."
         return "Next: " + command
 
     needle = query.strip().casefold() if query else ""
@@ -72,17 +75,33 @@ def log_read(
     rendered: list[str] = []
     # Reserve the command, summary and byte offset before taking whole rows.
     budget = 10_000 - len(next_line(2**63 - 1)) - len(inline_text(file_name)) - 150
+    if cursor is None:
+        budget -= 96  # Allow for the cursor returned by the newest read.
     page_end = before
     following: int | None = None
     matched = 0
     fragmented = False
+    # A manually entered offset has no originating page. Anchor it to the file
+    # as it is now, so any generated continuation still verifies its identity.
+    if before is not None and cursor is None:
+        newest = _rpc_call(instance, "log.read", {"file": file_name})
+        if not newest.ok:
+            return newest.to_command_result()
+        cursor = newest.data.get("cursor")
     while True:
         params: dict[str, object] = {"file": file_name}
         if before is not None:
             params["before"] = before
+            if not isinstance(cursor, str) or not cursor:
+                return CommandResult(
+                    False, "Missing log cursor. Restart from the newest page.", instance
+                )
+            params["cursor"] = cursor
         payload = _rpc_call(instance, "log.read", params)
         if not payload.ok:
             return payload.to_command_result()
+        if before is None:
+            cursor = payload.data.get("cursor")
         entries = payload.data.get("entries")
         if not isinstance(entries, list):
             return CommandResult(False, "RPC result missing log entries", instance)
@@ -136,6 +155,10 @@ def log_read(
             return CommandResult(
                 False, "The server returned no valid byte offset for the next log page.", instance
             )
+        if not isinstance(cursor, str) or not cursor:
+            return CommandResult(
+                False, "Missing log cursor. Restart from the newest page.", instance
+            )
         following = offset
         break
 
@@ -170,6 +193,7 @@ def log_read(
             "entries": selected,
             **({"fragmented": True} if fragmented else {}),
             "next_before": following,
+            "cursor": cursor if following is not None else None,
             "next_command": next_command,
         },
     )

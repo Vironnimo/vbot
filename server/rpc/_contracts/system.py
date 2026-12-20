@@ -825,7 +825,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "log.read",
         "query",
-        params({"file": _ID, "before": integer(1)}, ("file",)),
+        params({"file": _ID, "before": integer(1), "cursor": _ID}, ("file",)),
         (),
         "Read a bounded page from an application log.",
     ),

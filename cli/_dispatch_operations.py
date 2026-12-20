@@ -194,6 +194,10 @@ def dispatch_log_command(
             return CommandResult(
                 False, "--page-size requires a positive entry count.", instance, refused=True
             )
+        if args.cursor is not None and args.before is None:
+            return CommandResult(
+                False, "Use --cursor with --before from the same log page.", instance, refused=True
+            )
         if args.before is not None and args.before <= 0:
             return CommandResult(
                 False, "--before requires a positive byte offset.", instance, refused=True
@@ -214,6 +218,7 @@ def dispatch_log_command(
                 level=args.level,
                 query=args.query,
                 before=args.before,
+                cursor=args.cursor,
                 json_output=json_requested(args),
                 paged=paged,
             )

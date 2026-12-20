@@ -429,7 +429,7 @@ def _cursor_tail(
     if cursor.byte_length > stat.st_size:
         return None
     page = _read_page(handle, cursor.byte_length, 0, cursor_window_size=_CURSOR_WINDOW_BYTES)
-    if _cursor_digest(file_name, page.cursor_window) != cursor.digest:
+    if _cursor_digest(file_name, stat, page.cursor_window) != cursor.digest:
         return None
     # At equal size the digest already verified the cursor's window. A larger
     # file still advances from the cursor's open entry.
@@ -443,8 +443,8 @@ def _parse_cursor(cursor: object) -> _ReadCursor:
     return _ReadCursor(byte_length=int(match.group(1)), digest=match.group(2))
 
 
-def _cursor_digest(file_name: str, window: bytes) -> str:
-    """Digest of the bytes at the end of the parsed page, bound to the file name.
+def _cursor_digest(file_name: str, stat: os.stat_result, window: bytes) -> str:
+    """Digest of the bytes at the end of the parsed page, bound to file name and identity.
 
     Binding the name means a cursor never fits another file; bounding the bytes
     to ``_CURSOR_WINDOW_BYTES`` keeps issuing and checking a cursor independent
@@ -453,6 +453,7 @@ def _cursor_digest(file_name: str, window: bytes) -> str:
 
     digest = hashlib.sha256(os.fsencode(file_name))
     digest.update(b"\0")
+    digest.update(f"{stat.st_dev}.{stat.st_ino}.".encode("ascii"))
     digest.update(window)
     return digest.hexdigest()
 
@@ -544,18 +545,33 @@ class LogReader:
     def read_newest(self, file_name: str) -> tuple[str, _Page, str]:
         file_path = self.resolve_existing_file(file_name)
         with file_path.open("rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
+            stat = os.fstat(handle.fileno())
+            size = stat.st_size
             page = _read_page(
                 handle, size, LOG_PAGE_ENTRIES, cursor_window_size=_CURSOR_WINDOW_BYTES
             )
-        return file_name, page, f"v1.{size}.{_cursor_digest(file_name, page.cursor_window)}"
+        return file_name, page, f"v1.{size}.{_cursor_digest(file_name, stat, page.cursor_window)}"
 
-    def read_older(self, file_name: str, before: int) -> tuple[str, _Page]:
+    def read_older(self, file_name: str, before: int, cursor: str | None) -> tuple[str, _Page]:
         if isinstance(before, bool) or not isinstance(before, int) or before <= 0:
             raise ValueError("log position must be a positive byte offset")
         file_path = self.resolve_existing_file(file_name)
         with file_path.open("rb") as handle:
-            if before > os.fstat(handle.fileno()).st_size:
+            stat = os.fstat(handle.fileno())
+            if cursor is not None:
+                anchor = _parse_cursor(cursor)
+                if before > anchor.byte_length:
+                    raise ValueError("log position is past the end of the original read")
+                start = max(0, anchor.byte_length - min(_CURSOR_WINDOW_BYTES, LOG_READ_MAX_BYTES))
+                if (
+                    stat.st_size < anchor.byte_length
+                    or _cursor_digest(
+                        file_name, stat, _read_range(handle, start, anchor.byte_length)
+                    )
+                    != anchor.digest
+                ):
+                    raise ValueError("The log file changed. Restart from the newest page.")
+            if before > stat.st_size:
                 raise ValueError("log position is past the end of the file")
             page = _read_page(handle, before, LOG_PAGE_ENTRIES)
         return file_name, page

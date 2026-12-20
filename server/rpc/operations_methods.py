@@ -74,7 +74,9 @@ async def _read_log(state: Any, params: JsonObject) -> JsonObject:
     file_name = _required_string(params, "file")
     before = _optional_positive_integer(params, "before")
     try:
-        return await _log_viewer(state).read_file(file_name, before=before)
+        return await _log_viewer(state).read_file(
+            file_name, before=before, cursor=_optional_string(params, "cursor")
+        )
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except FileNotFoundError as exc:

@@ -169,15 +169,19 @@ class LogViewer:
     async def list_files(self) -> JsonObject:
         return await _LOG_WORKERS.run(self._reader.list_files)
 
-    async def read_file(self, file_name: str, *, before: int | None = None) -> JsonObject:
+    async def read_file(
+        self, file_name: str, *, before: int | None = None, cursor: str | None = None
+    ) -> JsonObject:
         """Return the newest page of a file, or with ``before`` the page older than it.
 
         Only a newest-page read returns a ``cursor``, which resumes after it.
         """
 
         if before is not None:
-            name, page = await _LOG_WORKERS.run(self._reader.read_older, file_name, before)
+            name, page = await _LOG_WORKERS.run(self._reader.read_older, file_name, before, cursor)
             return {"file": name, "entries": page.entries, "next_before": page.next_before}
+        if cursor is not None:
+            raise ValueError("a log cursor requires a before offset")
         name, page, cursor = await _LOG_WORKERS.run(self._reader.read_newest, file_name)
         return {
             "file": name,
