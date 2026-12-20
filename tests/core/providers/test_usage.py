@@ -446,6 +446,8 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                     "included": {
                         "balance_usd": 15.0,
                         "allowance_usd": 20.0,
+                        "session": None,
+                        "weekly": None,
                         "period": {
                             "from": "2026-10-01T00:00:00Z",
                             "until": "2026-11-01T00:00:00Z",
