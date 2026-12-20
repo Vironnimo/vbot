@@ -178,7 +178,7 @@ def test_catalog_preserves_prompt_and_image_limits_as_runtime_policy() -> None:
         "id": "vision-model",
         "name": "Vision Model",
         "model_picker_enabled": True,
-        "supported_endpoints": ["/responses"],
+        "supported_endpoints": [" /responses ", " "],
         "capabilities": {
             "type": "chat",
             "limits": {
@@ -198,6 +198,7 @@ def test_catalog_preserves_prompt_and_image_limits_as_runtime_policy() -> None:
     model = GitHubCopilotAdapter.normalize_catalog_entry(raw_model, {})
 
     assert model.metadata["github_copilot"]["max_prompt_tokens"] == 96000
+    assert model.metadata["github_copilot"]["supported_endpoints"] == ("/responses",)
     assert model.metadata["github_copilot"]["vision"] == {
         "max_prompt_image_size": 3145728,
         "max_prompt_images": 5,

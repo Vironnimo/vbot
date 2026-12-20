@@ -57,7 +57,7 @@ Copilot Chat, Messages and Responses use plain HTTP request bodies. The 2026-12-
 - Missing or non-numeric `max_output_tokens` is stored as `null`; reported numeric values remain authoritative even when small.
 - Reasoning is supported when Copilot advertises reasoning-effort values or thinking-budget bounds. The catalog projects exact effort ladders or the maximum native thinking budget into typed `ReasoningCapabilities`, while Copilot runtime metadata retains endpoint-specific controls.
 - Normalized `Model.capabilities` includes chat-oriented modality/task defaults plus Copilot-advertised vision/tools/structured-output/reasoning facts.
-- Only sanitized runtime metadata is stored under `metadata.github_copilot`; raw provider data, policy terms, picker flags, and credentials are not stored.
+- Admission and runtime routing use the same trimmed, nonblank `supported_endpoints`. Only sanitized runtime metadata is stored under `metadata.github_copilot`; raw provider data, policy terms, picker flags, and credentials are not stored.
 
 ## Usage Probe (`copilot_internal/user`)
 
