@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 # Recheck wall time after bounded monotonic sleeps so NTP corrections do not
 # postpone jobs. An application timezone update may wake the current sleeper.
@@ -35,6 +35,14 @@ def _once_retry_delay(attempt: int) -> float:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _retry_at(delay: float) -> datetime:
+    """Honor external wait times up to the last representable UTC instant."""
+    try:
+        return _utc_now() + timedelta(seconds=delay)
+    except OverflowError:
+        return datetime.max.replace(tzinfo=UTC)
 
 
 async def _sleep_until_utc(

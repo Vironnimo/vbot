@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -379,11 +378,7 @@ class CronWatcher:
         if transient:
             job.consecutive_failures += int(counts)
             delay = max(_timing._once_retry_delay(job.consecutive_failures), retry_after or 0)
-            try:
-                retry_at = _timing._utc_now() + timedelta(seconds=delay)
-            except OverflowError:
-                retry_at = datetime.max.replace(tzinfo=UTC)
-            job.watch_retry_at = retry_at.isoformat()
+            job.watch_retry_at = _timing._retry_at(delay).isoformat()
         else:
             job.watch_retry_at = None
             if counts:
