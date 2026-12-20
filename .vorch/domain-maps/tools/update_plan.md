@@ -28,8 +28,8 @@ called-name resolver.
   `in_progress` or `completed`. Every call replaces the plan; there is no
   per-step update.
 - Each successful call stores the plan as the Session's open metadata key
-  `plan` (`SessionPlans`, `{run_id, tool_call_id, steps}`; an empty plan
-  removes it). That stored plan is the only source Chat and the WebUI read;
+  `plan` (`SessionPlans`, `{run_id, tool_call_id, assistant_message_id?, steps}`;
+  an empty plan removes it). That stored plan is the only source Chat and the WebUI read;
   the calls in the history are only the record. It holds across Runs while
   background work will wake the Session (user decision 2026-12-05: Runs started
   by background results and goal turns continue one task, and a plan limited to

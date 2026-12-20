@@ -256,6 +256,8 @@ class ToolContext:
     permissions: PermissionBoundary = field(repr=False, compare=False)
     # Canonical immutable Session generation; no read authority without one.
     session_generation_id: str | None = None
+    # Chat's declaring Assistant message. Providers can reuse a call id in a later turn.
+    assistant_message_id: str | None = field(default=None, kw_only=True)
     approval_hook: ToolApprovalHook | None = field(default=None, repr=False, compare=False)
     approval_refresh_hook: ToolApprovalRefreshHook | None = field(
         default=None, repr=False, compare=False

@@ -113,27 +113,30 @@ async def test_each_call_stores_the_plan_until_it_is_cleared_or_closed() -> None
     register_update_plan_tool(registry, plans=plans)
     address = SessionAddress(None, "agent-1", "session-1")
 
-    async def call(call_id: str, plan: list[Any]) -> None:
-        context = make_context("update_plan", tool_call_id=call_id)
+    async def call(message_id: str, plan: list[Any]) -> None:
+        context = make_context(
+            "update_plan", tool_call_id="call_0", assistant_message_id=message_id
+        )
         await dispatch_as_executor(registry, context, {"plan": plan})
 
-    await call("call_1", [{"step": "Fix the bug", "status": "in_progress"}])
+    await call("message_1", [{"step": "Fix the bug", "status": "in_progress"}])
     first = await plans.get(address)
     assert sessions.metadata[PLAN_META_KEY] == {
         "run_id": "run-1",
-        "tool_call_id": "call_1",
+        "tool_call_id": "call_0",
+        "assistant_message_id": "message_1",
         "steps": [{"step": "Fix the bug", "status": "in_progress"}],
     }
-    await call("call_2", [{"step": "Fix the bug", "status": "completed"}])
+    await call("message_2", [{"step": "Fix the bug", "status": "in_progress"}])
     assert first is not None
     # Closing a plan a later call replaced keeps the later one.
     await plans.close(address, first)
     second = await plans.get(address)
-    assert second is not None and second.tool_call_id == "call_2"
+    assert second is not None and second.assistant_message_id == "message_2"
     await plans.close(address, second)
     assert await plans.get(address) is None
-    await call("call_3", [{"step": "Ship", "status": "pending"}])
-    await call("call_4", [])
+    await call("message_3", [{"step": "Ship", "status": "pending"}])
+    await call("message_4", [])
     assert PLAN_META_KEY not in sessions.metadata
     assert changed == [address] * 5
 

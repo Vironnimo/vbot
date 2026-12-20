@@ -926,12 +926,18 @@ async def test_plan_closes_when_work_stops_and_survives_waiting_for_background_w
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("last_status", "in_tail", "retained"),
-    [("pending", False, True), ("completed", False, False), ("pending", True, False)],
-    ids=["open-plan-summarized", "completed-plan", "plan-call-in-tail"],
+    ("last_status", "tail", "expect_note"),
+    [
+        ("pending", "empty", True),
+        ("completed", "empty", False),
+        ("pending", "plan", False),
+        ("pending", "restored-batch", False),
+        ("pending", "status", True),
+        ("pending", "rejected-plan", True),
+    ],
 )
 async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
-    tmp_path: Path, last_status: str, in_tail: bool, retained: bool
+    tmp_path: Path, last_status: str, tail: str, expect_note: bool
 ) -> None:
     class CompactAfterPlan:
         checks = 0
@@ -941,13 +947,15 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
 
         def should_auto_compact(self, *_args: Any, **_kwargs: Any) -> bool:
             self.checks += 1
-            return self.checks == 2
+            return self.checks == final_request
 
         async def compact(self, messages: list[ChatMessage], **_kwargs: Any) -> ChatMessage:
-            call = next(message for message in messages if message.tool_calls)
+            call = next(message for message in reversed(messages) if message.tool_calls)
             return ChatMessage.compaction_checkpoint(
                 summary="Compacted prior context.",
-                projection=messages[messages.index(call) :] if in_tail else [],
+                projection=messages[messages.index(call) :]
+                if tail not in {"empty", "restored-batch"}
+                else [],
                 compacted_token_count=42,
             )
 
@@ -956,7 +964,15 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
         {"step": "Fix the bug", "status": "completed"},
         {"step": "Run the tests", "status": last_status},
     ]
-    responses = [tool_turn(("call_plan", "update_plan", {"plan": plan})), final("Done.")]
+    responses = [tool_turn(("call_0", "update_plan", {"plan": plan}))]
+    # The next Model response can reuse the same id for a different call.
+    if tail in {"status", "empty"}:
+        tools.register("status", "Check status.", {"type": "object"}, lambda *_: tool_success({}))
+        responses.append(tool_turn(("call_0", "status")))
+    elif tail == "rejected-plan":
+        responses.append(tool_turn(("call_0", "update_plan", {"plan": "none"})))
+    responses.append(final("Done."))
+    final_request = len(responses)
     runtime = tool_runtime(
         tmp_path,
         tools,
@@ -973,9 +989,11 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
         "coder", "Fix it", session_id="session-one"
     )
 
-    texts = [str(message.get("content")) for message in runtime.adapter.requests[1]["messages"]]
+    messages = runtime.adapter.requests[-1]["messages"]
+    assert str(messages).count("Run the tests") == (1 if last_status == "pending" else 0)
+    texts = [str(message.get("content")) for message in messages]
     assert any("Compacted prior context." in text for text in texts)
-    notes = [text for text in texts if "Your plan from update_plan" in text]
-    assert len(notes) == (1 if retained else 0)
-    if retained:
+    notes = [text for text in texts if "Run the tests" in text]
+    assert len(notes) == (1 if expect_note else 0)
+    if expect_note:
         assert "1. Fix the bug (completed)\n2. Run the tests (pending)" in notes[0]

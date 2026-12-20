@@ -141,7 +141,7 @@ def _finalize_compaction_checkpoint(
         kept_note_ids,
         run_id=run_id,
     )
-    checkpoint = retain_plan(checkpoint, plan)
+    checkpoint = retain_plan(checkpoint, plan, session_messages)
     checkpoint = retain_active_work(checkpoint, active_work)
     date_note = local_date_reminder([checkpoint])
     if date_note is None:

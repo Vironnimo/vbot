@@ -8,13 +8,14 @@ stopped working on it (``chat/run-execution.md`` -> Open plan steps, Steering).
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 
+from core.chat._message_history import effective_compaction_messages
 from core.chat.messages import ChatMessage
 from core.runs import RunStatus
 from core.sessions import SessionAddress
-from core.tools.update_plan import SessionPlans, StoredPlan
+from core.tools.update_plan import UPDATE_PLAN_TOOL_NAME, SessionPlans, StoredPlan, plan_steps
 
 # Reasons for each sentence: chat/agent-facing-text.md and chat/run-execution.md.
 # Appended to a steering reminder while the plan has open steps.
@@ -62,17 +63,25 @@ async def settle_plan(
     await plans.close(address, plan)
 
 
-def retain_plan(checkpoint: ChatMessage, plan: StoredPlan | None) -> ChatMessage:
+def retain_plan(
+    checkpoint: ChatMessage, plan: StoredPlan | None, session_messages: Sequence[ChatMessage] = ()
+) -> ChatMessage:
     """Keep the Session's open plan visible when a checkpoint summarizes its call away."""
     if not checkpoint.projection or plan is None or not plan.open_steps:
         return checkpoint
-    if any(
-        isinstance(call, dict) and call.get("id") == plan.tool_call_id
-        for entry in checkpoint.projection
-        for call in entry.get("tool_calls") or ()
-    ):
-        # The call survives in the retained Tail, where the Agent still sees it.
-        return checkpoint
+    # Replay also restores a pending Tool batch omitted by the Tail. Count it
+    # exactly like a retained call, even when the Tail itself is empty.
+    for message in effective_compaction_messages([*session_messages, checkpoint]):
+        if plan.assistant_message_id is not None and message.id != plan.assistant_message_id:
+            continue
+        for call in message.tool_calls or ():
+            if call.id != plan.tool_call_id or call.name != UPDATE_PLAN_TOOL_NAME:
+                continue
+            # Without a declaring message id, require the same normalized plan.
+            if plan.assistant_message_id is not None or plan_steps(call.arguments) == list(
+                plan.steps
+            ):
+                return checkpoint
     lines = [
         f"{index}. {step.step} ({step.status})" for index, step in enumerate(plan.steps, start=1)
     ]
