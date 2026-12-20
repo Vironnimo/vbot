@@ -1002,13 +1002,29 @@ def _arguments(delta: str, **fields: Any) -> str:
         ),
         pytest.param(
             [
-                _added(_PARTIAL_MESSAGE, output_index=0),
+                _added({"type": "message", "content": []}, output_index=0),
                 sse_event("response.output_text.delta", {"delta": "Almost"}),
                 sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
                 _completed({"output": [_FINAL_MESSAGE]}),
             ],
             _EARLIER_THEN_FINAL,
-            id="unindexed-text-precedes-a-terminal-message-with-a-retained-id",
+            id="unindexed-text-precedes-a-message-that-gains-its-id-at-completion",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
+                sse_event(
+                    "response.output_item.done",
+                    {
+                        "output_index": 0,
+                        "item": {**_PARTIAL_MESSAGE, "content": _FINAL_MESSAGE["content"]},
+                    },
+                ),
+                _completed({"output": [_FINAL_MESSAGE]}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-a-message-that-gains-its-phase-at-completion",
         ),
         pytest.param(
             [

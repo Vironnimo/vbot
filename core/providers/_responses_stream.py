@@ -876,14 +876,14 @@ def _with_streamed_messages(
         slots: list[Mapping[str, Any] | None] = list(items)
         anchors: dict[int, Mapping[str, Any]] = dict(state.output_items_by_index)
         for position in sorted(sections):
-            observed = anchors.get(position)
-            # Text can finish with output_text.done alone. Its message may
-            # already be present in the terminal array without an item event.
+            # The terminal message can add metadata or finish an empty
+            # placeholder. Match the text and identity before inserting a gap.
             slot = slots[position] if position < len(slots) else None
-            if slot is not None and _matches_text_slot(slot, sections[position], observed, state):
+            if slot is not None and _matches_text_slot(slot, sections[position], position, state):
                 anchors[position] = slot
                 del sections[position]
                 continue
+            observed = anchors.get(position)
             if observed is not None:
                 if observed.get("type") != "message":
                     return items
@@ -937,7 +937,7 @@ def _with_streamed_messages(
 def _matches_text_slot(
     slot: Mapping[str, Any],
     text: str,
-    observed: Mapping[str, Any] | None,
+    position: int,
     state: ResponsesStreamState,
 ) -> bool:
     if (
@@ -945,14 +945,20 @@ def _matches_text_slot(
         or "".join(_message_output_text_parts(slot.get("content"))) != text
     ):
         return False
-    if observed is None:
-        # A sibling can have exactly the same text and its own known index.
-        return slot not in state.output_items_by_index.values()
-    return (
-        observed.get("type") == "message"
-        and not observed.get("content")
-        and bool(observed.get("id"))
-        and observed["id"] == slot.get("id")
+    slot_id = slot.get("id")
+    observed = state.output_items_by_index.get(position)
+    if observed is not None:
+        if observed.get("type") != "message":
+            return False
+        content = observed.get("content")
+        if content and "".join(_message_output_text_parts(content)) != text:
+            return False
+        if observed.get("id") and observed["id"] != slot_id:
+            return False
+    # A sibling can have exactly the same text and its own known index.
+    return not any(
+        index != position and (item == slot or (slot_id and item.get("id") == slot_id))
+        for index, item in state.output_items_by_index.items()
     )
 
 
