@@ -485,6 +485,15 @@ class GeminiStreamDecoder:
         }
 
 
+def _gemini_inline_media_type(inline: Mapping[str, Any]) -> str:
+    """Normalize the MIME type and subtype without changing parameter values."""
+    value = inline.get("mimeType")
+    if not isinstance(value, str):
+        return ""
+    media_type, separator, parameters = value.partition(";")
+    return media_type.strip().lower() + separator + parameters
+
+
 def _oversized_component(value: Any) -> bool:
     return isinstance(value, int | float) and value > MAX_REQUEST_TOKENS
 

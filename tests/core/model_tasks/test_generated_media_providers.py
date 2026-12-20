@@ -411,7 +411,7 @@ async def test_google_music_sends_one_generate_content_and_reads_track_and_lyric
         json=_google_music_answer(
             {"text": "[Verse]\nRain on the window"},
             {"text": "draft plan", "thought": True},
-            _google_audio(b"RIFF....WAVEfmt ", "audio/wav"),
+            _google_audio(b"RIFF....WAVEfmt ", "Audio/Wav"),
             {"text": "[Chorus]\nMorning light"},
             usageMetadata={"promptTokenCount": 9, "candidatesTokenCount": 40},
         ),

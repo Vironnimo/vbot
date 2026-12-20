@@ -19,7 +19,11 @@ from core.model_tasks.image_types import (
     ImageInput,
     JsonObject,
 )
-from core.providers._gemini_wire import _gemini_finish_reason, _normalize_gemini_usage
+from core.providers._gemini_wire import (
+    _gemini_finish_reason,
+    _gemini_inline_media_type,
+    _normalize_gemini_usage,
+)
 from core.providers._openai_constants import (
     CODEX_EXTRA_HEADERS,
     CODEX_RESPONSES_ENDPOINT,
@@ -553,8 +557,10 @@ def _parse_google_image_response(payload: Any, *, model: str) -> ImageGeneration
     texts: list[str] = []
     for part in parts:
         inline = part.get("inlineData")
-        if isinstance(inline, Mapping) and str(inline.get("mimeType", "")).startswith("image/"):
-            entries.append({"b64_json": inline.get("data"), "media_type": inline.get("mimeType")})
+        if isinstance(inline, Mapping) and (
+            mime_type := _gemini_inline_media_type(inline)
+        ).startswith("image/"):
+            entries.append({"b64_json": inline.get("data"), "media_type": mime_type})
         elif isinstance(part.get("text"), str):
             texts.append(part["text"])
     finish = candidate.get("finishReason")

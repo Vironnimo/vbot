@@ -22,7 +22,11 @@ import httpx
 from core.attachments import sniff_media_type
 from core.model_tasks.image_types import ImageInput
 from core.model_tasks.music_types import MusicGenerationResult
-from core.providers._gemini_wire import _gemini_finish_reason, _normalize_gemini_usage
+from core.providers._gemini_wire import (
+    _gemini_finish_reason,
+    _gemini_inline_media_type,
+    _normalize_gemini_usage,
+)
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED, TERMINAL_OUTCOME_STOP
 from core.providers.errors import (
     NetworkError,
@@ -308,8 +312,8 @@ def _google_music_result(response: httpx.Response, model_id: str) -> MusicGenera
         inline = part.get("inlineData")
         if not isinstance(inline, Mapping):
             continue
-        mime_type = inline.get("mimeType")
-        if isinstance(mime_type, str) and mime_type.startswith("audio/"):
+        mime_type = _gemini_inline_media_type(inline)
+        if mime_type.startswith("audio/"):
             data = inline.get("data")
             if not isinstance(data, str):
                 raise ProviderError("Google sent a malformed music audio part.")
