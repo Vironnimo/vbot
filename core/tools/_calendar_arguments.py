@@ -350,32 +350,13 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     if action in WINDOW_ACTIONS:
         _read_window(normalized, problems)
     elif action in {"get", "search"}:
-        if action == "search" and "id" in normalized:
-            normalized["action"] = "get"
         if "title" in normalized and "query" not in normalized:
             normalized["query"] = normalized.pop("title")
-        if action == "search" and any(
-            name in normalized for name in ("time_min", "time_max", "start", "end", WHEN_FIELD)
-        ):
-            # A bounded text search asks for matching occurrences.
-            normalized["action"] = "list"
-            _read_window(normalized, problems)
-        else:
-            for name in CHANGE_FIELDS:
-                normalized.pop(name, None)
+        for name in CHANGE_FIELDS:
+            normalized.pop(name, None)
     else:
         _read_event(normalized, original_start, problems)
-    if (
-        action == "list"
-        and "id" in normalized
-        and not any(name in normalized for name in ("time_min", "time_max", WHEN_FIELD))
-    ):
-        normalized["action"] = "get"
-    if (
-        normalized.get("action") in ("get", "list")
-        and "id" in normalized
-        and original_start is not None
-    ):
+    if action in ("get", "list") and "id" in normalized and original_start is not None:
         normalized["original_start"] = original_start
     if problems.texts or problems.choice:
         known = set(contract.input_schema["properties"])
@@ -771,7 +752,13 @@ def _read_action(arguments: dict[str, Any], reminder: dict[str, str] | None) -> 
             action = "search"
         else:
             action = "list"
-        arguments["action"] = action
+    if action in ("list", "search"):
+        # Settle the read before interpreting local bounds in the requested zone.
+        if any(name in arguments for name in ("time_min", "time_max", "start", "end", WHEN_FIELD)):
+            action = "list"
+        elif "id" in arguments:
+            action = "get"
+    arguments["action"] = action
     if reminder is not None and action in {"create", "update"}:
         when = arguments.pop(WHEN_FIELD, None)
         if isinstance(when, str) and "schedule" not in reminder:

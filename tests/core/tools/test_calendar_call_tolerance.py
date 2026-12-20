@@ -396,6 +396,15 @@ def test_occurrence_selector_preserves_offset_seconds_and_explicit_target(
         {"action": "search", **selector, "time_min": "2030-01-01", "time_max": "2030-01-04"}
     )
     assert bounded["data"]["occurrences"] == 1
+    window = {
+        **selector,
+        "time_min": "2030-01-02T02:30",
+        "time_max": "2030-01-02T03:30",
+        "timezone": "America/New_York",
+    }
+    found = tool.succeeded({"action": "search", **window})
+    assert found == tool.succeeded({"action": "list", **window})
+    assert "Changed" in found
     tool.refused(
         {
             "action": "delete",
