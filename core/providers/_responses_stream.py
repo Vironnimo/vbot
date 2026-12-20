@@ -149,6 +149,7 @@ class ResponsesStreamState:
     output_sections: dict[tuple[int | None, int], StringIO] = field(default_factory=dict)
     open_output_section: tuple[int | None, int] | None = None
     unindexed_text_position: int = 0
+    text_before_item: dict[int, list[str]] = field(default_factory=dict)
     emitted_reasoning_text: StringIO = field(default_factory=StringIO)
     reasoning_parts: dict[tuple[int, int], _ReasoningPart] = field(default_factory=dict)
     summary_sections: dict[tuple[int, int], tuple[int, StringIO]] = field(default_factory=dict)
@@ -399,12 +400,18 @@ def _output_text_delta(
             if candidates:
                 key = candidates[0]
     elif key not in state.output_sections and unknown in state.output_sections:
-        # A conflicting snapshot belongs to a different item. Keep the
-        # unindexed delta in its original position for full-context replay.
-        destination = key
-        if snapshot and not text.startswith(state.output_sections[unknown].getvalue()):
-            destination = (state.unindexed_text_position, content_index)
-        state.output_sections[destination] = state.output_sections.pop(unknown)
+        prior = state.output_sections.pop(unknown)
+        if snapshot and not text.startswith(prior.getvalue()):
+            # A conflicting snapshot belongs to a different item. If the
+            # estimated position is taken, replay the earlier text directly
+            # before this item without claiming an actual Provider index.
+            position = (state.unindexed_text_position, content_index)
+            if position == key or position in state.output_sections:
+                state.text_before_item.setdefault(output_index, []).append(prior.getvalue())
+            else:
+                state.output_sections[position] = prior
+        else:
+            state.output_sections[key] = prior
     state.open_output_section = None if snapshot else key
     parts = state.output_sections.get(key)
     if parts is None:
@@ -853,19 +860,30 @@ def _with_streamed_messages(
     items: list[Mapping[str, Any]], state: ResponsesStreamState, *, terminal: bool
 ) -> list[Mapping[str, Any]]:
     """Fill unfinished Assistant messages in place among Reasoning and Tool Calls."""
-    sections: dict[int, dict[int, str]] = {}
+    parts: dict[int, dict[int, str]] = {}
     for (index, part), section in state.output_sections.items():
         if terminal and index is None and not state.output_items_by_index:
             return items  # No observed position relative to the terminal items.
         position = index if index is not None else state.unindexed_text_position
-        sections.setdefault(position, {})[part] = section.getvalue()
+        parts.setdefault(position, {})[part] = section.getvalue()
+    sections = {
+        position: "".join(texts[i] for i in sorted(texts)) for position, texts in parts.items()
+    }
 
     if terminal:
         # Insert only missing message slots. The terminal items stay verbatim
         # and must still agree with every observed snapshot at its original index.
         slots: list[Mapping[str, Any] | None] = list(items)
+        anchors: dict[int, Mapping[str, Any]] = dict(state.output_items_by_index)
         for position in sorted(sections):
-            observed = state.output_items_by_index.get(position)
+            observed = anchors.get(position)
+            # Text can finish with output_text.done alone. Its message may
+            # already be present in the terminal array without an item event.
+            slot = slots[position] if position < len(slots) else None
+            if slot is not None and _matches_text_slot(slot, sections[position], observed, state):
+                anchors[position] = slot
+                del sections[position]
+                continue
             if observed is not None:
                 if observed.get("type") != "message":
                     return items
@@ -878,20 +896,27 @@ def _with_streamed_messages(
                 return items
             slots.insert(position, observed)
         indexed = {pos: item for pos, item in enumerate(slots) if item is not None}
-        if any(indexed.get(pos) != item for pos, item in state.output_items_by_index.items()):
+        if any(indexed.get(pos) != item for pos, item in anchors.items()):
             return items
     else:
         indexed = dict(zip(sorted(state.output_items_by_index), items, strict=True))
 
     replay: list[Mapping[str, Any]] = []
     for position in sorted(indexed.keys() | sections.keys()):
+        if prior := state.text_before_item.get(position):
+            replay.append(
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "".join(prior)}],
+                }
+            )
         item = indexed.get(position)
         if position in sections:
-            parts = sections[position]
             message = item is not None and item.get("type") == "message"
             base = item if message and item is not None else {}
             existing = "".join(_message_output_text_parts(base.get("content")))
-            text = "".join(parts[index] for index in sorted(parts))
+            text = sections[position]
             if text and text != existing and text.startswith(existing):
                 restored = {
                     "type": "message",
@@ -907,6 +932,28 @@ def _with_streamed_messages(
         if item is not None:
             replay.append(item)
     return replay
+
+
+def _matches_text_slot(
+    slot: Mapping[str, Any],
+    text: str,
+    observed: Mapping[str, Any] | None,
+    state: ResponsesStreamState,
+) -> bool:
+    if (
+        slot.get("type") != "message"
+        or "".join(_message_output_text_parts(slot.get("content"))) != text
+    ):
+        return False
+    if observed is None:
+        # A sibling can have exactly the same text and its own known index.
+        return slot not in state.output_items_by_index.values()
+    return (
+        observed.get("type") == "message"
+        and not observed.get("content")
+        and bool(observed.get("id"))
+        and observed["id"] == slot.get("id")
+    )
 
 
 def _record_stream_output_item(
