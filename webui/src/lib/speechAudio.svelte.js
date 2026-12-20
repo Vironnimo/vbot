@@ -2,7 +2,7 @@ import { getContext, setContext } from 'svelte';
 import { createAudioPlayback } from './audioPlayback.svelte.js';
 import { isSpeechPlaybackUrl } from './mediaUrls.js';
 import { speechArtifactFromResult } from './chatTimelinePresentation/messages.js';
-import { formatAgentAddress } from './agentAddress.js';
+import { formatAgentAddress, identityAgentRename } from './agentAddress.js';
 
 const CONTEXT_KEY = Symbol('speech-audio');
 const ORIGIN_KEY = Symbol('speech-origin');
@@ -167,9 +167,16 @@ export function createSpeechAudio({
       if (entry) entry.views = Math.max(0, entry.views - 1);
       prune();
     },
-    renameAgent(oldAgentId, newAgentId) {
+    renameAgent(oldAgentId, newAgentId, replayActiveRuns, roster) {
+      const rename = identityAgentRename(
+        oldAgentId,
+        newAgentId,
+        replayActiveRuns,
+        roster,
+      );
       for (const entry of entries.values()) {
-        if (entry.agentId === oldAgentId) entry.agentId = newAgentId;
+        if (rename.moves(entry.agentId, entry.sessionId))
+          entry.agentId = newAgentId;
       }
     },
     handleServerEvent(event) {

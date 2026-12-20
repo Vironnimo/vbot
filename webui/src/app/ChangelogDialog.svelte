@@ -40,9 +40,13 @@
   // The publisher already identified the leading notice. Remove that exact
   // span so an example containing a heading can never split the body again.
   function remaining({ markdown, before_update }) {
-    if (!before_update || !markdown.startsWith('## Before you update\n'))
+    const heading = '## Before you update';
+    if (
+      typeof before_update !== 'string' ||
+      markdown.split('\n', 1)[0] !== heading
+    )
       return markdown;
-    const body = markdown.slice('## Before you update\n'.length).trimStart();
+    const body = markdown.slice(heading.length).trimStart();
     return body.startsWith(before_update)
       ? body.slice(before_update.length).trimStart()
       : markdown;

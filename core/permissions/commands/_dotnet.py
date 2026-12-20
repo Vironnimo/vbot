@@ -5,7 +5,8 @@
 .NET file and network APIs gives each method its accesses by argument; a call
 whose target or arguments the analysis cannot follow is unresolved when its
 method name only makes sense on files. Every other string an expression names
-is a tier B word: a clear path counts as a read, a URL as a fetch.
+is a tier B word: a clear path counts as a read, a URL as a fetch unless
+the whole script handles only local data.
 
 .NET resolves a relative path against the process folder, not PowerShell's
 location, so a call's relative path is resolved against both.
@@ -350,7 +351,7 @@ def _recursive_option(arguments: Sequence[Word], index: int) -> bool:
 
 
 def expression_string(analysis: Analysis, context: Context, raw: RawCommand) -> None:
-    """A string an expression names: a clear path is a read, a URL a fetch (tier B)."""
+    """Check expression strings as tier B words, preserving .NET path semantics."""
     assert raw.expression is not None
     if raw.expression_argument and _paths.WINDOWS:
         text = analysis.literal_of(context, raw, raw.expression)

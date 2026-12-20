@@ -59,3 +59,60 @@ export function parseAgentAddress(address) {
 
   return { agentId: parts[0], projectId: parts[1] };
 }
+
+// A busy Agent cannot be renamed. A Run under the old id in a later
+// hello therefore belongs to another Agent that reused the id. Only replay
+// supplies that evidence. Earlier Sessions and unsent drafts still move.
+export function identityAgentRename(
+  fromAgent,
+  toAgent,
+  replayActiveRuns,
+  roster,
+) {
+  const retained = new Set();
+  for (const run of replayActiveRuns ?? []) {
+    if (
+      run?.agent_id === fromAgent &&
+      !run.project_id &&
+      run.run_id &&
+      run.session_id
+    )
+      retained.add(run.session_id);
+  }
+  const moves = (agentId, sessionId) =>
+    agentId === fromAgent && !retained.has(sessionId);
+  // A roster read can beat the replay. Both rows already name their owners.
+  const hasBoth = (agents) =>
+    Boolean(replayActiveRuns) &&
+    agents.some((agent) => agent.id === fromAgent) &&
+    agents.some((agent) => agent.id === toAgent);
+  // The server can also identify an idle current Session. Never infer
+  // ownership from the local pointer an area preserves during a refresh.
+  if (roster && hasBoth(roster)) {
+    const current = roster.find(
+      (row) => row.id === fromAgent,
+    ).current_session_id;
+    if (current) retained.add(current);
+  }
+  function movesSelection(agentId, shown, agents) {
+    if (agentId !== fromAgent) return false;
+    if (shown?.agentId === agentId) return moves(agentId, shown.sessionId);
+    if (roster && hasBoth(roster)) return false;
+    const selected = agents.find((agent) => agent.id === agentId);
+    return moves(agentId, selected?.current_session_id);
+  }
+  const prefix = `${fromAgent}::`;
+  function key(value) {
+    if (typeof value !== 'string' || !value.startsWith(prefix)) return value;
+    // Session and draft keys may carry a generation after the Session id.
+    const suffix = value.slice(prefix.length);
+    return retained.has(suffix.split('::', 1)[0])
+      ? value
+      : `${toAgent}::${suffix}`;
+  }
+  const keys = (entries) =>
+    Object.fromEntries(
+      Object.entries(entries).map(([id, entry]) => [key(id), entry]),
+    );
+  return { fromAgent, toAgent, moves, movesSelection, hasBoth, key, keys };
+}

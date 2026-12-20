@@ -142,7 +142,10 @@ describe('Desktop Quick Chat', () => {
   );
 
   it('restores drafts and Sessions only inside the same native window after reload', async () => {
-    const agents = [{ id: 'alpha' }];
+    const agents = [
+      { id: 'alpha', current_session_id: 'session-1' },
+      { id: 'beta' },
+    ];
     rpcMock.mockImplementation(
       createChatRpcMock({
         agents,
@@ -170,14 +173,32 @@ describe('Desktop Quick Chat', () => {
     expect(input().value).toBe('draft');
     sendComposerMessage('Question');
     await waitForText('Hello');
-    agents[0] = { id: 'beta' };
-    subscribeServerEventsMock.mock.calls.at(-1)[0].onEvent({
+    // The old roster lists both names, but beta was vacated offline.
+    // Replay arrives before either roster read can settle.
+    const { onEvent } = subscribeServerEventsMock.mock.calls.at(-1)[0];
+    onEvent({
+      type: 'connection_ready',
+      replay_status: 'resumed',
+      last_sequence: 2,
+      active_runs: [],
+    });
+    onEvent({
       type: 'resource_changed',
+      sequence: 1,
+      payload: {
+        kind: 'agents',
+        scope: { old_agent_id: 'beta', new_agent_id: 'delta' },
+      },
+    });
+    onEvent({
+      type: 'resource_changed',
+      sequence: 2,
       payload: {
         kind: 'agents',
         scope: { old_agent_id: 'alpha', new_agent_id: 'beta' },
       },
     });
+    agents.splice(0, 2, { id: 'beta' }, { id: 'delta' });
     await launch('first');
     expect(open()).toBeTruthy();
     expect(rpcCalls('chat.timeline').at(-1)).toMatchObject({

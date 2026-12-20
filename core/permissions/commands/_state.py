@@ -103,6 +103,7 @@ class Context:
     value_scope: bool = False
     value_limit: int | None = None
     functions: frozenset[str] = frozenset()
+    local_data: bool = False  # A PowerShell script with no network consumer of its data.
 
     def locations(self, scope: tuple[int, ...]) -> tuple[Location, ...]:
         for length in range(len(scope), -1, -1):

@@ -771,6 +771,9 @@ class StubRuntime:
     def start(self, *, defer_background: bool = False) -> None:
         return None
 
+    async def start_async(self, *, defer_background: bool = False) -> None:
+        self.start(defer_background=defer_background)
+
     def activate_bootstrap(self) -> None:
         return None
 

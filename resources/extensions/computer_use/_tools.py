@@ -153,7 +153,7 @@ _ACTION_PROPERTIES: dict[str, Any] = {
         "type": "string",
         "description": (
             "The screenshot_id shown with the image for coordinate, start_coordinate, path or "
-            "region. Required for Quick Chat images. Otherwise defaults to the latest screenshot."
+            "region. Required for Quick Chat images. Otherwise, omit to use the latest screenshot."
         ),
     },
     "view": {

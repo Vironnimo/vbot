@@ -121,6 +121,7 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
             "content",
             "input_origin",
             "file_mentions",
+            "expected_file_root",
             "reply_surface",
         },
         "chat.queue_update",
@@ -131,7 +132,7 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
     content = _parse_chat_content(params, "content")
     input_origin = _optional_chat_input_origin(params)
     reply_surface = _chat_reply_surface(params) if "reply_surface" in params else None
-    file_mentions = _optional_file_mentions(params)
+    file_mentions, expected_file_root = _optional_file_mentions(params)
 
     try:
         chat_runs: ChatRunManager = state.chat_runs
@@ -156,7 +157,12 @@ async def _chat_queue_update(state: Any, params: JsonObject) -> JsonObject:
         chat_loop: ChatLoop = state.chat_loop
         file_reads: list[MentionRead] = []
         content = await _expand_content_file_mentions(
-            state, address, content, file_mentions, file_reads=file_reads
+            state,
+            address,
+            content,
+            file_mentions,
+            file_reads=file_reads,
+            expected_file_root=expected_file_root,
         )
         updated = await chat_loop.update_accessor_queued(
             address,

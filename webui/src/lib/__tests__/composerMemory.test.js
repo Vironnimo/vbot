@@ -522,11 +522,23 @@ describe('composerMemory across browser tabs', () => {
       if (sends === 'persisted') tabA.flushComposerMemory();
       tabB.setDraft('alpha::~draft-0', 'unsaved draft in tab B');
       tabB.setDraft('beta::s1', 'other Agent');
+      tabB.setDraft('alpha::active::generation', 'reused Agent');
       tabB.setPendingAttachments('alpha::~draft-0', [localAttachment]);
+      tabB.setPendingAttachments('alpha::active::generation', [
+        localAttachment,
+      ]);
 
       // Every open tab hears of the rename and applies it.
       for (const tab of [tabA, tabB]) {
-        tab.renameComposerAgent('alpha', 'gamma');
+        tab.renameComposerAgent('alpha', 'gamma', [
+          { agent_id: 'alpha', session_id: 'active', run_id: 'r' },
+          {
+            agent_id: 'alpha',
+            project_id: 'project',
+            session_id: 's1',
+            run_id: 'p',
+          },
+        ]);
         tab.flushComposerMemory();
         expect(tab.getPendingAttachments('gamma::s1')).toEqual([
           remoteAttachment,
@@ -538,6 +550,7 @@ describe('composerMemory across browser tabs', () => {
         'gamma::s1': 'draft in tab A',
         'gamma::~draft-0': 'unsaved draft in tab B',
         'beta::s1': 'other Agent',
+        'alpha::active::generation': 'reused Agent',
       });
       expect(JSON.parse(localStorage.getItem(HISTORY))).toEqual({
         gamma: ['sent as alpha', 'sent as gamma', 'former gamma'],
@@ -552,6 +565,7 @@ describe('composerMemory across browser tabs', () => {
       expect(JSON.parse(localStorage.getItem(ATTACHMENTS))).toEqual({
         'gamma::s1': [remoteAttachment],
         'gamma::~draft-0': [localAttachment],
+        'alpha::active::generation': [localAttachment],
       });
 
       // An empty rename must finish too, before the old id is reused later.

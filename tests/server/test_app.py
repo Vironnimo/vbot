@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.extensions import ExtensionUnavailableError
 from core.runs import ChatRunManager, Run
 from core.runtime import Runtime
-from core.sessions import ChatSessionManager
+from core.sessions import ChatSessionManager, SessionAddress
 from core.statistics import StatisticsIndex
 from core.utils.config import DEFAULT_PORT, Config
 from core.utils.errors import ConfigError
@@ -74,7 +75,7 @@ async def test_startup_failure_closes_initialized_services_without_hiding_the_er
     monkeypatch.setattr("server.app.AccessService.start", access_start)
     monkeypatch.setattr("server.app.AccessService.close", access_close)
     if stage == "runtime":
-        monkeypatch.setattr(runtime, "start", Mock(side_effect=error))
+        monkeypatch.setattr(runtime, "start_async", AsyncMock(side_effect=error))
     if stage == "state":
         monkeypatch.setattr("server.app._initialize_app_state", Mock(side_effect=error))
     on_stopped = Mock()
@@ -143,6 +144,68 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
     assert app.state.run_event_bridge_unsubscribe is None
     assert runtime.aclose_called is True
     on_stopped.assert_called_once_with(True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_its_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ChannelStorage(tmp_path).save(
+        ChannelConfig(
+            id="remote", agent_id="main", platform="telegram", token_env_var="BOT", enabled=False
+        )
+    )
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    try:
+        sessions.create("main", session_id="ses_pending")
+        sessions.open_terminal_put(
+            SessionAddress(None, "main", "ses_pending"),
+            terminal_id="term_pending",
+            call_name="shell",
+            program="pwsh",
+            computer_id="server",
+            started_at="2026-12-01T00:00:00.000000Z",
+        )
+    finally:
+        sessions.close()
+    runtime = Runtime(Config(data_dir=tmp_path))
+    app = create_app(runtime=runtime)
+    loop = asyncio.get_running_loop()
+    entered: asyncio.Future[ChannelStateStore] = loop.create_future()
+    release = threading.Event()
+    original = ChannelStateStore.needs_conversation_adoption
+
+    def hold_reconciliation(state: ChannelStateStore, channel_id: str) -> bool:
+        loop.call_soon_threadsafe(entered.set_result, state)
+        assert release.wait(timeout=5)
+        return original(state, channel_id)
+
+    monkeypatch.setattr(ChannelStateStore, "needs_conversation_adoption", hold_reconciliation)
+    lifespan = app.router.lifespan_context(app)
+    starting = asyncio.create_task(lifespan.__aenter__())
+    try:
+        state = await asyncio.wait_for(entered, timeout=5)
+        with pytest.raises(RuntimeError):
+            runtime.stop()
+        with pytest.raises(RuntimeError):
+            await runtime.aclose()
+        starting.cancel()
+        await asyncio.sleep(0)
+        assert not starting.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+    assert state.database.is_closed()
+    # The aborted server never activated Auto-Resume. A later start must
+    # still be able to report the closed Terminal to its Session.
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    try:
+        recovery = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert [term.terminal_id for term in recovery.closed_terminals] == ["term_pending"]
+    finally:
+        sessions.close()
 
 
 def test_unavailable_channel_database_leaves_other_server_accessors_operational(

@@ -4,6 +4,7 @@
   import '../styles/agents.css';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { canDeleteAgent, privateAgents } from '$lib/agentPlacement.js';
+  import { identityAgentRename } from '$lib/agentAddress.js';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
 
   import {
@@ -385,12 +386,14 @@
   // A rename from anywhere (this editor, another window, the CLI) keeps the
   // shown Agent and its open editor on the renamed id. Roster and selection
   // change together, so the editor key never sees the id missing.
-  function followAgentRename(oldId, newId) {
+  function followAgentRename(oldId, newId, replayActiveRuns) {
     if (!oldId || !newId || oldId === newId) return;
     if (selectedAgentId === oldId) {
       pendingEditorRename = { oldId, newId };
       selectedAgentId = newId;
     }
+    if (identityAgentRename(oldId, newId, replayActiveRuns).hasBoth(agents))
+      return;
     agents = agents.map((agent) =>
       agent.id === oldId ? { ...agent, id: newId } : agent,
     );

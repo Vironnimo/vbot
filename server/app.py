@@ -253,7 +253,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPIType) -> AsyncIterator[None]:
-        app_runtime.start(defer_background=True)
+        await app_runtime.start_async(defer_background=True)
         from server._log_sources import build_log_viewer
 
         server_logger = logging.getLogger("vbot.server.app")

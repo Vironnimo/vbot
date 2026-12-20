@@ -736,20 +736,36 @@
       });
     },
     onLoadProjects: selection.loadProjects,
+    onConnectionReady: selection.resetReplayRoster,
     canRemountViews: () => !autosave.hasPending(),
     onAgentIdChanged: (oldAgentId, newAgentId, replayActiveRuns) => {
       if (cronNewJobDraft?.agent_id === oldAgentId) {
         cronNewJobDraft = { ...cronNewJobDraft, agent_id: newAgentId };
       }
-      renameComposerAgent(oldAgentId, newAgentId);
-      appChats.renameAgent(oldAgentId, newAgentId);
-      renameWidgetStatesAgent(oldAgentId, newAgentId);
-      speechAudio.renameAgent(oldAgentId, newAgentId);
+      const change = [
+        oldAgentId,
+        newAgentId,
+        replayActiveRuns,
+        selection.serverAgents,
+      ];
+      renameComposerAgent(...change);
+      appChats.renameAgent(...change);
+      renameWidgetStatesAgent(...change);
+      speechAudio.renameAgent(...change);
       desktop.renameAgent(oldAgentId, newAgentId);
       // Re-key the place Chat reported along with the areas' Sessions so
       // the remapped place reads as already shown.
-      selection.remapIdentityAgentId(oldAgentId, newAgentId, replayActiveRuns);
-      chatNavigation.remapIdentityAgentId(oldAgentId, newAgentId);
+      selection.remapIdentityAgentId(
+        oldAgentId,
+        newAgentId,
+        replayActiveRuns,
+        chatNavigation.shownSession,
+      );
+      chatNavigation.remapIdentityAgentId(
+        oldAgentId,
+        newAgentId,
+        replayActiveRuns,
+      );
     },
     onReloadAgents: selection.reloadAgentsFromServer,
     onRecoverInitialAgents: selection.recoverInitialAgents,

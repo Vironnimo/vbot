@@ -366,6 +366,32 @@ async def test_find_reads_the_page_text_past_its_markdown(tmp_path, monkeypatch,
         assert data["shown"].startswith("1 passage") and place in data["content"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media_type", ["text/html", "text/markdown"])
+async def test_find_fragment_matches_only_the_saved_page(tmp_path, monkeypatch, media_type):
+    url = "https://example.com/iron?lang=en&utm_source=mail"
+    other = url.replace("lang=en", "lang=de")
+    body = (
+        f'<main><p><a href="{url}#history">History</a> and '
+        f'<a href="{other}#history">Translation</a></p></main>'
+        if media_type == "text/html"
+        else f"[History]({url}#history) and [Translation]({other}#history)"
+    )
+    install_http_get(
+        monkeypatch,
+        lambda url: make_result(text=body, headers={"content-type": media_type}, url=url),
+    )
+    tool, context = web_fetch_registry(), make_context(tmp_path)
+    page = await tool.dispatch(context, {"url": url})
+    ref = page["data"]["ref"]
+    found = await tool.dispatch(context, {"ref": ref, "find": "[History](#history)"})
+    assert found["data"]["shown"].startswith("1 passage")
+    absolute = await tool.dispatch(context, {"ref": ref, "find": f"[History]({url}#history)"})
+    assert absolute["data"]["shown"].startswith("1 passage")
+    missing = await tool.dispatch(context, {"ref": ref, "find": "[Translation](#history)"})
+    assert "shown" not in missing["data"]
+
+
 _FILLER = "<p>" + "Filler sentence. " * 40 + "</p>"
 _WORDS_PAGE = _FILLER.join(
     [

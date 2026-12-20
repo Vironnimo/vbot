@@ -1,4 +1,5 @@
 import { firstChatAgent } from '../agentPlacement.js';
+import { identityAgentRename } from '../agentAddress.js';
 import { isTerminalRunEvent } from '../runEventTypes.js';
 import {
   SESSION_WAITING,
@@ -161,38 +162,31 @@ export function sessionGenerationKey(key, generation) {
   return generation ? `${key}::${generation}` : key;
 }
 
-// A Run control can start before the first snapshot identifies the
-// generation. Learning it keeps that action, replacing it retires the
-// action even though the Session object and address are unchanged.
+// A Run can be announced before its History or edit admission arrives.
+// Keep controls submitted for that Run while its snapshot was in flight.
+export function retireSessionActions(session, keepRunId) {
+  if (keepRunId && session.actionRunId === keepRunId) return;
+  session.actionEpoch++;
+  session.actionRunId = keepRunId;
+  session.actionError = '';
+  session.pendingRunControls = {};
+  session.cancellingRunIds = [];
+  session.stoppingAll = false;
+  session.retryPending = false;
+}
+
 export function beginSessionAction(session) {
-  const epoch = session?.actionEpoch;
-  if (session) session.actionError = '';
-  return () => epoch === session?.actionEpoch;
+  if (!session) return () => true;
+  const runId = session.currentRun?.runId;
+  if (runId && session.actionRunId !== runId)
+    retireSessionActions(session, runId);
+  const epoch = session.actionEpoch;
+  session.actionError = '';
+  return () => epoch === session.actionEpoch;
 }
 
 export function sessionKey(agentId, sessionId) {
   return `${agentId}::${sessionId}`;
-}
-
-// A key that starts with an Identity Agent's address (`<agentId>::...`, such
-// as a Session or draft key) with that Agent's old id replaced by its new one;
-// any other key unchanged. A Project Agent's `agent@project` address never
-// matches a bare id.
-export function renameAgentInKey(key, oldAgentId, newAgentId) {
-  const prefix = `${oldAgentId}::`;
-  return typeof key === 'string' && oldAgentId && key.startsWith(prefix)
-    ? `${newAgentId}::${key.slice(prefix.length)}`
-    : key;
-}
-
-// The same entries with every key naming the old Agent id renamed.
-export function renameAgentInKeys(entries, oldAgentId, newAgentId) {
-  return Object.fromEntries(
-    Object.entries(entries ?? {}).map(([key, value]) => [
-      renameAgentInKey(key, oldAgentId, newAgentId),
-      value,
-    ]),
-  );
 }
 
 // An Identity Agent rename keeps the Agent's Sessions, ids and all, under the
@@ -202,35 +196,49 @@ export function renameAgentInState(
   state,
   oldAgentId,
   newAgentId,
-  replayActiveRuns = [],
+  replayActiveRuns,
+  { shown, roster } = {},
 ) {
-  // The server refuses to rename an Agent with an active Run. A later
-  // hello showing work under the old id proves that id was reused. Live
-  // renames have no such snapshot, even if a local Run still looks active.
-  const reusedSessions = new Set(
-    replayActiveRuns
-      .filter(
-        (run) =>
-          run?.agent_id === oldAgentId &&
-          !run.project_id &&
-          run.run_id &&
-          run.session_id,
-      )
-      .map((run) => run.session_id),
+  const rename = identityAgentRename(
+    oldAgentId,
+    newAgentId,
+    replayActiveRuns,
+    roster,
   );
   const renamed = [];
-  state.agents = state.agents.map((agent) =>
-    agent.id === oldAgentId ? { ...agent, id: newAgentId } : agent,
-  );
-  if (state.selectedAgentId === oldAgentId) {
+  const oldRow = state.agents.find((agent) => agent.id === oldAgentId);
+  if (rename.movesSelection(state.selectedAgentId, shown, state.agents)) {
     state.selectedAgentId = newAgentId;
+  }
+  if (rename.hasBoth(state.agents)) {
+    // Roster adoption preserves the area's local pointer. Move a retained
+    // earlier choice with its Session and restore the reused Agent's pointer.
+    const fresh = roster?.find((agent) => agent.id === oldAgentId);
+    const prior = oldRow.current_session_id;
+    // A new Session draft is a local choice even when the newly created
+    // Agent also happens to have no current Session.
+    const showingDraft =
+      shown?.agentId === oldAgentId && shown.sessionId === '';
+    if (
+      fresh &&
+      (showingDraft || prior !== fresh.current_session_id) &&
+      rename.moves(oldAgentId, prior)
+    ) {
+      state.agents = state.agents.map((agent) => {
+        if (agent.id === oldAgentId) return fresh;
+        if (agent.id === newAgentId && shown?.agentId !== newAgentId)
+          return { ...agent, current_session_id: prior };
+        return agent;
+      });
+    }
+  } else if (oldRow && rename.moves(oldAgentId, oldRow.current_session_id)) {
+    state.agents = state.agents.map((agent) =>
+      agent.id === oldAgentId ? { ...agent, id: newAgentId } : agent,
+    );
   }
   const sessions = {};
   for (const sessionState of Object.values(state.sessions)) {
-    if (
-      sessionState.agentId === oldAgentId &&
-      !reusedSessions.has(sessionState.sessionId)
-    ) {
+    if (rename.moves(sessionState.agentId, sessionState.sessionId)) {
       const oldKey = sessionState.key;
       sessionState.agentId = newAgentId;
       sessionState.key = sessionKey(newAgentId, sessionState.sessionId);
@@ -240,10 +248,7 @@ export function renameAgentInState(
     for (const [runId, review] of Object.entries(
       sessionState.reflectionTasks,
     )) {
-      if (
-        review.agentId === oldAgentId &&
-        !reusedSessions.has(review.sessionId)
-      ) {
+      if (rename.moves(review.agentId, review.sessionId)) {
         sessionState.reflectionTasks[runId] = {
           ...review,
           agentId: newAgentId,
@@ -283,6 +288,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       historySnapshotVersion: 0,
       historyEditVersion: 0,
       historyGeneration: '',
+      generationEpoch: 0,
       retryRunId: null,
       retryPending: false,
       ownedInput: null,
@@ -302,6 +308,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       status: CHAT_STATUS_IDLE,
       error: null,
       actionEpoch: 0,
+      actionRunId: undefined,
       actionError: '',
       streamError: '',
       streamStatus: CHAT_STATUS_IDLE,

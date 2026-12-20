@@ -252,18 +252,29 @@ async def test_rejected_queue_edit_leaves_mentioned_files_unread(
         return_value=SimpleNamespace(generation_id="generation")
     )
     monkeypatch.setattr("server.rpc._chat_reads.resolve_mention_root", lambda *a, **kw: tmp_path)
-    monkeypatch.setattr(runs, "update_queued", lambda *a, **kw: False)
-
-    response = await call(
+    params = {
+        "agent_id": "builder",
+        "session_id": "s1",
+        "item_id": "queue-1",
+        "content": "Read @notes.md",
+        "file_mentions": ["notes.md"],
+    }
+    changed = await call(
+        state, "chat.queue_update", expected_file_root=str(tmp_path / "original"), **params
+    )
+    assert changed["error"]["data"] == {"reason": "file_root_changed"}
+    missing = await call(
         state,
         "chat.queue_update",
-        agent_id="builder",
-        session_id="s1",
-        item_id="queue-1",
-        content="Read @notes.md",
-        file_mentions=["notes.md"],
+        expected_file_root=str(tmp_path),
+        **{**params, "file_mentions": ["notes.md", "removed.md"]},
     )
+    assert missing["error"]["data"] == {"reason": "file_unavailable", "path": "removed.md"}
+    assert runs.update_calls == []
+    assert resource_changes(state, "queue") == []
 
+    monkeypatch.setattr(runs, "update_queued", lambda *a, **kw: False)
+    response = await call(state, "chat.queue_update", expected_file_root=str(tmp_path), **params)
     assert response["error"]["code"] == "queue_item_not_found"
     assert file_state.check_stale("generation", target) is StaleReason.NEVER_READ
 

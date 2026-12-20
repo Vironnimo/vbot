@@ -567,11 +567,25 @@ _PLACEHOLDER_BASH_ITEM = _function_call(
     "call_1", "tool", "", id="fc_1", function={"name": "bash", "arguments": '{"command":"pwd"}'}
 )
 _PARTIAL_MESSAGE = {"type": "message", "id": "msg_1", "role": "assistant", "content": []}
+_EARLIER_MESSAGE = {
+    "type": "message",
+    "role": "assistant",
+    "content": [{"type": "output_text", "text": "Almost"}],
+}
 _FINAL_MESSAGE = {
     **_PARTIAL_MESSAGE,
     "phase": "final_answer",
     "content": [{"type": "output_text", "text": "Done"}],
 }
+_EARLIER_THEN_FINAL = [
+    {"type": "content_delta", "text": "Almost"},
+    {"type": "content_delta", "text": "Done", "streamed": False},
+    {
+        "type": "reasoning_meta",
+        "reasoning_meta": {"response_output": [_EARLIER_MESSAGE, _FINAL_MESSAGE]},
+    },
+    _FINISH_STOP,
+]
 _READ_ITEM = _function_call("call", "read", "", id="item")
 _DOCS_SEARCH = _function_call("call_1", "search", '{"q":"docs"}', id="fc_1")
 _INCOMPLETE_WRITE = _function_call("call_incomplete", "write", '{"path":"partial')
@@ -980,6 +994,63 @@ def _arguments(delta: str, **fields: Any) -> str:
         pytest.param(
             [
                 sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
+                _completed({"output": [_FINAL_MESSAGE]}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-indexed-text-at-the-same-position",
+        ),
+        pytest.param(
+            [
+                _added({"type": "message", "content": []}, output_index=0),
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
+                _completed({"output": [_FINAL_MESSAGE]}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-a-message-that-gains-its-id-at-completion",
+        ),
+        pytest.param(
+            [
+                _added(
+                    {**_PARTIAL_MESSAGE, "content": [{"type": "output_text", "text": ""}]},
+                    output_index=0,
+                ),
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
+                _completed({"output": [_FINAL_MESSAGE]}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-a-message-with-an-empty-text-placeholder",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
+                sse_event(
+                    "response.output_item.done",
+                    {
+                        "output_index": 0,
+                        "item": {**_PARTIAL_MESSAGE, "content": _FINAL_MESSAGE["content"]},
+                    },
+                ),
+                _completed({"output": [_FINAL_MESSAGE]}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-a-message-that-gains-its-phase-at-completion",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_item.done", {"output_index": 0, "item": _FINAL_MESSAGE}),
+                _completed({"output": []}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-indexed-item-without-terminal-output",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
                 sse_event("response.output_item.done", {"item": _FINAL_MESSAGE}),
                 sse_event("response.output_text.delta", {"delta": "Done"}),
                 _completed({"output": []}),
@@ -992,11 +1063,7 @@ def _arguments(delta: str, **fields: Any) -> str:
                     "type": "reasoning_meta",
                     "reasoning_meta": {
                         "response_output": [
-                            {
-                                "type": "message",
-                                "role": "assistant",
-                                "content": [{"type": "output_text", "text": "Almost"}],
-                            },
+                            _EARLIER_MESSAGE,
                             _FINAL_MESSAGE,
                             {
                                 "type": "message",

@@ -7,7 +7,6 @@ import {
   setDraft,
   subscribeComposerAgentRenames,
 } from '$lib/composerMemory.js';
-import { renameAgentInKey } from '$lib/chatState/sessionState.js';
 import {
   extractMentionTokens,
   resolveMentionFiles,
@@ -55,25 +54,24 @@ export function createComposerSubmission(context) {
   let failedDraft = $state.raw(null);
   let pendingSnapshot = null;
   let destroyed = false;
-  const unsubscribeAgentRenames = subscribeComposerAgentRenames(
-    (oldId, newId) => {
-      if (pendingSnapshot) {
-        pendingSnapshot.draftKey = renameAgentInKey(
-          pendingSnapshot.draftKey,
-          oldId,
-          newId,
-        );
-        if (pendingSnapshot.historyKey === oldId)
-          pendingSnapshot.historyKey = newId;
-      }
-      if (failedDraft) {
-        failedDraft = {
-          ...failedDraft,
-          key: renameAgentInKey(failedDraft.key, oldId, newId),
-        };
-      }
-    },
-  );
+  const unsubscribeAgentRenames = subscribeComposerAgentRenames((rename) => {
+    if (pendingSnapshot) {
+      const moved = rename.key(pendingSnapshot.draftKey);
+      if (
+        pendingSnapshot.historyKey === rename.fromAgent &&
+        (!pendingSnapshot.draftKey?.startsWith(`${rename.fromAgent}::`) ||
+          moved !== pendingSnapshot.draftKey)
+      )
+        pendingSnapshot.historyKey = rename.toAgent;
+      pendingSnapshot.draftKey = moved;
+    }
+    if (failedDraft) {
+      failedDraft = {
+        ...failedDraft,
+        key: rename.key(failedDraft.key),
+      };
+    }
+  });
 
   function recordFailure(snapshot, error) {
     failedDraft = {

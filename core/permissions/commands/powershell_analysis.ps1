@@ -715,6 +715,30 @@ function Test-LiteralCliSyntax($Ast) {
     return ($null -eq $other)
 }
 
+function Test-LocalDataSyntax($Ast) {
+    # Only data expressions and simple commands. The command analysis
+    # checks the resolved consumers separately, including every pipeline.
+    if ($null -ne $Ast.ScriptRequirements) { return $false }
+    $other = $Ast.Find({ param($node)
+        switch ($node.GetType().Name) {
+            'ScriptBlockAst' { return ($null -ne $node.Parent) }
+            'NamedBlockAst' { return (-not $node.Unnamed) }
+            'PipelineAst' { return [bool]$node.Background }
+            'AssignmentStatementAst' { return ($node.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) }
+            'VariableExpressionAst' { return ($node.Splatted -or -not $node.VariablePath.IsUnqualified) }
+            'BinaryExpressionAst' { return ([string]$node.Operator -notin 'Plus', 'Multiply') }
+            'CommandAst' { return ([string]$node.InvocationOperator -ne 'Unknown') }
+            default {
+                return ($node.GetType().Name -notin 'CommandExpressionAst', 'CommandParameterAst',
+                    'StringConstantExpressionAst', 'ConstantExpressionAst', 'ExpandableStringExpressionAst',
+                    'HashtableAst', 'ArrayLiteralAst', 'ArrayExpressionAst', 'ParenExpressionAst',
+                    'StatementBlockAst', 'FileRedirectionAst', 'MergingRedirectionAst')
+            }
+        }
+    }, $true)
+    return ($null -eq $other)
+}
+
 function Get-Analysis([string]$Text) {
     $tokens = $null
     $parseErrors = $null
@@ -739,6 +763,7 @@ function Get-Analysis([string]$Text) {
     if ($Text.IndexOf('vbot', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
         $result.literal_cli_syntax = Test-LiteralCliSyntax $ast
     }
+    if ($Text -match 'https?://') { $result.local_data_syntax = Test-LocalDataSyntax $ast }
 
     $functions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {

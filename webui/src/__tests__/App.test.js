@@ -1262,6 +1262,8 @@ describe('App', () => {
       before_update: null,
       markdown: '## Highlights\nRelease ' + version,
     }));
+    entries[1].before_update = '';
+    entries[1].markdown = '## Before you update\n\n' + entries[1].markdown;
     rpcMock.mockImplementation(
       createAppRpcMock({
         methods: {
@@ -1303,9 +1305,9 @@ describe('App', () => {
         'Release 1.0.10',
       ),
     );
-    expect(document.querySelector('[role=dialog]').textContent).not.toContain(
-      'Release 1.0.9',
-    );
+    const dialog = document.querySelector('[role=dialog]');
+    expect(dialog.textContent).not.toContain('Release 1.0.9');
+    expect(dialog.textContent).not.toContain('Before you update');
     notice().querySelector('.toast-close').click();
     hello('1.0.11');
     await Promise.resolve();

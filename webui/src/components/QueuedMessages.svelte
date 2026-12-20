@@ -5,7 +5,7 @@
   import { tick, untrack } from 'svelte';
   import { floatingHoverCard } from '$lib/tooltip.js';
   import { t } from '$lib/i18n.js';
-  import { renameAgentInKey, renameAgentInKeys } from '$lib/chatState.js';
+  import { identityAgentRename } from '$lib/agentAddress.js';
 
   let {
     queuedMessages = [],
@@ -53,9 +53,15 @@
   let activeScope;
   let editDraft = $state(newDraft());
   $effect(() =>
-    subscribeAgentRenames?.((oldId, newId) => {
-      drafts = renameAgentInKeys(drafts, oldId, newId);
-      activeScope = renameAgentInKey(activeScope, oldId, newId);
+    subscribeAgentRenames?.((oldId, newId, replayActiveRuns, roster) => {
+      const rename = identityAgentRename(
+        oldId,
+        newId,
+        replayActiveRuns,
+        roster,
+      );
+      drafts = rename.keys(drafts);
+      activeScope = rename.key(activeScope);
     }),
   );
   $effect(() => {

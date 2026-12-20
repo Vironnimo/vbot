@@ -4,7 +4,7 @@ Automatic continuation of working Sessions interrupted by a server restart, upda
 
 ## Eligibility and safety guards
 
-`Runtime.start()` calls `AutoResumeCoordinator.prepare(enabled=...)` once during normal operational startup (skipped in safe startup modes and when `operational_producers="disabled"`), after `recover_interrupted_runs()` settles running rows and before `GoalService.pause_after_restart()` and `CommandManager.start(recover=...)`. `claim_auto_resume_candidates` marks every unchecked Run stopped by `shutdown`, `update` or `process_restart` (`auto_resume_checked = 1`) in one transaction so a later restart cannot revive an earlier stop, and drains `session_open_terminals`.
+Runtime calls `AutoResumeCoordinator.prepare(enabled=...)` once during normal operational startup (skipped in safe startup modes and when `operational_producers="disabled"`), after Channel initialization and `recover_interrupted_runs()` settle and before `GoalService.pause_after_restart()` and `CommandManager.start(recover=...)`. `claim_auto_resume_candidates` marks every unchecked Run stopped by `shutdown`, `update` or `process_restart` (`auto_resume_checked = 1`) in one transaction so a later restart cannot revive an earlier stop, and drains `session_open_terminals`.
 
 When enabled, a host-stopped Run qualifies when all hold:
 - Live Session, non-inherited, latest own Run of the Session, no newer conversation entry after it, and no queued durable Accessor input waiting in that Session.

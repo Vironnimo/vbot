@@ -301,10 +301,28 @@ describe('SystemPromptView scope and preview', () => {
     expect(lastCall('prompt.update')[1].content).toBe('submitted');
   });
 
-  it('keeps a draft with its Agent when App remaps the Agent id during an edit', async () => {
+  it.each(['live', 'replay'])('keeps drafts on %s rename', async (kind) => {
     let rename;
     const navigation = createStandaloneNavigation(['edit', 'agent:agent-1']);
-    rpcMock.mockImplementation(createRpcMock());
+    const refreshed = kind === 'replay';
+    rpcMock.mockImplementation(
+      createRpcMock(
+        refreshed
+          ? {
+              agents: ['agent-1', 'renamed'].map((id) => ({
+                id,
+                name: id === 'agent-1' ? 'Alpha' : 'Gamma',
+                custom_system_prompt_enabled: true,
+              })),
+              scopes: [
+                { type: 'default', label: 'Default' },
+                { type: 'agent', agent_id: 'agent-1', label: 'Alpha' },
+                { type: 'agent', agent_id: 'renamed', label: 'Gamma' },
+              ],
+            }
+          : {},
+      ),
+    );
     mountView({
       navigation,
       subscribeAgentRenames: (fn) => {
@@ -317,10 +335,17 @@ describe('SystemPromptView scope and preview', () => {
     );
     vi.useFakeTimers();
     typeBlock('core:intro', 'retained');
-    rename('agent-1', 'renamed');
+    rename(
+      'agent-1',
+      'renamed',
+      refreshed
+        ? [{ agent_id: 'agent-1', run_id: 'r', session_id: 's' }]
+        : undefined,
+    );
     navigation.replace(['edit', 'agent:renamed']);
     flushSync();
     expect(blockText('core:intro')).toBe('retained');
+    if (refreshed) expect(scopeTrigger().textContent).toContain('Gamma');
     await vi.advanceTimersByTimeAsync(800);
     expect(lastCall('prompt.update')[1]).toEqual({
       scope: { type: 'agent', agent_id: 'renamed' },

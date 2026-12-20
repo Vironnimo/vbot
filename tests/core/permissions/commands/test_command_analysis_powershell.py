@@ -493,6 +493,22 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             unresolved=("command",),
         ),
         case(
+            "icacls C:/inspect; icacls C:/files/*.txt /verify /T; "
+            "icacls C:/source /save saved.acl; icacls C:/restore /restore saved.acl; "
+            "icacls C:/permissions /inheritance:r; icacls C:/unknown $option",
+            id="ACL inspection reads only the source of known display and export forms",
+            paths=(
+                "read inspect",
+                "read files/**/*.txt/**",
+                "read source",
+                "write w/p/saved.acl",
+                "write restore",
+                "read w/p/saved.acl",
+                "write permissions",
+                "write unknown",
+            ),
+        ),
+        case(
             "Copy-Item a.txt -Destination D:\\b.txt; New-Item -Path logs -Name today; "
             "Rename-Item c.txt d.txt",
             id="cmdlet parameters",
@@ -638,6 +654,31 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             urls=("https://real.example",),
         ),
         case(
+            "$url = 'https://data.example/' + ('x' * 20); "
+            "$doc = @{links = @('https://data.example/a', $url); file = 'C:/input'}; "
+            "$doc | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 data.json; "
+            "rg -n links data.json; $log = 'log.txt'; "
+            "Add-Content $log -Value 'https://data.example/b' -Encoding utf8; "
+            "ConvertTo-Json -InputObject @{link = 'https://data.example/c'} "
+            "| Set-Content data.json; "
+            "$address = 'https://data.example/d'; Write-Output $address | Set-Content log.txt; "
+            "Out-File -InputObject $address -FilePath log.txt",
+            id="local JSON and file content keep path checks without fetching sample URLs",
+            paths=(
+                "read input",
+                "write w/p/data.json",
+                "read w/p/data.json/**",
+                "write w/p/log.txt",
+            ),
+        ),
+        case(
+            "$url = 'https://pipe.example/'; $url | Invoke-WebRequest; "
+            "Set-Content log.txt -Value 'https://pass.example/' -PassThru | Invoke-RestMethod",
+            id="pipeline web targets include URLs from assignments and forwarded content",
+            paths=("write w/p/log.txt",),
+            urls=("https://pipe.example/", "https://pass.example/"),
+        ),
+        case(
             "git status | Select-String changed; cargo --version | Select-String version; "
             "python --version | Select-String Python",
             id="known native output is searched as text",
@@ -697,13 +738,14 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
         ),
         case(
             "Get-Content note.txt -TotalCount 70 | Select-String term; "
-            "Get-Content note.txt -Head 5 | Select-String term; "
-            "Get-Content note.txt -Tail 10 | Select-String term",
-            id="line limits preserve searchable file text",
+            "Get-Content note.txt -Head 5 -ea Stop | Select-String term; "
+            "Get-Content note.txt -Tail 10 -WarningAction Continue | Select-String term; "
+            "Get-Content note.txt -ErrorAction SilentlyContinue | Select-String term",
+            id="line limits and common parameters preserve searchable file text",
             paths=("read w/p/note.txt",),
         ),
         case(
-            "Get-Content note.txt -ReadCount 2 | Select-String term",
+            "Get-Content note.txt -ReadCount 2 -ErrorAction Stop | Select-String term",
             id="batched content does not prove text",
             paths=("read w/p/note.txt",),
             unresolved=("path_read",),

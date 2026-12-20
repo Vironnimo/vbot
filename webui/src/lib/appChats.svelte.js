@@ -6,7 +6,7 @@ import {
   listFiles,
   startChatRun,
 } from './api.js';
-import { qualifyAgentAddress } from './agentAddress.js';
+import { identityAgentRename, qualifyAgentAddress } from './agentAddress.js';
 import { createChatSubmissions } from './chatState/submissions.js';
 import { sessionInputParams } from './chatState/controller.js';
 import { sessionKey } from './chatState/sessionState.js';
@@ -231,18 +231,21 @@ export function createAppChats(currentView) {
     if (removed) dismiss(removed.instance);
   }
 
-  function renameAgent(oldId, newId) {
+  function renameAgent(oldId, newId, replayActiveRuns, roster) {
+    const rename = identityAgentRename(oldId, newId, replayActiveRuns, roster);
+    const moves = (address) =>
+      !address?.project_id &&
+      rename.moves(address?.agent_id, address?.session_id);
     const drafts = new SvelteSet(launches.values());
     for (const entry of popups) if (entry.launch) drafts.add(entry.launch);
     for (const launch of drafts) {
       for (const address of [launch.source, launch.address]) {
-        if (address?.agent_id === oldId && !address.project_id)
-          address.agent_id = newId;
+        if (moves(address)) address.agent_id = newId;
       }
     }
     popups = popups.map((entry) => {
       const address = entry.address;
-      return address?.agent_id === oldId && !address.project_id
+      return moves(address)
         ? { ...entry, address: { ...address, agent_id: newId } }
         : entry;
     });

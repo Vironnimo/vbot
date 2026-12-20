@@ -8,11 +8,7 @@ import {
   modelSupportsFastMode,
 } from '$lib/modelSelection.js';
 import { takeSessionInvalidations } from '$lib/sessionInvalidation.js';
-import {
-  isRunActive,
-  renameAgentInKey,
-  renameAgentInKeys,
-} from '$lib/chatState.js';
+import { isRunActive } from '$lib/chatState.js';
 import { normalizeExecution } from '$lib/computers.svelte.js';
 import {
   getSessionPermissions,
@@ -632,10 +628,11 @@ export function createSessionSettings(context) {
 
   // An Identity Agent rename keeps its Sessions' and drafts' settings under
   // the new id.
-  function renameAgent(oldAgentId, newAgentId) {
+  function renameAgent(rename) {
     unsaved = Object.fromEntries(
       Object.entries(unsaved).map(([key, entry]) => {
-        const renamed = renameAgentInKey(key, oldAgentId, newAgentId);
+        const renamed = rename.key(key);
+        if (renamed === key) return [key, entry];
         return [
           renamed,
           {
@@ -643,20 +640,17 @@ export function createSessionSettings(context) {
             shown: {
               ...entry.shown,
               key: renamed,
-              agentAddress:
-                entry.shown.agentAddress === oldAgentId
-                  ? newAgentId
-                  : entry.shown.agentAddress,
+              agentAddress: rename.toAgent,
             },
           },
         ];
       }),
     );
-    drafts = renameAgentInKeys(drafts, oldAgentId, newAgentId);
-    rows = renameAgentInKeys(rows, oldAgentId, newAgentId);
-    saving = renameAgentInKeys(saving, oldAgentId, newAgentId);
+    drafts = rename.keys(drafts);
+    rows = rename.keys(rows);
+    saving = rename.keys(saving);
     for (const [key, save] of saves) {
-      const renamed = renameAgentInKey(key, oldAgentId, newAgentId);
+      const renamed = rename.key(key);
       if (renamed !== key) {
         save.key = renamed;
         saves.delete(key);
@@ -664,7 +658,7 @@ export function createSessionSettings(context) {
       }
     }
     for (const key of Object.keys(overrideWrites)) {
-      const renamed = renameAgentInKey(key, oldAgentId, newAgentId);
+      const renamed = rename.key(key);
       if (renamed !== key) {
         const writes = overrideWrites[key];
         writes.key = renamed;

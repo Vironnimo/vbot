@@ -109,15 +109,17 @@ def _parse_chat_content(
     )
 
 
-def _optional_file_mentions(params: JsonObject) -> list[str]:
-    """Read the optional ``file_mentions`` list on the chat send/queue RPCs.
-
-    Paths of files the user ``@``-mentioned in the composer, to be snapshotted
-    into the message at send time. Absent → empty list (no expansion).
-    """
-    if "file_mentions" not in params:
-        return []
-    return _required_string_list(params, "file_mentions")
+def _optional_file_mentions(params: JsonObject) -> tuple[list[str], str | None]:
+    """Read the mentioned paths and their optional listing root for sends and Queue edits."""
+    paths = _required_string_list(params, "file_mentions") if "file_mentions" in params else []
+    if "expected_file_root" not in params:
+        return paths, None
+    root = _required_string(params, "expected_file_root")
+    if not paths:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "params.expected_file_root requires file_mentions"
+        )
+    return paths, root
 
 
 @cache

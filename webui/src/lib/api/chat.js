@@ -749,9 +749,7 @@ export function updateQueueItem(
     );
   }
 
-  // `fileMentions` rides in the options bag (the tail params are transport
-  // options); it becomes the RPC's `file_mentions` param, not a fetch option.
-  const { fileMentions, ...requestOptions } = options;
+  const { fileMentions, expectedFileRoot, ...requestOptions } = options;
   const params = {
     agent_id: agentId,
     session_id: sessionId,
@@ -760,6 +758,7 @@ export function updateQueueItem(
   };
   if (Array.isArray(fileMentions) && fileMentions.length > 0) {
     params.file_mentions = fileMentions;
+    if (expectedFileRoot) params.expected_file_root = expectedFileRoot;
   }
   return rpc('chat.queue_update', params, requestOptions);
 }

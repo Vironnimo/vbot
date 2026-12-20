@@ -506,12 +506,18 @@ describe('RPC wrappers', () => {
     [
       'chat.queue_update',
       (o) =>
-        api.updateQueueItem('agent-1', 'session-1', 'queue-1', 'Updated', o),
+        api.updateQueueItem('agent-1', 'session-1', 'queue-1', '@notes.md', {
+          ...o,
+          fileMentions: ['notes.md'],
+          expectedFileRoot: '/work',
+        }),
       {
         agent_id: 'agent-1',
         session_id: 'session-1',
         item_id: 'queue-1',
-        content: 'Updated',
+        content: '@notes.md',
+        file_mentions: ['notes.md'],
+        expected_file_root: '/work',
       },
     ],
     [

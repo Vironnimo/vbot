@@ -7,7 +7,10 @@
     startChatRun,
   } from '$lib/api.js';
   import { isChatAgent } from '$lib/agentPlacement.js';
-  import { qualifyAgentAddress } from '$lib/agentAddress.js';
+  import {
+    identityAgentRename,
+    qualifyAgentAddress,
+  } from '$lib/agentAddress.js';
   import { newLaunch } from '$lib/appChats.svelte.js';
   import {
     createAppController,
@@ -46,6 +49,8 @@
   let rosterFailed = $state(false);
   let disposed = false;
   let rosterVersion = 0;
+  let rosterVersionAtHello = 0;
+  let serverAgents = [];
   const agent = $derived(
     agents?.find((row) => row.id === agentId && isChatAgent(row)),
   );
@@ -104,6 +109,7 @@
       const result = await listAgents();
       if (disposed || version !== rosterVersion) return;
       agents = result.agents;
+      if (version > rosterVersionAtHello) serverAgents = agents;
       rosterFailed = false;
     } catch {
       if (!disposed && version === rosterVersion) rosterFailed = true;
@@ -123,16 +129,27 @@
     state,
     onAppError: (message) => (error = message),
     onLoadProjects: () => {},
+    onConnectionReady() {
+      rosterVersionAtHello = rosterVersion;
+      serverAgents = [];
+    },
     onReloadAgents: refreshAgents,
     onRecoverInitialAgents: () => rosterFailed && refreshAgents(),
-    onAgentIdChanged(oldId, newId) {
-      renameComposerAgent(oldId, newId);
-      if (agentId === oldId) {
+    onAgentIdChanged(oldId, newId, replayActiveRuns) {
+      const rename = identityAgentRename(
+        oldId,
+        newId,
+        replayActiveRuns,
+        serverAgents,
+      );
+      renameComposerAgent(oldId, newId, replayActiveRuns, serverAgents);
+      if (rename.moves(agentId, sessionId)) {
         agentId = newId;
         rememberTarget();
-        agents = agents?.map((row) =>
-          row.id === oldId ? { ...row, id: newId } : row,
-        );
+        if (agents && !rename.hasBoth(agents))
+          agents = agents.map((row) =>
+            row.id === oldId ? { ...row, id: newId } : row,
+          );
       }
     },
     onPublicResourceChange(kind) {

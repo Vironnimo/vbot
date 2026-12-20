@@ -200,17 +200,7 @@ export function createComposerMedia(context) {
       return;
     }
     if (change?.fromAgent) {
-      const prefix = `${change.fromAgent}::`;
-      pendingAttachmentsByScope = Object.fromEntries(
-        Object.entries(pendingAttachmentsByScope).map(
-          ([scope, attachments]) => [
-            scope.startsWith(prefix)
-              ? `${change.toAgent}::${scope.slice(prefix.length)}`
-              : scope,
-            attachments,
-          ],
-        ),
-      );
+      pendingAttachmentsByScope = change.keys(pendingAttachmentsByScope);
     }
     if (destroyed) return;
     for (const scope of Object.keys(pendingAttachmentsByScope)) {
