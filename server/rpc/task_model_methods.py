@@ -117,9 +117,9 @@ def _task_model_status(state: Any, params: JsonObject) -> JsonObject:
         try:
             binding = state.runtime.model_tasks.binding_for(normalized_task_type)
         except TaskModelError:
-            configured = False
+            binding = None
+            usable = False
         else:
-            configured = True
             if binding.target.startswith("local/") and (
                 setup := _owned_local_setup(state, binding.target)
             ):
@@ -127,16 +127,12 @@ def _task_model_status(state: Any, params: JsonObject) -> JsonObject:
                 # encountered during catalog enumeration. The owner deduplicates
                 # repeated readiness checks and reports recovery.
                 setup.status(log_unavailable=True)
-        usable = (
-            state.runtime.model_tasks.binding_is_usable(normalized_task_type)
-            if configured
-            else False
-        )
+            usable = state.runtime.model_tasks.binding_is_usable(binding)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {
         "task_type": normalized_task_type,
-        "configured": configured,
+        "configured": binding is not None,
         "usable": usable,
     }
 

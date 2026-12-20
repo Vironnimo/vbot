@@ -579,11 +579,15 @@ class TaskModelService:
         targets.extend(self._local_task_targets(normalized_task_type))
         return sorted(targets, key=lambda target: (target.kind, target.label.lower(), target.id))
 
-    def binding_is_usable(self, task_type: str) -> bool:
-        """Return whether the configured binding has a live, executable target."""
+    def binding_is_usable(self, task_type: str | TaskModelBinding) -> bool:
+        """Check the supplied binding snapshot or load one for the given task type."""
 
         try:
-            primary = self.binding_for(task_type)
+            primary = (
+                task_type
+                if isinstance(task_type, TaskModelBinding)
+                else self.binding_for(task_type)
+            )
         except VBotError:
             return False
         for binding in (primary, *primary.fallbacks):
