@@ -404,7 +404,12 @@ def test_project_groups_keep_pins_in_their_group(manager, monkeypatch, pin_limit
     rest = manager.list_project_page(
         grouping, "alpha", limit=5, cursor=alpha.next_cursor, filters=filters
     )
-    assert rest.pinned == ()
+    assert len(alpha.pinned) + len(rest.pinned) == 3
+    assert {row["id"] for row in (*alpha.pinned, *rest.pinned)} == {
+        "alpha-0",
+        "team",
+        "pinned-cron",
+    }
     assert [summary["id"] for summary in rest.sessions] == ["alpha-1"]
     assert (rest.total_count, rest.next_cursor) == (6, None)
 

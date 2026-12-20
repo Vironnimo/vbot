@@ -967,7 +967,12 @@ async def test_session_rename_sets_or_clears_the_title(
 
 
 @pytest.mark.asyncio
-async def test_session_pins_reach_split_lists_and_refresh_other_windows(tmp_path: Path) -> None:
+async def test_session_pins_reach_split_lists_and_refresh_other_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.sessions import _store_queries
+
+    monkeypatch.setattr(_store_queries, "_PINNED_READ_LIMIT", 1)
     state = make_state(tmp_path, StubAdapter())
     state.runtime.chat_sessions.create("coder", session_id="s1")
     state.runtime.chat_sessions.create("coder", session_id="s2")
@@ -987,6 +992,18 @@ async def test_session_pins_reach_split_lists_and_refresh_other_windows(tmp_path
     assert listed["pinned"][0]["agent_address"] == "coder"
     assert [row["id"] for row in listed["sessions"]] == ["s2"]
     assert listed["total_count"] == 2
+
+    await rpc_result(state, "session.set_pinned", agent_id="coder", session_id="s2", pinned=True)
+    for scope in ({"agent_id": "coder"}, {"agent_ids": ["coder", "builder"]}):
+        first = await rpc_result(state, "session.list", split_pinned=True, **scope)
+        assert first["next_cursor"]
+        rest = await rpc_result(
+            state, "session.list", split_pinned=True, cursor=first["next_cursor"], **scope
+        )
+        assert first["sessions"] == rest["sessions"] == []
+        assert first["total_count"] == rest["total_count"] == 2
+        assert {row["id"] for row in first["pinned"] + rest["pinned"]} == {"s1", "s2"}
+        assert rest["next_cursor"] is None
 
     unpinned = await rpc_result(
         state, "session.set_pinned", agent_id="coder", session_id="s1", pinned=False

@@ -225,7 +225,11 @@ class SessionPeers:
         scanned = 0
         while len(items) < limit and scanned < _MAX_SCAN:
             raw_cursor = state.get("after")
-            db_cursor = SessionListCursor(*raw_cursor) if raw_cursor else None
+            db_cursor = (
+                SessionListCursor((raw_cursor[0], SessionAddress(*raw_cursor[1:])))
+                if raw_cursor
+                else None
+            )
             page_limit = min(50, _MAX_SCAN - scanned)
             if grouping is not None:
                 page = await self.sessions.run_async(

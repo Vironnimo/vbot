@@ -785,7 +785,7 @@ class SessionListFilters:
     """Which Sessions a Session list shows.
 
     With ``split_pinned``, pinned Sessions leave the activity order and its
-    pages: they arrive once in ``SessionListPage.pinned``, whatever the other
+    pages: they arrive in ``SessionListPage.pinned``, whatever the other
     filters hide, and ``total_count`` counts them on every page.
     """
 
@@ -800,10 +800,10 @@ class SessionListFilters:
 
 @dataclass(frozen=True)
 class SessionListCursor:
-    last_activity_at: str
-    project_id: str | None
-    agent_id: str
-    session_id: str
+    """Each order continues after its own timestamp and address, or is exhausted."""
+
+    activity: tuple[str, SessionAddress] | None
+    pinned: tuple[str, SessionAddress] | None = None
 
 
 @dataclass(frozen=True)

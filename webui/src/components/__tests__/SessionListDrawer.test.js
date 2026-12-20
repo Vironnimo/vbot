@@ -922,6 +922,15 @@ describe('SessionListDrawer by Project', () => {
           pinned_at: `2026-05-1${index}T00:00:00+00:00`,
         }),
       ).reverse();
+      const olderPins =
+        pinCount > 5
+          ? [
+              session('older-pin', {
+                agent_address: 'alpha',
+                pinned_at: '2026-05-01T00:00:00+00:00',
+              }),
+            ]
+          : [];
       const page = (from, length) =>
         Array.from({ length }, (_, index) =>
           session(`open-${from + index}`, {
@@ -936,14 +945,15 @@ describe('SessionListDrawer by Project', () => {
             pinned,
             sessions: page(0, 5),
             next_cursor: vbotCursor,
-            total_count: pinCount + 7,
+            total_count: pinCount + olderPins.length + 7,
           },
         ],
       });
       api.listProjectSessions.mockResolvedValue({
+        pinned: olderPins,
         sessions: page(5, 2),
         next_cursor: null,
-        total_count: pinCount + 7,
+        total_count: pinCount + olderPins.length + 7,
       });
       drawer.mount({
         agents: roster,
@@ -952,8 +962,8 @@ describe('SessionListDrawer by Project', () => {
         initialFilters: { view: 'projects' },
       });
       await waitForCondition(() => groupNames().length === 1);
-      const expected = (shown) => [
-        ...pinned.map((row) => row.id),
+      const expected = (shown, morePins = []) => [
+        ...[...pinned, ...morePins].map((row) => row.id),
         ...page(0, 7)
           .slice(0, shown)
           .map((row) => row.id),
@@ -972,11 +982,11 @@ describe('SessionListDrawer by Project', () => {
       await waitForCondition(
         () =>
           groupRows('vBot').length ===
-          pinCount + Math.min(unpinnedShown + 5, 7),
+          pinCount + olderPins.length + Math.min(unpinnedShown + 5, 7),
       );
       buttonByText(t('sessions.projects.less')).click();
       flushSync();
-      expect(groupRows('vBot')).toEqual(expected(unpinnedShown));
+      expect(groupRows('vBot')).toEqual(expected(unpinnedShown, olderPins));
     },
   );
 
