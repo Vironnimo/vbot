@@ -491,6 +491,7 @@ def classify_in_band_provider_error(
     *,
     lenient_unknown: bool = False,
     classify_rejection: RejectionClassifier | None = None,
+    detail: str | None = None,
 ) -> ProviderError:
     """Map one provider in-band error object into vBot's shared error taxonomy.
 
@@ -507,15 +508,17 @@ def classify_in_band_provider_error(
     The raised error's message embeds the raw payload as trailing JSON so the
     provider's structured detail (upstream message, code, router metadata)
     survives into persisted run failures and the UI details block; see
-    :func:`in_band_error_text`.
+    :func:`in_band_error_text`. A caller that logs the error instead of
+    persisting it can supply its own safe *detail* without the raw body.
     """
 
     if not isinstance(error, Mapping):
-        return ProviderError(str(error), retryable=False)
+        return ProviderError(detail if detail is not None else str(error), retryable=False)
 
-    raw_message = error.get("message")
-    message = raw_message if isinstance(raw_message, str) and raw_message else None
-    message = in_band_error_text(message, error)
+    if detail is None:
+        raw_message = error.get("message")
+        message = raw_message if isinstance(raw_message, str) and raw_message else None
+        detail = in_band_error_text(message, error)
     metadata = error.get("metadata")
     metadata = metadata if isinstance(metadata, Mapping) else {}
     code = error.get("code")
@@ -528,7 +531,7 @@ def classify_in_band_provider_error(
 
     availability = error.get("availability")
     return classify_in_band_error_type(
-        message,
+        detail,
         classifier=classifier,
         numeric_code=numeric_code,
         availability=availability if isinstance(availability, Mapping) else None,

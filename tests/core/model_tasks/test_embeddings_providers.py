@@ -492,29 +492,46 @@ async def test_unusable_response_fails_and_only_transient_ones_are_retried(
     assert route.call_count == (MAX_RETRIES + 1 if retryable else 1)
 
 
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        ({"code": 404, "message": "No endpoints found for baai/bge-m3."}, False),
+        (
+            {"code": 429, "error_type": "insufficient_quota", "message": "Account unavailable."},
+            False,
+        ),
+        ({"code": 429, "message": "Throttled", "availability": {"retry_after": 60}}, True),
+    ],
+)
 @respx.mock
 @pytest.mark.asyncio
-async def test_provider_error_object_in_a_200_is_final_and_passes_its_message_through() -> None:
+async def test_embedding_error_in_a_200_preserves_the_status_and_message(
+    error: dict[str, Any],
+    retryable: bool,
+) -> None:
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
-        return_value=httpx.Response(
-            200, json={"error": {"message": "No endpoints found for baai/bge-m3.", "code": 404}}
-        )
+        return_value=httpx.Response(200, json={"error": {**error, "metadata": {"raw": "private"}}})
     )
 
-    with pytest.raises(ProviderError, match="No endpoints found for baai/bge-m3") as raised:
+    with caller_owns_retries(), pytest.raises(ProviderError) as raised:
         await _client().embed(["alpha"], options={})
 
-    assert raised.value.retryable is False
-    assert "code=404" in str(raised.value)
+    assert raised.value.retryable is retryable
+    assert raised.value.status_code == error["code"]
+    assert raised.value.retry_after == error.get("availability", {}).get("retry_after")
+    assert error["message"] in str(raised.value)
+    assert "private" not in str(raised.value)
     assert route.call_count == 1
 
 
+@pytest.mark.parametrize("code", [429, 503, 529])
+@pytest.mark.parametrize("in_band", [False, True])
 @respx.mock
 @pytest.mark.asyncio
-async def test_overloaded_provider_is_retried() -> None:
+async def test_overloaded_provider_is_retried(code: int, in_band: bool) -> None:
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
         side_effect=[
-            httpx.Response(529, text="overloaded"),
+            httpx.Response(200 if in_band else code, json={"error": {"code": code}}),
             httpx.Response(200, json=_vectors_for(["alpha"])),
         ]
     )
@@ -523,6 +540,7 @@ async def test_overloaded_provider_is_retried() -> None:
 
     assert response.vectors == ([0.1],)
     assert route.call_count == 2
+    assert route.calls[0].request.content == route.calls[1].request.content
 
 
 # --- Google's native batchEmbedContents route ---------------------------------

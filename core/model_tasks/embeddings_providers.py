@@ -36,7 +36,7 @@ from core.model_tasks.options import (
     TaskModelOptionValidationError,
     validate_text_embedding_options,
 )
-from core.providers.errors import ProviderError
+from core.providers.errors import ProviderError, classify_in_band_provider_error
 from core.providers.task_client import ProviderTaskClient, TaskRequestRoute, merge_extra_options
 from core.usage import request_token_count
 
@@ -423,20 +423,22 @@ def _parse_embeddings_response(
         )
     data = payload.get("data")
     if not isinstance(data, list) or not data:
-        # OpenRouter reports routing/credit/availability failures as an
-        # ``error`` object with an HTTP 200, so a missing ``data`` array
-        # usually carries the real reason. Surface it instead of a bare
-        # "no data", and treat a definitive ``error`` as non-retryable —
-        # retrying returns the same error. A genuinely empty ``data: []``
-        # with no error may be a transient blip, so that stays retryable.
+        # OpenRouter can report the upstream failure inside an HTTP 200.
+        # Use a summary so the failure log does not include upstream metadata.
         body_error = payload.get("error")
-        error = ProviderError(
-            f"Embeddings response contains no data: {_describe_payload(payload)}",
-            retryable=not body_error,
-        )
-        if isinstance(body_error, dict) and body_error.get("code") in (400, 415, 422):
-            error._in_band_request_rejection = True
-        raise error
+        detail = f"Embeddings response contains no data: {_describe_payload(payload)}"
+        if isinstance(body_error, dict) and body_error:
+            code = body_error.get("code")
+            error = classify_in_band_provider_error(
+                body_error,
+                detail=detail,
+                lenient_unknown=isinstance(code, int)
+                and code in ProviderEmbeddingClient.EXTRA_RETRYABLE_STATUS_CODES,
+            )
+            if isinstance(code, int) and 400 <= code <= 599:
+                error.status_code = code
+            raise error
+        raise ProviderError(detail, retryable=not body_error)
 
     if expected_count <= 0:
         raise ProviderError("Expected embedding count must be positive", retryable=False)
@@ -577,8 +579,7 @@ def _describe_payload(payload: Any) -> str:
             code = error.get("code")
             if code is not None:
                 parts.append(f"code={code}")
-            if parts:
-                return "; ".join(parts)
+            return "; ".join(parts) or "unspecified provider error"
         elif isinstance(error, str) and error:
             return error
     try:
