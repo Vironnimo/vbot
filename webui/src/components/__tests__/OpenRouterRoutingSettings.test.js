@@ -282,6 +282,42 @@ describe('OpenRouterRoutingSettings', () => {
     ).toContain('retired/model');
   });
 
+  it('retries failed routing scopes on reopening or returning and keeps empty successes', async () => {
+    const fallback = rpcMock.getMockImplementation();
+    const seen = new Set();
+    rpcMock.mockImplementation((method, params) => {
+      if (method !== 'provider.routing_options')
+        return fallback(method, params);
+      if (seen.has(params.model_id)) return Promise.resolve({ providers: [] });
+      seen.add(params.model_id);
+      return Promise.reject(new Error('unavailable'));
+    });
+    const props = mountEditor();
+    await settle();
+    expect(routingCalls()).toHaveLength(1);
+    props.active = false;
+    await settle();
+    props.active = true;
+    await settle();
+    expect(routingCalls()).toHaveLength(2);
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      clickButton('Global routing');
+      clickOption('Claude Sonnet 4');
+      await settle();
+      document.getElementById('openrouter-routing-model').click();
+      flushSync();
+      clickOption('Global routing');
+      await settle();
+    }
+    expect(routingCalls().map(([, params]) => params.model_id)).toEqual([
+      undefined,
+      undefined,
+      'anthropic/claude-sonnet-4',
+      'anthropic/claude-sonnet-4',
+    ]);
+  });
+
   // An empty or failed catalog read is not repeated at once; the next
   // activation or a changed model catalog reads it again.
   it.each([

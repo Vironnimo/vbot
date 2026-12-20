@@ -189,17 +189,23 @@
   );
   const expiresAt = $derived(
     lifetime === 'until' && expiryDate && expiryTime
-      ? zonedDateTime(`${expiryDate}T${expiryTime}`, dateTimePrefs.timeZone)
+      ? zonedDateTime(
+          `${expiryDate}T${expiryTime}`,
+          dateTimePrefs.timeZone,
+          secret?.expires_at,
+        )
       : '',
   );
   const expiryProblem = $derived(
     !submitted || lifetime !== 'until'
       ? ''
-      : !expiresAt
+      : !expiryDate || !expiryTime
         ? t('settings.agentSecrets.expiryRequired')
-        : Date.parse(expiresAt) <= Date.now()
-          ? t('settings.agentSecrets.expiryPast')
-          : '',
+        : !expiresAt
+          ? t('errors.skippedLocalTime', { zone: dateTimePrefs.timeZone })
+          : Date.parse(expiresAt) <= Date.now()
+            ? t('settings.agentSecrets.expiryPast')
+            : '',
   );
   const descriptionProblem = $derived(
     description.length > MAX_DESCRIPTION

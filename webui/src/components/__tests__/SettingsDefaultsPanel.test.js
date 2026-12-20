@@ -165,6 +165,11 @@ describe('SettingsDefaultsPanel', () => {
     await waitForModelCatalogs();
     vi.useFakeTimers();
 
+    setInputValue('#settings-defaults-temperature', '0,7x');
+    await vi.advanceTimersByTimeAsync(800);
+    await expect(coordinator.flushPending()).resolves.toBe(false);
+    expect(getSettingsUpdateCalls()).toHaveLength(0);
+
     // An empty fallback row and a respelled temperature send the stored values.
     document
       .querySelector('.settings-view__fallback-add')

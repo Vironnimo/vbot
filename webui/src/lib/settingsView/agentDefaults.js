@@ -1,4 +1,6 @@
 import { normalizePermissionRules } from '../permissionRules.js';
+import { parseSamplingValue } from '../agentForm.js';
+import { t } from '../i18n.js';
 import { normalizeToolAccess, normalizeToolLoading } from '../toolAccess.js';
 import { isPlainObject } from '../values.js';
 import { textOrEmpty, positiveIntegerOrDefault } from './values.js';
@@ -35,8 +37,9 @@ export function normalizeAgentDefaultsSettings(rawSettings) {
     fallback_models: normalizeAgentDefaultsStringList(
       agentDefaults.fallback_models,
     ),
-    temperature: normalizeAgentDefaultsNumber(agentDefaults.temperature),
-    top_p: normalizeAgentDefaultsNumber(agentDefaults.top_p),
+    temperature: parseSamplingValue('temperature', agentDefaults.temperature)
+      .value,
+    top_p: parseSamplingValue('top_p', agentDefaults.top_p).value,
     thinking_effort: normalizeAgentDefaultsThinkingEffort(
       agentDefaults.thinking_effort,
     ),
@@ -45,6 +48,9 @@ export function normalizeAgentDefaultsSettings(rawSettings) {
 
 export function buildAgentDefaultsPayload(formValues) {
   const values = formValues && typeof formValues === 'object' ? formValues : {};
+  const temperature = parseSamplingValue('temperature', values.temperature);
+  const topP = parseSamplingValue('top_p', values.top_p);
+  if (temperature.error || topP.error) throw new Error(t('errors.validation'));
 
   return {
     defaults: {
@@ -53,8 +59,8 @@ export function buildAgentDefaultsPayload(formValues) {
         fallback_models: normalizeAgentDefaultsStringListForPayload(
           values.fallback_models,
         ),
-        temperature: normalizeAgentDefaultsNumber(values.temperature),
-        top_p: normalizeAgentDefaultsNumber(values.top_p),
+        temperature: temperature.value,
+        top_p: topP.value,
         thinking_effort: normalizeAgentDefaultsThinkingEffort(
           values.thinking_effort,
         ),
@@ -309,23 +315,6 @@ function resolveAgentDefaultsSource(rawSettings) {
   }
 
   return {};
-}
-
-// A sampling default (temperature, top_p): a number, or null when unset or
-// not a number.
-function normalizeAgentDefaultsNumber(value) {
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  const normalized = String(value).trim();
-  if (normalized.length === 0) {
-    return null;
-  }
-
-  // Tolerate a comma decimal separator typed in comma-decimal locales.
-  const numberValue = Number(normalized.replace(',', '.'));
-  return Number.isFinite(numberValue) ? numberValue : null;
 }
 
 function normalizeAgentDefaultsTextForPayload(value) {

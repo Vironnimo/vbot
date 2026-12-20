@@ -84,6 +84,8 @@ export default Object.freeze({
   'extensions.inputExpires':
     'Answer by {time} ({distance}); then the request ends unanswered.',
   'extensions.inputInteger': 'Enter a whole number.',
+  'extensions.inputIntegerRange':
+    'Enter a whole number between -9007199254740991 and 9007199254740991.',
   'extensions.inputJson': 'Enter a valid JSON value.',
   'extensions.inputMaxLength': 'Enter at most {count} characters.',
   'extensions.inputMaximum': 'Enter {maximum} or less.',

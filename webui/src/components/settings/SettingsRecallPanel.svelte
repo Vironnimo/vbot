@@ -16,6 +16,7 @@
 
   import LocalModelInstallDialog from './LocalModelInstallDialog.svelte';
   import TaskModelOptions from './TaskModelOptions.svelte';
+  import TaskModelLoadErrors from './TaskModelLoadErrors.svelte';
   import { createTaskModelEditor } from './taskModelEditor.svelte.js';
   import Dropdown from '../Dropdown.svelte';
   import ModelPicker from '../ModelPicker.svelte';
@@ -377,6 +378,7 @@
     </div>
   </div>
 
+  <TaskModelLoadErrors {editor} row={embeddingRow} />
   {#if hasModelOptions}
     <button
       type="button"

@@ -295,8 +295,13 @@ describe('Extension requests', () => {
     const dialog = await openRequest({
       message: 'test-owned-question',
       requestedSchema: {
-        required: ['color', 'tags', 'email', 'empty', 'zero'],
+        required: ['color', 'tags', 'email', 'empty', 'zero', 'prefix'],
         properties: {
+          prefix: {
+            oneOf: [{ const: '', title: 'No prefix' }, { const: 'auto' }],
+          },
+          suffix: { enum: ['', 'auto'], enumNames: ['No suffix', 'Auto'] },
+          unused: { enum: ['', 'auto'] },
           empty: { type: 'array', items: { enum: ['A', 'B'] } },
           zero: { type: 'array', minItems: 0, items: { enum: ['A', 'B'] } },
           optional: { type: 'array', minItems: 1, items: { enum: ['A', 'B'] } },
@@ -354,6 +359,9 @@ describe('Extension requests', () => {
     flushSync();
     expect(operation).not.toHaveBeenCalled();
     expect(dialog.textContent).toContain(t('extensions.inputEmail'));
+    expect(field(dialog, 'prefix').textContent).toContain(
+      t('extensions.inputRequired'),
+    );
     expect(dialog.textContent).toContain(
       t('extensions.inputMaximum', { maximum: 5 }),
     );
@@ -366,6 +374,8 @@ describe('Extension requests', () => {
     type(dialog, 'Count', '3');
     check(dialog, 'Beta');
     choose(dialog, 'Size', 'Small');
+    choose(dialog, 'prefix', 'No prefix');
+    choose(dialog, 'suffix', 'No suffix');
     for (const [input, value] of [
       [whenDate, '2026-10-25'],
       [whenTime, '02:30'],
@@ -390,6 +400,8 @@ describe('Extension requests', () => {
         content: {
           color: 'g',
           size: 's',
+          prefix: '',
+          suffix: '',
           tags: ['a', 'c'],
           email: 'user@example.com',
           when: '2026-10-25T02:30:00+01:00',

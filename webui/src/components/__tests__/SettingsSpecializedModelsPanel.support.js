@@ -31,6 +31,8 @@ vi.mock('$lib/api.js', () =>
 
 const { default: SettingsSpecializedModelsPanel } =
   await import('../settings/SettingsSpecializedModelsPanel.svelte');
+const { default: AutosaveContextHost } =
+  await import('./AutosaveContextHost.support.svelte');
 
 let mounted = null;
 
@@ -68,11 +70,20 @@ export function resetSpecializedModelsHarness() {
     .mockResolvedValue({ state: 'restarting' });
 }
 
-export function mountPanel(props = {}) {
-  mounted = mount(SettingsSpecializedModelsPanel, {
-    target: document.body,
-    props,
-  });
+export function mountPanel(props = {}, coordinator = null) {
+  mounted = mount(
+    coordinator ? AutosaveContextHost : SettingsSpecializedModelsPanel,
+    {
+      target: document.body,
+      props: coordinator
+        ? {
+            component: SettingsSpecializedModelsPanel,
+            componentProps: props,
+            coordinator,
+          }
+        : props,
+    },
+  );
   flushSync();
   return mounted;
 }

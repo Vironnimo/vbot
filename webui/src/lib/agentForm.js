@@ -364,13 +364,14 @@ function normalizeArrayList(items, fallback = DEFAULT_AGENT_ALLOWED_SKILLS) {
 
 // One sampling field's text as a number: empty is null (not set); text that is
 // not a number or lies outside the field's range is an error.
-function parseSamplingValue(field, text) {
+export function parseSamplingValue(field, raw) {
+  const text = asText(raw).trim();
   if (!text) {
     return { value: null, error: '' };
   }
 
   // Tolerate a comma decimal separator typed in comma-decimal locales.
-  const numberValue = Number(asText(text).trim().replace(',', '.'));
+  const numberValue = Number(text.replace(',', '.'));
   if (!Number.isFinite(numberValue)) {
     return { value: null, error: 'invalid_number' };
   }

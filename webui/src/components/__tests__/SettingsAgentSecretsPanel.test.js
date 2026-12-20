@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
-import { init } from '../../lib/i18n.js';
+import { init, t } from '../../lib/i18n.js';
+import { setApplicationTimeZone } from '../../lib/dateTimePrefs.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 const api = vi.hoisted(() => ({
@@ -71,6 +72,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   if (component) await unmount(component);
+  setApplicationTimeZone('UTC');
   component = null;
   vi.useRealTimers();
   document.body.innerHTML = '';
@@ -133,6 +135,43 @@ const shownPassword = () =>
   );
 
 describe('Settings Agent Secrets panel', () => {
+  it('refuses a skipped expiry and preserves an unchanged repeated minute exactly', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    setApplicationTimeZone('America/New_York');
+    api.listAgentSecrets.mockResolvedValue(
+      overview([
+        {
+          ...GITHUB,
+          lifetime: 'until',
+          expires_at: '2026-11-01T06:30:42.250Z',
+        },
+      ]),
+    );
+    await render();
+    await click('Edit GITHUB');
+    await type(t('secrets.form.descriptionOptional'), 'Revised');
+    async function expiryPart(label, value) {
+      const input = document.querySelector(`input[aria-label="${label}"]`);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+    }
+    await expiryPart('Expiry date', '2026-03-08');
+    await expiryPart('Expiry time', '02:30');
+    await submitDialog();
+    expect(api.updateAgentSecret).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]').textContent).toContain(
+      'America/New_York',
+    );
+    await expiryPart('Expiry date', '2026-11-01');
+    await expiryPart('Expiry time', '01:30');
+    await submitDialog();
+    expect(api.updateAgentSecret).toHaveBeenCalledTimes(1);
+    expect(api.updateAgentSecret.mock.calls[0][0]).not.toHaveProperty(
+      'expires_at',
+    );
+  });
+
   it('shows a concealed value only between Reveal and Hide, asking the server each time', async () => {
     api.revealAgentSecret.mockResolvedValue({ value: 'hunter2-value' });
     await render();

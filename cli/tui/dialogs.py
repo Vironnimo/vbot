@@ -35,7 +35,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from cli.tui.rendering import terminal_text
+from cli.tui.rendering import terminal_label, terminal_text
 from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 
 type JsonObject = dict[str, Any]
@@ -447,6 +447,9 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
                         if schema.get("description"):
                             yield Static(schema["description"], markup=False)
                         enums = schema.get("enum")
+                        labels = schema.get("enumNames")
+                        if not isinstance(labels, list):
+                            labels = []
                         constants = schema.get("oneOf", schema.get("anyOf"))
                         if (
                             enums is None
@@ -454,11 +457,17 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
                             and all("const" in value for value in constants)
                         ):
                             enums = [value["const"] for value in constants]
+                            labels = [value.get("title") for value in constants]
                         if isinstance(enums, list):
                             self.enums[key] = enums
-                            default = self.form_values.get(name, schema.get("default"))
+                            default = self.form_values.get(name, schema.get("default", Select.NULL))
+                            options = []
+                            for i, value in enumerate(enums):
+                                title = labels[i] if i < len(labels) else None
+                                text = str(title or str(value) or '""')
+                                options.append((Content(terminal_label(text)), str(i)))
                             yield Select(
-                                [(str(value), str(i)) for i, value in enumerate(enums)],
+                                options,
                                 value=str(enums.index(default))
                                 if default in enums
                                 else Select.NULL,
@@ -541,10 +550,11 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
                     elif isinstance(widget, SelectionList):
                         value = [self.enums[key][index] for index in widget.selected]
                     elif isinstance(widget, Select):
-                        if widget.value is Select.NULL:
-                            value = ""
-                        else:
-                            value = self.enums[key][int(str(widget.value))]
+                        value = (
+                            Select.NULL
+                            if widget.value is Select.NULL
+                            else self.enums[key][int(str(widget.value))]
+                        )
                     elif isinstance(widget, TextArea):
                         value = json.loads(widget.text) if widget.text.strip() else ""
                     else:
@@ -553,7 +563,7 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
                         if value and schema.get("type") in {"number", "integer"}:
                             value = int(value) if schema["type"] == "integer" else float(value)
                     form_values[name] = value
-                    if value == "":
+                    if value is Select.NULL or (value == "" and not isinstance(widget, Select)):
                         if name in self.schema.get("required", []):
                             raise ValueError(f"{schema.get('title', name)} is required.")
                         continue

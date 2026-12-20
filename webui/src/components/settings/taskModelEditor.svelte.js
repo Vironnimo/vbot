@@ -8,7 +8,7 @@ import { getSettings as reloadDraftSettings } from '$lib/api.js';
 // participant and its lifecycle with the creating component.
 
 import { onDestroy, untrack } from 'svelte';
-import { SvelteSet } from 'svelte/reactivity';
+import { SvelteMap } from 'svelte/reactivity';
 
 import {
   getTaskModelOptions,
@@ -79,6 +79,9 @@ export function createTaskModelEditor({
   // Only this placement's bindings; with `origin`, only those the draft
   // changed, so an untouched binding is never written back.
   function bindingsPayload(bindings, origin) {
+    // The shared draft may take a fresh snapshot on a conflict retry.
+    if (origin && pendingOptions.size)
+      throw new Error(t('settings.specializedModels.optionsLoadError'));
     const payload = createTaskModelUpdatePayload(bindings, origin);
     return {
       model_tasks: Object.fromEntries(
@@ -151,33 +154,36 @@ export function createTaskModelEditor({
   // since a reload replaces the available option controls.
   let pendingReload = $state(false);
   let lastModelsRefreshToken = null;
-  let schemaRequestIds = {};
-  const targetChanges = new SvelteSet();
+  const targetErrors = new SvelteMap();
+  const schemaErrors = new SvelteMap();
+  const targetRequests = {};
+  const schemaRequests = new SvelteMap();
+  // Keep the last real options across intermediate selections and failed
+  // reads. An empty options object while loading is only a display state.
+  const pendingOptions = new SvelteMap();
   let destroyed = false;
 
-  let saveDisabled = $derived(
-    saving ||
-      loading ||
-      taskModelBindingsMatch(bindings, scopedBindings(getSettings())),
+  // Returning to the saved target can temporarily look clean while an
+  // unsaved option is waiting for that target's schema.
+  let changed = $derived(
+    pendingOptions.size > 0 ||
+      (autoSaveArmed &&
+        !taskModelBindingsMatch(bindings, scopedBindings(getSettings()))),
   );
   // "Busy" while loading, saving, or holding unsaved edits: a reload during
   // any of those would disturb in-progress work, so it waits until idle.
-  let surfaceBusy = $derived(
-    loading || saving || (autoSaveArmed && !saveDisabled),
-  );
+  let surfaceBusy = $derived(loading || saving || changed);
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
-    getSnapshot: () => bindings,
-    hasChanges: () =>
-      autoSaveArmed &&
-      !taskModelBindingsMatch(bindings, scopedBindings(getSettings())),
+    getSnapshot: () => ({ bindings, pending: [...pendingOptions] }),
+    hasChanges: () => changed,
     save: saveBindings,
   });
   const unregisterAutosave = autosaveContext.register(autosave.participant);
 
   onDestroy(() => {
     destroyed = true;
-    schemaRequestIds = {};
+    for (const key of schemaRequests.keys()) finishSchemaRead(key);
     unregisterAutosave();
     autosave.cancelPendingTimer();
   });
@@ -185,7 +191,7 @@ export function createTaskModelEditor({
   // Auto-save is armed only after a real user edit. Schema defaults are
   // display fallbacks and remain owned by the backend.
   $effect(() => {
-    if (!autoSaveArmed || saveDisabled) {
+    if (!changed || saving || loading || pendingOptions.size) {
       return;
     }
 
@@ -228,90 +234,120 @@ export function createTaskModelEditor({
     }
 
     loading = true;
-    onError('');
-
     try {
-      const token = untrack(getModelsRefreshToken);
-      const targetEntries = await Promise.all(
-        rows.map(async (row) => {
-          const result = await listTaskModelTargets(row.taskType);
-          return [row.taskType, { token, targets: normalizeTargets(result) }];
+      await Promise.all(
+        rows.map(async ({ taskType }) => {
+          await refreshTargets(taskType, { inline: true });
+          if (destroyed) return;
+          await Promise.all(
+            schemaKeys(taskType).map((key) =>
+              loadSchema(key, binding(key).target),
+            ),
+          );
         }),
       );
-      if (destroyed) return;
-      targetsByType = Object.fromEntries(targetEntries);
-      loaded = true;
-
-      for (const row of rows) {
-        const target = bindings[row.taskType]?.target ?? '';
-        if (target) {
-          await loadSchema(row.taskType, target);
-          for (const entry of bindings[row.taskType].fallbacks ?? []) {
-            await loadSchema(
-              fallbackKey(row.taskType, entry.target),
-              entry.target,
-            );
-          }
-        }
-      }
-    } catch (error) {
-      if (!destroyed)
-        onError(
-          `${t('settings.specializedModels.loadError')} ${error.message}`,
-        );
+      if (!destroyed) loaded = true;
     } finally {
       loading = false;
     }
   }
 
-  async function refreshTargets(taskType) {
+  function schemaKeys(taskType) {
+    const current = binding(taskType);
+    if (!current.target) return [];
+    return [
+      taskType,
+      ...(current.fallbacks ?? []).map((entry) =>
+        fallbackKey(taskType, entry.target),
+      ),
+    ];
+  }
+
+  // One failed list or option schema cannot hide a sibling task's choices.
+  function loadErrors(taskType) {
+    const errors = [];
+    if (targetErrors.has(taskType))
+      errors.push({
+        key: 'targets',
+        message: targetErrors.get(taskType),
+        retry: () => refreshTargets(taskType, { inline: true }),
+      });
+    for (const key of schemaKeys(taskType)) {
+      if (schemaErrors.has(key))
+        errors.push({
+          key,
+          message: schemaErrors.get(key),
+          retry: () => loadSchema(key, binding(key).target),
+        });
+    }
+    return errors;
+  }
+
+  async function refreshTargets(taskType, { inline = false } = {}) {
     const token = untrack(getModelsRefreshToken);
-    const targets = await listTaskModelTargets(taskType);
-    if (!destroyed)
+    const request = Symbol();
+    targetRequests[taskType] = request;
+    const current = () => !destroyed && targetRequests[taskType] === request;
+    targetErrors.delete(taskType);
+    try {
+      const targets = await listTaskModelTargets(taskType);
+      if (!current()) return;
       targetsByType = {
         ...targetsByType,
         [taskType]: { token, targets: normalizeTargets(targets) },
       };
+    } catch (error) {
+      if (!current()) return;
+      if (!inline) throw error;
+      targetErrors.set(
+        taskType,
+        `${t('settings.specializedModels.loadError')} ${error.message}`,
+      );
+    }
   }
 
-  async function loadSchema(taskType, target) {
-    if (destroyed) return false;
-    const requestId = (schemaRequestIds[taskType] ?? 0) + 1;
-    schemaRequestIds = { ...schemaRequestIds, [taskType]: requestId };
-    const isCurrentRequest = () =>
-      !destroyed &&
-      schemaRequestIds[taskType] === requestId &&
+  // A save waiting for an option read must follow a newer target immediately,
+  // even if the old request never returns.
+  function finishSchemaRead(taskType) {
+    schemaRequests.get(taskType)?.resolve();
+    schemaRequests.delete(taskType);
+  }
+
+  async function loadSchema(taskType, target, { addingFallback = false } = {}) {
+    finishSchemaRead(taskType);
+    schemaErrors.delete(taskType);
+    if (!target || destroyed) return;
+    const request = {
+      ...Promise.withResolvers(),
+      change: addingFallback || pendingOptions.has(taskType),
+    };
+    schemaRequests.set(taskType, request);
+    const current = () =>
+      schemaRequests.get(taskType) === request &&
       binding(taskType).target === target;
-
-    if (!target) {
-      if (!isCurrentRequest()) {
-        return false;
-      }
-      schemasByType = { ...schemasByType, [taskType]: [] };
-      clearJsonEdits(taskType);
-      return true;
-    }
-
-    let result;
     try {
-      result = await getTaskModelOptions(
+      const result = await getTaskModelOptions(
         taskType.split(FALLBACK_KEY)[0],
         target,
       );
-    } catch (error) {
-      if (!isCurrentRequest()) {
-        return false;
+      if (!current()) return;
+      schemasByType = {
+        ...schemasByType,
+        [taskType]: normalizeOptionSchema(result),
+      };
+      if (pendingOptions.has(taskType)) {
+        carryOptions(taskType, target, pendingOptions.get(taskType));
+        pendingOptions.delete(taskType);
       }
-      throw error;
+    } catch (error) {
+      if (current())
+        schemaErrors.set(
+          taskType,
+          `${t('settings.specializedModels.optionsLoadError')} ${target} · ${error.message}`,
+        );
+    } finally {
+      if (schemaRequests.get(taskType) === request) finishSchemaRead(taskType);
     }
-    if (!isCurrentRequest()) {
-      return false;
-    }
-    schemasByType = {
-      ...schemasByType,
-      [taskType]: normalizeOptionSchema(result),
-    };
-    return true;
   }
 
   function loadNewTargetSchema(taskType, target) {
@@ -323,7 +359,14 @@ export function createTaskModelEditor({
   async function saveBindings() {
     // Carrying compatible options is part of the user's target change. A
     // transition or autosave must include it even when the schema is slow.
-    while (targetChanges.size) await Promise.all([...targetChanges]);
+    while (true) {
+      const changes = [...schemaRequests.values()].filter(
+        (request) => request.change,
+      );
+      if (!changes.length) break;
+      await Promise.all(changes.map((request) => request.promise));
+    }
+    if (pendingOptions.size) return false;
     if (
       !autoSaveArmed ||
       taskModelBindingsMatch(bindings, scopedBindings(getSettings()))
@@ -349,22 +392,21 @@ export function createTaskModelEditor({
     const previous = bindings;
     bindings = next;
     for (const row of rows) {
+      forgetRemovedFallbacks(
+        row.taskType,
+        previous[row.taskType],
+        next[row.taskType],
+      );
       for (const entry of next[row.taskType]?.fallbacks ?? []) {
         const key = fallbackKey(row.taskType, entry.target);
-        if (!schemasByType[key])
-          void loadSchema(key, entry.target).catch((error) =>
-            onError(error.message),
-          );
+        if (!schemasByType[key]) void loadSchema(key, entry.target);
       }
     }
     for (const row of rows) {
       const target = next[row.taskType]?.target ?? '';
       if (target !== (previous[row.taskType]?.target ?? '')) {
-        loadNewTargetSchema(row.taskType, target).catch((error) => {
-          onError(
-            `${t('settings.specializedModels.optionsLoadError')} ${error.message}`,
-          );
-        });
+        pendingOptions.delete(row.taskType);
+        void loadNewTargetSchema(row.taskType, target);
       }
     }
   }
@@ -381,6 +423,9 @@ export function createTaskModelEditor({
     if (previous.target === target) return;
     onError('');
     markEdit();
+    if (!target) pendingOptions.delete(taskType);
+    else if (!pendingOptions.has(taskType))
+      pendingOptions.set(taskType, previous.options);
     writeBinding(taskType, {
       ...previous,
       target,
@@ -394,18 +439,7 @@ export function createTaskModelEditor({
         : {}),
     });
 
-    const change = loadNewTargetSchema(taskType, target)
-      .then((current) => {
-        if (current) carryOptions(taskType, target, previous.options);
-      })
-      .catch((error) => {
-        onError(
-          `${t('settings.specializedModels.optionsLoadError')} ${error.message}`,
-        );
-      })
-      .finally(() => targetChanges.delete(change));
-    targetChanges.add(change);
-    return change;
+    return loadNewTargetSchema(taskType, target);
   }
 
   function carryOptions(taskType, target, previousOptions) {
@@ -509,7 +543,21 @@ export function createTaskModelEditor({
           ),
         },
       };
-    } else bindings = { ...bindings, [task]: value };
+    } else {
+      forgetRemovedFallbacks(task, bindings[task], value);
+      bindings = { ...bindings, [task]: value };
+    }
+  }
+
+  function forgetRemovedFallbacks(task, previous, next) {
+    for (const { target } of previous?.fallbacks ?? []) {
+      if (next?.fallbacks?.some((entry) => entry.target === target)) continue;
+      const key = fallbackKey(task, target);
+      finishSchemaRead(key);
+      schemaErrors.delete(key);
+      delete schemasByType[key];
+      clearJsonEdits(key);
+    }
   }
 
   function fallbackKey(task, target) {
@@ -540,10 +588,9 @@ export function createTaskModelEditor({
       fallbacks: [...(current.fallbacks ?? []), { target, options: {} }],
     });
     markEdit();
-    const change = loadSchema(fallbackKey(task, target), target)
-      .catch((error) => onError(error.message))
-      .finally(() => targetChanges.delete(change));
-    targetChanges.add(change);
+    void loadSchema(fallbackKey(task, target), target, {
+      addingFallback: true,
+    });
   }
 
   function removeFallback(task, target) {
@@ -553,7 +600,6 @@ export function createTaskModelEditor({
         (entry) => entry.target !== target,
       ),
     });
-    clearJsonEdits(fallbackKey(task, target));
     markEdit();
   }
 
@@ -738,6 +784,7 @@ export function createTaskModelEditor({
     targets,
     targetOptions,
     visibleFields,
+    loadErrors,
     canReset,
     fieldChoices,
     optionValue,

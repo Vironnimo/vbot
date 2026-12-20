@@ -172,7 +172,9 @@
   let baseUrl = $state(untrack(() => provider?.base_url ?? ''));
   let auth = $state(untrack(() => provider?.auth ?? 'api_key'));
   let modelsEndpoint = $state(
-    untrack(() => provider?.models_endpoint ?? '/models'),
+    untrack(() =>
+      provider === null ? '/models' : (provider.models_endpoint ?? ''),
+    ),
   );
   let models = $state(untrack(initialModels));
   let expandedModels = $state([]);

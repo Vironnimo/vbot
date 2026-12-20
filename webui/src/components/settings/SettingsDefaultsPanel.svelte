@@ -18,6 +18,7 @@
     useAutosaveContext,
   } from '$lib/autosave.js';
   import { t } from '$lib/i18n.js';
+  import { parseSamplingValue } from '$lib/agentForm.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
   import { modelSelectionParts } from '$lib/modelSelection.js';
   import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
@@ -115,14 +116,28 @@
   let samplingFields = $derived({
     temperature: {
       value: agentDefaults.temperature,
+      error: parseSamplingValue('temperature', agentDefaults.temperature).error
+        ? t('errors.validation')
+        : '',
       clearLabel: t('inherit.resetToProviderDefault'),
     },
     top_p: {
       value: agentDefaults.top_p,
+      error: parseSamplingValue('top_p', agentDefaults.top_p).error
+        ? t('errors.validation')
+        : '',
       clearLabel: t('inherit.resetToProviderDefault'),
     },
   });
-  let saveDisabled = $derived(saving || !agentDefaultsDraftHasChanges());
+  let samplingInvalid = $derived(
+    Boolean(samplingFields.temperature.error || samplingFields.top_p.error),
+  );
+  $effect(() => {
+    if (samplingInvalid) detailsOpen = true;
+  });
+  let saveDisabled = $derived(
+    saving || samplingInvalid || !agentDefaultsDraftHasChanges(),
+  );
   const autosaveContext = useAutosaveContext();
   const agentDefaultsAutosave = createDebouncedAutosave({
     getSnapshot: () => ({ ...agentDefaults }),
@@ -169,7 +184,7 @@
   // fallback row or a respelled sampling value that normalizes to the stored
   // value is not a pending change.
   function agentDefaultsDraftHasChanges() {
-    return !agentDefaultsMatch(agentDefaults, settings);
+    return samplingInvalid || !agentDefaultsMatch(agentDefaults, settings);
   }
 
   function handleAgentDefaultsChange(key, value) {
@@ -197,6 +212,7 @@
   }
 
   async function saveAgentDefaults() {
+    if (samplingInvalid) return false;
     if (!agentDefaultsDraftHasChanges()) {
       return true;
     }
