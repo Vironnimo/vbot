@@ -22,24 +22,56 @@ export function isChatModel(model) {
   return !Array.isArray(tasks) || tasks.length === 0 || tasks.includes('chat');
 }
 
-// A surface keeps its catalog while any of its Model pickers is open. Reads
-// still run immediately; only the latest successful read can replace the visible
-// options, after the last picker closes. Callers without applyCatalogs keep
-// using load() as a request-ordering guard.
+// Load the initial choices even while a picker is open. Once there are rows,
+// hold their order until the last picker closes. A superseded Provider
+// declaration must disappear immediately, even when the next read fails.
 export function createModelCatalogLoader({
   listModels,
   listConnections,
   applyCatalogs = () => {},
+  initialCatalog = null,
 }) {
   let requestId = 0;
   let openPickers = 0;
   let pendingCatalogs = null;
+  let displayed = initialCatalog;
+
+  function publish(catalogs) {
+    displayed = catalogs;
+    applyCatalogs(catalogs);
+  }
+
+  function clearRetention(unlessConfirmed = new Set()) {
+    if (
+      !displayed?.models.some(
+        (model) => model.zdr === true && !unlessConfirmed.has(model.id),
+      )
+    )
+      return;
+    publish({
+      ...displayed,
+      models: displayed.models.map((model) =>
+        model.zdr === true && !unlessConfirmed.has(model.id)
+          ? { ...model, zdr: undefined }
+          : model,
+      ),
+    });
+  }
 
   function applyPendingCatalogs() {
-    if (openPickers === 0 && pendingCatalogs !== null) {
+    if (!pendingCatalogs) return;
+    if (openPickers === 0 || !displayed?.models.length) {
       const catalogs = pendingCatalogs;
       pendingCatalogs = null;
-      applyCatalogs(catalogs);
+      publish(catalogs);
+    } else {
+      clearRetention(
+        new Set(
+          pendingCatalogs.models
+            .filter((model) => model.zdr === true)
+            .map((model) => model.id),
+        ),
+      );
     }
   }
 
@@ -77,6 +109,10 @@ export function createModelCatalogLoader({
     invalidate() {
       requestId += 1;
       pendingCatalogs = null;
+      clearRetention();
+    },
+    get pickerOpen() {
+      return openPickers > 0;
     },
     trackPickerOpen(open) {
       openPickers = Math.max(0, openPickers + (open ? 1 : -1));
@@ -261,12 +297,30 @@ function suitabilityFields(model, localId) {
   };
 }
 
+function usableModelPin(model, connectionLocalId, connectionsByProvider) {
+  const { localId, accountId } = splitConnectionSuffix(connectionLocalId);
+  const connection = connectionsAllowedForModel(
+    model,
+    connectionsByProvider[model.provider_id] ?? [],
+  ).find((entry) => connectionLocalIdFromConnectionId(entry.id) === localId);
+  if (
+    !connection ||
+    (accountId &&
+      !usableConnectionAccounts(connection, model).some(
+        (account) => account.id === accountId,
+      ))
+  )
+    return null;
+  return localId;
+}
+
 export function buildModelSelectOptions({
   models = [],
   connections = [],
   // Use unpinned Model values when the caller leaves Connection routing to Runtime.
   modelOnly = false,
   selectedModelValue = '',
+  inheritedValue = '',
   emptyLabel = '',
 } = {}) {
   models = models.filter(isChatModel);
@@ -292,11 +346,34 @@ export function buildModelSelectOptions({
     selectedCatalogModel
       ? modelOption(selectedCatalogModel)
       : null;
-  const emptyOption = {
-    value: '',
-    label: emptyLabel,
-    isUnavailable: false,
-  };
+  const inherited = parseModelSelectionValue(inheritedValue);
+  const fallback =
+    inherited.model && models.find((model) => model.id === inherited.model);
+  // Check the actual inherited route. A missing :default Account cannot
+  // inherit a confirmation from another Account on the same Connection.
+  const confirmed =
+    fallback?.zdr === true &&
+    (inherited.connectionLocalId
+      ? Boolean(
+          usableModelPin(
+            fallback,
+            inherited.connectionLocalId,
+            connectionsByProvider,
+          ),
+        )
+      : modelOnly ||
+        connectionsAllowedForModel(
+          fallback,
+          connectionsByProvider[fallback.provider_id] ?? [],
+        ).length > 0);
+  const emptyOption = withModelRetention(
+    {
+      value: '',
+      label: emptyLabel,
+      isUnavailable: false,
+    },
+    confirmed,
+  );
   const catalogOptions = models.flatMap((model) => {
     if (modelOnly) {
       const option = modelOption(model);
@@ -305,23 +382,12 @@ export function buildModelSelectOptions({
       // alongside the ordinary option that lets the user release the pin.
       if (model.id !== selectedModel.model || !selectedModel.connectionLocalId)
         return [option];
-      const { localId, accountId } = splitConnectionSuffix(
-        selectedModel.connectionLocalId,
-      );
-      const connection = connectionsAllowedForModel(
+      const localId = usableModelPin(
         model,
-        connectionsByProvider[model.provider_id] ?? [],
-      ).find(
-        (entry) => connectionLocalIdFromConnectionId(entry.id) === localId,
+        selectedModel.connectionLocalId,
+        connectionsByProvider,
       );
-      if (
-        !connection ||
-        (accountId &&
-          !usableConnectionAccounts(connection, model).some(
-            (account) => account.id === accountId,
-          ))
-      )
-        return [option];
+      if (!localId) return [option];
       return [
         modelOption(model, {
           localId,

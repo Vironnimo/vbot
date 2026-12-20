@@ -66,6 +66,7 @@
               profile={model.editor === 'new' ? null : model.editor}
               newDraft={model.newProfileDraft}
               catalog={model.catalog}
+              modelCatalog={model.modelCatalog}
               bridgeClient={model.client}
               onSave={model.saveProfile}
               onCancel={model.openStart}

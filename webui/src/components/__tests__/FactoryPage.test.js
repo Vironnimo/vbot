@@ -343,6 +343,7 @@ describe('FactoryPage', () => {
   it('sets up a new Factory for a Project without one', async () => {
     vi.stubGlobal('crypto', {});
     const { bridge, operation } = createFactoryBridge({ established: false });
+    bridge.readModelFavorites.mockResolvedValue({ models: ['demo/reviewer'] });
     await render(bridge, '/project/project-b');
 
     expect(document.body.textContent).toContain(t('factory.noFactory'));
@@ -372,7 +373,19 @@ describe('FactoryPage', () => {
     button(t('factory.setup.button')).click();
     await settle();
     fill('factory-setup-leader-name', 'Atlas');
-    await choose('factory-setup-model', 'demo/worker');
+    document.getElementById('factory-setup-model').click();
+    await settle();
+    const options = document.querySelectorAll('[role="option"]');
+    expect(options[0].textContent).toContain('demo/reviewer');
+    document.querySelector('.searchable-dropdown__favorite').click();
+    await settle();
+    expect(bridge.setModelFavorite).toHaveBeenCalledWith(
+      'demo/reviewer',
+      false,
+    );
+    expect(options[1].textContent).toContain('demo/worker');
+    options[1].click();
+    await settle();
     fill('factory-setup-remit', 'Ship project B');
     button(
       t('factory.setup.button'),

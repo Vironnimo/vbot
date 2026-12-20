@@ -60,14 +60,6 @@
   const loadSystemPromptView = () => import('./SystemPromptView.svelte');
   const DEFAULTS_SECTIONS = ['tool_loading', 'permission_rules', 'compaction'];
   const autosaveContext = useAutosaveContext();
-  const modelCatalogLoader = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs: (catalogs) => {
-      availableModels = catalogs.models;
-      availableConnections = catalogs.connections;
-    },
-  });
   let {
     // The place is the shown Agent (`[agentId]`), the shared defaults
     // (`['~defaults']`, or `['~defaults', <section>]` for its
@@ -221,8 +213,28 @@
   let createPlacement = $state({ kind: 'chat' });
   let isLoading = $state(false);
   let loadError = $state('');
-  let availableModels = $state(remembered?.availableModels ?? []);
-  let availableConnections = $state(remembered?.availableConnections ?? []);
+  const initialCatalog = remembered && {
+    models: remembered.availableModels,
+    connections: remembered.availableConnections,
+  };
+  let availableModels = $state.raw(initialCatalog?.models ?? []);
+  let availableConnections = $state.raw(initialCatalog?.connections ?? []);
+  const modelCatalogLoader = createModelCatalogLoader({
+    listModels,
+    listConnections,
+    initialCatalog,
+    applyCatalogs(catalogs) {
+      availableModels = catalogs.models;
+      availableConnections = catalogs.connections;
+    },
+  });
+  // Keep the last choices on a return visit. Only a fresh catalog read
+  // can confirm the Provider's retention policy.
+  let rememberedModels = $derived(
+    availableModels.map((model) =>
+      model.zdr === true ? { ...model, zdr: undefined } : model,
+    ),
+  );
   let availableTools = $state(remembered?.availableTools ?? []);
   // skill.inventory: packages plus each Agent's and Project's Skill access.
   let skillCatalog = $state(
@@ -361,7 +373,7 @@
     memory.write({
       agents,
       agentOrderRevision,
-      availableModels,
+      availableModels: rememberedModels,
       availableConnections,
       availableTools,
       skillCatalog,
@@ -469,6 +481,7 @@
     }
     if (modelsRefreshToken !== lastModelsRefreshToken) {
       lastModelsRefreshToken = modelsRefreshToken;
+      modelCatalogLoader.invalidate();
       void reloadModelCatalogs();
     }
   });
@@ -1175,6 +1188,7 @@
       initialPlacement={createPlacement}
       {availableModels}
       {availableConnections}
+      onModelDropdownOpenChange={modelCatalogLoader.trackPickerOpen}
       agentDefaults={createModalAgentDefaults}
       onCreated={handleAgentCreated}
       onClose={() => {

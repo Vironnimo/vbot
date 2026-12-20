@@ -15,7 +15,6 @@ let stars = $state.raw([]);
 let listed = $state.raw([]);
 let orderHolds = 0;
 let readRevision = 0;
-let savesRunning = 0;
 
 function settle() {
   if (orderHolds === 0) listed = stars;
@@ -29,7 +28,9 @@ function apply(models) {
 // `load()` answers `{models}`, `save(model, favorite)` the same; `onError(message)`
 // tells the user that a change failed. `null` clears the store.
 export function configureModelFavorites(next) {
-  transport = next;
+  // Saves may still settle after the page closes or changes its client.
+  // A retired client must neither block new reads nor publish its reply.
+  transport = next && { api: next, savesRunning: 0 };
   readRevision += 1;
   apply([]);
 }
@@ -38,28 +39,33 @@ export async function loadModelFavorites() {
   if (!transport) return;
   const revision = ++readRevision;
   try {
-    const result = await transport.load();
-    if (revision === readRevision && savesRunning === 0) apply(result?.models);
+    const result = await transport.api.load();
+    if (revision === readRevision && transport.savesRunning === 0)
+      apply(result?.models);
   } catch {
     // An older server has no favorites; a failed read keeps the last answer.
   }
 }
 
 async function toggle(model) {
+  const current = transport;
+  if (!current) return;
   const favorite = !stars.includes(model);
   stars = favorite
     ? [...stars, model]
     : stars.filter((entry) => entry !== model);
   settle();
   readRevision += 1;
-  savesRunning += 1;
+  current.savesRunning += 1;
   try {
-    const result = await transport.save(model, favorite);
-    savesRunning -= 1;
-    if (savesRunning === 0) apply(result?.models);
+    const result = await current.api.save(model, favorite);
+    current.savesRunning -= 1;
+    if (current === transport && current.savesRunning === 0)
+      apply(result?.models);
   } catch {
-    savesRunning -= 1;
-    transport.onError?.(t('dropdown.favoriteFailed'));
+    current.savesRunning -= 1;
+    if (current !== transport) return;
+    current.api.onError?.(t('dropdown.favoriteFailed'));
     await loadModelFavorites();
   }
 }

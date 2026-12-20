@@ -11,13 +11,9 @@
   import SaveStatus from '../ui/SaveStatus.svelte';
   import SettingsSpecializedModelsPanel from './SettingsSpecializedModelsPanel.svelte';
   import { createBuiltinAgentEditor } from './builtinAgentEditor.svelte.js';
-  import {
-    listConnections,
-    listModels,
-    listSessions,
-    listTools,
-  } from '$lib/api.js';
+  import { listSessions, listTools } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
+  import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
   import { modelSelectionParts } from '$lib/modelSelection.js';
   import {
     LIVE_BACKEND_AGENT_ID,
@@ -64,21 +60,21 @@
     onError: (message) => onError(message),
   });
 
-  let availableModels = $state([]);
-  let availableConnections = $state([]);
+  const catalog = createModelCatalog(
+    () => modelsRefreshToken,
+    (message) => onError(message),
+  );
   // Null until the Tool catalog arrives.
   let tools = $state(null);
   let toolsError = $state('');
   // Null until the first list arrives.
   let calls = $state(null);
   let callsError = $state('');
-  let modelsVersion = 0;
   let toolsVersion = 0;
   let callsVersion = 0;
   let disposed = false;
 
   onMount(() => {
-    void loadModelCatalogs();
     void loadAgents();
     void loadCalls();
     return () => {
@@ -86,10 +82,6 @@
     };
   });
 
-  watchToken(
-    () => modelsRefreshToken,
-    () => void loadModelCatalogs(),
-  );
   watchToken(
     () => agentsRefreshToken,
     () => void loadAgents(),
@@ -113,22 +105,6 @@
         untrack(reload);
       }
     });
-  }
-
-  async function loadModelCatalogs() {
-    const current = ++modelsVersion;
-    try {
-      const [modelsResult, connectionsResult] = await Promise.all([
-        listModels(),
-        listConnections(),
-      ]);
-      if (disposed || current !== modelsVersion) return;
-      availableModels = modelsResult.models;
-      availableConnections = connectionsResult.connections;
-    } catch (error) {
-      if (!disposed && current === modelsVersion)
-        onError(`${t('settings.models.loadError')} ${error.message}`);
-    }
   }
 
   // The Live Agents with the Tool catalog their editors list.
@@ -199,7 +175,7 @@
     if (!backendAgent.agent) return '';
     const { model, connection } = modelSelectionParts(
       backendAgent.form.model || backendAgent.inheritDisplayValue('model'),
-      availableConnections,
+      catalog.connections,
     );
     return connection ? `${model} · ${connection}` : model;
   }
@@ -254,8 +230,9 @@
       <AgentModelSettings
         nested
         bind:formValues={backendAgent.form}
-        {availableModels}
-        {availableConnections}
+        availableModels={catalog.models}
+        availableConnections={catalog.connections}
+        onModelDropdownOpenChange={catalog.trackPickerOpen}
         formErrors={backendAgent.formErrors}
         fieldError={backendAgent.fieldError}
         inheritSource={backendAgent.inheritSource}

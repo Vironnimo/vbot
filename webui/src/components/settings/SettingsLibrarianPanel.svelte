@@ -14,7 +14,7 @@
   import SaveStatus from '../ui/SaveStatus.svelte';
   import TextField from '../ui/TextField.svelte';
   import Toggle from '../ui/Toggle.svelte';
-  import { librarianOverview, listConnections, listModels } from '$lib/api.js';
+  import { librarianOverview } from '$lib/api.js';
   import { createBuiltinAgentEditor } from './builtinAgentEditor.svelte.js';
   import {
     createDebouncedAutosave,
@@ -28,7 +28,7 @@
     librarianTriggerText,
   } from '$lib/librarian.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
-  import { createModelCatalogLoader } from '$lib/modelSelection.js';
+  import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
 
   // Skill maintenance: the `librarian` settings section (the schedule, when
   // unused background-made Skills are retired, whether a pass merges
@@ -102,16 +102,10 @@
     }),
   });
 
-  let availableModels = $state([]);
-  let availableConnections = $state([]);
-  const modelCatalogLoader = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs: (catalogs) => {
-      availableModels = catalogs.models;
-      availableConnections = catalogs.connections;
-    },
-  });
+  const catalog = createModelCatalog(
+    () => modelsRefreshToken,
+    (message) => onError(message),
+  );
 
   // The Librarian Agent and its Model draft. `overview` says whether it is
   // available; an Agent of the user that holds its id is never edited here.
@@ -170,21 +164,13 @@
     };
   });
 
-  onMount(() => {
-    void loadModelCatalogs();
-    void loadLibrarian();
-  });
+  onMount(() => void loadLibrarian());
   onDestroy(() => {
-    modelCatalogLoader.invalidate();
     disposed = true;
     unregisterLibrarianAutosave();
     librarianAutosave.cancelPendingTimer();
   });
 
-  watchToken(
-    () => modelsRefreshToken,
-    () => void loadModelCatalogs(),
-  );
   // A pass starts and ends as a Skills change.
   watchToken(
     () => skillsRefreshToken,
@@ -209,14 +195,6 @@
         untrack(reload);
       }
     });
-  }
-
-  async function loadModelCatalogs() {
-    try {
-      await modelCatalogLoader.load();
-    } catch (error) {
-      onError(`${t('settings.models.loadError')} ${error.message}`);
-    }
   }
 
   async function loadOverview() {
@@ -451,14 +429,14 @@
 {:else if agentEditor.agent}
   <AgentModelSettings
     bind:formValues={agentEditor.form}
-    {availableModels}
-    {availableConnections}
+    availableModels={catalog.models}
+    availableConnections={catalog.connections}
     formErrors={agentEditor.formErrors}
     fieldError={agentEditor.fieldError}
     inheritSource={agentEditor.inheritSource}
     inheritDisplayValue={agentEditor.inheritDisplayValue}
     inheritedValue={agentEditor.inheritedValue}
-    onModelDropdownOpenChange={modelCatalogLoader.trackPickerOpen}
+    onModelDropdownOpenChange={catalog.trackPickerOpen}
     idPrefix="settings-librarian"
   />
 {/if}

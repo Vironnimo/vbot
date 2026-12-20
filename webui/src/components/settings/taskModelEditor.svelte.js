@@ -116,10 +116,22 @@ export function createTaskModelEditor({
   let targetsByType = $state({});
   const choicesByType = $derived(
     Object.fromEntries(
-      Object.entries(targetsByType).map(([task, targets]) => [
-        task,
-        targetsForBinding(targets, binding(task)),
-      ]),
+      Object.entries(targetsByType).map(([task, { token, targets }]) => {
+        // Keep draft choices through a delayed or failed reload. Only the
+        // current Provider response can supply a retention declaration.
+        const current = token === getModelsRefreshToken();
+        const choices = targetsForBinding(targets, binding(task));
+        return [
+          task,
+          current
+            ? choices
+            : choices.map((target) =>
+                target.facts?.zdr === true
+                  ? { ...target, facts: { ...target.facts, zdr: undefined } }
+                  : target,
+              ),
+        ];
+      }),
     ),
   );
   let schemasByType = $state({});
@@ -219,10 +231,11 @@ export function createTaskModelEditor({
     onError('');
 
     try {
+      const token = untrack(getModelsRefreshToken);
       const targetEntries = await Promise.all(
         rows.map(async (row) => {
           const result = await listTaskModelTargets(row.taskType);
-          return [row.taskType, normalizeTargets(result)];
+          return [row.taskType, { token, targets: normalizeTargets(result) }];
         }),
       );
       if (destroyed) return;
@@ -252,11 +265,12 @@ export function createTaskModelEditor({
   }
 
   async function refreshTargets(taskType) {
+    const token = untrack(getModelsRefreshToken);
     const targets = await listTaskModelTargets(taskType);
     if (!destroyed)
       targetsByType = {
         ...targetsByType,
-        [taskType]: normalizeTargets(targets),
+        [taskType]: { token, targets: normalizeTargets(targets) },
       };
   }
 

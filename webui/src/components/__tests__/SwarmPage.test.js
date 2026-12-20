@@ -1008,6 +1008,7 @@ describe('Swarm Run start', () => {
     fill('swarm-start-directory', 'C:/work');
     await tick();
     operation.mockRejectedValueOnce(new Error('model_unavailable'));
+    bridge.services.query.mockResolvedValueOnce({ models: [] });
     button(START_RUN).click();
     await vi.waitFor(() =>
       expect(notice('alert')).toBe(

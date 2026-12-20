@@ -27,7 +27,6 @@
     buildCompactionPolicyPayload,
     normalizeCompactionPolicy,
   } from '@vbot/extension-sdk/lib/compactionPolicy.js';
-  import { buildModelSelectOptions } from '@vbot/extension-sdk/lib/modelSelection.js';
   import DeliverySettings from './DeliverySettings.svelte';
   import { failureText } from './failureText.js';
   import ProfileAccess from './ProfileAccess.svelte';
@@ -46,6 +45,7 @@
     // editor reports every change of it with `onDraftChange`.
     newDraft = null,
     catalog = {},
+    modelCatalog,
     bridgeClient,
     onSave,
     onCancel,
@@ -437,24 +437,9 @@
       ? normalizeCompactionPolicy(draft.compaction_policy)
       : null,
   );
-  const summaryModelOptions = $derived(
-    buildModelSelectOptions({
-      models: catalog.models ?? [],
-      modelOnly: true,
-      selectedModelValue: compactionPolicy?.strategy.summary_model ?? '',
-      emptyLabel: t('swarm.profile.summaryModelDefault'),
-    }),
-  );
 
   function setCustomCompaction(enabled) {
     draft.compaction_policy = enabled ? copy(DEFAULT_COMPACTION_POLICY) : null;
-  }
-
-  function selectSummaryModel(value) {
-    draft.compaction_policy = {
-      ...compactionPolicy,
-      strategy: { ...compactionPolicy.strategy, summary_model: value || null },
-    };
   }
 </script>
 
@@ -548,7 +533,7 @@
       </div>
     </section>
 
-    <ProfileParticipants bind:draft {catalog} {fieldErrors} />
+    <ProfileParticipants bind:draft {catalog} {modelCatalog} {fieldErrors} />
 
     <section class="s-section" aria-labelledby="swarm-section-directory">
       <header class="s-section__head">
@@ -704,10 +689,10 @@
               layout="rows"
               value={draft.compaction_policy}
               idPrefix="swarm-compaction"
-              {summaryModelOptions}
-              summaryModelSelectValue={compactionPolicy.strategy
-                .summary_model ?? ''}
-              onSummaryModelSelect={selectSummaryModel}
+              summaryModelPicker={{
+                catalog: modelCatalog,
+                emptyOptionLabel: t('swarm.profile.summaryModelDefault'),
+              }}
               onChange={(next) => (draft.compaction_policy = next)}
             />
           {/if}

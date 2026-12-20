@@ -63,6 +63,7 @@
     onToast = noop,
     serverUnavailable = false,
     cronRefreshToken = 0,
+    modelsRefreshToken = 0,
     scheduleActivity = {},
     activityError = '',
     onOpenSession = noop,
@@ -770,6 +771,7 @@
               {#if !showRunHistory}
                 <CronJobSettings
                   {editor}
+                  {modelsRefreshToken}
                   systemTimezone={viewState.systemTimezone}
                   {channels}
                   agents={viewState.agents}

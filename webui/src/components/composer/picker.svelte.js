@@ -74,12 +74,8 @@ export function createComposerPicker(context) {
 
   let _entriesToken = 0;
 
-  // /model argument autocomplete: `null` = never fetched. Fetched once when the
-  // `/model ` trigger opens and reused while the popup stays active.
-  let modelCatalog = $state(null);
-
-  // /model argument autocomplete: `null` = never fetched. Fetched once when the
-  // `/model ` trigger opens and reused while the popup stays active.
+  // Keep the caller's live catalog, including updates while /model is open.
+  let modelCatalog = $state.raw(null);
   let modelCatalogLoading = $state(false);
 
   let _modelCatalogFetchToken = 0;
@@ -487,17 +483,12 @@ export function createComposerPicker(context) {
       if (fetchToken !== _modelCatalogFetchToken) {
         return;
       }
-      modelCatalog = {
-        models: Array.isArray(result?.models) ? result.models : [],
-        connections: Array.isArray(result?.connections)
-          ? result.connections
-          : [],
-      };
+      modelCatalog = Array.isArray(result?.models) ? result : null;
     } catch {
       if (fetchToken !== _modelCatalogFetchToken) {
         return;
       }
-      modelCatalog = modelCatalog ?? { models: [], connections: [] };
+      modelCatalog = null;
     } finally {
       if (fetchToken === _modelCatalogFetchToken) {
         modelCatalogLoading = false;

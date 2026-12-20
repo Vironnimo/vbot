@@ -30,15 +30,9 @@
   } from '$lib/agentForm.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import {
-    buildModelSelectOptions,
-    filterModelSelectOptions,
     modelEffortMap,
-    modelFilterFooterLabel,
-    modelIdParts,
     modelSupportsFastMode,
     modelSelectionParts,
-    parseModelSelectionValue,
-    selectModelValue,
   } from '$lib/modelSelection.js';
   import { formatDurationMs } from '$lib/chatTimelinePresentation/time.js';
   import {
@@ -50,7 +44,7 @@
   import { sshSetupError } from '$lib/sshSetup.js';
   import { tooltip } from '$lib/tooltip.js';
   import Dropdown from '../Dropdown.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import Button from '../ui/Button.svelte';
   import Banner from '../ui/Banner.svelte';
   import Modal from '../ui/Modal.svelte';
@@ -83,7 +77,6 @@
     onModelPickerOpenChange = noop,
   } = $props();
 
-  let showAllModels = $state(false);
   let modelPicker = $state(null);
 
   export function openModelPicker() {
@@ -276,65 +269,6 @@
 
   // A Connection pinned by the Agent's Model shows in the tooltip, not the
   // label.
-  let allModelOptions = $derived.by(() => {
-    if (!view.catalog) {
-      // Until the catalog answers, offer what is known without calling a
-      // chosen Model unavailable.
-      const { model } = parseModelSelectionValue(view.model);
-      return view.model
-        ? [
-            {
-              value: view.model,
-              label: model,
-              labelLead: modelIdParts(model).lead,
-            },
-          ]
-        : [];
-    }
-    // Keep an existing pin visible. New choices leave Connection routing
-    // to the Runtime.
-    const [, ...catalogOptions] = buildModelSelectOptions({
-      models,
-      connections,
-      modelOnly: true,
-      selectedModelValue: view.model,
-    });
-    return catalogOptions;
-  });
-  let modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: view.model,
-    }),
-  );
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
-    }),
-  );
-  let modelValue = $derived(selectModelValue(view.model, modelOptions));
-  // The quiet row shows a Model's catalog name (its id until the catalog
-  // answers); the list keeps the ids it is searched by.
-  let modelNames = $derived(
-    new Map(models.map((model) => [model.id, model.name])),
-  );
-  let modelPickerOptions = $derived(
-    modelOptions.map((option) => {
-      const value = option.value || view.defaultModel;
-      if (!value) return option;
-      const { model } = parseModelSelectionValue(value);
-      const name = modelNames.get(model);
-      // Without a catalog name, an option already labelled with the id shows
-      // it as is, its provider path muted.
-      if (!name && option.labelLead) return option;
-      return {
-        ...option,
-        triggerLabel: name || model,
-        disabled: option.isUnavailable,
-      };
-    }),
-  );
   let modelTooltip = $derived.by(() => {
     const value = view.model || view.defaultModel;
     const text = t('chat.sessionSettings.modelHint');
@@ -342,11 +276,6 @@
       return { title: t('chat.sessionSettings.model'), text, placement: 'top' };
     }
     const parts = modelSelectionParts(value, connections);
-    // A Session can temporarily display the Agent's default while its actual
-    // selection is loading. Only a known, available route can claim ZDR.
-    const retentionHint =
-      view.modelKnown !== false &&
-      modelOptions.find((option) => option.value === value)?.retentionHint;
     return {
       text,
       rows: [
@@ -357,7 +286,6 @@
         ...(parts.connection
           ? [{ label: t('agents.details.connection'), value: parts.connection }]
           : []),
-        ...(retentionHint ? [{ value: retentionHint }] : []),
       ],
       placement: 'top',
     };
@@ -744,18 +672,17 @@
     class="session-settings__field session-settings__field--model"
     class:session-settings__field--override={Boolean(view.model)}
   >
-    <SearchableDropdown
+    <ModelPicker
       bind:this={modelPicker}
-      value={modelValue}
-      options={modelPickerOptions}
+      catalog={view.catalog ?? null}
+      value={view.model}
+      modelOnly
+      showModelName
+      selectionKnown={view.modelKnown !== false}
       ariaLabel={t('chat.sessionSettings.model')}
-      searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-      emptyLabel={t('agents.form.modelSearchEmpty')}
       triggerClass="session-settings__picker"
       triggerTooltip={modelTooltip}
       panelMinWidth={300}
-      footerActionLabel={modelFilterFooter}
-      onFooterAction={() => (showAllModels = !showAllModels)}
       onOpenChange={onModelPickerOpenChange}
       onValueChange={(next) => onSelectModel(next)}
     />

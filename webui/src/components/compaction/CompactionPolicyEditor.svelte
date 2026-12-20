@@ -1,7 +1,7 @@
 <script>
   import '../../styles/settings.css';
   import Dropdown from '../Dropdown.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import FormField from '../ui/FormField.svelte';
   import TextField from '../ui/TextField.svelte';
   import Toggle from '../ui/Toggle.svelte';
@@ -13,6 +13,8 @@
     onChange = () => {},
     disabled = false,
     idPrefix = 'compaction-policy',
+    summaryModelPicker = null,
+    // Keep existing SDK callers that supply ready-made options and callbacks.
     summaryModelOptions = null,
     summaryModelSelectValue = '',
     onSummaryModelSelect = null,
@@ -23,6 +25,19 @@
   } = $props();
 
   let policy = $derived(normalizeCompactionPolicy(value));
+  const picker = $derived(
+    summaryModelPicker ??
+      (Array.isArray(summaryModelOptions)
+        ? {
+            options: summaryModelOptions,
+            value: summaryModelSelectValue,
+            ...(onSummaryModelSelect && {
+              onValueChange: onSummaryModelSelect,
+            }),
+            onOpenChange: onSummaryModelOpenChange,
+          }
+        : null),
+  );
   const triggerOptions = $derived([
     {
       value: 'context_ratio',
@@ -358,18 +373,17 @@
 {/if}
 
 {#snippet summaryModelControl()}
-  {#if Array.isArray(summaryModelOptions)}
-    <SearchableDropdown
+  {#if picker}
+    <ModelPicker
       id={`${idPrefix}-summary-model`}
-      value={summaryModelSelectValue}
-      options={summaryModelOptions}
-      {disabled}
+      value={policy.strategy.summary_model ?? ''}
       placeholder={t('settings.compaction.summaryModelPlaceholder')}
-      searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-      emptyLabel={t('agents.form.modelSearchEmpty')}
+      emptyOptionLabel={t('settings.compaction.summaryModelPlaceholder')}
       ariaLabel={t('compaction.strategy.summaryModel')}
-      onOpenChange={onSummaryModelOpenChange}
-      onValueChange={onSummaryModelSelect}
+      onValueChange={(next) =>
+        changeStrategyField('summary_model', next || null)}
+      {...picker}
+      disabled={disabled || picker.disabled}
     />
   {:else}
     <TextField

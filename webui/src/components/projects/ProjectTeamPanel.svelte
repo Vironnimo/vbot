@@ -7,15 +7,7 @@
   import Toggle from '../ui/Toggle.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import { tooltip } from '$lib/tooltip.js';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
-  import {
-    selectModelValue,
-    filterModelSelectOptions,
-    buildModelSelectOptions,
-    modelFilterFooterLabel,
-    modelSelectionValue,
-    parseModelSelectionValue,
-  } from '$lib/modelSelection.js';
+  import ModelPicker from '../ModelPicker.svelte';
   import {
     memberFieldIsOverridden,
     projectAgentTargetSummary,
@@ -45,7 +37,7 @@
     requestedMember = '',
     scanAction,
     findingsExpanded = $bindable(false),
-    trackModelDropdownOpen,
+    modelCatalog,
     updateToolAccessOverride,
     clearOverride,
     navigateToExtensions,
@@ -178,12 +170,7 @@
   }
 
   function updateOverrideModelSelection(agentId, selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    projectsController.updateOverrideDraft(
-      agentId,
-      'model',
-      modelSelectionValue(selection.model, selection.connectionLocalId),
-    );
+    updateOverrideDraft(agentId, 'model', selectedValue);
     const member = projectsState.activeTeam.find(
       (entry) => entry.agent_id === agentId,
     );
@@ -273,42 +260,6 @@
         })
       : display.value;
     return t('projects.team.samplingInherited', { value });
-  }
-
-  function overrideModelOptions(member) {
-    const selectedModelValue = overrideDraft(member.agent_id).model;
-    return filterModelSelectOptions(allOverrideModelOptions(member), {
-      showAll: Boolean(projectsState.showAllOverrideModels[member.agent_id]),
-      selectedModelValue,
-    });
-  }
-
-  function allOverrideModelOptions(member) {
-    return buildModelSelectOptions({
-      models: projectsState.availableModels,
-      connections: projectsState.availableConnections,
-      selectedModelValue: overrideDraft(member.agent_id).model,
-      emptyLabel: t('projects.team.overrideModelPlaceholder'),
-    });
-  }
-
-  function overrideModelFilterFooter(member) {
-    const showAll = Boolean(
-      projectsState.showAllOverrideModels[member.agent_id],
-    );
-    return modelFilterFooterLabel({
-      showAll,
-      hiddenCount:
-        allOverrideModelOptions(member).length -
-        overrideModelOptions(member).length,
-    });
-  }
-
-  function toggleShowAllOverrideModels(agentId) {
-    projectsState.showAllOverrideModels = {
-      ...projectsState.showAllOverrideModels,
-      [agentId]: !projectsState.showAllOverrideModels[agentId],
-    };
   }
 
   function isOverrideBusy(agentId, field) {
@@ -500,29 +451,16 @@
                             {/if}
                           </div>
                           <div>
-                            <SearchableDropdown
+                            <ModelPicker
                               id={`project-override-model-${member.agent_id}`}
-                              value={selectModelValue(
-                                overrideDraft(member.agent_id).model,
-                                overrideModelOptions(member),
-                              )}
-                              options={overrideModelOptions(member)}
-                              placeholder={t(
+                              catalog={modelCatalog}
+                              value={overrideDraft(member.agent_id).model}
+                              emptyOptionLabel={t(
                                 'projects.team.overrideModelPlaceholder',
                               )}
-                              searchPlaceholder={t(
-                                'projects.manage.modelSearchPlaceholder',
-                              )}
-                              emptyLabel={t('projects.manage.modelSearchEmpty')}
                               ariaLabel={t('projects.team.effectiveModel')}
                               triggerClass="projects-dropdown"
                               panelClass="projects-view__search-panel"
-                              footerActionLabel={overrideModelFilterFooter(
-                                member,
-                              )}
-                              onFooterAction={() =>
-                                toggleShowAllOverrideModels(member.agent_id)}
-                              onOpenChange={trackModelDropdownOpen}
                               onValueChange={(value) =>
                                 updateOverrideModelSelection(
                                   member.agent_id,
@@ -633,6 +571,7 @@
                                   value,
                                 )}
                               idPrefix={`project-compaction-${member.agent_id}`}
+                              summaryModelPicker={{ catalog: modelCatalog }}
                             />
                           </div>
                         {:else}
@@ -871,7 +810,11 @@
           />
         </DisclosureRow>
       </div>
-      <ProjectModelMappings {projectsState} {projectsController} />
+      <ProjectModelMappings
+        {projectsState}
+        {projectsController}
+        {modelCatalog}
+      />
     </div>
   </section>
 </div>

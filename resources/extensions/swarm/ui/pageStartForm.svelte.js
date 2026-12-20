@@ -80,8 +80,9 @@ export function createSwarmStartForm(context) {
     }
   }
 
-  function unavailableModelsText(profile) {
-    const known = (context.catalog.models ?? []).map((model) => model.id);
+  function unavailableModelsText(profile, catalog) {
+    if (!catalog) return null;
+    const known = catalog.models.map((model) => model.id);
     const missing = (profile?.participants ?? [])
       .map((row) => row.model)
       .filter(
@@ -143,10 +144,14 @@ export function createSwarmStartForm(context) {
       // A folder the server does not find is a problem of its field.
       missingDirectory = cause?.message === 'directory_not_found';
       if (missingDirectory) startErrors = { directory: failureText(cause) };
-      else if (cause?.message === 'model_unavailable')
+      else if (cause?.message === 'model_unavailable') {
+        // The server has newer information than the last editor snapshot.
+        const catalog = await context.modelCatalog.refresh();
+        if (context.disposed || selectedProfile?.id !== payload.profile_id)
+          return;
         context.error =
-          unavailableModelsText(selectedProfile) ?? failureText(cause);
-      else context.error = failureText(cause);
+          unavailableModelsText(selectedProfile, catalog) ?? failureText(cause);
+      } else context.error = failureText(cause);
     } finally {
       context.pending = '';
     }

@@ -143,13 +143,17 @@ describe('model autocomplete', () => {
     document.body.innerHTML = '';
   });
 
-  it('keeps the option marker of a Model option', () => {
+  it('keeps Model markers and shows Provider details on the option tooltip', () => {
     init('en');
     mountedComponent = mount(ModelAutocomplete, {
       target: document.body,
       props: {
         options: [
-          { value: 'demo/verified', marker: { label: 'Verified' } },
+          {
+            value: 'demo/verified',
+            marker: { label: 'Verified' },
+            tooltip: { rows: [{ value: 'Zero Data Retention' }] },
+          },
           { value: 'demo/inferred' },
         ],
       },
@@ -161,5 +165,13 @@ describe('model autocomplete', () => {
       verified.querySelector('[role="img"][aria-label="Verified"]'),
     ).toBeTruthy();
     expect(inferred.querySelector('.option-marker')).toBeNull();
+    expect(verified.textContent).not.toContain('Zero Data Retention');
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+    );
+    verified.focus();
+    expect(document.querySelector('#app-tooltip')?.textContent).toContain(
+      'Zero Data Retention',
+    );
   });
 });

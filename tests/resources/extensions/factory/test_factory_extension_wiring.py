@@ -208,6 +208,7 @@ def _build_service() -> tuple[ExtensionAPI, ExtensionDeclarations, FactoryExtens
 def test_registration_surfaces() -> None:
     api, declarations, _service = _build_service()
 
+    assert "model.list" in declarations.pages[0].services
     assert [tool.name for tool in declarations.tools if not tool.session_scoped] == ["factory"]
     assert {tool.name for tool in declarations.tools if tool.session_scoped} == {
         "factory_job_status",

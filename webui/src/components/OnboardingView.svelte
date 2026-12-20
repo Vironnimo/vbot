@@ -27,7 +27,6 @@
     buildModelSelectOptions,
     createModelCatalogLoader,
     filterModelSelectOptions,
-    modelFilterFooterLabel,
     parseModelSelectionValue,
   } from '$lib/modelSelection.js';
   import {
@@ -43,6 +42,7 @@
   import OnboardingProviders from './OnboardingProviders.svelte';
   import OnboardingComponents from './OnboardingComponents.svelte';
   import OnboardingServices from './OnboardingServices.svelte';
+  import ModelPicker from './ModelPicker.svelte';
   import SearchableDropdown from './SearchableDropdown.svelte';
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
@@ -61,7 +61,6 @@
     onToast = noop,
   } = $props();
 
-  const catalog = createModelCatalogLoader({ listModels, listConnections });
   let disposed = false;
   let settingsRequest = 0;
   let setupRevision = 0;
@@ -85,18 +84,30 @@
   let hadProviderBeforeConnect = false;
   let connectionRevision = $state(0);
   let preferredProviderId = $state('');
-  let models = $state([]);
-  let connections = $state([]);
+  let models = $state.raw([]);
+  let connections = $state.raw([]);
   let loadingModels = $state(false);
   let refreshingModels = $state(false);
   let modelsError = $state('');
   // Null follows the Agent and catalog. An empty string is an explicit clear.
   let chosenModel = $state(null);
-  let savedAgentModel = $state('');
+  // Wait for the initial Agent read before suggesting a Provider and Model.
+  let savedAgentModel = $state(null);
   let showAllModels = $state(false);
   let onlyFree = $state(false);
   let assigning = $state(false);
   let assignError = $state('');
+  const catalog = createModelCatalogLoader({
+    listModels,
+    listConnections,
+    applyCatalogs(next) {
+      if (disposed) return;
+      models = next.models;
+      connections = next.connections;
+      // A pending list may reach the form only when the picker closes.
+      if (!loadingModels) reconcileModelChoice();
+    },
+  });
 
   let usableProviders = $derived(readySetupProviders(settings));
   let connectedProvider = $derived(
@@ -110,7 +121,9 @@
     usableProviders.find((provider) => provider.id === connectedProvider),
   );
   let providerModels = $derived(
-    models.filter((model) => model.provider_id === connectedProvider),
+    savedAgentModel === null
+      ? []
+      : models.filter((model) => model.provider_id === connectedProvider),
   );
   // Keep the pin when a Model offers just that Account. Setup still
   // requires a usable Connection, even for an existing Agent.
@@ -149,34 +162,27 @@
         };
       }),
   );
-  let suitableOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: preferredRoute,
-    }),
-  );
   let modelOptions = $derived(
     onlyFree
-      ? suitableOptions.filter((option) =>
+      ? allModelOptions.filter((option) =>
           parseModelSelectionValue(option.value).model.endsWith(':free'),
         )
-      : suitableOptions,
+      : allModelOptions,
   );
   // Settings, the Agent and the catalog may arrive in any order.
+  // Only suggest a default that the picker currently offers.
   let selectedModelValue = $derived(
     chosenModel ??
-      pickDefaultOnboardingModel(modelOptions, {
-        currentModel: savedAgentModel,
-      }),
+      pickDefaultOnboardingModel(
+        filterModelSelectOptions(modelOptions, {
+          showAll: showAllModels,
+          selectedModelValue: preferredRoute,
+        }),
+        { currentModel: savedAgentModel },
+      ),
   );
   let selectedOption = $derived(
     allModelOptions.find((option) => option.value === selectedModelValue),
-  );
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: showAllModels,
-      hiddenCount: allModelOptions.length - suitableOptions.length,
-    }),
   );
   // Skip and Optional setup stay available even when a refresh failed.
   // Never save the previous catalog's selection while a read is unresolved.
@@ -235,7 +241,7 @@
       models = [];
       connections = [];
       preferredProviderId = '';
-      savedAgentModel = '';
+      savedAgentModel = null;
       chosenModel = null;
       onlyFree = false;
       showAllModels = false;
@@ -263,7 +269,7 @@
       lastModelsRefreshToken = modelsRefreshToken;
     } else if (modelsRefreshToken !== lastModelsRefreshToken) {
       lastModelsRefreshToken = modelsRefreshToken;
-      void reflectResourceChange();
+      untrack(() => void reflectResourceChange());
     }
   });
 
@@ -390,6 +396,7 @@
   }
 
   async function reflectResourceChange() {
+    catalog.invalidate();
     const result = await loadSettings();
     if (!result || modalScope) return;
     if (step === 'model') void loadModels();
@@ -463,21 +470,26 @@
         getAgent(agentId),
       ]);
       if (!result || !isCurrent()) return;
-      models = result.models;
-      connections = result.connections;
       savedAgentModel =
         typeof agent?.model === 'string' ? agent.model.trim() : '';
-      if (
-        chosenModel &&
-        !allModelOptions.some((option) => option.value === chosenModel)
-      ) {
-        chosenModel = onlyFree ? '' : null;
-      }
+      reconcileModelChoice();
     } catch (error) {
       if (isCurrent())
         modelsError = `${t('onboarding.model.loadError')} ${error.message}`;
     } finally {
       if (isCurrent()) loadingModels = false;
+    }
+  }
+
+  function reconcileModelChoice() {
+    if (
+      chosenModel &&
+      !allModelOptions.some((option) => option.value === chosenModel)
+    ) {
+      // An explicit choice can disappear in a refresh held until the menu
+      // closes. Require another choice before saving a different Model.
+      chosenModel = '';
+      assignError = t('onboarding.model.reviewSelection');
     }
   }
 
@@ -779,11 +791,13 @@
                     }}>{t('onboarding.model.freeOnly')}</Button
                   >{/if}
               </div>
-              <SearchableDropdown
+              <ModelPicker
                 id="onboarding-model"
                 panelClass="onboarding-model-menu"
                 value={selectedModelValue}
                 options={modelOptions}
+                bind:showAll={showAllModels}
+                onOpenChange={catalog.trackPickerOpen}
                 disabled={assigning || transitioning}
                 placeholder={t('onboarding.model.placeholder')}
                 searchPlaceholder={t('onboarding.model.searchPlaceholder')}
@@ -792,8 +806,6 @@
                   : t('onboarding.model.searchEmpty')}
                 ariaLabel={t('onboarding.model.label')}
                 ariaDescribedby="onboarding-model-help"
-                footerActionLabel={modelFilterFooter}
-                onFooterAction={() => (showAllModels = !showAllModels)}
                 onValueChange={(value) => {
                   preferredProviderId = connectedProvider;
                   chosenModel = value;

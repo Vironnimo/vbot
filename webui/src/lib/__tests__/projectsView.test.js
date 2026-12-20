@@ -146,22 +146,27 @@ describe('Projects controller loading', () => {
       operations: operations({
         listModels: vi
           .fn()
+          .mockResolvedValueOnce({ models: [{ id: 'initial', zdr: true }] })
           .mockReturnValueOnce(older.promise)
           .mockResolvedValueOnce({ models: [{ id: 'new' }] }),
         listTools: vi
           .fn()
+          .mockResolvedValueOnce({ tools: [] })
           .mockResolvedValueOnce({ tools: [{ name: 'old' }] })
           .mockResolvedValueOnce({ tools: [{ name: 'new' }] }),
       }),
       state,
     });
     controller.trackModelDropdownOpen(true);
-    const olderLoad = controller.loadCatalogs({ reload: true });
-    await controller.loadCatalogs({ reload: true });
+    await controller.loadCatalogs();
+    expect(state.availableModels).toEqual([{ id: 'initial', zdr: true }]);
+    const olderLoad = controller.loadCatalogs();
+    await controller.loadCatalogs();
     older.resolve({ models: [{ id: 'old' }] });
     await olderLoad;
 
-    expect(state.availableModels).toEqual([]);
+    // Hold existing rows steady until close, without stale ZDR.
+    expect(state.availableModels).toEqual([{ id: 'initial' }]);
     controller.trackModelDropdownOpen(false);
     expect(state.availableModels).toEqual([{ id: 'new' }]);
     expect(state.toolCatalog).toEqual([{ name: 'new' }]);

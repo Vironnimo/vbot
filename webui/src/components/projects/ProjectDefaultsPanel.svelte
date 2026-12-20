@@ -4,7 +4,7 @@
   // Model and Thinking effort on one line, then a disclosure for sampling.
   import { t } from '$lib/i18n.js';
   import Dropdown from '../Dropdown.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
@@ -14,14 +14,6 @@
     PROJECT_THINKING_EFFORT_OPTIONS,
   } from '$lib/projectsView.js';
   import {
-    selectModelValue,
-    filterModelSelectOptions,
-    buildModelSelectOptions,
-    modelFilterFooterLabel,
-    modelSelectionValue,
-    parseModelSelectionValue,
-  } from '$lib/modelSelection.js';
-  import {
     defaultChoiceValue,
     defaultOptionLabel,
     markDefaultOption,
@@ -29,35 +21,8 @@
   let {
     projectsState = $bindable(),
     projectsController,
-    trackModelDropdownOpen,
+    modelCatalog,
   } = $props();
-
-  let allModelOptions = $derived(
-    buildModelSelectOptions({
-      models: projectsState.availableModels,
-      connections: projectsState.availableConnections,
-      selectedModelValue: projectsState.editForm.default_model,
-      emptyLabel: defaultModelInheritLabel(),
-    }),
-  );
-
-  let modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: projectsState.showAllModels,
-      selectedModelValue: projectsState.editForm.default_model,
-    }),
-  );
-
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: projectsState.showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
-    }),
-  );
-
-  let modelSelectValue = $derived(
-    selectModelValue(projectsState.editForm.default_model, modelOptions),
-  );
 
   let agentOptions = $derived(
     buildDefaultAgentOptions({
@@ -146,14 +111,6 @@
   function updateEditField(field, value) {
     projectsController.updateEditField(field, value);
   }
-
-  function updateModelSelection(selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    projectsController.updateEditField(
-      'default_model',
-      modelSelectionValue(selection.model, selection.connectionLocalId),
-    );
-  }
 </script>
 
 <div class="management-topic" id="project-detail-panel-defaults">
@@ -192,21 +149,17 @@
                 </label>
                 <InfoHint text={t('projects.manage.defaultModelHelp')} />
               </div>
-              <SearchableDropdown
+              <ModelPicker
                 id="project-edit-model"
-                value={modelSelectValue}
-                options={modelOptions}
-                placeholder={defaultModelInheritLabel()}
-                searchPlaceholder={t('projects.manage.modelSearchPlaceholder')}
-                emptyLabel={t('projects.manage.modelSearchEmpty')}
+                catalog={modelCatalog}
+                value={projectsState.editForm.default_model}
+                emptyOptionLabel={defaultModelInheritLabel()}
+                inheritedValue={globalDefaultText('model')}
                 ariaLabel={t('projects.manage.defaultModel')}
                 triggerClass="projects-dropdown"
                 panelClass="projects-view__search-panel"
-                footerActionLabel={modelFilterFooter}
-                onFooterAction={() =>
-                  (projectsState.showAllModels = !projectsState.showAllModels)}
-                onOpenChange={trackModelDropdownOpen}
-                onValueChange={updateModelSelection}
+                onValueChange={(value) =>
+                  updateEditField('default_model', value)}
               />
             </div>
             <div class="projects-defaults-card__field">

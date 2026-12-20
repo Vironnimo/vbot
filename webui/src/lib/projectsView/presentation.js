@@ -58,8 +58,6 @@ export function createProjectsState({ selectedProjectId = '' } = {}) {
     statusMessage: '',
     availableModels: [],
     availableConnections: [],
-    modelDropdownOpenCount: 0,
-    pendingModelCatalogs: null,
     lastModelsRefreshToken: null,
     lastProjectsRefreshToken: null,
     globalAgentDefaults: {},
@@ -96,8 +94,6 @@ export function createProjectsState({ selectedProjectId = '' } = {}) {
     rePointSshDirectory: null,
     rePointing: false,
     rePointError: '',
-    showAllModels: false,
-    showAllOverrideModels: {},
   };
 }
 

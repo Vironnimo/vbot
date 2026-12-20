@@ -1,6 +1,6 @@
 {
   "name": "@vbot/extension-sdk",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Public browser bridge, presentation components and build configuration for vBot Extensions",
   "type": "module",
   "license": "Apache-2.0",
@@ -20,6 +20,7 @@
     "./ui/PermissionProfileSelect.svelte": "./dist/components/permissions/PermissionProfileSelect.svelte",
     "./ui/Dropdown.svelte": "./dist/components/Dropdown.svelte",
     "./ui/SearchableDropdown.svelte": "./dist/components/SearchableDropdown.svelte",
+    "./ui/ModelPicker.svelte": "./dist/components/ModelPicker.svelte",
     "./ui/RequestedUrl.svelte": "./dist/components/RequestedUrl.svelte",
     "./ui/ToolDefinitionsPanel.svelte": "./dist/components/ToolDefinitionsPanel.svelte",
     "./ui/ChatAssistantRun.svelte": "./dist/components/chat/ChatAssistantRun.svelte",
@@ -67,6 +68,7 @@
     "./lib/keyboard.js": "./dist/lib/keyboard.js",
     "./lib/modelFavorites.svelte.js": "./dist/lib/modelFavorites.svelte.js",
     "./lib/modelSelection.js": "./dist/lib/modelSelection.js",
+    "./lib/extensionModelCatalog.svelte.js": "./dist/lib/extensionModelCatalog.svelte.js",
     "./lib/navigation.svelte.js": "./dist/lib/navigation.svelte.js",
     "./lib/pathPicker.js": "./dist/lib/pathPicker.js",
     "./lib/settingsSave.js": "./dist/lib/settingsSave.js",

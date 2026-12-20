@@ -426,7 +426,8 @@
     get sessionInvalidations() {
       return sessionInvalidations;
     },
-    loadModelCatalog: () => loadModelCatalog(),
+    listModels,
+    listConnections,
     onError: (message, sessionKey) =>
       actions.setSessionActionError(
         message,
@@ -808,21 +809,6 @@
     return async (request = {}) =>
       await chatController.listFiles(agentId, { ...scope, ...request });
   });
-  // The model catalog is global (not agent/session-scoped). The composer
-  // fetches it for `/model `. The footer reads it after the first timeline
-  // (or on a draft) and refreshes it when the Model picker opens.
-  async function loadModelCatalog() {
-    const [modelsResult, connectionsResult] = await Promise.all([
-      listModels(),
-      listConnections(),
-    ]);
-    return {
-      models: Array.isArray(modelsResult?.models) ? modelsResult.models : [],
-      connections: Array.isArray(connectionsResult?.connections)
-        ? connectionsResult.connections
-        : [],
-    };
-  }
   const composerLoadModelCatalog = () => sessionSettings.loadCatalog();
   const displayedSessionIsEmpty = () =>
     isSessionEmpty(target.activeSessionState) &&

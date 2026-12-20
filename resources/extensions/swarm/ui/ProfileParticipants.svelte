@@ -10,13 +10,8 @@
   import Button from '@vbot/extension-sdk/ui/Button.svelte';
   import Dropdown from '@vbot/extension-sdk/ui/Dropdown.svelte';
   import InfoHint from '@vbot/extension-sdk/ui/InfoHint.svelte';
-  import SearchableDropdown from '@vbot/extension-sdk/ui/SearchableDropdown.svelte';
+  import ModelPicker from '@vbot/extension-sdk/ui/ModelPicker.svelte';
   import TextField from '@vbot/extension-sdk/ui/TextField.svelte';
-  import {
-    buildModelSelectOptions,
-    filterModelSelectOptions,
-    modelFilterFooterLabel,
-  } from '@vbot/extension-sdk/lib/modelSelection.js';
   import {
     effortOptionsForReasoning,
     effortForReasoning,
@@ -25,11 +20,14 @@
   } from '@vbot/extension-sdk/lib/agentForm.js';
   import { participantCount } from './pagePresentation.js';
 
-  let { draft = $bindable(), catalog = {}, fieldErrors = {} } = $props();
+  let {
+    draft = $bindable(),
+    catalog = {},
+    modelCatalog,
+    fieldErrors = {},
+  } = $props();
 
-  let showAllModels = $state(false);
-
-  const models = $derived(catalog.models ?? []);
+  const models = $derived(modelCatalog.models);
   const total = $derived(
     draft.participants.reduce((sum, row) => sum + (Number(row.count) || 0), 0),
   );
@@ -49,15 +47,6 @@
       secondaryLabel: agent.source,
     })),
   ]);
-
-  function modelOptions(value) {
-    return buildModelSelectOptions({
-      models,
-      modelOnly: true,
-      selectedModelValue: value,
-      emptyLabel: t('swarm.profile.selectModel'),
-    });
-  }
 
   // A row without its own effort uses the shared default, snapped to the
   // row's Model like a request would be. That level is the option marked
@@ -165,11 +154,6 @@
   <p class="s-section__desc">{t('swarm.profile.participantsHelp')}</p>
   <div class="s-section__body">
     {#each draft.participants as row, index (index)}
-      {@const allOptions = modelOptions(row.model)}
-      {@const visibleOptions = filterModelSelectOptions(allOptions, {
-        showAll: showAllModels,
-        selectedModelValue: row.model,
-      })}
       {@const noReasoning =
         reasoningForModelValue(row.model, models)?.supported === false}
       {@const modelId = `swarm-model-${index}`}
@@ -193,21 +177,15 @@
             {/if}
           </div>
           <div class="s-row-control swarm-profile-editor__model-control">
-            <SearchableDropdown
+            <ModelPicker
               id={modelId}
               value={row.model}
-              options={visibleOptions}
+              catalog={modelCatalog}
+              emptyOptionLabel={t('swarm.profile.selectModel')}
               placeholder={t('swarm.profile.selectModel')}
               ariaLabel={t('swarm.profile.model')}
               ariaDescribedby={describedBy(modelId)}
               invalid={Boolean(fieldErrors[modelId])}
-              searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-              emptyLabel={t('agents.form.modelSearchEmpty')}
-              footerActionLabel={modelFilterFooterLabel({
-                showAll: showAllModels,
-                hiddenCount: allOptions.length - visibleOptions.length,
-              })}
-              onFooterAction={() => (showAllModels = !showAllModels)}
               onValueChange={(value) => selectModel(row, value)}
             />
             {#if draft.participants.length > 1}

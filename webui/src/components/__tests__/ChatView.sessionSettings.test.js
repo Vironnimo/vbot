@@ -90,7 +90,8 @@ function settingsRpcMock(options = {}) {
       agents[0].model = params.content.slice(7);
     }
     if (method === 'model.list') return { models: options.models ?? MODELS };
-    if (method === 'connection.list') return { connections: [] };
+    if (method === 'connection.list')
+      return { connections: options.connections ?? [] };
     if (method === 'files.list') return { files: ['notes.md'] };
     if (method === 'session.set_agent_overrides') {
       stored = Object.fromEntries(
@@ -1010,13 +1011,18 @@ describe('ChatView Session settings', () => {
       const catalog = {
         agents: [createAgent({ model: SONNET })],
         models: [{ ...MODELS[0], zdr: true }, MODELS[1]],
+        connections: [
+          { id: 'openrouter:key', provider_id: 'openrouter', usable: true },
+        ],
       };
       rpcMock.mockImplementation(settingsRpcMock(catalog));
       const props = reactiveProps({ modelsRefreshToken: 0 });
       await chat.mountChat(props);
       await waitForCondition(() => pickerText('Model') === SONNET_NAME);
       const hint = t('models.zdr');
-      const tooltip = () => document.querySelector('#app-tooltip').textContent;
+      const tooltip = () =>
+        document.querySelector('#app-tooltip[data-floating-open="true"]')
+          ?.textContent ?? '';
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
       );
@@ -1029,6 +1035,22 @@ describe('ChatView Session settings', () => {
       await waitForCondition(() => tooltip().includes(hint));
       expect(footer().textContent).not.toContain(hint);
 
+      const input = document.querySelector('.msg-input');
+      setInputValue(input, '/model anthropic');
+      const suggestion = () =>
+        document.querySelector('.model-autocomplete__option');
+      await waitForCondition(suggestion);
+      suggestion().focus();
+      expect(tooltip()).toContain(hint);
+      props.modelsRefreshToken++;
+      flushSync();
+      expect(tooltip()).not.toContain(hint);
+      await settle();
+      suggestion().blur();
+      suggestion().focus();
+      expect(tooltip()).toContain(hint);
+      setInputValue(input, '');
+      await settle();
       await openPicker('Model');
       const option = listedOptions().find((row) => optionLabel(row) === SONNET);
       expect(option.textContent).not.toContain(hint);
@@ -1036,13 +1058,14 @@ describe('ChatView Session settings', () => {
       expect(tooltip()).toContain(SONNET);
       expect(tooltip()).toContain(hint);
       const reads = rpcCalls('model.list').length;
-      catalog.models = MODELS;
+      catalog.models = [MODELS[1]];
       props.modelsRefreshToken++;
       flushSync();
       expect(tooltip()).not.toContain(hint);
-      expect(rpcCalls('model.list')).toHaveLength(reads);
-      picker('Model').click();
       await waitForCondition(() => rpcCalls('model.list').length > reads);
+      await settle();
+      expect(option.isConnected).toBe(true);
+      picker('Model').click();
       await settle();
       picker('Model').focus();
       expect(tooltip()).toContain(SONNET);

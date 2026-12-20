@@ -3,14 +3,12 @@ import { init } from '@vbot/extension-sdk/lib/i18n.js';
 import { createExtensionPageClient } from '@vbot/extension-sdk/client';
 import { applyExtensionTheme } from '@vbot/extension-sdk/lib/extensionTheme.js';
 import { setApplicationTimeZone } from '@vbot/extension-sdk/lib/dateTimePrefs.svelte.js';
-import {
-  configureModelFavorites,
-  loadModelFavorites,
-} from '@vbot/extension-sdk/lib/modelFavorites.svelte.js';
+import { createExtensionModelCatalog } from '@vbot/extension-sdk/lib/extensionModelCatalog.svelte.js';
 import { failureText, newRequestId } from './presentation.js';
 
 export function createFactoryPageModel(bridgeClient) {
   const client = bridgeClient ?? createExtensionPageClient();
+  const modelCatalog = createExtensionModelCatalog(client, { modelOnly: true });
   let route = $state('');
   let catalog = $state({});
   let factories = $state([]);
@@ -96,6 +94,9 @@ export function createFactoryPageModel(bridgeClient) {
         ? { triggers_available: result.triggers_available }
         : {}),
     };
+    // The CLI also uses this operation. Avoid keeping its abbreviated Model
+    // rows in the page and its view memory alongside the live picker catalog.
+    delete nextCatalog.models;
     if (pickers) heldCatalog = nextCatalog;
     else catalog = nextCatalog;
   }
@@ -417,11 +418,6 @@ export function createFactoryPageModel(bridgeClient) {
   }
 
   onMount(() => {
-    configureModelFavorites({
-      read: () => client.readModelFavorites(),
-      write: (modelName, favorite) =>
-        client.setModelFavorite(modelName, favorite),
-    });
     const offContext = client.onContext((context) => {
       applyExtensionTheme(context.theme);
       setApplicationTimeZone(context.timezone ?? null);
@@ -429,7 +425,6 @@ export function createFactoryPageModel(bridgeClient) {
       const initialLoad = !connected;
       connected = true;
       void applyRoute(context.route ?? '', { initial: initialLoad });
-      if (initialLoad) void loadModelFavorites().catch(() => {});
     });
     const offInvalidation = client.onInvalidation(({ change } = {}) => {
       if (!change) validated = false;
@@ -463,6 +458,7 @@ export function createFactoryPageModel(bridgeClient) {
 
   return {
     client,
+    modelCatalog,
     call,
     mutate,
     draft,

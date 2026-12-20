@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { isChatAgent } from '$lib/agentPlacement.js';
   import Dropdown from '../Dropdown.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import FormField from '../ui/FormField.svelte';
@@ -28,20 +28,13 @@
     markDefaultOption,
   } from '$lib/defaultChoice.js';
   import { t } from '$lib/i18n.js';
-  import {
-    buildModelSelectOptions,
-    filterModelSelectOptions,
-    modelFilterFooterLabel,
-    modelSelectionValue,
-    parseModelSelectionValue,
-    selectModelValue,
-  } from '$lib/modelSelection.js';
 
   let {
     agents = [],
     initialPlacement = { kind: 'chat' },
     availableModels = [],
     availableConnections = [],
+    onModelDropdownOpenChange,
     // The global agent defaults (`settings.get` → `defaults.agent`), fetched by
     // AgentsView when the modal opens. Since no agent exists yet, the modal's
     // "effective" for a run field IS the global default directly: a present
@@ -64,31 +57,7 @@
   let formErrors = $state({});
   let errorMessage = $state('');
   let isSaving = $state(false);
-  let showAllModels = $state(false);
   let modelInheritLabel = $derived(inheritLabelForDefault('model'));
-  let allModelOptions = $derived(
-    buildModelSelectOptions({
-      models: availableModels,
-      connections: availableConnections,
-      selectedModelValue: formValues.model,
-      emptyLabel: modelInheritLabel,
-    }),
-  );
-  let modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: formValues.model,
-    }),
-  );
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
-    }),
-  );
-  let modelSelectValue = $derived(
-    selectModelValue(formValues.model, modelOptions),
-  );
   let selectedModelReasoning = $derived(
     reasoningForModelValue(
       formValues.model || defaultValueText('model'),
@@ -152,11 +121,7 @@
   }
 
   function updateModelSelection(selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    formValues.model = modelSelectionValue(
-      selection.model,
-      selection.connectionLocalId,
-    );
+    formValues.model = selectedValue;
     formValues.thinking_effort = effortForReasoning(
       formValues.thinking_effort,
       reasoningForModelValue(
@@ -352,18 +317,17 @@
           controlId="agent-create-model"
           label={t('agents.form.model')}
         >
-          <SearchableDropdown
+          <ModelPicker
             id="agent-create-model"
-            value={modelSelectValue}
-            options={modelOptions}
-            placeholder={modelInheritLabel}
-            searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-            emptyLabel={t('agents.form.modelSearchEmpty')}
+            models={availableModels}
+            connections={availableConnections}
+            value={formValues.model}
+            emptyOptionLabel={modelInheritLabel}
+            inheritedValue={defaultValueText('model')}
+            onOpenChange={onModelDropdownOpenChange}
             ariaLabel={t('agents.form.model')}
             disabled={isSaving}
             triggerClass="agents-view__dropdown"
-            footerActionLabel={modelFilterFooter}
-            onFooterAction={() => (showAllModels = !showAllModels)}
             onValueChange={updateModelSelection}
           />
         </FormField>

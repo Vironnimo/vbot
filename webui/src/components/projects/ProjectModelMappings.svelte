@@ -2,30 +2,16 @@
   // Maps the Model names repository Agent files ask for to configured vBot
   // Models; an unmapped name uses the Project default.
   import { t } from '$lib/i18n.js';
-  import {
-    buildModelSelectOptions,
-    selectModelValue,
-  } from '$lib/modelSelection.js';
   import { defaultOptionLabel } from '$lib/defaultChoice.js';
   import Button from '../ui/Button.svelte';
   import TextField from '../ui/TextField.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
 
-  let { projectsState, projectsController } = $props();
+  let { projectsState, projectsController, modelCatalog } = $props();
   let wish = $state('');
   let target = $state('');
 
-  let modelOptions = $derived(
-    buildModelSelectOptions({
-      models: projectsState.availableModels,
-      connections: projectsState.availableConnections,
-      selectedModelValue: '',
-      // An unmapped name uses the Project default Model, shown by name once set.
-      emptyLabel: projectsState.editForm.default_model
-        ? defaultOptionLabel(projectsState.editForm.default_model)
-        : t('projects.sources.modelUnmapped'),
-    }),
-  );
+  let projectDefault = $derived(projectsState.editForm.default_model);
   let mappings = $derived(
     Object.entries(projectsState.editForm.model_mappings),
   );
@@ -61,9 +47,13 @@
             <span class="s-row-label">{name}</span>
           </div>
           <div class="s-row-control projects-model-mappings__control">
-            <SearchableDropdown
-              value={selectModelValue(value, modelOptions)}
-              options={modelOptions}
+            <ModelPicker
+              catalog={modelCatalog}
+              {value}
+              inheritedValue={projectDefault}
+              emptyOptionLabel={projectDefault
+                ? defaultOptionLabel(projectDefault)
+                : t('projects.sources.modelUnmapped')}
               ariaLabel={name}
               onValueChange={(next) => mapModel(name, next)}
             />
@@ -83,9 +73,9 @@
           />
         </div>
         <div class="s-row-control projects-model-mappings__control">
-          <SearchableDropdown
-            value={selectModelValue(target, modelOptions)}
-            options={modelOptions.filter((option) => option.value)}
+          <ModelPicker
+            catalog={modelCatalog}
+            value={target}
             ariaLabel={t('projects.sources.modelTarget')}
             onValueChange={(value) => (target = value)}
           />

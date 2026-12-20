@@ -3,7 +3,10 @@ import { SvelteMap } from 'svelte/reactivity';
 
 import { parseAgentAddress } from '$lib/agentAddress.js';
 import { t } from '$lib/i18n.js';
-import { modelSupportsFastMode } from '$lib/modelSelection.js';
+import {
+  createModelCatalogLoader,
+  modelSupportsFastMode,
+} from '$lib/modelSelection.js';
 import { takeSessionInvalidations } from '$lib/sessionInvalidation.js';
 import {
   isRunActive,
@@ -177,23 +180,18 @@ export function createSessionSettings(context) {
   // until a Session read succeeds; only a successfully read legacy row gets
   // the server default.
   let rows = $state({});
-  // Keep the last complete catalog while refreshing, but a superseded
-  // Provider statement must disappear even if the new read fails.
   let catalog = $state.raw(null);
   let catalogFailed = $state(false);
   let requestedCatalogToken = null;
-  let modelPickerOpen = $state(false);
-  let catalogRequestId = 0;
-  let visibleCatalog = $derived.by(() => {
-    if (!catalog || catalog.token === context.modelsRefreshToken)
-      return catalog;
-    return {
-      ...catalog,
-      models: catalog.models.map((model) =>
-        model.zdr === true ? { ...model, zdr: undefined } : model,
-      ),
-    };
+  const catalogLoader = createModelCatalogLoader({
+    listModels: context.listModels,
+    listConnections: context.listConnections,
+    applyCatalogs(next) {
+      catalog = next;
+      catalogFailed = false;
+    },
   });
+  onDestroy(catalogLoader.invalidate);
 
   // Bumped when a Session invalidation names the displayed Session.
   let rowRevision = $state(0);
@@ -279,7 +277,7 @@ export function createSessionSettings(context) {
           refuseApprovals: refuse,
         });
       },
-      catalog: visibleCatalog,
+      catalog,
       catalogFailed,
       defaultModel: defaults.model,
       defaultThinkingEffort: defaults.thinkingEffort,
@@ -395,21 +393,18 @@ export function createSessionSettings(context) {
     };
   }
 
-  // Let the first timeline settle before loading footer capabilities. The
-  // Model picker can request its catalog immediately, including during recovery.
+  // Wait for the first timeline unless the user requests the picker.
+  // Discovery can supersede the very first read while it is still open.
   $effect(() => {
-    if (
-      !context.active ||
-      !current ||
-      requestedCatalogToken === context.modelsRefreshToken
-    ) {
-      return;
+    const token = context.modelsRefreshToken;
+    if (requestedCatalogToken === token) return;
+    if (requestedCatalogToken !== null) {
+      requestedCatalogToken = null;
+      catalogLoader.invalidate();
     }
-    // The first list request can itself invalidate Models during discovery.
-    // Only defer a refresh when the open picker already has rows to keep.
-    if (modelPickerOpen && catalog?.models?.length) return;
+    if (!context.active || !current) return;
     if (
-      !modelPickerOpen &&
+      !catalogLoader.pickerOpen &&
       current.kind === 'session' &&
       !context.target.activeSessionState?.historyLoaded &&
       !context.historyError
@@ -419,23 +414,21 @@ export function createSessionSettings(context) {
   });
 
   async function loadCatalog() {
-    const token = context.modelsRefreshToken;
-    requestedCatalogToken = token;
-    const requestId = ++catalogRequestId;
+    requestedCatalogToken = context.modelsRefreshToken;
     try {
-      const result = await context.loadModelCatalog();
-      if (
-        requestId === catalogRequestId &&
-        token === context.modelsRefreshToken
-      ) {
-        catalog = { ...result, token };
-        catalogFailed = false;
-      }
-      return result;
+      await catalogLoader.load();
+      // /model stays open across catalog invalidations. Share the footer's
+      // current choices so a revoked declaration disappears in both places.
+      return {
+        get models() {
+          return catalog?.models ?? [];
+        },
+        get connections() {
+          return catalog?.connections ?? [];
+        },
+      };
     } catch (error) {
-      if (requestId === catalogRequestId && !catalog) {
-        catalogFailed = true;
-      }
+      if (!catalog) catalogFailed = true;
       throw error;
     }
   }
@@ -691,7 +684,7 @@ export function createSessionSettings(context) {
     },
     loadCatalog,
     setModelPickerOpen(open) {
-      modelPickerOpen = open;
+      catalogLoader.trackPickerOpen(open);
       if (open) void loadCatalog().catch(() => {});
     },
     // The draft's Project: '' picks the Workspace, else a Project id.

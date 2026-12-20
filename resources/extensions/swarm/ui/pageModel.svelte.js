@@ -12,10 +12,7 @@ import { setApplicationTimeZone } from '@vbot/extension-sdk/lib/dateTimePrefs.sv
 import { onMount } from 'svelte';
 import { createExtensionPageClient } from '@vbot/extension-sdk/client';
 import { applyExtensionTheme } from '@vbot/extension-sdk/lib/extensionTheme.js';
-import {
-  configureModelFavorites,
-  loadModelFavorites,
-} from '@vbot/extension-sdk/lib/modelFavorites.svelte.js';
+import { createExtensionModelCatalog } from '@vbot/extension-sdk/lib/extensionModelCatalog.svelte.js';
 import { sameServerPath } from '@vbot/extension-sdk/lib/pathPicker.js';
 import {
   createPageRefresh,
@@ -42,11 +39,7 @@ export function createSwarmPageModel(host) {
   // Exists from the start, so the page root can hand its layer registry to
   // the page's dialogs before any of them mounts.
   const client = host.bridgeClient ?? createExtensionPageClient();
-  configureModelFavorites({
-    load: () => client.readModelFavorites(),
-    save: (model, favorite) => client.setModelFavorite(model, favorite),
-    onError: (message) => client.toast(message, 'error'),
-  });
+  const modelCatalog = createExtensionModelCatalog(client, { modelOnly: true });
 
   const call = (operation, arguments_ = {}) =>
     client.operation(operation, arguments_);
@@ -156,9 +149,7 @@ export function createSwarmPageModel(host) {
   let profilesLoaded = false;
 
   const start = createSwarmStartForm({
-    get catalog() {
-      return catalog;
-    },
+    modelCatalog,
     get disposed() {
       return disposed;
     },
@@ -789,10 +780,12 @@ export function createSwarmPageModel(host) {
     const opening = profile === 'new' ? 'new-profile' : 'profile';
     pending = opening;
     error = '';
-    void loadModelFavorites();
     try {
-      const nextCatalog = (await call('catalog'))?.catalog ?? {};
+      const nextCatalog = { ...(await call('catalog'))?.catalog };
       if (disposed || request !== selectionRequest) return;
+      // The management catalog includes Models for the CLI. The editor uses
+      // the live Model service for both choices and thinking effort.
+      delete nextCatalog.models;
       catalog = nextCatalog;
       closeParticipant();
       selectedSwarm = null;
@@ -903,6 +896,7 @@ export function createSwarmPageModel(host) {
   return {
     start,
     runActions,
+    modelCatalog,
     get client() {
       return client;
     },

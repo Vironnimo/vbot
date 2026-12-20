@@ -20,20 +20,12 @@
     inheritedEffortForReasoning,
     samplingRecommendationsForModelValue,
   } from '$lib/agentForm.js';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
-  import {
-    selectModelValue,
-    filterModelSelectOptions,
-    buildModelSelectOptions,
-    modelFilterFooterLabel,
-    modelSelectionParts,
-    modelSelectionValue,
-    parseModelSelectionValue,
-  } from '$lib/modelSelection.js';
+  import { modelSelectionParts } from '$lib/modelSelection.js';
   import {
     defaultChoiceValue,
     defaultOptionLabel,
@@ -103,30 +95,6 @@
         : t('agents.form.samplingProvider')),
   );
 
-  let showAllModels = $state(false);
-
-  let allModelOptions = $derived(
-    selectModelOptions(formValues.model, inheritModelLabel()),
-  );
-
-  let modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: formValues.model,
-    }),
-  );
-
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
-    }),
-  );
-
-  let modelSelectValue = $derived(
-    selectModelValue(formValues.model, modelOptions),
-  );
-
   // The control column is narrow: the trigger's card splits the choice into
   // the complete Model id and its Connection, and says where an inherited
   // Model comes from.
@@ -180,21 +148,7 @@
     };
   }
 
-  // The fallback chain binds to the raw ordered list. Every row shares one
-  // unfiltered option catalog — a chain is short (max 5) and rows stay
-  // comparable, so no per-row show/hide footer is needed.
   const MAX_FALLBACK_MODEL_ROWS = 5;
-
-  let allFallbackModelOptions = $derived(
-    selectModelOptions('', t('agents.form.fallbackModelInherit')),
-  );
-
-  let fallbackModelRows = $derived(
-    formValues.fallback_models.map((binding) => ({
-      binding,
-      selectValue: selectModelValue(binding, allFallbackModelOptions),
-    })),
-  );
 
   let canAddFallbackModelRow = $derived(
     formValues.fallback_models.length < MAX_FALLBACK_MODEL_ROWS,
@@ -247,21 +201,8 @@
     }),
   );
 
-  function selectModelOptions(selectedModelValue, emptyLabel) {
-    return buildModelSelectOptions({
-      models: availableModels,
-      connections: availableConnections,
-      selectedModelValue,
-      emptyLabel,
-    });
-  }
-
   function updateModelSelection(selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    formValues.model = modelSelectionValue(
-      selection.model,
-      selection.connectionLocalId,
-    );
+    formValues.model = selectedValue;
     const previous = formValues.thinking_effort;
     formValues.thinking_effort = effortForReasoning(
       previous,
@@ -290,16 +231,6 @@
       : t('agents.form.effortCleared', { from, model });
   }
 
-  function updateFallbackModelEntry(index, selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    const next = [...formValues.fallback_models];
-    next[index] = modelSelectionValue(
-      selection.model,
-      selection.connectionLocalId,
-    );
-    formValues.fallback_models = next;
-  }
-
   function addFallbackModelEntry() {
     formValues.fallback_models = [...formValues.fallback_models, ''];
   }
@@ -316,31 +247,25 @@
   }
 </script>
 
-{#snippet modelPicker()}
-  <SearchableDropdown
-    id={`${idPrefix}-model`}
-    value={modelSelectValue}
-    options={modelOptions}
-    placeholder={inheritModelLabel()}
-    searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-    emptyLabel={t('agents.form.modelSearchEmpty')}
-    ariaLabel={t('agents.form.model')}
-    triggerClass="agent-model-settings__dropdown"
-    triggerTooltip={modelTriggerTooltip}
-    footerActionLabel={modelFilterFooter}
-    onFooterAction={() => (showAllModels = !showAllModels)}
-    onOpenChange={onModelDropdownOpenChange}
-    onValueChange={updateModelSelection}
-  />
-{/snippet}
-
 {#snippet cardContent()}
   <div class="cfg-pair agent-model-card__pair">
     <div class="agent-model-card__model">
       <label class="cfg-label" for={`${idPrefix}-model`}>
         {t('agents.form.model')}
       </label>
-      {@render modelPicker()}
+      <ModelPicker
+        id={`${idPrefix}-model`}
+        models={availableModels}
+        connections={availableConnections}
+        value={formValues.model}
+        emptyOptionLabel={inheritModelLabel()}
+        inheritedValue={inheritedValue('model')}
+        ariaLabel={t('agents.form.model')}
+        triggerClass="agent-model-settings__dropdown"
+        triggerTooltip={modelTriggerTooltip}
+        onOpenChange={onModelDropdownOpenChange}
+        onValueChange={updateModelSelection}
+      />
     </div>
     <div class="agent-model-card__effort">
       <div class="cfg-label" id={`${idPrefix}-thinking-effort-label`}>
@@ -404,20 +329,23 @@
       </div>
     </div>
     <div class="s-row-control agent-model-settings__fallback-list">
-      {#each fallbackModelRows as row, index (index)}
+      {#each formValues.fallback_models as value, index (index)}
         <div class="agent-model-settings__fallback-row">
-          <SearchableDropdown
+          <ModelPicker
             id={`${idPrefix}-fallback-model-${index}`}
-            value={row.selectValue}
-            options={allFallbackModelOptions}
+            models={availableModels}
+            connections={availableConnections}
+            {value}
+            emptyOptionLabel={t('agents.form.fallbackModelInherit')}
             placeholder={t('agents.form.fallbackModelPlaceholder')}
-            searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-            emptyLabel={t('agents.form.modelSearchEmpty')}
             ariaLabel={`${t('agents.form.fallbackModels')} ${index + 1}`}
             triggerClass="agent-model-settings__dropdown"
             onOpenChange={onModelDropdownOpenChange}
             onValueChange={(selectedValue) =>
-              updateFallbackModelEntry(index, selectedValue)}
+              (formValues.fallback_models = formValues.fallback_models.with(
+                index,
+                selectedValue,
+              ))}
           />
           <button
             type="button"

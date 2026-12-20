@@ -1,5 +1,6 @@
 <script>
   import { t } from '$lib/i18n.js';
+  import { tooltip } from '$lib/tooltip.js';
 
   let {
     kind,
@@ -68,6 +69,7 @@
           class:active={index === activeIndex}
           class:ignored={kind === 'file' && item.ignored}
           role="option"
+          use:tooltip={item.tooltip}
           aria-selected={index === activeIndex}
           onmouseenter={() => onHover(index)}
           onmousedown={(event) => event.preventDefault()}

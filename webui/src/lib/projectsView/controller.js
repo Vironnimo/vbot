@@ -15,6 +15,7 @@ import {
 } from '../api.js';
 import { scheduleAutosave } from '../autosave.js';
 import { t } from '../i18n.js';
+import { createModelCatalogLoader } from '../modelSelection.js';
 import { shouldApplyReloadNow } from '../resourceInvalidation.js';
 import { rebaseDraft } from '../settingsSave.js';
 import {
@@ -84,7 +85,15 @@ export function createProjectsController({
   let active = true;
   let listRequestId = 0;
   let scanRequestId = 0;
-  let catalogRequestId = 0;
+  let toolRequestId = 0;
+  const modelCatalogLoader = createModelCatalogLoader({
+    listModels: operations.listModels,
+    listConnections: operations.listConnections,
+    applyCatalogs({ models, connections }) {
+      state.availableModels = models;
+      state.availableConnections = connections;
+    },
+  });
   let selectionVersion = 0;
   const overrideEditVersions = new Map();
   // Keep the baseline as long as its draft, including across scans that
@@ -250,7 +259,7 @@ export function createProjectsController({
 
   function projectReloadCanApply() {
     return shouldApplyReloadNow({
-      dropdownOpen: state.modelDropdownOpenCount > 0,
+      dropdownOpen: modelCatalogLoader.pickerOpen,
       focused:
         state.isAddOpen ||
         Boolean(state.removeConfirmProject) ||
@@ -385,75 +394,24 @@ export function createProjectsController({
     }
   }
 
-  function applyModelCatalogs(catalogs) {
-    state.availableModels = catalogs.models;
-    state.availableConnections = catalogs.connections;
-    state.pendingModelCatalogs = null;
-  }
-
-  async function fetchCatalogs() {
-    const [modelsResult, connectionsResult, toolsResult] =
-      await Promise.allSettled([
-        operations.listModels(),
-        operations.listConnections(),
-        operations.listTools(),
-      ]);
-    if (!active) {
-      return { stale: true };
-    }
-    return {
-      stale: false,
-      modelCatalogsAvailable:
-        modelsResult.status === 'fulfilled' &&
-        connectionsResult.status === 'fulfilled',
-      models:
-        modelsResult.status === 'fulfilled' &&
-        Array.isArray(modelsResult.value?.models)
-          ? modelsResult.value.models
-          : [],
-      connections:
-        connectionsResult.status === 'fulfilled' &&
-        Array.isArray(connectionsResult.value?.connections)
-          ? connectionsResult.value.connections
-          : [],
-      tools:
-        toolsResult.status === 'fulfilled' &&
-        Array.isArray(toolsResult.value?.tools)
-          ? toolsResult.value.tools
-          : [],
-    };
-  }
-
-  async function loadCatalogs({ reload = false } = {}) {
-    const requestId = ++catalogRequestId;
-    const catalogs = await fetchCatalogs();
-    if (catalogs.stale || requestId !== catalogRequestId) {
-      return;
-    }
-    state.toolCatalog = catalogs.tools;
-    if (!catalogs.modelCatalogsAvailable) {
-      return;
-    }
-    if (
-      !reload ||
-      shouldApplyReloadNow({
-        dropdownOpen: state.modelDropdownOpenCount > 0,
-      })
-    ) {
-      applyModelCatalogs(catalogs);
-    } else {
-      state.pendingModelCatalogs = catalogs;
-    }
+  async function loadCatalogs() {
+    const requestId = ++toolRequestId;
+    // The two catalogs can fail independently. A failed Model read keeps
+    // the previous choices, and unavailable Tools leave the editor empty.
+    const [, toolsResult] = await Promise.allSettled([
+      modelCatalogLoader.load(),
+      operations.listTools(),
+    ]);
+    if (!active || requestId !== toolRequestId) return;
+    state.toolCatalog =
+      toolsResult.status === 'fulfilled' &&
+      Array.isArray(toolsResult.value?.tools)
+        ? toolsResult.value.tools
+        : [];
   }
 
   function trackModelDropdownOpen(open) {
-    state.modelDropdownOpenCount = Math.max(
-      0,
-      state.modelDropdownOpenCount + (open ? 1 : -1),
-    );
-    if (state.modelDropdownOpenCount === 0 && state.pendingModelCatalogs) {
-      applyModelCatalogs(state.pendingModelCatalogs);
-    }
+    modelCatalogLoader.trackPickerOpen(open);
     flushPendingProjects();
   }
 
@@ -464,7 +422,8 @@ export function createProjectsController({
     }
     if (token !== state.lastModelsRefreshToken) {
       state.lastModelsRefreshToken = token;
-      void loadCatalogs({ reload: true });
+      modelCatalogLoader.invalidate();
+      void loadCatalogs();
     }
   }
 
@@ -1067,6 +1026,7 @@ export function createProjectsController({
 
   function destroy() {
     active = false;
+    modelCatalogLoader.invalidate();
     listRequestId += 1;
     scanRequestId += 1;
     pendingProjectList = null;
