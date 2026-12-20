@@ -112,6 +112,22 @@ def _openrouter_rejection(
     return None
 
 
+def _has_buffered_output(payload: Mapping[str, Any]) -> bool:
+    """Retrying would repeat generation for every alternative, even an unselected one."""
+    if payload.get("output"):
+        return True
+    choices = payload.get("choices")
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        message = choice.get("message") if isinstance(choice, Mapping) else None
+        if isinstance(message, Mapping) and any(
+            value for key, value in message.items() if key != "role"
+        ):
+            return True
+    return False
+
+
 def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkError | None:
     """Classify errors without embedding partial output in the diagnostic."""
     choice = _openai_choice(payload)
@@ -142,11 +158,7 @@ def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkErro
         classified = classify_in_band_provider_error(
             error, lenient_unknown=True, classify_rejection=_openrouter_rejection
         )
-    message = choice.get("message")
-    if payload.get("output") or (
-        isinstance(message, Mapping)
-        and any(value for key, value in message.items() if key != "role")
-    ):
+    if _has_buffered_output(payload):
         # A buffered response already contains partial output. Do not retry
         # generation or expose an incomplete Tool Call as successful.
         return ProviderPartialResponseError(str(classified))
