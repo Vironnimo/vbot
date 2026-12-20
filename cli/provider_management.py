@@ -1025,14 +1025,14 @@ def _format_usage_window(window: object) -> str:
     if not isinstance(window, dict):
         return "  - invalid usage window"
     label = _string_or_default(window.get("label"), "?")
-    used = _usage_number(window.get("used_percent"))
+    reset_at = _string_or_default(window.get("reset_at"), "-")
     if window.get("unlimited") is True:
-        usage = "unlimited"
-    elif used is not None:
+        return f"  - {label}: unlimited reset_at={reset_at}"
+    used = _usage_number(window.get("used_percent"))
+    if used is not None:
         usage = f"used={used:g}% remaining={max(0.0, 100.0 - used):g}%"
     else:
         usage = "used=? remaining=?"
-    reset_at = _string_or_default(window.get("reset_at"), "-")
     line = f"  - {label}: {usage} reset_at={reset_at}"
     unit = _string_or_default(window.get("unit"), "units")
     used_units = _usage_number(window.get("used_units"))

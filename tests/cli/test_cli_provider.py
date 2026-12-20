@@ -237,7 +237,14 @@ def test_provider_status_shows_the_provider_connections(
                 "connection": "github-copilot:oauth",
                 "display_name": "GitHub Copilot",
                 "windows": [
-                    {"label": "Chat", "used_percent": 0, "unlimited": True},
+                    {
+                        "label": "Chat",
+                        "used_percent": 0,
+                        "unlimited": True,
+                        "used_units": 0,
+                        "total_units": 0,
+                        "unit": "interactions",
+                    },
                     {"label": "Premium", "used_percent": 0, "unlimited": False},
                 ],
             },
