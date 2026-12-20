@@ -13,12 +13,17 @@
   } from '$lib/autosave.js';
   import { t } from '$lib/i18n.js';
   import {
+    buildModelSelectOptions,
+    createModelCatalogLoader,
+  } from '$lib/modelSelection.js';
+  import {
     isSettingsConflict,
     rebaseDraft,
     interruptedWrite,
     InterruptedSettingsSave,
   } from '$lib/settingsSave.js';
   import Dropdown from '../Dropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -140,7 +145,12 @@
   // The catalog is read once per activation and again when the model catalog
   // changes; an empty or failed answer is not asked for again before then.
   let modelsRequestedFor = null;
-  let modelsRequest = 0;
+  const modelCatalog = createModelCatalogLoader({
+    listModels: () => listModels({ provider_id: 'openrouter', task: 'chat' }),
+    listConnections: () => null,
+    applyCatalogs: (next) => (models = next.models),
+  });
+  onDestroy(modelCatalog.invalidate);
   $effect(() => {
     const token = modelsRefreshToken;
     if (!active) {
@@ -182,12 +192,26 @@
   }
 
   function buildModelOptions(catalog, overrides) {
-    const options = catalog.map((model) => ({
-      value: model.model_id,
-      label: model.name || model.model_id,
-      secondaryLabel: model.model_id,
-      searchText: `${model.name ?? ''} ${model.model_id}`,
-    }));
+    // Favorites use the full Model id. Routing rules store OpenRouter's
+    // native id, including for Models that later leave the catalog.
+    const byId = new Map(catalog.map((model) => [model.id, model]));
+    const [, ...choices] = buildModelSelectOptions({
+      models: catalog,
+      modelOnly: true,
+    });
+    const options = choices.map((option) => {
+      const model = byId.get(option.value);
+      return {
+        ...option,
+        value: model.model_id,
+        label: model.name || model.model_id,
+        labelLead: '',
+        secondaryLabel: [model.model_id, option.secondaryLabel]
+          .filter(Boolean)
+          .join(' · '),
+        suitable: Boolean(overrides[model.model_id]) || option.suitable,
+      };
+    });
     const catalogIds = new Set(options.map((option) => option.value));
     for (const modelId of Object.keys(overrides)) {
       if (!catalogIds.has(modelId)) {
@@ -301,20 +325,13 @@
   }
 
   async function loadOpenRouterModels() {
-    const request = ++modelsRequest;
+    modelCatalog.invalidate();
     loadingModels = true;
     try {
-      const result = await listModels({
-        provider_id: 'openrouter',
-        task: 'chat',
-      });
-      if (request !== modelsRequest) return;
-      models = Array.isArray(result?.models) ? result.models : [];
+      if (await modelCatalog.load()) loadingModels = false;
     } catch (error) {
-      if (request !== modelsRequest) return;
+      loadingModels = false;
       onError(error?.message || String(error));
-    } finally {
-      if (request === modelsRequest) loadingModels = false;
     }
   }
 
@@ -471,7 +488,7 @@
           </div>
         </div>
         <div class="openrouter-routing__control">
-          <SearchableDropdown
+          <ModelPicker
             id="openrouter-routing-model"
             value={selectedModelId}
             options={[
@@ -483,7 +500,8 @@
             ]}
             placeholder={t('settings.providers.openrouter.globalScope')}
             searchPlaceholder={t('settings.providers.openrouter.modelSearch')}
-            disabled={loadingModels}
+            disabled={loadingModels && !models.length}
+            onOpenChange={modelCatalog.trackPickerOpen}
             onValueChange={(value) => {
               selectedModelId = value;
               customProviderSlug = '';
