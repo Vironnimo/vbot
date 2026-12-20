@@ -199,12 +199,18 @@ async def test_history_reads_stored_windows_in_a_time_range(service: Performance
         service,
         "performance.history",
         since="2026-09-28T10:00:00+02:00",
-        until="2026-09-28T12:00:00Z",
+        until="2026-09-28T08:00:00Z",
         limit=10,
         names=["gc.gen2"],
     )
 
-    assert history == {"interval_seconds": 600, "retention_days": 14, "windows": []}
+    assert history == {
+        "interval_seconds": 600,
+        "retention_days": 14,
+        "windows": [],
+        "complete": True,
+        "incomplete_days": [],
+    }
 
 
 @pytest.mark.asyncio
@@ -311,6 +317,10 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         ("performance.heap", {"depth": 2}),
         ("performance.history", {"since": "2026-09-28T10:00:00"}),
         ("performance.history", {"until": "yesterday"}),
+        (
+            "performance.history",
+            {"since": "2026-09-28T10:00:00Z", "until": "2026-09-28T11:00:00+02:00"},
+        ),
         ("performance.history", {"limit": 2017}),
         ("performance.history", {"names": "gc.gen2"}),
         ("performance.history", {"names": [f"name.{index}" for index in range(51)]}),

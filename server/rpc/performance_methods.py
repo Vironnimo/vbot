@@ -131,12 +131,15 @@ async def _history(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, f"params.names must list at most {MAX_HISTORY_NAMES} names"
         )
-    return await _performance(state).history(
-        since=since,
-        until=until,
-        limit=DEFAULT_HISTORY_WINDOWS if limit is None else limit,
-        names=names,
-    )
+    try:
+        return await _performance(state).history(
+            since=since,
+            until=until,
+            limit=DEFAULT_HISTORY_WINDOWS if limit is None else limit,
+            names=names,
+        )
+    except ValueError as exc:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{exc}") from exc
 
 
 def _optional_timestamp(params: JsonObject, key: str) -> datetime | None:

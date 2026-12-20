@@ -88,6 +88,8 @@ Session preferences and message search:
 | `previous window: none` in overview and Runs | A missing comparison also occurs for an active measurement period and an end-only window. Only the reported bounds establish the range. |
 | `Choose either --period or explicit --since/--until bounds.` and the period flag help | The exact shared start and explicit rounded bounds produce different results. |
 | Statistics `activity`, `extensions` and `--json` help | Directs questions about active days or Extension costs to the right section and makes its complete data available to scripts. |
+| `Incomplete performance history`, UTC days and retry guidance | A failed read must not imply that no measurements exist. The affected files can contain missing windows. |
+| `clock moved back from` | A point window after a clock correction still holds measurements collected since the indicated opening. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |
 | `--at ... does not occur locally` and the unsupported local range refusal | An absent clock time during the spring change silently resolved to a different hour. An old local date could instead surface an operating-system error. Offering an explicit offset lets the caller supply the intended instant. |
 | Performance Recording stop and Debug probe trace hints with target options | A copied command must inspect or stop the same target that produced its id. |

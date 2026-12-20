@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -162,7 +164,9 @@ async def test_history_selects_windows_by_time_and_name_and_skips_torn_lines(
     def spans(result: dict[str, Any]) -> list[str]:
         return [window["started_at"][11:16] for window in result["windows"]]
 
-    assert spans(await service.history()) == ["10:00", "10:10", "00:00"]
+    read = await service.history()
+    assert spans(read) == ["10:00", "10:10", "00:00"]
+    assert not read["complete"] and read["incomplete_days"] == ["2026-09-20"]
     assert spans(await service.history(since=DAY + timedelta(minutes=15))) == ["10:10", "00:00"]
     assert spans(await service.history(until=DAY + timedelta(minutes=5))) == ["10:00"]
     moment = DAY + timedelta(minutes=10)
@@ -171,9 +175,62 @@ async def test_history_selects_windows_by_time_and_name_and_skips_torn_lines(
     named = await service.history(until=DAY, names=["a\u2028b"])
     assert named["windows"][0]["metrics"] == {"a\u2028b": {"count": 1}}
     assert (named["interval_seconds"], named["retention_days"]) == (3600, 14)
+    with pytest.raises(ValueError):
+        await service.history(since=moment, until=DAY)
     with pytest.raises(ValueError, match="offset"):
         await service.history(since=datetime(2026, 9, 20, 10, 0))
     await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_history_reports_unreadable_days_until_they_can_be_read(
+    tmp_path: Path, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    directory = tmp_path / "performance" / "history"
+    _append(directory, _window(DAY))
+    _append(directory, _window(DAY + timedelta(days=1)))
+    deny_access(directory / "2026-09-21.jsonl")
+    partial = await service.history()
+    assert not partial["complete"] and partial["incomplete_days"] == ["2026-09-21"]
+    assert partial["windows"] == [_window(DAY)]
+    deny_access(directory / "2026-09-20.jsonl")
+    missing = await service.history()
+    assert not missing["complete"] and missing["windows"] == []
+    assert missing["incomplete_days"] == ["2026-09-20", "2026-09-21"]
+    deny_access(directory)
+    assert not (await service.history())["complete"]
+    monkeypatch.undo()
+    recovered = await service.history()
+    assert recovered["complete"] and recovered["incomplete_days"] == []
+    assert len(recovered["windows"]) == 2
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_history_anchors_backwards_windows_at_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    clock = Mock()
+    monkeypatch.setattr(performance_module, "datetime", clock)
+    clock.now.return_value = DAY + timedelta(days=1)
+    service.start()
+    count("test.clock")
+    clock.now.return_value = DAY
+    await service.aclose()
+    directory = tmp_path / "performance" / "history"
+    stored = json.loads((directory / "2026-09-20.jsonl").read_bytes())
+    assert stored["started_at"] == stored["ended_at"] == DAY.isoformat()
+    assert stored["clock_reversed_from"] == (DAY + timedelta(days=1)).isoformat()
+    _append(directory, _window(DAY + timedelta(minutes=20), minutes=-20))
+    reader = _service(tmp_path)
+    current, legacy = (await reader.history(since=DAY, until=DAY))["windows"]
+    assert current["counters"]["test.clock"] == 1
+    assert legacy["started_at"] == legacy["ended_at"] == DAY.isoformat()
+    assert legacy["clock_reversed_from"] == (DAY + timedelta(minutes=20)).isoformat()
+    assert not (await reader.history(since=DAY + timedelta(seconds=1)))["windows"]
+    await reader.aclose()
 
 
 @pytest.mark.asyncio

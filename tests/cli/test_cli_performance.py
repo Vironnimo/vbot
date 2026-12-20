@@ -432,13 +432,24 @@ def test_history_reads_through_the_inclusive_server_limit(
         {**HISTORY_WINDOW, "started_at": f"2026-09-28T14:{minute}:00+00:00"}
         for minute in ("00", "10", "20", "30")
     ]
-    rpc.reply("performance.history", {"windows": windows[1:]}).reply(
-        "performance.history", {"windows": windows[:2]}
-    )
+    rpc.reply(
+        "performance.history",
+        {"windows": windows[1:], "complete": False, "incomplete_days": ["2026-09-29"]},
+    ).reply("performance.history", {"windows": windows[:2]})
     code, out, _ = run_cli("performance", "history", "--all", "--json")
     assert code == 0
-    assert json.loads(out)["result"]["windows"] == windows
+    result = json.loads(out)["result"]
+    assert result["windows"] == windows
+    assert not result["complete"] and result["incomplete_days"] == ["2026-09-29"]
     assert rpc.calls[-1][1]["until"] == windows[1]["started_at"]
+
+
+def test_unreadable_history_identifies_the_missing_day(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply(
+        "performance.history", {"windows": [], "complete": False, "incomplete_days": ["2026-09-29"]}
+    )
+    code, out, _ = run_cli("performance", "history")
+    assert code == 0 and "2026-09-29" in out
 
 
 def test_history_at_prints_the_full_windows_containing_a_local_time(
