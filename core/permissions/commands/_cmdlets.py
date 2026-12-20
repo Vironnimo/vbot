@@ -52,6 +52,17 @@ _VARIABLE_OUTPUT_PARAMETERS = (
     "WarningVariable",
     "InformationVariable",
 )
+_COMMON_SWITCHES = frozenset({"Verbose", "Debug"})
+_COMMON_VALUES = frozenset(
+    {
+        "ErrorAction",
+        "WarningAction",
+        "InformationAction",
+        "ProgressAction",
+        "OutBuffer",
+        *_VARIABLE_OUTPUT_PARAMETERS,
+    }
+)
 _VARIABLE_SCOPES = ("global:", "script:", "local:", "private:", "using:")
 # The static binder cannot discover these FileSystem-provider parameters when
 # Path is a variable. They change returned content, not the accessed paths.
@@ -61,9 +72,36 @@ _CONTENT_PARAMETERS = {
     "add-content": frozenset({"encoding", "nonewline", "asbytestream"}),
     "get-childitem": frozenset({"directory", "file", "attributes", "hidden", "readonly", "system"}),
 }
-_FILE_TEXT_PARAMETERS = frozenset(
-    {"path", "literalpath", "raw", "encoding", "totalcount", "first", "head", "tail", "last"}
+_FILE_TEXT_PARAMETERS = (
+    frozenset({"Path", "LiteralPath", "Raw", "Encoding", "TotalCount", "Tail"})
+    | _COMMON_SWITCHES
+    | _COMMON_VALUES
 )
+_LOCAL_DATA_PARAMETERS = {
+    "set-content": ("Value",),
+    "add-content": ("Value",),
+    "out-file": ("InputObject",),
+    "get-content": (),
+    "convertto-json": ("InputObject",),
+    "write-output": ("InputObject",),
+    "select-string": ("Pattern", "InputObject"),
+}
+
+
+def handles_local_data(command: RawCommand) -> bool:
+    """A URL in a variable or hashtable may reach any consumer in the script."""
+    if command.resolved:
+        return command.resolved.lower() in _LOCAL_DATA_PARAMETERS
+    if (literal(command.words[0]) or "").lower() not in ("rg", "rg.exe"):
+        return False
+    # An ordinary literal search is local. Dynamic options or a program
+    # run by ripgrep can consume the data we just wrote.
+    return all(
+        (text := literal(word)) is not None
+        and word.argument is None
+        and not text.startswith(("--pre", "--hostname-bin"))
+        for word in command.words[1:]
+    )
 
 
 def prepare(analysis: Analysis, context: Context, script: Script) -> None:
@@ -279,14 +317,26 @@ def cmdlet(
         if lowered == "start-bitstransfer"
         else raw.words[1:]
     )
-    literal_data = None
-    if lowered == "select-string" and not binding.errors:
+    literal_data: set[int] = set()
+    data_parameters: tuple[str, ...] = ("Pattern",) if lowered == "select-string" else ()
+    if context.local_data:
+        data_parameters = _LOCAL_DATA_PARAMETERS.get(lowered, ())
+    if data_parameters and not _has_binding_errors(lowered, binding):
         # The helper serializes bound values separately from the command words.
         # Only exempt a unique match, so an identical path keeps its checks.
-        pattern = binding.bound.get("Pattern")
-        matches = [word for word in arguments if (word.argument or word) == pattern]
-        if len(matches) == 1:
-            literal_data = {id(matches[0])}
+        for parameter in data_parameters:
+            data = binding.bound.get(parameter)
+            if data is None:
+                continue
+            # Write-Output binds its positional arguments as one array,
+            # even when the command supplies just one scalar.
+            if lowered == "write-output":
+                values = items(data)
+                matches = [word for word in arguments if items(word.argument or word) == values]
+            else:
+                matches = [word for word in arguments if (word.argument or word) == data]
+            if len(matches) == 1:
+                literal_data.add(id(matches[0]))
     analysis.emit(context, name, arguments, raw, literal_data=literal_data)
     if lowered in ("set-location", "push-location"):
         target = first_bound(binding, "Path", "LiteralPath")
@@ -396,10 +446,12 @@ def file_text_output(
     if (
         raw.has_redirections
         or not sources
-        or any(
-            word.splat or word.parameter and word.parameter.lower() not in _FILE_TEXT_PARAMETERS
-            for word in raw.words[1:]
-        )
+        or any(word.splat for word in raw.words[1:])
+        # Static binding normalizes aliases such as -ea and -Head. FileSystem
+        # parameters can be absent from the binding when Path is a variable.
+        or not binding.bound.keys() <= _FILE_TEXT_PARAMETERS
+        or binding.unbound
+        or any(error.lower() not in ("raw", "encoding") for error in binding.errors)
     ):
         return False
     if single and (
@@ -443,6 +495,15 @@ def _select_string_hint(binding: Binding) -> str | None:
     return None
 
 
+def _has_binding_errors(lowered: str, binding: Binding) -> bool:
+    harmless_errors = (
+        _CONTENT_PARAMETERS.get(lowered, frozenset())
+        if first_bound(binding, "Path", "LiteralPath") is not None
+        else frozenset()
+    )
+    return any(error.lower() not in harmless_errors for error in binding.errors)
+
+
 def _path_parameters(
     analysis: Analysis,
     context: Context,
@@ -451,14 +512,7 @@ def _path_parameters(
     binding: Binding,
     parameters: Mapping[str, CmdletParameter],
 ) -> None:
-    harmless_errors = (
-        _CONTENT_PARAMETERS.get(lowered, frozenset())
-        if first_bound(binding, "Path", "LiteralPath") is not None
-        else frozenset()
-    )
-    if any(error.lower() not in harmless_errors for error in binding.errors) or any(
-        word.splat for word in raw.words[1:]
-    ):
+    if _has_binding_errors(lowered, binding) or any(word.splat for word in raw.words[1:]):
         last = raw.words[-1]
         if (
             lowered == "select-object"
@@ -718,7 +772,7 @@ def _web_address(analysis: Analysis, context: Context, raw: RawCommand, binding:
 _BITS_SWITCHES = frozenset(
     {
         "Asynchronous", "Dynamic", "CustomHeadersWriteOnly", "Suspended", "WhatIf", "Confirm",
-        "Verbose", "Debug",
+        *_COMMON_SWITCHES,
     }
 )  # fmt: skip
 _BITS_VALUES = frozenset(
@@ -728,8 +782,7 @@ _BITS_VALUES = frozenset(
         "ACLFlags", "SecurityFlags", "UseStoredCredential", "ProxyAuthentication", "ProxyBypass",
         "ProxyCredential", "ProxyUsage", "RetryInterval", "RetryTimeout", "MaxDownloadTime",
         "CustomHeaders", "NotifyFlags", "CertStoreLocation", "CertStoreName", "CertHash",
-        "ErrorAction", "WarningAction", "InformationAction", "ProgressAction", "ErrorVariable",
-        "WarningVariable", "InformationVariable", "OutVariable", "OutBuffer", "PipelineVariable",
+        *_COMMON_VALUES,
     }
 )  # fmt: skip
 

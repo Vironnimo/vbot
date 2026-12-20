@@ -680,11 +680,12 @@ _CURL_VALUES = frozenset(
 
 
 def _handle_acl(call: ProgramInvocation) -> None:
-    """icacls and attrib: the files they change; switches, their values and flags are no paths."""
+    """icacls and attrib: distinguish ACL inspection from a possible change."""
     arguments = call.arguments
     icacls = call.name == "icacls"
     texts = call.texts()
     recursive = any((text or "").lower() in ("/t", "/s") for text in texts)
+    inspect = icacls and not call.fed and _icacls_inspection(texts[1:])
     index = 0
     files = 0
     while index < len(arguments):
@@ -707,7 +708,23 @@ def _handle_acl(call: ProgramInvocation) -> None:
             continue  # icacls names one file or folder; later words are values
         files += 1
         # attrib /s and icacls /t apply the name in every subfolder.
-        call.path("write", word, glob=True, subtree=recursive, every_depth=recursive)
+        kind = "read" if inspect and index == 1 else "write"
+        call.path(kind, word, glob=True, subtree=recursive, every_depth=recursive)
+
+
+def _icacls_inspection(options: Sequence[str | None]) -> bool:
+    # Only a known read-only form can relax the target check. /save writes
+    # the ACL file separately. A dynamic word can supply a mutating switch.
+    remaining = iter(options)
+    for option in remaining:
+        flag = (option or "").lower()
+        if flag in ("/save", "/findsid"):
+            value = next(remaining, None)
+            if not value or value.startswith(("/", "-")):
+                return False
+        elif flag not in ("/t", "/c", "/l", "/q", "/verify"):
+            return False
+    return True
 
 
 _ICACLS_VALUES = frozenset(

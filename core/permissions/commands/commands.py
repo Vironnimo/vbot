@@ -79,7 +79,7 @@ class CommandWord:
 
     text: str
     static: bool
-    literal_data: bool = False  # A bound search pattern cannot address the server.
+    literal_data: bool = False  # Bound literal data cannot address the server.
 
 
 @dataclass(frozen=True, slots=True)

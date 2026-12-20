@@ -223,3 +223,4 @@ class Script:
     assignments: list[Assignment] = field(default_factory=list)
     functions: frozenset[str] = frozenset()
     literal_cli_syntax: bool = False
+    local_data_syntax: bool = False

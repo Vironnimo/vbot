@@ -388,6 +388,7 @@ def lower(result: dict[str, Any]) -> Script:
         return Script(error=reason, error_hint=hint)
     script = Script(
         literal_cli_syntax=result.get("literal_cli_syntax") is True,
+        local_data_syntax=result.get("local_data_syntax") is True,
         assigned={str(name) for name in result.get("assigned") or []},
         functions=frozenset(str(name).lower() for name in result.get("functions") or []),
         environment_changed=bool(result.get("environment_changed")),

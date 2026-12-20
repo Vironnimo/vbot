@@ -269,6 +269,9 @@ class Analysis:
             self.environment_dynamic.add(environment_key(variable))
             self.check_environment_assignment(variable, "")
         if context.shell == "powershell":
+            context.local_data = script.local_data_syntax and all(
+                _cmdlets.handles_local_data(command) for command in script.commands if command.words
+            )
             _cmdlets.prepare(self, context, script)
             self._constant_values(context, script)
 
@@ -1322,7 +1325,8 @@ class Analysis:
                     continue
             for location in context.locations(raw.scope):
                 value = self.value(context, item, location)
-                self.collect_urls(value)
+                if raw.expression is None or not context.local_data:
+                    self.collect_urls(value)
                 if value.text is None:
                     if tier == "a":
                         self.unresolve(
