@@ -66,6 +66,7 @@ class ParsedMail:
     sent_at: str | None
     text: str
     text_cut: bool
+    command_text: str
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
     header_message_id: str | None
@@ -136,7 +137,7 @@ def parse_mail(
         and len(message_id) <= 998
         else None
     )
-    text, cut = _body_text(message)
+    text, cut, command_text = _body_text(message)
     return ParsedMail(
         message_id=message_id or fallback_message_id,
         sender=sender,
@@ -156,6 +157,7 @@ def parse_mail(
         sent_at=_sent_at(message),
         text=text,
         text_cut=cut,
+        command_text=command_text,
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
@@ -269,7 +271,8 @@ def conversation_text(mail: ParsedMail, *, is_command: bool) -> str:
     A body that starts with a Command (``/new``) stays alone, so the Command runs.
     """
     if is_command:
-        return mail.text.strip()
+        # The media path receives content and never executes Commands.
+        return mail.text if mail.attachments else mail.command_text
     subject = mail.subject or "(no subject)"
     return f"Subject: {subject}\n\n{mail.text}".rstrip()
 
@@ -385,19 +388,25 @@ def _sent_at(message: Message) -> str | None:
         return None
 
 
-def _body_text(message: EmailMessage | Message) -> tuple[str, bool]:
+def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str]:
     body = (
         message.get_body(preferencelist=("plain", "html"))
         if isinstance(message, EmailMessage)
         else None
     )
     if body is None:
-        return "", False
+        return "", False, ""
     text = _part_text(body)
+    command_text = None
     if body.get_content_subtype() == "html":
-        text = _html_text(text)
+        text, command_text = _html_text(text)
     elif str(body.get_param("format")).lower() == "flowed":
         text = _flowed_text(text, delsp=str(body.get_param("delsp")).lower() == "yes")
+    text, cut = _bounded_text(text)
+    return text, cut, text if command_text is None else _bounded_text(command_text)[0]
+
+
+def _bounded_text(text: str) -> tuple[str, bool]:
     text = text.replace("\r\n", "\n").strip()
     if len(text) <= MAIL_TEXT_MAX_CHARS:
         return text, False
@@ -443,20 +452,30 @@ def _part_text(part: Message) -> str:
     return ""
 
 
-def _html_text(html: str) -> str:
+def _html_text(html: str) -> tuple[str, str | None]:
+    """Return content and, when different, the text eligible for Commands."""
     from bs4 import BeautifulSoup
     from markdownify import MarkdownConverter
 
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["script", "style"]):
         tag.decompose()
-    for image in soup.find_all("img"):
-        image.replace_with(str(image.get("alt") or ""))
 
-    try:
-        return str(MarkdownConverter(heading_style="ATX").convert_soup(soup))
-    except Exception:
-        return soup.get_text("\n")
+    def render() -> str:
+        try:
+            return str(MarkdownConverter(strip=["img"], heading_style="ATX").convert_soup(soup))
+        except Exception:
+            return soup.get_text("\n")
+
+    # Alt text is data for the Agent. It cannot supply a Command or change
+    # its arguments, even by pushing visible text beyond the truncation limit.
+    visible = render()
+    images = [image for image in soup.find_all("img") if image.get("alt")]
+    if not images:
+        return visible, None
+    for image in images:
+        image.replace_with(str(image["alt"]))
+    return render(), visible
 
 
 def _attachments(message: Message) -> list[ParsedAttachment]:

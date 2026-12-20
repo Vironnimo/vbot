@@ -583,23 +583,38 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("body", "attachment"),
+    ("body", "attachment", "expected"),
     [
-        ("/new", None),
-        ("/new\n\n> quoted", None),
-        ("/report/current.csv", None),
-        ("/report/current.csv", ("report.pdf", b"%PDF-1.7")),
+        ("/new", None, "/new"),
+        ("/new\n\n> quoted", None, "Subject: Re: Plan\n\n/new\n\n> quoted"),
+        ("/report/current.csv", None, "Subject: Re: Plan\n\n/report/current.csv"),
+        (
+            "/report/current.csv",
+            ("report.pdf", b"%PDF-1.7"),
+            "Subject: Re: Plan\n\n/report/current.csv",
+        ),
+        ('<img alt="/stop all" src="a">', None, "Subject: Re: Plan\n\n/stop all"),
+        ('/rename Me<img alt=" tracking">', None, "/rename Me"),
+        ('/new<img alt=" tracking">', None, "/new"),
     ],
 )
 async def test_only_a_recognized_command_skips_the_mail_subject(
     harness: Harness,
     body: str,
     attachment: tuple[str, bytes] | None,
+    expected: str,
 ) -> None:
-    await harness.deliver(make_mail(subject="Re: Plan", text=body, attachment=attachment))
+    await harness.deliver(
+        make_mail(
+            subject="Re: Plan",
+            text=body,
+            html=body if "<img" in body else None,
+            attachment=attachment,
+        )
+    )
 
     [(_facts, text, media)] = harness.engine.inbound
-    assert text == (body if body == "/new" else f"Subject: Re: Plan\n\n{body}")
+    assert text == expected
     assert media == int(attachment is not None)
 
 
