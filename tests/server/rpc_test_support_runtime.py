@@ -110,6 +110,7 @@ class StubPrompts:
         read_paths: list[FileRead] | None = None,
         effective_tool_definitions: object = None,
         on_demand_tools: object = None,
+        tool_groups: Collection[str] = (),
         session_tool_grants: object = (),
         pinned_blocks: object = None,
         workspace_includes: object = None,
@@ -119,7 +120,7 @@ class StubPrompts:
         thinking_effort: str | None = None,
         model_direct_inputs: str = "",
     ) -> str:
-        del agent_project_id, pinned_blocks, request_block_definitions, on_demand_tools
+        del agent_project_id, pinned_blocks, request_block_definitions, on_demand_tools, tool_groups
         del thinking_effort, pinned_block_order, model_direct_inputs
         if getattr(scope, "type", None) == "agent":
             scope_agent_id = getattr(scope, "agent_id", None)

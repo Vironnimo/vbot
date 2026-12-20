@@ -34,5 +34,5 @@ def test_mcp_contributes_its_settings_view_with_only_the_services_it_uses() -> N
     assert page is not None
     declaration, entry = page
     assert declaration.navigation is False
-    assert declaration.services == ("agent.list", "tool.list", "agent.update")
+    assert declaration.services == ("agent.list", "project.list")
     assert entry.name == "page.html"
