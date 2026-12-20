@@ -364,7 +364,7 @@ def email_note(
         )
         if mail.text_cut:
             sentences.append(
-                f"The text of the mail received at {received} is cut after "
+                f"The mail text received at {received} was truncated to at most "
                 f"{EMAIL_TEXT_MAX_CHARS} characters."
             )
         record: dict[str, Any] = {

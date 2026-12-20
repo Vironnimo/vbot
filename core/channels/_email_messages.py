@@ -15,6 +15,7 @@ from email import policy
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_datetime
+from io import StringIO
 
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
@@ -152,7 +153,7 @@ def parse_mail(
             if (address := normalize_email_address(value)) is not None
         ),
         subject=_header_text(message.get("Subject")),
-        sent_at=_sent_at(message.get("Date")),
+        sent_at=_sent_at(message),
         text=text,
         text_cut=cut,
         attachments=tuple(_attachments(message)),
@@ -327,6 +328,11 @@ def build_mail(
         message["References"] = " ".join((*references, in_reply_to))
     message.set_content(text or "", subtype="plain", charset="utf-8")
     for file in files or []:
+        if file.media_type.lower() == "message/rfc822":
+            # The message itself is the MIME payload, not a Base64 text body.
+            nested = BytesParser(policy=policy.SMTP).parsebytes(file.data)
+            message.add_attachment(nested, filename=file.filename)
+            continue
         maintype, _, subtype = file.media_type.partition("/")
         if not maintype or not subtype:
             maintype, subtype = "application", "octet-stream"
@@ -359,15 +365,20 @@ def _header_text(value: object) -> str:
     return " ".join(str(value or "").split())
 
 
-def _sent_at(value: object) -> str | None:
+def _sent_at(message: Message) -> str | None:
+    # The parsed Date header also renders missing or unknown zones as -0000.
+    value = next((v for name, v in message.raw_items() if name.lower() == "date"), None)
     if value is None:
         return None
     try:
-        sent = parsedate_to_datetime(str(value))
-    except TypeError, ValueError, IndexError:
+        sent = parsedate_to_datetime(value)
+    except TypeError, ValueError, IndexError, OverflowError:
         return None
     if sent.tzinfo is None:
-        return None
+        # RFC 5322: -0000 gives the UTC instant but no local zone.
+        if not re.search(r"\b\d\d:\d\d(?::\d\d)?\s+-0000\s*$", value.partition("(")[0]):
+            return None
+        sent = sent.replace(tzinfo=UTC)
     try:
         return format_canonical_timestamp(sent.astimezone(UTC))
     except OverflowError, ValueError:
@@ -385,6 +396,8 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool]:
     text = _part_text(body)
     if body.get_content_subtype() == "html":
         text = _html_text(text)
+    elif str(body.get_param("format")).lower() == "flowed":
+        text = _flowed_text(text, delsp=str(body.get_param("delsp")).lower() == "yes")
     text = text.replace("\r\n", "\n").strip()
     if len(text) <= MAIL_TEXT_MAX_CHARS:
         return text, False
@@ -392,6 +405,26 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool]:
     cut = text[:limit]
     newline = cut.rfind("\n", limit // 2)
     return (cut[:newline] if newline > 0 else cut).rstrip() + _TEXT_CUT_MARK, True
+
+
+def _flowed_text(text: str, *, delsp: bool) -> str:
+    """Unwrap RFC 3676 paragraphs without crossing quotes or a signature."""
+    output = StringIO()
+    previous_depth = None
+    for raw in StringIO(text, newline=None):
+        line = raw.removesuffix("\n")
+        content = line.lstrip(">")
+        depth = len(line) - len(content)
+        content = content.removeprefix(" ")  # space-stuffing follows the quote marks
+        if depth != previous_depth or content == "-- ":
+            if output.tell():
+                output.write("\n")
+            if depth:
+                output.write(">" * depth + " ")
+        flowed = content.endswith(" ") and content != "-- "
+        output.write(content[:-1] if flowed and delsp else content)
+        previous_depth = depth if flowed else None
+    return output.getvalue()
 
 
 def _part_text(part: Message) -> str:
@@ -417,9 +450,11 @@ def _html_text(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["script", "style"]):
         tag.decompose()
+    for image in soup.find_all("img"):
+        image.replace_with(str(image.get("alt") or ""))
 
     try:
-        return str(MarkdownConverter(strip=["img"], heading_style="ATX").convert_soup(soup))
+        return str(MarkdownConverter(heading_style="ATX").convert_soup(soup))
     except Exception:
         return soup.get_text("\n")
 
