@@ -387,10 +387,12 @@ class CronNotifications:
             return
         await self._update(job_id, item, sent=True, announced_drops=drops)
         try:
+            # A drop count or a newly masked secret changed the staged message.
+            note = item.note if text == item.text else outbound_note(job, text)
             await chats.record_outbound_note(
                 item.channel_id,
                 destination,
-                self._owner._secret_masker().mask(item.note),
+                self._owner._secret_masker().mask(note),
                 thread_id=item.thread_id,
                 skip_session_id=item.session_id,
                 expected_agent_id=item.agent_id,
