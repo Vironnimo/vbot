@@ -3,7 +3,7 @@ import {
   timeZoneOffsetMilliseconds,
   wallTimeInstants,
 } from './dateTimePrefs.svelte.js';
-import { isDateValue, utcMilliseconds } from './dateTimeFields.js';
+import { isDateValue } from './dateTimeFields.js';
 import { t } from './i18n.js';
 
 // The `resource` of the change an Extension publishes whenever its pending
@@ -18,7 +18,7 @@ const TEXT_TYPES = {
   uri: 'url',
 };
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const WALL_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+const WALL_TIME = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
 
 // A request's form as fields to render: one per property of its
 // `requestedSchema`, with the control (`kind`) that fits the property's type
@@ -133,18 +133,27 @@ export function validateInput(
 ) {
   const errors = {};
   for (const field of inputFields(request)) {
-    let value = drafts[field.key];
-    if (field.format === 'date-time' && value) {
-      value = dateTimeChoice(field, value, timeZone, offsets[field.key]).answer;
-      if (!value) {
-        errors[field.key] = t('extensions.inputDateTime');
-        continue;
-      }
-    }
-    const problem = fieldProblem(field, value);
+    const { problem } = readField(field, drafts, timeZone, offsets);
     if (problem) errors[field.key] = problem;
   }
   return errors;
+}
+
+// Validate the same date-time text that will be sent. In particular, length
+// limits apply to the RFC 3339 answer, not the minute shown by the controls.
+function readField(field, drafts, timeZone, offsets) {
+  let value = drafts[field.key];
+  if (field.format === 'date-time' && value) {
+    const choice = dateTimeChoice(field, value, timeZone, offsets[field.key]);
+    if (!choice.answer)
+      return {
+        problem: choice.skipped
+          ? t('errors.skippedLocalTime', { zone: timeZone })
+          : t('extensions.inputDateTime'),
+      };
+    value = choice.answer;
+  }
+  return { value, problem: fieldProblem(field, value) };
 }
 
 function fieldProblem(field, value) {
@@ -237,8 +246,7 @@ export function inputResponse(
   if (request.payload?.mode === 'url') return { action };
   const content = {};
   for (const field of inputFields(request)) {
-    const value = drafts[field.key];
-    const problem = fieldProblem(field, value);
+    const { value, problem } = readField(field, drafts, timeZone, offsets);
     if (problem) throw new Error(problem);
     if (field.kind === 'boolean') content[field.key] = value === true;
     else if (field.kind === 'multiselect') {
@@ -252,35 +260,15 @@ export function inputResponse(
       content[field.key] = field.options[value].const;
     else if (field.kind === 'number') content[field.key] = Number(value);
     else if (field.kind === 'json') content[field.key] = JSON.parse(value);
-    else if (field.format === 'date-time') {
-      content[field.key] = dateTimeChoice(
-        field,
-        value,
-        timeZone,
-        offsets[field.key],
-      ).answer;
-    } else content[field.key] = value;
+    else content[field.key] = value;
   }
   return { action, content };
 }
 
 // The wall time `text` (`YYYY-MM-DDTHH:MM[:SS]`) in `timeZone` as RFC 3339
 // with that zone's offset at that moment, or '' when it is no wall time.
-export function zonedDateTime(text, timeZone = 'UTC') {
-  const match = WALL_TIME.exec(text ?? '');
-  if (!match) return '';
-  const [year, month, day, hour, minute, second = 0] = match
-    .slice(1)
-    .map((part) => (part === undefined ? undefined : Number(part)));
-  const wall = utcMilliseconds(year, month - 1, day, hour, minute, second);
-  // The offset at the wall time read as UTC, then once more at the instant
-  // that offset names, which settles a daylight saving change in between.
-  let offset = zoneOffsetMinutes(wall, timeZone);
-  offset = zoneOffsetMinutes(wall - offset * 60_000, timeZone);
-  return (
-    `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:` +
-    `${String(second).padStart(2, '0')}${offsetText(offset)}`
-  );
+export function zonedDateTime(text, timeZone = 'UTC', original) {
+  return dateTimeChoice({ default: original }, text, timeZone).answer;
 }
 
 function offsetText(offset) {
@@ -301,7 +289,7 @@ export function dateTimeChoice(field, text, timeZone, selection) {
   const choices = wallTimeInstants(wall, timeZone).matches.map((instant) =>
     offsetText(zoneOffsetMinutes(instant, timeZone)),
   );
-  if (!choices.length) return invalid;
+  if (!choices.length) return { ...invalid, skipped: true };
   const original =
     /(?:Z|[+-]\d\d:\d\d)$/i.test(field.default) &&
     wallTime(field.default, timeZone) === text

@@ -51,9 +51,30 @@ describe('Extension input date and time', () => {
     ['2026-07-01T09:30', 'Europe/Berlin', '2026-07-01T09:30:00+02:00'],
     ['2026-01-15T09:30:15', 'Europe/Berlin', '2026-01-15T09:30:15+01:00'],
     ['2026-01-15T09:30', 'America/St_Johns', '2026-01-15T09:30:00-03:30'],
+    ['2026-03-08T01:30', 'America/New_York', '2026-03-08T01:30:00-05:00'],
+    ['2026-03-08T02:30', 'America/New_York', ''],
+    ['2026-03-08T03:30', 'America/New_York', '2026-03-08T03:30:00-04:00'],
+    ['2026-03-29T02:30', 'Europe/Berlin', ''],
+    ['2026-10-04T02:15', 'Australia/Lord_Howe', ''],
     ['2026-01-15', 'UTC', ''],
   ])('reads the wall time %s in %s as %s', (text, timeZone, expected) => {
     expect(zonedDateTime(text, timeZone)).toBe(expected);
+  });
+
+  it('identifies a skipped minute in the application time zone', () => {
+    const request = {
+      payload: {
+        requestedSchema: {
+          properties: { when: { type: 'string', format: 'date-time' } },
+        },
+      },
+    };
+    const options = { timeZone: 'America/New_York' };
+    const drafts = { when: '2026-03-08T02:30' };
+    expect(validateInput(request, drafts, options).when).toContain(
+      options.timeZone,
+    );
+    expect(() => inputResponse(request, drafts, 'accept', options)).toThrow();
   });
 
   it.each([
@@ -69,6 +90,7 @@ describe('Extension input date and time', () => {
             when: {
               type: 'string',
               format: 'date-time',
+              minLength: 20,
               default: instant,
             },
           },
