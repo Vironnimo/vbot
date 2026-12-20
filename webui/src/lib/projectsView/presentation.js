@@ -1,6 +1,7 @@
 import { normalizeStringList, stringOrNull, optionalText } from './scan.js';
 export { projectTeam, normalizeScanReport } from './scan.js';
 import { asText, distinctLines, isPlainObject } from '../values.js';
+import { parseSamplingValue } from '../agentForm.js';
 import { normalizeCompactionPolicy } from '../compactionPolicy.js';
 import { normalizePermissionRules } from '../permissionRules.js';
 import {
@@ -123,12 +124,6 @@ const MANAGE_FIELDS = Object.freeze([
 // intentionally clearable and then falls back to the stable Project id.
 const NON_CLEARABLE_MANAGE_FIELDS = Object.freeze(new Set());
 
-// The Project's sampling defaults, each a number or null.
-const PROJECT_SAMPLING_FIELDS = Object.freeze([
-  'default_temperature',
-  'default_top_p',
-]);
-
 // The disabled Project Skill list, diffed by SET (order-insensitive) so a
 // reorder alone never counts as a change; an empty list is a real value.
 const WHITELIST_LIST_FIELDS = Object.freeze(['skills_project_disabled']);
@@ -173,7 +168,8 @@ export function buildAddProjectPayload(formValues) {
 // value actually differs from the current project, and at least one (callers
 // must guard with `hasManageChanges` before sending). project.set rejects an
 // empty change set, so this never produces one silently — an unchanged form
-// yields `{}` and the caller short-circuits.
+// yields `{}` and the caller short-circuits. An invalid draft stays pending
+// with no payload (null) until corrected or discarded.
 //
 // auto_load is compared as an ordered list; display_name / default_agent /
 // default_model compare as trimmed strings. A pointer field
@@ -204,10 +200,12 @@ export function buildManageProjectPayload(formValues, project) {
   // Sampling: form string → number|null; send only when it differs from the
   // stored value. null clears the project default (fall through the chain), a
   // number sets it (0 is a real value, the sampling floor).
-  for (const field of PROJECT_SAMPLING_FIELDS) {
-    const next = normalizeProjectNumber(formValues?.[field]);
-    if (next !== numberOrNull(project?.[field])) {
-      changes[field] = next;
+  for (const key of ['temperature', 'top_p']) {
+    const field = `default_${key}`;
+    const { value, error } = parseSamplingValue(key, formValues?.[field]);
+    if (error) return null;
+    if (value !== numberOrNull(project?.[field])) {
+      changes[field] = value;
     }
   }
 
@@ -315,9 +313,9 @@ export function normalizeScanSkills(scan) {
   return normalizeSkillPool(scan?.skills);
 }
 
-// Whether a manage payload carries at least one change (project.set needs ≥1).
+// Invalid drafts are pending too, so refreshes and navigation protect them.
 export function hasManageChanges(changes) {
-  return isPlainObject(changes) && Object.keys(changes).length > 0;
+  return changes === null || Object.keys(changes).length > 0;
 }
 
 // Build the option list for a project's default-agent dropdown from the scanned
@@ -580,13 +578,6 @@ export function seedTeamOverrideDraft(member) {
   };
 }
 
-// A sampling override value (temperature, top_p) for the payload: a
-// comma-tolerant number, or null when the box is empty/non-numeric. An emptied
-// box clears the override (see the controller's savePendingOverrides).
-export function normalizeOverrideNumber(value) {
-  return normalizeProjectNumber(value);
-}
-
 function effectiveTextValue(entry) {
   const value = isPlainObject(entry) ? entry.value : null;
   return value === null || value === undefined ? '' : String(value);
@@ -602,18 +593,6 @@ function hasNumber(value) {
 
 function normalizeAutoLoad(value) {
   return normalizeStringList(value);
-}
-
-// Form sampling value (a string, possibly comma-decimal) → number|null. Mirrors
-// settingsView.js' normalizeAgentDefaultsNumber: an empty/non-numeric box is
-// "no value" (null), so the chain falls through.
-function normalizeProjectNumber(value) {
-  const normalized = String(value).trim();
-  if (normalized.length === 0) {
-    return null;
-  }
-  const numberValue = Number(normalized.replace(',', '.'));
-  return Number.isFinite(numberValue) ? numberValue : null;
 }
 
 // Form thinking effort (sentinel|level) → null|level for the payload: the

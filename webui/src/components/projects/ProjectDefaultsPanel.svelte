@@ -3,6 +3,7 @@
   // design requirement): one card with the Default agent, then the default
   // Model and Thinking effort on one line, then a disclosure for sampling.
   import { t } from '$lib/i18n.js';
+  import { parseSamplingValue } from '$lib/agentForm.js';
   import Dropdown from '../Dropdown.svelte';
   import ModelPicker from '../ModelPicker.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
@@ -65,6 +66,10 @@
 
   // The closed disclosure summarizes the Project's own or inherited sampling values.
   let samplingOpen = $state(false);
+  $effect(() => {
+    if (samplingFields.temperature.error || samplingFields.top_p.error)
+      samplingOpen = true;
+  });
   let samplingSummary = $derived(
     [
       samplingFields.temperature.value
@@ -85,8 +90,12 @@
 
   function samplingField(fieldName) {
     const inherited = globalDefaultText(fieldName);
+    const value = projectsState.editForm[`default_${fieldName}`];
     return {
-      value: projectsState.editForm[`default_${fieldName}`],
+      value,
+      error: parseSamplingValue(fieldName, value).error
+        ? t('errors.validation')
+        : '',
       hint: inherited
         ? t('inherit.hint', { value: inherited })
         : t('inherit.hintProviderDefault'),

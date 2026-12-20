@@ -14,6 +14,7 @@ import {
   showProject,
 } from '../api.js';
 import { scheduleAutosave } from '../autosave.js';
+import { parseSamplingValue } from '../agentForm.js';
 import { t } from '../i18n.js';
 import { createModelCatalogLoader } from '../modelSelection.js';
 import { shouldApplyReloadNow } from '../resourceInvalidation.js';
@@ -34,7 +35,6 @@ import {
   normalizeProjects,
   projectTeam,
   seedTeamOverrideDraft,
-  normalizeOverrideNumber,
   normalizeScanReport,
   addSkillFolderSource,
   sourceKind,
@@ -620,6 +620,7 @@ export function createProjectsController({
       return false;
     }
     const changes = pendingChanges();
+    if (changes === null) return false;
     if (!hasManageChanges(changes)) {
       return true;
     }
@@ -760,7 +761,7 @@ export function createProjectsController({
       return draft.model.trim();
     }
     if (field === 'temperature' || field === 'top_p') {
-      return normalizeOverrideNumber(draft[field]);
+      return parseSamplingValue(field, draft[field]).value;
     }
     if (field === 'compaction_policy') {
       return draft.compaction_policy;
@@ -789,7 +790,7 @@ export function createProjectsController({
       return typeof draft.model === 'string' && draft.model.trim().length > 0;
     }
     if (field === 'temperature' || field === 'top_p') {
-      return normalizeOverrideNumber(draft[field]) !== null;
+      return parseSamplingValue(field, draft[field]).value !== null;
     }
     if (field === 'compaction_policy') {
       return draft.compaction_policy !== null;

@@ -1187,16 +1187,34 @@ describe('ProjectsView Project settings', () => {
   );
 
   it('seeds the Agent defaults from the project and saves changed values', async () => {
-    serveProject({ default_temperature: 0.4, default_thinking_effort: 'high' });
+    serveProject({
+      default_temperature: 0.4,
+      default_top_p: 0.8,
+      default_thinking_effort: 'high',
+    });
     // The server always reports the shared default effort.
     mockCatalogs({
       settings: { defaults: { agent: { thinking_effort: 'medium' } } },
     });
-    view.mount();
+    const coordinator = createAutosaveCoordinator();
+    view.mount({}, coordinator);
     await selectDemo();
 
     await waitForCondition(() => inputById('project-edit-temperature'));
     expect(inputById('project-edit-temperature').value).toBe('0.4');
+    for (const [field, invalid, stored] of [
+      ['temperature', '0,7x', '0.4'],
+      ['top-p', '0..8', '0.8'],
+      ['top-p', '1.1', '0.8'],
+      ['temperature', '-0.1', '0.4'],
+    ]) {
+      const id = `project-edit-${field}`;
+      await runThroughAutosave(() => setInputValue(id, invalid));
+      expect(inputById(id).getAttribute('aria-invalid')).toBe('true');
+      await expect(coordinator.flushPending()).resolves.toBe(false);
+      expect(setProjectMock).not.toHaveBeenCalled();
+      setInputValue(id, stored);
+    }
     // Thinking effort is a segment; the shared default's level is marked
     // "(default)" and choosing it removes the project default.
     const segment = (label) =>
