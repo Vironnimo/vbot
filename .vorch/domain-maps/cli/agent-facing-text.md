@@ -772,6 +772,7 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | `automation activity` lists visible notifications, unread counts, read boundaries and alert timestamps. | A muted or busy Automation can have unread work without a visible notification. |
 | `automation overview` reports the day and week totals, timestamped projection and capped counts. | The server's projected count can be a lower bound and its weekly projection incomplete. |
 | `automation convert-to-reminder` names the created reminder and existing Automation. Its help identifies `can_convert_to_reminder`. | Converting binds the existing Automation to one Calendar reminder and requires a representable schedule. |
+| `For recurring jobs, reminder_fixed_timezone is the time zone the reminder keeps if the application time zone changes.` | Directs callers to the zone in `automation show` before they convert a wall-clock schedule that would otherwise follow a change of application zone. |
 | Missing Run page, Calendar occurrence list, Automation report, read count or conversion ids | A successful envelope alone cannot confirm the read or change it was meant to describe. |
 | `The Automation was saved. Its secret could not be read.` followed by the target-preserving read command. | Repeating create or rotating after a failed secret read risks duplicating the job or invalidating a working credential. |
 | Missing secret or usable Automation id | A missing field cannot be used as a credential or as the target of another request. |
