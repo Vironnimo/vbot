@@ -15,6 +15,7 @@ from core.activity import SessionActivityState
 from core.chat import ChatMessage
 from core.chat.messages import MessageSender
 from core.chat.session_peers import PeerReplyForwarding
+from core.database import DatabaseUnavailableError
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
@@ -30,6 +31,43 @@ from tests.core.chat.session_peers_support import PeerHarness
 from tests.core.chat.session_peers_support import peer_harness as peer_harness
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_peer_reply_reaches_each_sender_when_the_title_lookup_fails(
+    peer_harness: PeerHarness, monkeypatch: pytest.MonkeyPatch
+):
+    h = peer_harness
+    peer = h.create("reviewer", "review")
+    senders = [h.caller, h.create("coder", "other")]
+    run = Run(run_id="review-run", agent_id="reviewer", session_id=peer.id)
+    peer.start_run(run.id).append_many([ChatMessage.assistant(model="test", content="Done.")])
+    received = []
+    delivered = asyncio.Event()
+
+    def submit(address, *, body, expected_session_generation_id=None, **kwargs):
+        received.append((address, expected_session_generation_id, body))
+        if len(received) == len(senders):
+            delivered.set()
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    def unavailable(address):
+        raise DatabaseUnavailableError("busy")
+
+    monkeypatch.setattr(h.sessions, "summary", unavailable)
+    replies = PeerReplyForwarding(h.sessions, submit, h.peers.address_of, h.peers.reference)
+    try:
+        for sender in senders:
+            replies.peer_message_committed(
+                run, MessageSender(h.reference(sender), "coder", kind="session")
+            )
+        run.mark_completed(None)
+        await asyncio.wait_for(delivered.wait(), 2)
+        assert [(a, g) for a, g, _ in received] == [(s.address, s.generation_id) for s in senders]
+        assert all("Done." in body and h.reference(peer) in body for _, _, body in received)
+    finally:
+        await replies.close()
 
 
 async def test_unfinished_peer_reply_returns_only_visible_progress(peer_harness: PeerHarness):

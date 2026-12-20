@@ -20,6 +20,7 @@ import pytest_asyncio
 
 import core.channels.email as email_module
 from core.attachments import AttachmentStore
+from core.channels._email_messages import parse_mail
 from core.channels._email_state import MailboxWatermark, MailThread
 from core.channels._email_transport import (
     FolderStatus,
@@ -379,19 +380,29 @@ async def test_no_configured_authentication_server_trusts_no_sender(harness: Har
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", ["charset", "date"])
+@pytest.mark.parametrize(
+    "invalid", ["charset", "date", "missing_zone", "bad_zone", "two_zones", "open_comment"]
+)
 async def test_invalid_mail_metadata_does_not_block_later_mail(
     harness: Harness, invalid: str
 ) -> None:
     raw = make_mail(sender="stranger@example.com")
     if invalid == "charset":
         raw = raw.replace(b'charset="utf-8"', b"charset=x-vbot-unknown")
-    else:
+    elif invalid == "date":
         raw = raw.replace(b"Tue, 27 Oct 2026 10:00:00 +0100", b"Fri, 31 Dec 9999 23:59:59 -1200")
+    else:
+        suffix = {
+            "missing_zone": b"",
+            "bad_zone": b" invalid",
+            "two_zones": b" -0000 (GMT) +0200",
+            "open_comment": b" -0000 (GMT",
+        }[invalid]
+        raw = raw.replace(b" +0100", suffix)
     await harness.deliver(raw)
     await harness.deliver(make_mail(message_id="<following@example.com>"))
     assert harness.sink.mails[0].text == "Hello"
-    if invalid == "date":
+    if invalid != "charset":
         assert harness.sink.mails[0].sent_at is None
     assert len(harness.engine.inbound) == 1
     assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 3)
@@ -409,10 +420,11 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
             message_id="<n1@shop.example.org>",
             subject="Your invoice",
             html="<style>" + ".item{color: red}" * 1200 + "</style>"
-            "<script>hidden</script><h1>Invoice</h1><p>Total <b>12 EUR</b></p>",
+            "<script>hidden</script><h1>Invoice</h1><p>Total <b>12 EUR</b> "
+            '<img src="invoice.png" alt="Paid"><img alt=""><img src="decoration.png"></p>',
             attachment=report,
             headers={"Cc": "Other <Other@Example.com>"},
-        )
+        ).replace(b"10:00:00 +0100", b"09:00:00 -0000 (GMT (UTC))")
     )
     # A mail without a Message-ID gets a stable stand-in.
     await harness.deliver(make_mail(sender="x@example.org").replace(b"Message-ID", b"X-Old-ID"))
@@ -435,12 +447,13 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
         recipients=("bot@example.com", "other@example.com"),
         subject="Your invoice",
         sent_at="2026-10-27T09:00:00.000000Z",
-        text="# Invoice\n\nTotal **12 EUR**",
+        text="# Invoice\n\nTotal **12 EUR** Paid",
         text_cut=False,
         attachments=(MailAttachment("report.pdf", "application/pdf", len(report[1])),),
         mailbox_reference=MailboxReference(account_key, 1, 3, "<n1@shop.example.org>"),
     )
     assert anonymous.message_id.endswith(f"@{_CHANNEL}.vbot.invalid>")
+    assert anonymous.sent_at == invoice.sent_at
     assert anonymous.mailbox_reference == MailboxReference(account_key, 1, 4)
     assert duplicate.mailbox_reference == MailboxReference(account_key, 1, 5)
 
@@ -454,6 +467,23 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     assert harness.engine.inbound[-1][2] == 1
     [scan] = harness.engine.media_payloads[-1]
     assert (scan["attachment"].filename, scan["attachment"].data) == report
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ("", "BLUE- \n123"),
+        ("; format=flowed", "BLUE- 123"),
+        ("; format=flowed; delsp=YES", "BLUE-123"),
+    ],
+)
+def test_mail_unwraps_only_declared_flowed_paragraphs(params: str, expected: str) -> None:
+    body = "BLUE- \r\n123\r\n\r\n> BLUE- \r\n> 123 \r\n>> Deeper\r\n-- \r\nName"
+    raw = f"Content-Type: text/plain{params}\r\n\r\n{body}".encode()
+    parsed = parse_mail(raw, fallback_message_id="fallback")
+    quoted = expected if params else "BLUE- \n> 123"
+    space = "" if "delsp=YES" in params else " "
+    assert parsed.text == f"{expected}\n\n> {quoted}{space}\n>> Deeper\n-- \nName"
 
 
 @pytest.mark.asyncio
@@ -491,8 +521,17 @@ async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_co
     assert block.type == "file" and block.attachment_id is not None
     record = await store.get_async(block.attachment_id)
     assert record.filename == "forwarded.eml"
-    kept = BytesParser(policy=policy.default).parsebytes(Path(record.file_path).read_bytes())
+    # Forward the stored EML through the outbound adapter and open it again.
+    data = Path(record.file_path).read_bytes()
+    await harness.adapter.send(
+        "See attached.", _ME, files=[FileData(record.filename, "message/rfc822", data)]
+    )
+    sent = parse_mail(harness.sent[-1].as_bytes(), fallback_message_id="fallback")
+    [eml] = sent.attachments
+    assert (eml.filename, eml.media_type) == ("forwarded.eml", "message/rfc822")
+    kept = BytesParser(policy=policy.default).parsebytes(eml.data)
     assert isinstance(kept, EmailMessage)
+    assert (kept["From"], kept["Subject"]) == ("original@example.com", "Forwarded invoice")
     body = kept.get_body()
     assert body is not None
     assert body.get_payload(decode=True) == payload
@@ -552,23 +591,38 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("body", "attachment"),
+    ("body", "attachment", "expected"),
     [
-        ("/new", None),
-        ("/new\n\n> quoted", None),
-        ("/report/current.csv", None),
-        ("/report/current.csv", ("report.pdf", b"%PDF-1.7")),
+        ("/new", None, "/new"),
+        ("/new\n\n> quoted", None, "Subject: Re: Plan\n\n/new\n\n> quoted"),
+        ("/report/current.csv", None, "Subject: Re: Plan\n\n/report/current.csv"),
+        (
+            "/report/current.csv",
+            ("report.pdf", b"%PDF-1.7"),
+            "Subject: Re: Plan\n\n/report/current.csv",
+        ),
+        ('<img alt="/stop all" src="a">', None, "Subject: Re: Plan\n\n/stop all"),
+        ('/rename Me<img alt=" tracking">', None, "/rename Me"),
+        ('/new<img alt=" tracking">', None, "/new"),
     ],
 )
 async def test_only_a_recognized_command_skips_the_mail_subject(
     harness: Harness,
     body: str,
     attachment: tuple[str, bytes] | None,
+    expected: str,
 ) -> None:
-    await harness.deliver(make_mail(subject="Re: Plan", text=body, attachment=attachment))
+    await harness.deliver(
+        make_mail(
+            subject="Re: Plan",
+            text=body,
+            html=body if "<img" in body else None,
+            attachment=attachment,
+        )
+    )
 
     [(_facts, text, media)] = harness.engine.inbound
-    assert text == (body if body == "/new" else f"Subject: Re: Plan\n\n{body}")
+    assert text == expected
     assert media == int(attachment is not None)
 
 

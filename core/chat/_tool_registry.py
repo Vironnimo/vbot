@@ -245,6 +245,7 @@ class _EmittingToolRegistry(ToolRegistry):
         self._run.raise_if_cancelled()
         context = replace(
             context,
+            assistant_message_id=self._declaring_message_id(context.tool_call_id),
             tool_restriction=self._tool_restriction,
             tool_denial_resolver=self._denial_resolver,
             background_registration_hook=lambda callback: self._run.register_tool_background(
@@ -732,13 +733,17 @@ class _EmittingToolRegistry(ToolRegistry):
         )
         events.finished = True
 
-    def _call_identity(self, context: ToolContext) -> JsonObject:
-        message_id = (
-            self._assistant_message_ids.get(context.tool_call_id)
+    def _declaring_message_id(self, tool_call_id: str) -> str | None:
+        return (
+            self._assistant_message_ids.get(tool_call_id)
             if self._assistant_message_ids is not None
             else self._assistant_message_id
         )
-        identity: JsonObject = {"assistant_message_id": message_id}
+
+    def _call_identity(self, context: ToolContext) -> JsonObject:
+        identity: JsonObject = {
+            "assistant_message_id": self._declaring_message_id(context.tool_call_id)
+        }
         if self._parent_tool_call_id is not None:
             identity.update(programmatic=True, parent_tool_call_id=self._parent_tool_call_id)
         return identity

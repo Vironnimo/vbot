@@ -671,6 +671,7 @@ async def test_a_job_keeps_a_bounded_backlog_and_the_next_sent_message_counts_th
     first_line, _, rest = texts[0].partition("\n\n")
     assert "1 earlier message" in first_line and rest == "Answer 2."
     assert texts[1:] == ["Answer 3.", kept]
+    assert [json.loads(note.splitlines()[-1])["message"] for _, _, note, *_ in chats.notes] == texts
     assert service.get_job(job.id).dropped_notifications == 0
     await service.aclose()
 

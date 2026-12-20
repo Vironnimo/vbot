@@ -327,7 +327,9 @@ class EmailChannelAdapter(ChannelAdapter):
             trusted_authserv_ids=self._settings.trusted_authserv_ids,
         )
         if header_only:
-            mail = replace(mail, text=_HEADER_ONLY_TEXT, text_cut=True, attachments=())
+            mail = replace(
+                mail, text=_HEADER_ONLY_TEXT, text_cut=True, command_text="", attachments=()
+            )
         # A direct client can file a Sent copy under any name without a
         # Channel receipt. Preserve self-mail delivered into a filtered folder.
         address = self._settings.address
@@ -398,7 +400,7 @@ class EmailChannelAdapter(ChannelAdapter):
             message_id=mail.message_id,
             thread_id=mail.message_id,
         )
-        text = conversation_text(mail, is_command=self._engine.is_command(mail.text))
+        text = conversation_text(mail, is_command=self._engine.is_command(mail.command_text))
         if mail.attachments:
             admitted = await self._engine.handle_inbound_media(
                 facts,

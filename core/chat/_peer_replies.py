@@ -120,8 +120,16 @@ class PeerReplyForwarding:
             generation_id,
         ):
             return
+        try:
+            summary = await self._sessions.run_async(self._sessions.summary, address)
+        except Exception as error:
+            # A display title is optional. The answer itself must still come
+            # from the generation-checked Run read below.
+            _LOGGER.warning(
+                "Peer reply title unavailable (run=%s cause=%s)", run.id, type(error).__name__
+            )
+            summary = None
         messages = await session.load_run_messages_async(run.id)
-        summary = await self._sessions.run_async(self._sessions.summary, address)
         title = str(
             (summary or {}).get("title") or (summary or {}).get("auto_title") or "Untitled Session"
         )[:200]

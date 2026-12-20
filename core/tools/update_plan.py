@@ -147,6 +147,7 @@ class StoredPlan:
     run_id: str
     tool_call_id: str
     steps: tuple[PlanStep, ...]
+    assistant_message_id: str | None = None
 
     @property
     def open_steps(self) -> list[tuple[int, PlanStep]]:
@@ -192,6 +193,7 @@ class SessionPlans:
         run_id: str,
         tool_call_id: str,
         steps: Sequence[PlanStep],
+        assistant_message_id: str | None = None,
     ) -> None:
         """Store *steps* as the Session's plan; no steps clears it."""
         value: JsonObject | None = (
@@ -203,6 +205,8 @@ class SessionPlans:
             if steps
             else None
         )
+        if value is not None and assistant_message_id is not None:
+            value["assistant_message_id"] = assistant_message_id
 
         def mutate(metadata: JsonObject) -> None:
             if value is None:
@@ -219,8 +223,7 @@ class SessionPlans:
 
         def mutate(metadata: JsonObject) -> None:
             nonlocal closed
-            current = _stored_plan(metadata.get(PLAN_META_KEY))
-            closed = current is not None and current.tool_call_id == plan.tool_call_id
+            closed = _stored_plan(metadata.get(PLAN_META_KEY)) == plan
             if closed:
                 metadata.pop(PLAN_META_KEY)
 
@@ -243,7 +246,10 @@ def _stored_plan(value: Any) -> StoredPlan | None:
     steps = _steps(value.get("steps"))
     if not isinstance(run_id, str) or not isinstance(tool_call_id, str) or not steps:
         return None
-    return StoredPlan(run_id, tool_call_id, tuple(steps))
+    message_id = value.get("assistant_message_id")
+    return StoredPlan(
+        run_id, tool_call_id, tuple(steps), message_id if isinstance(message_id, str) else None
+    )
 
 
 def register_update_plan_tool(
@@ -265,6 +271,7 @@ def register_update_plan_tool(
                 SessionAddress(context.project_id, context.agent_id, context.session_id),
                 run_id=context.run_id,
                 tool_call_id=context.tool_call_id,
+                assistant_message_id=context.assistant_message_id,
                 steps=_steps(arguments.get("plan")) or [],
             )
         return result

@@ -211,7 +211,7 @@ Reasons for the email note an email job's Run gets (`_cron_email.email_note`, af
 | `A mailbox_reference gives the source mail's account alias, folder and IMAP identifiers.` | A Run that needs the original, such as to read an attachment or reply, has the source locator without guessing from subject and sender. |
 | `Use the UID only if the account and the folder's UIDVALIDITY still match.` | A stale UID or reused account alias can refer to a different mail. |
 | `The JSON lists attachments by name, type and size.` | The record contains metadata so Agents can recognize an attachment and know its bytes require a mailbox read. |
-| `The text of the mail received at <local time> is cut after 16000 characters.` | A cut that is not named reads as the whole mail. |
+| `The mail text received at <local time> was truncated to at most 16000 characters.` | Distinguishes a preview from the full body. The limit includes the cut marker and the prefix can end at an earlier line break. |
 | Alert: `It keeps running when its email Channel receives a matching mail and stops after 5 failures in a row.` | The second-failure alert of an email job; `on schedule` would be wrong for a job without one. |
 
 Reasons for the change note a watching job's Run gets (`_cron_watch.change_note`; user decision 2026-10-20):

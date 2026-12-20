@@ -61,7 +61,9 @@ still resolves `message_session` and `peer_sessions` to `peer_session`.
   and sends the sender a copy. A forwarded answer is a completion, not a peer
   message, so it never starts another forwarding round. A silent answer forwards
   nothing; a cancelled, interrupted or failed turn forwards its outcome and the
-  latest non-silent Assistant text, if any. Hooks: `ChatLoopDependencies.peer_message_committed` at Run start
+  latest non-silent Assistant text, if any. An unavailable title uses the same
+  fallback as an untitled Session. Reading the answer still requires the original
+  Session generation. Hooks: `ChatLoopDependencies.peer_message_committed` at Run start
   (`_run_execution.py`) and at the steering append (`_queued_input.py`).
 - Forwarding is process-local: a Run that ends after a restart forwards nothing;
   the sender can still `read` the answer. Accepted peer input itself survives

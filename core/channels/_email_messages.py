@@ -15,6 +15,7 @@ from email import policy
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_datetime
+from io import StringIO
 
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
@@ -65,6 +66,7 @@ class ParsedMail:
     sent_at: str | None
     text: str
     text_cut: bool
+    command_text: str
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
     header_message_id: str | None
@@ -135,7 +137,7 @@ def parse_mail(
         and len(message_id) <= 998
         else None
     )
-    text, cut = _body_text(message)
+    text, cut, command_text = _body_text(message)
     return ParsedMail(
         message_id=message_id or fallback_message_id,
         sender=sender,
@@ -152,9 +154,10 @@ def parse_mail(
             if (address := normalize_email_address(value)) is not None
         ),
         subject=_header_text(message.get("Subject")),
-        sent_at=_sent_at(message.get("Date")),
+        sent_at=_sent_at(message),
         text=text,
         text_cut=cut,
+        command_text=command_text,
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
@@ -167,8 +170,8 @@ def parse_mail(
     )
 
 
-def _auth_clauses(value: str) -> list[str]:
-    """Split RFC 8601 results outside quoted strings and nested RFC 5322 comments."""
+def _header_clauses(value: str) -> list[str]:
+    """Strip nested RFC 5322 comments and split unquoted semicolons."""
     clauses: list[str] = []
     current: list[str] = []
     depth = 0
@@ -231,7 +234,7 @@ def _sender_authserv_id(
         (value for name, value in message.raw_items() if name.lower() == "authentication-results"),
         "",
     )
-    parts = _auth_clauses(header)
+    parts = _header_clauses(header)
     if not parts:
         return None
     authserv = parts[0].lower().split()
@@ -268,7 +271,8 @@ def conversation_text(mail: ParsedMail, *, is_command: bool) -> str:
     A body that starts with a Command (``/new``) stays alone, so the Command runs.
     """
     if is_command:
-        return mail.text.strip()
+        # The media path receives content and never executes Commands.
+        return mail.text if mail.attachments else mail.command_text
     subject = mail.subject or "(no subject)"
     return f"Subject: {subject}\n\n{mail.text}".rstrip()
 
@@ -327,6 +331,11 @@ def build_mail(
         message["References"] = " ".join((*references, in_reply_to))
     message.set_content(text or "", subtype="plain", charset="utf-8")
     for file in files or []:
+        if file.media_type.lower() == "message/rfc822":
+            # The message itself is the MIME payload, not a Base64 text body.
+            nested = BytesParser(policy=policy.SMTP).parsebytes(file.data)
+            message.add_attachment(nested, filename=file.filename)
+            continue
         maintype, _, subtype = file.media_type.partition("/")
         if not maintype or not subtype:
             maintype, subtype = "application", "octet-stream"
@@ -359,32 +368,47 @@ def _header_text(value: object) -> str:
     return " ".join(str(value or "").split())
 
 
-def _sent_at(value: object) -> str | None:
+def _sent_at(message: Message) -> str | None:
+    # The parsed Date header also renders missing or unknown zones as -0000.
+    value = next((v for name, v in message.raw_items() if name.lower() == "date"), None)
     if value is None:
         return None
     try:
-        sent = parsedate_to_datetime(str(value))
-    except TypeError, ValueError, IndexError:
+        sent = parsedate_to_datetime(value)
+    except TypeError, ValueError, IndexError, OverflowError:
         return None
     if sent.tzinfo is None:
-        return None
+        # RFC 5322: -0000 gives the UTC instant but no local zone. Validate
+        # the entire suffix, including any comments the date parser ignored.
+        clock = re.search(r"\b\d\d:\d\d(?::\d\d)?(?=\s)", value)
+        if clock is None or _header_clauses(value[clock.end() :]) != ["-0000"]:
+            return None
+        sent = sent.replace(tzinfo=UTC)
     try:
         return format_canonical_timestamp(sent.astimezone(UTC))
     except OverflowError, ValueError:
         return None
 
 
-def _body_text(message: EmailMessage | Message) -> tuple[str, bool]:
+def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str]:
     body = (
         message.get_body(preferencelist=("plain", "html"))
         if isinstance(message, EmailMessage)
         else None
     )
     if body is None:
-        return "", False
+        return "", False, ""
     text = _part_text(body)
+    command_text = None
     if body.get_content_subtype() == "html":
-        text = _html_text(text)
+        text, command_text = _html_text(text)
+    elif str(body.get_param("format")).lower() == "flowed":
+        text = _flowed_text(text, delsp=str(body.get_param("delsp")).lower() == "yes")
+    text, cut = _bounded_text(text)
+    return text, cut, text if command_text is None else _bounded_text(command_text)[0]
+
+
+def _bounded_text(text: str) -> tuple[str, bool]:
     text = text.replace("\r\n", "\n").strip()
     if len(text) <= MAIL_TEXT_MAX_CHARS:
         return text, False
@@ -392,6 +416,26 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool]:
     cut = text[:limit]
     newline = cut.rfind("\n", limit // 2)
     return (cut[:newline] if newline > 0 else cut).rstrip() + _TEXT_CUT_MARK, True
+
+
+def _flowed_text(text: str, *, delsp: bool) -> str:
+    """Unwrap RFC 3676 paragraphs without crossing quotes or a signature."""
+    output = StringIO()
+    previous_depth = None
+    for raw in StringIO(text, newline=None):
+        line = raw.removesuffix("\n")
+        content = line.lstrip(">")
+        depth = len(line) - len(content)
+        content = content.removeprefix(" ")  # space-stuffing follows the quote marks
+        if depth != previous_depth or content == "-- ":
+            if output.tell():
+                output.write("\n")
+            if depth:
+                output.write(">" * depth + " ")
+        flowed = content.endswith(" ") and content != "-- "
+        output.write(content[:-1] if flowed and delsp else content)
+        previous_depth = depth if flowed else None
+    return output.getvalue()
 
 
 def _part_text(part: Message) -> str:
@@ -410,7 +454,8 @@ def _part_text(part: Message) -> str:
     return ""
 
 
-def _html_text(html: str) -> str:
+def _html_text(html: str) -> tuple[str, str | None]:
+    """Return content and, when different, the text eligible for Commands."""
     from bs4 import BeautifulSoup
     from markdownify import MarkdownConverter
 
@@ -418,10 +463,21 @@ def _html_text(html: str) -> str:
     for tag in soup.find_all(["script", "style"]):
         tag.decompose()
 
-    try:
-        return str(MarkdownConverter(strip=["img"], heading_style="ATX").convert_soup(soup))
-    except Exception:
-        return soup.get_text("\n")
+    def render() -> str:
+        try:
+            return str(MarkdownConverter(strip=["img"], heading_style="ATX").convert_soup(soup))
+        except Exception:
+            return soup.get_text("\n")
+
+    # Alt text is data for the Agent. It cannot supply a Command or change
+    # its arguments, even by pushing visible text beyond the truncation limit.
+    visible = render()
+    images = [image for image in soup.find_all("img") if image.get("alt")]
+    if not images:
+        return visible, None
+    for image in images:
+        image.replace_with(str(image["alt"]))
+    return render(), visible
 
 
 def _attachments(message: Message) -> list[ParsedAttachment]:
