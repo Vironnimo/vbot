@@ -380,7 +380,9 @@ async def test_no_configured_authentication_server_trusts_no_sender(harness: Har
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", ["charset", "date", "missing_zone", "bad_zone"])
+@pytest.mark.parametrize(
+    "invalid", ["charset", "date", "missing_zone", "bad_zone", "two_zones", "open_comment"]
+)
 async def test_invalid_mail_metadata_does_not_block_later_mail(
     harness: Harness, invalid: str
 ) -> None:
@@ -390,7 +392,13 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
     elif invalid == "date":
         raw = raw.replace(b"Tue, 27 Oct 2026 10:00:00 +0100", b"Fri, 31 Dec 9999 23:59:59 -1200")
     else:
-        raw = raw.replace(b" +0100", b"" if invalid == "missing_zone" else b" invalid")
+        suffix = {
+            "missing_zone": b"",
+            "bad_zone": b" invalid",
+            "two_zones": b" -0000 (GMT) +0200",
+            "open_comment": b" -0000 (GMT",
+        }[invalid]
+        raw = raw.replace(b" +0100", suffix)
     await harness.deliver(raw)
     await harness.deliver(make_mail(message_id="<following@example.com>"))
     assert harness.sink.mails[0].text == "Hello"
@@ -416,7 +424,7 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
             '<img src="invoice.png" alt="Paid"><img alt=""><img src="decoration.png"></p>',
             attachment=report,
             headers={"Cc": "Other <Other@Example.com>"},
-        ).replace(b"10:00:00 +0100", b"09:00:00 -0000")
+        ).replace(b"10:00:00 +0100", b"09:00:00 -0000 (GMT (UTC))")
     )
     # A mail without a Message-ID gets a stable stand-in.
     await harness.deliver(make_mail(sender="x@example.org").replace(b"Message-ID", b"X-Old-ID"))

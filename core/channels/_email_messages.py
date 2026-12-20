@@ -170,8 +170,8 @@ def parse_mail(
     )
 
 
-def _auth_clauses(value: str) -> list[str]:
-    """Split RFC 8601 results outside quoted strings and nested RFC 5322 comments."""
+def _header_clauses(value: str) -> list[str]:
+    """Strip nested RFC 5322 comments and split unquoted semicolons."""
     clauses: list[str] = []
     current: list[str] = []
     depth = 0
@@ -234,7 +234,7 @@ def _sender_authserv_id(
         (value for name, value in message.raw_items() if name.lower() == "authentication-results"),
         "",
     )
-    parts = _auth_clauses(header)
+    parts = _header_clauses(header)
     if not parts:
         return None
     authserv = parts[0].lower().split()
@@ -378,8 +378,10 @@ def _sent_at(message: Message) -> str | None:
     except TypeError, ValueError, IndexError, OverflowError:
         return None
     if sent.tzinfo is None:
-        # RFC 5322: -0000 gives the UTC instant but no local zone.
-        if not re.search(r"\b\d\d:\d\d(?::\d\d)?\s+-0000\s*$", value.partition("(")[0]):
+        # RFC 5322: -0000 gives the UTC instant but no local zone. Validate
+        # the entire suffix, including any comments the date parser ignored.
+        clock = re.search(r"\b\d\d:\d\d(?::\d\d)?(?=\s)", value)
+        if clock is None or _header_clauses(value[clock.end() :]) != ["-0000"]:
             return None
         sent = sent.replace(tzinfo=UTC)
     try:
