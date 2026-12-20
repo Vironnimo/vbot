@@ -296,8 +296,8 @@ def _render_matches(
             "give the line to start searching at"
         )
     limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
-    end_line = arguments.get("end_line")
-    end_hint = f", end_line={end_line}" if end_line is not None else ""
+    window = arguments.get("lines")
+    end_hint = f", view_range={window}" if window is not None else ""
     max_lines = limit or DEFAULT_LINE_LIMIT
     plain = _Content() if programmatic else None
     plain_lines = 0
@@ -352,10 +352,11 @@ def _render_matches(
         # character so following next_offset cannot skip or repeat text.
         resume_at = continuation
 
-    if end_line is not None:
+    if window is not None:
         # Keep both matches and their context inside a closed source window.
+        first_line, end_line = window
         lines = islice(lines, min(end_line, sys.maxsize))
-        context_start = position.line
+        context_start = max(first_line, position.line - context)
         scope = f" in lines {position.line}-{end_line}"
     else:
         context_start = position.line - context

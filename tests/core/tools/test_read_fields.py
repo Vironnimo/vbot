@@ -463,6 +463,19 @@ async def test_a_filtered_range_limits_the_search_and_its_context(
             assert content(outside) == ""
         limited = await registry.dispatch(ctx, {**args, "pattern": "e", "limit": 1})
         assert "before" in content(limited) and limited["data"]["next_offset"] == 4
+        paged = await registry.dispatch(ctx, {**args, "pattern": "hit3", "context": 2, "limit": 2})
+        next_page = await registry.dispatch(
+            ctx,
+            {
+                "path": "hits.txt",
+                "pattern": "hit3",
+                "context": 2,
+                "view_range": [2, 4],
+                "offset": paged["data"]["next_offset"],
+            },
+        )
+        assert content(next_page).endswith("after\n")
+        assert "before" not in content(next_page) and "next_offset" not in next_page["data"]
 
 
 @pytest.mark.asyncio

@@ -958,7 +958,7 @@ def _read_line_range_facts(
 ) -> tuple[JsonObject, ...]:
     """Describe an explicitly bounded read without coupling the UI to read arguments."""
     arguments = _normalized_for_display(arguments)
-    if not {"offset", "limit", "end_line"}.intersection(arguments):
+    if not {"offset", "limit", "lines"}.intersection(arguments):
         return ()
 
     raw_offset = arguments.get("offset", 1)
@@ -968,7 +968,10 @@ def _read_line_range_facts(
     limit = _display_line_number(arguments.get("limit", DEFAULT_LINE_LIMIT))
     if start is None or limit is None:
         return ()
-    end = _display_line_number(arguments.get("end_line")) or start + limit - 1
+    window = arguments.get("lines")
+    end = start + limit - 1
+    if isinstance(window, list) and len(window) == 2:
+        end = _display_line_number(window[1]) or end
     return ({"kind": "line_range", "start": start, "end": end},)
 
 

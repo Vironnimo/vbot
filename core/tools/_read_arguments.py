@@ -31,7 +31,7 @@ READ_TOOL_NAME = "read"
 # a long line where a result cut it.
 READ_HIDDEN_PARAMETERS: dict[str, Any] = {
     "pattern": {"type": "string", "minLength": 1},
-    "end_line": {"type": "integer"},
+    "lines": {},
     "ignore_case": {"type": "boolean"},
     "context": {"type": "integer", "minimum": 0},
     "character": {"type": "integer", "minimum": 1},
@@ -39,8 +39,8 @@ READ_HIDDEN_PARAMETERS: dict[str, Any] = {
 
 # Fields that exist only while a call is translated; none reaches the handler.
 _TRANSLATED_FIELDS: dict[str, Any] = {
+    "end_line": {"type": "integer"},
     "tail": {"type": "integer"},
-    "lines": {},
     "entire": {"type": "boolean"},
 }
 
@@ -347,14 +347,19 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
 
     if window is not None:
         window_start, window_end = window
-        if given_offset is not None and given_offset != window_start:
+        if given_offset is None:
+            given_offset = window_start
+        elif given_offset != window_start and not (
+            "pattern" in result
+            and window_end is not None
+            and window_start < given_offset <= window_end
+        ):
             raise _conflict(f"offset={offset}", _window_call(window_start, window_end, limit))
         if end_line is not None and window_end is not None and end_line != window_end:
             raise _conflict(f"end_line={end_line}", _window_call(window_start, window_end, limit))
-        given_offset = window_start
         if window_end is not None:
             end_line = window_end
-        result["offset"] = window_start
+        result["offset"] = given_offset
 
     if end_line is not None:
         if given_offset is not None and given_offset < 0:
@@ -371,8 +376,9 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
             )
         result["offset"] = first
         if "pattern" in result:
-            # A filter's limit counts output lines, not source lines.
-            result["end_line"] = end_line
+            # A filter's limit counts output lines. Keep the original range
+            # when a continuation starts in the context after a matching line.
+            result["lines"] = [window[0] if window else first, end_line]
         else:
             count = end_line - first + 1
             if _is_int(limit) and limit > 0 and limit != count:
