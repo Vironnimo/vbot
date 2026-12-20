@@ -140,6 +140,7 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
             httpx.Response(200, json=_vectors_for(["x"])),
             httpx.Response(200, json=_vectors_for(["x"])),
             httpx.Response(400, json={"error": {"message": "encoding_format is required"}}),
+            httpx.Response(422, json=detail),
             httpx.Response(200, json=_vectors_for(["x"])),
         ]
     )
@@ -152,6 +153,7 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
         None,
         None,
         None,
+        "base64",
         "float",
     ]
 
@@ -180,6 +182,44 @@ async def test_rejected_base64_value_falls_back_to_float_for_the_same_route(stat
         "float",
         "base64",
     ]
+
+
+@pytest.mark.parametrize("fallback", ["float", None])
+@respx.mock
+@pytest.mark.asyncio
+async def test_rejection_of_a_remembered_format_restores_the_route_default(
+    fallback: str | None,
+) -> None:
+    accepted = fallback
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "dimensions" in body:
+            return httpx.Response(
+                400, json={"error": {"message": "Unsupported parameter: dimensions"}}
+            )
+        sent = body.get("encoding_format")
+        if sent == accepted:
+            return httpx.Response(200, json=_vectors_for(["x"]))
+        message = (
+            "encoding_format is required"
+            if sent is None
+            else f"Unsupported encoding format: {sent}"
+        )
+        return httpx.Response(400, json={"error": {"message": message}})
+
+    route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(side_effect=respond)
+    preference = EmbeddingEncodingPreference()
+    await _client().embed(["x"], options={}, encoding_preference=preference)
+    with pytest.raises(ProviderError):
+        await _client().embed(["x"], options={"dimensions": 123}, encoding_preference=preference)
+    accepted = "base64"
+    for _ in range(2):
+        answer = await _client().embed(["x"], options={}, encoding_preference=preference)
+        assert answer.vectors == ([0.1],)
+    learned = ["base64", "float"] if fallback else ["base64", "float", None]
+    sent = [json.loads(call.request.content).get("encoding_format") for call in route.calls]
+    assert sent == [*learned, fallback, fallback, "base64", "base64"]
 
 
 @pytest.mark.parametrize(

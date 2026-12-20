@@ -120,6 +120,13 @@ _BASE64_REJECTION = re.compile(
     r"""[ :=]+['"`]?base64\b|\bbase64\b['"`]? (?:is )?(?:not supported|unsupported)\b""",
     re.IGNORECASE,
 )
+# Unlike "base64", a bare "float" refusal could concern another input field.
+_FLOAT_REJECTION = re.compile(
+    r"""\bencoding_format\b.{0,64}\b(?:must be|only supports?|supports? only|expected)\b"""
+    r""".{0,32}\bbase64\b|\b(?:unsupported|invalid) (?:encoding(?: format)?|encoding_format)"""
+    r"""[ :=]+['"`]?float\b""",
+    re.IGNORECASE,
+)
 
 
 def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncoding) -> bool:
@@ -135,8 +142,10 @@ def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncodi
             re.IGNORECASE,
         ):
             return True
-    elif _ENCODING_REJECTION.search(message) or (
-        encoding == "base64" and _BASE64_REJECTION.search(message)
+    elif (
+        _ENCODING_REJECTION.search(message)
+        or (encoding == "base64" and _BASE64_REJECTION.search(message))
+        or (encoding == "float" and _FLOAT_REJECTION.search(message))
     ):
         return True
     # FastAPI/Pydantic reports the field path and reason in one validation entry.
@@ -149,9 +158,7 @@ def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncodi
     if not omitted and isinstance(item, dict) and item.get("param") == "encoding_format":
         return True
     errors = body.get("detail") if isinstance(body, dict) else None
-    permitted_types: tuple[str, ...] = ("missing",) if omitted else ("extra_forbidden",)
-    if encoding == "base64":
-        permitted_types += ("literal_error", "enum")
+    permitted_types = ("missing",) if omitted else ("extra_forbidden", "literal_error", "enum")
     return isinstance(errors, list) and any(
         isinstance(entry, dict)
         and entry.get("type") in permitted_types
@@ -201,14 +208,13 @@ class ProviderEmbeddingClient(ProviderTaskClient):
         default_encoding: _EmbeddingEncoding = (
             "base64" if (self._provider.id, self._connection.id) in _BASE64_CONNECTIONS else "float"
         )
-        encoding = default_encoding
+        initial_encoding = default_encoding
         if (
             encoding_preference is not None
             and encoding_preference.route == route
             and encoding_preference.expires > monotonic()
         ):
-            encoding = encoding_preference.encoding
-        initial_encoding = encoding
+            initial_encoding = encoding_preference.encoding
 
         async def send() -> ProviderEmbeddingResponse:
             return await self.post_and_parse(
@@ -218,9 +224,17 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 json=payload,
             )
 
-        attempted: set[_EmbeddingEncoding] = set()
+        # A remembered fallback can become stale when the upstream route
+        # changes. Resume the normal order, skipping every tried format.
+        choices: tuple[_EmbeddingEncoding, ...] = (
+            initial_encoding,
+            default_encoding,
+            "float",
+            None,
+        )
+        remaining = list(dict.fromkeys(choices))
         while True:
-            attempted.add(encoding)
+            encoding = remaining.pop(0)
             if encoding is None:
                 payload.pop("encoding_format", None)
             else:
@@ -229,10 +243,7 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 result = await send()
                 break
             except ProviderError as error:
-                if not _rejects_encoding_format(error, encoding=encoding):
-                    raise
-                encoding = None if encoding == "float" else "float"
-                if encoding in attempted:
+                if not remaining or not _rejects_encoding_format(error, encoding=encoding):
                     raise
         if encoding_preference is not None and encoding != initial_encoding:
             encoding_preference.route = None if encoding == default_encoding else route
