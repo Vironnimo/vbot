@@ -148,18 +148,24 @@ export function createChatQueue({
     try {
       const { agentId, sessionId } = sessionState;
       const tokens = extractMentionTokens(newContent);
+      const roots = new Set();
       const fileMentions = tokens.length
         ? await resolveMentionFiles(tokens, {
             listFiles: (request) =>
               operations.listFiles(agentId, { sessionId, ...request }),
+            checkRoot: (root) => roots.add(root),
           })
         : [];
+      // Directory lookups can race a change to the Project after the index read.
+      const [expectedFileRoot] = roots;
+      if (fileMentions.length && (roots.size !== 1 || !expectedFileRoot))
+        throw new Error(t('queue.fileRootChanged'));
       await operations.updateQueueItem(
         agentId,
         sessionId,
         queuedMessageId,
         newContent,
-        { fileMentions },
+        { fileMentions, expectedFileRoot },
       );
       // Acceptance proves this edit was saved, not that it is still current:
       // another window may have changed or consumed the item before this reply.

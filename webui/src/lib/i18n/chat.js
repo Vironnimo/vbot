@@ -945,6 +945,8 @@ export default Object.freeze({
   'queue.saveEdit': 'Save',
   'queue.cancelEdit': 'Cancel',
   'queue.editError': 'Queued message could not be edited.',
+  'queue.fileRootChanged':
+    'The working directory changed. Check the file mentions before saving again.',
   'queue.editUnavailable':
     'This message can no longer be changed in the Queue. Your draft is kept here; copy it before cancelling.',
   'queue.editPending':

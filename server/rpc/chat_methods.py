@@ -133,14 +133,7 @@ async def _submit_chat(
     content = _parse_chat_content(params, "content", allow_quick_chat=is_ssh_operator())
     input_origin = _optional_chat_input_origin(params)
     reply_surface = _chat_reply_surface(params)
-    file_mentions = _optional_file_mentions(params)
-    expected_file_root = None
-    if "expected_file_root" in params:
-        expected_file_root = _required_string(params, "expected_file_root")
-        if not file_mentions:
-            raise RpcError(
-                RPC_ERROR_INVALID_REQUEST, "params.expected_file_root requires file_mentions"
-            )
+    file_mentions, expected_file_root = _optional_file_mentions(params)
     widget_states = _optional_widget_states(params)
     ui_context = _optional_ui_context(params)
     expected_generation = (

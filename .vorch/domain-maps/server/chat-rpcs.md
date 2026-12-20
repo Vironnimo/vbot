@@ -74,7 +74,7 @@ Its `last_usage` preserves the newest public Assistant Usage before child window
 
 `chat.queue_update` accepts an optional `reply_surface` when an accessor edits queued input. Omission preserves the original surface; an explicit client surface replaces it with the edited input. Listing or selecting a Steer does not change the captured surface.
 
-A Queue edit snapshots file mentions from the replacement text. Chat records the file read stamps against the Queue item's Session generation after the edit succeeds.
+A Queue edit snapshots file mentions from the replacement text. The optional `expected_file_root` guard works as for `chat.send` (Chat submission target above). A refusal leaves the Queue item unchanged. Chat records the file read stamps against the Queue item's Session generation after the edit succeeds.
 
 Public Queue mutations await Chat-owned persistence before acknowledging removal, steering selection or edited content. Public Queue mutations publish `resource_changed(kind="queue")` with the full Session scope (`project_id`, bare `agent_id`, `session_id`); the TUI refreshes the addressed conversation when another accessor changes it.
 

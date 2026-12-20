@@ -1272,7 +1272,15 @@ describe('Queue', () => {
     const listFiles = vi
       .fn()
       .mockRejectedValueOnce(new Error('listing unavailable'))
-      .mockResolvedValueOnce({ files: ['notes.md', 'hidden.md'] });
+      .mockResolvedValueOnce({ root: '/work', files: [] })
+      .mockResolvedValueOnce({
+        root: '/other',
+        entries: [{ kind: 'file', name: 'notes.md' }],
+      })
+      .mockResolvedValueOnce({
+        root: '/work',
+        files: ['notes.md', 'hidden.md'],
+      });
     const updateQueueItem = vi
       .fn()
       .mockResolvedValueOnce({ ok: true })
@@ -1299,6 +1307,11 @@ describe('Queue', () => {
     expect(sessionState.actionError).toContain('listing unavailable');
     expect(
       await controller.updateQueued(sessionState, 'queued-one', content),
+    ).toBe(false);
+    expect(updateQueueItem).not.toHaveBeenCalled();
+    expect(sessionState.queue[0].content).toBe('Original');
+    expect(
+      await controller.updateQueued(sessionState, 'queued-one', content),
     ).toBe(true);
     expect(listFiles).toHaveBeenCalledWith('alpha', {
       sessionId: 'session-one',
@@ -1308,7 +1321,7 @@ describe('Queue', () => {
       'session-one',
       'queued-one',
       content,
-      { fileMentions: ['notes.md'] },
+      { fileMentions: ['notes.md'], expectedFileRoot: '/work' },
     );
     expect(sessionState.queue[0]).toMatchObject({
       content,
