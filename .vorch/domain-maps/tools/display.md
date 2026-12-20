@@ -23,7 +23,7 @@ A display declaring `details=True` or a `detail_builder` gets ordered user-facin
 
 These parts are assembled into a versioned payload that never enters provider definitions or result envelopes. A primary part may carry `detail` (with `detail_kind`), the complete value a shorter part stands for (the command behind a Bash description), which the WebUI shows and copies in the part's value card. A call that used Agent Secrets carries `secrets_used` (`NAME.field (sink)` per use, recorded via `ToolContext.record_secret_uses()`, never a value), and Chat masks known Secret values in the whole payload (`secrets/agent-secrets.md` -> Masking). Every built-in registers an explicit display (an intentional no-summary row included); new growth belongs in the Tool-owned profile, not per-name branches in Svelte.
 
-File reports and displays share line boundaries and an edit script for identical text snapshots. Each applies its existing Secret masking. When masking changes the text, excerpts use the masked alignment and counts still use the raw files.
+File reports and displays share line boundaries and an edit script for identical text snapshots. When replacement lines have different endings, the displayed lines include `⟨LF⟩`, `⟨CRLF⟩`, `⟨CR⟩` or `⟨no EOL⟩` inside the per-line budget. The annotations appear only in presentation, including copied diff text. Each applies its existing Secret masking. When masking changes the text, excerpts use the masked alignment and counts still use the raw files.
 
 ## Rich media
 
