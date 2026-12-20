@@ -239,6 +239,7 @@ class ChannelConversationEngine:
         conversation: ConversationFacts,
         raw_messages: tuple[Any, ...],
         *,
+        quote_source: Any | None = None,
         companion_text: str | None = None,
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
