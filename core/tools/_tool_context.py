@@ -232,6 +232,10 @@ ToolResultPayloadHook = Callable[[str, str, Any], str]
 # What a Tool does with a path it resolves; see ``ToolContext.resolve_path``.
 type PathResolveAccess = Literal["read", "write", "start_dir", "display"]
 ToolHandler = Callable[["ToolContext", JsonObject], JsonObject | Awaitable[JsonObject]]
+# A group serves its own visible tasks and saved results. None means the id
+# isn't visible in that group, so another group can be asked without disclosure.
+# List rows may carry _source_tool for a final access check after all groups reply.
+ToolBackgroundTasks = Callable[["ToolContext", JsonObject], Awaitable[JsonObject | None]]
 ToolPreflight = Callable[["ToolContext", JsonObject], Awaitable[None]]
 ToolCallHook = Callable[["ToolContext", str, JsonObject, Sequence[Any]], Awaitable[JsonObject]]
 
@@ -431,6 +435,10 @@ class ToolContext:
     # allows every Tool), retained for ``can_call``.
     dispatch_allowed_tools: Sequence[str] | None = field(
         default=None, init=False, repr=False, compare=False
+    )
+    # Recompute dispatch authority after a catalog refresh publishes new Tools.
+    catalog_allowed_tools: Callable[[], Sequence[str]] | None = field(
+        default=None, repr=False, compare=False, kw_only=True
     )
     presentation_facts: list[JsonObject] = field(
         default_factory=list,

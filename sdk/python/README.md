@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-49.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-50.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-49.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-50.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,27 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `49.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 49` in `extension.json` for Extensions using the new
-contract; the host refuses newer requirements before registration. Existing API
+The SDK version is `50.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 50` in `extension.json` for Extensions using the new
+contract. The host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 50 supports live Tool catalogs through `api.operations.replace_tools`.
+An async `catalog_refresh(context)` on the parent makes it an access and
+discovery entry. An explicit app search can refresh its catalog. The Model
+calls the permitted deferred followers. Use `search_kind` (default `tool`)
+to distinguish actions from supporting entries and `search_terms` for
+searchable text that stays outside the Model's Tool definition. The optional
+`context.catalog_allowed_tools()` returns current access after a refresh.
+Recheck the caller's authority when executing a selected action.
+
+The parent's optional async `background_tasks(context, arguments)` callback
+participates in the shared `background_tasks` Tool. For `list`, return a
+successful Tool result with a `tasks` array in its data. For `read` or `stop`,
+return a Tool result for a visible ID owned by this catalog. Return `None`
+for other IDs so the host can check the next catalog.
 
 API 49 adds optional `zdr: true` to Model entries in `await host.catalog()`
 when the Provider reports Zero Data Retention. Omit the indicator when absent.

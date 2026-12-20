@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
@@ -13,7 +13,7 @@ from typing import Any, Self
 
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE, MemoryPromptMode
 from core.secrets.agent_secrets import SINK_CLASSES
-from core.tools._tool_context import ToolContext, ToolHandler, ToolPreflight
+from core.tools._tool_context import ToolBackgroundTasks, ToolContext, ToolHandler, ToolPreflight
 from core.tools._tool_display import ToolDisplay
 from core.tools._tool_readiness import tool_is_ready as tool_is_ready
 from core.tools.availability import (
@@ -26,6 +26,7 @@ from core.utils.errors import VBotError
 from core.utils.json_schema import check_schema
 
 ToolReadinessPredicate = Callable[[], bool]
+ToolCatalogRefresh = Callable[[ToolContext], Awaitable[None]]
 # What a Tool's ``announce_changes`` can name: its description, any part of its
 # parameters, or one parameter as ``parameters.<name>``.
 ANNOUNCE_DESCRIPTION = "description"
@@ -146,6 +147,12 @@ class Tool:
     internal: bool = False
     # Discoverable through a stable routing Tool; still registered for policy and dispatch.
     deferred: bool = False
+    # A catalog owner is a permission and discovery entry. Its handler is
+    # available to management, never as a second Model-facing dispatch path.
+    catalog_refresh: ToolCatalogRefresh | None = field(default=None, repr=False, kw_only=True)
+    background_tasks: ToolBackgroundTasks | None = field(default=None, repr=False, kw_only=True)
+    search_kind: str = field(default="tool", kw_only=True)
+    search_terms: str = field(default="", repr=False, kw_only=True)
     # A Session-scoped tool is configurable nowhere and model-visible only when
     # the current Session supplies a matching persisted-state grant.
     session_scoped: bool = False
@@ -244,6 +251,8 @@ class Tool:
                 "parameters",
                 "description",
                 "summary",
+                "search_kind",
+                "search_terms",
                 "display",
             }:
                 continue
@@ -259,6 +268,12 @@ class Tool:
         object.__setattr__(self, "_dispatch_identity", previous._dispatch_identity)
 
     def __post_init__(self) -> None:
+        if self.catalog_refresh is not None and not callable(self.catalog_refresh):
+            raise ValueError("Tool catalog_refresh must be callable")
+        if self.background_tasks is not None and not callable(self.background_tasks):
+            raise ValueError("Tool background_tasks must be callable")
+        if not isinstance(self.search_terms, str) or not isinstance(self.search_kind, str):
+            raise ValueError("Tool search metadata must be text")
         if self.summary is not None:
             if not isinstance(self.summary, str) or not self.summary.strip():
                 raise ValueError("Tool summary must be a non-empty string or None")

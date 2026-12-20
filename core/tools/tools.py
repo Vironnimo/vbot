@@ -31,6 +31,7 @@ from core.tools._tool_context import (
     TOOL_ALLOWLIST_WILDCARD,
     ToolApprovalCancelledError,
     ToolAuthorityUnavailableError,
+    ToolBackgroundTasks,
     ToolCall,
     ToolCallCancelCheck,
     ToolCallCancelRegistrar,
@@ -61,6 +62,7 @@ from core.tools._tool_definitions import (
     InvalidToolResultError,
     SessionToolUnavailableError,
     Tool,
+    ToolCatalogRefresh,
     ToolDefinitionProfile,
     ToolDefinitionProfileContext,
     ToolDefinitionProfileResolver,
@@ -440,6 +442,10 @@ class ToolRegistry:
         summary: str | None = None,
         internal: bool = False,
         deferred: bool = False,
+        catalog_refresh: ToolCatalogRefresh | None = None,
+        background_tasks: ToolBackgroundTasks | None = None,
+        search_kind: str = "tool",
+        search_terms: str = "",
         session_scoped: bool = False,
         catalog_visible: bool = True,
         family: str | None = None,
@@ -509,6 +515,10 @@ class ToolRegistry:
             summary=summary,
             internal=internal,
             deferred=deferred,
+            catalog_refresh=catalog_refresh,
+            background_tasks=background_tasks,
+            search_kind=search_kind,
+            search_terms=search_terms,
             session_scoped=session_scoped,
             catalog_visible=catalog_visible,
             family=family,
@@ -1079,6 +1089,18 @@ class ToolRegistry:
         denial = context.tool_denial(context.tool_name)
         if denial is not None:
             raise ToolNotAllowedError(denial)
+        if tool.catalog_refresh is not None and (
+            context.offered_tools is not None or context.catalog_allowed_tools is not None
+        ):
+            if context.programmatic:
+                raise ToolNotAllowedError(
+                    f"{tool.name} is an app. Find the action with tools.load_tools(query=...), "
+                    "then use tools.call(name, arguments)."
+                )
+            raise ToolNotAllowedError(
+                f"{tool.name} is an app. Search for the action with load_tools, "
+                "then use call_tool with the returned Tool name."
+            )
         return tool
 
     async def dispatch(
@@ -1413,6 +1435,7 @@ class ToolRegistry:
             tool
             for tool in self.list_tools(allowed_tools, include_internal=True, ready_only=True)
             if not tool.deferred
+            and tool.catalog_refresh is None
             and (context.ssh_directory is None or tool.supports_ssh_working_directory)
             and (not tool.session_scoped or tool.name in context.session_tool_grants)
             and not _needs_its_name(tool, allowed_tools)

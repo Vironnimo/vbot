@@ -22,6 +22,7 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v50 adds searchable live catalogs and access to saved results through `background_tasks` (Managed operations and live catalogs below). The Python SDK's new `Tool` and `ToolContext` constructor fields are keyword-only.
 - v49: `ProviderConfig.zdr` and optional `zdr: true` on Model entries in `host.catalog()` use the same Provider declaration as `model.list` (`providers/connections.md` -> Configuration model).
 - v48: asynchronous credential writes with an optional expected value through the owner-bound host (`extensions/host.md` -> Credentials). `api.register_provider` also rejects invalid OAuth Provider and Connection id pairs and collisions in the original hyphenated key space, such as `a-b:c` and `a:b-c` (`providers/connections.md`). `ToolContext.temporary_agent` identifies calls by a temporary Agent (`tools/registry-dispatch.md` -> ToolContext).
 - v47: `ui.writable-session-chats` supports host-composed input and draft resolution for opted-in owner-managed Sessions. Private Tools can require explicit binding grants. Identity bindings can suppress personal Memory. Management operations can require an operator. Exported Services can request the verified caller name (`extensions/host.md`, `agent/temporary-agents.md`, Managed operations and live catalogs below).
@@ -167,6 +168,8 @@ Coverage: `test_lifecycle_handlers_fire_in_load_order_and_fail_open` (`test_regi
 - Focused coverage: `tests/core/extensions/test_loader.py`, `test_registration.py`, `test_settings_schema.py`, `test_runtime.py`, `test_deactivate.py`, and Extension RPC/Runtime tests
 
 ## Managed operations and live catalogs
+
+With API 50, a parent Tool published by `api.operations.replace_tools` can supply `catalog_refresh` for explicit app searches. The parent controls access and stays out of Model dispatch. Its deferred followers supply `search_kind` for ranking and `search_terms` for matching text outside the Model's Tool definition. Chat supplies the optional `ToolContext.catalog_allowed_tools` callable to recompute access after publication. The parent's optional `background_tasks` callback serves visible tasks and saved results through the shared Tool. See `sdk/python/README.md` for the callback contract and `extensions/mcp.md` for the bundled implementation.
 
 `api.operations.register(..., operator_only=True)` protects actions and read projections at dispatch, including pending input requests that name a protected response operation. The RPC task checks the current Principal and excludes Agent CLI and Extension Services before starting callbacks or spawning batched Contribution reads. Direct SDK invocations lack this authority. A page registration, operation argument, or Service cannot provide it. Unmarked operations retain ordinary caller access. See `tests/server/rpc/test_extensions_pages.py`.
 

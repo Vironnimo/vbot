@@ -70,6 +70,8 @@ API 23 exposes `await host.decide(context, request)` for one native judgment thr
 
 ## Prompt inspection
 
+The preview's `tools` includes ordinary On-demand Tools. It excludes catalog parents and their deferred actions. The rendered prompt lists the permitted catalogs for discovery through `load_tools` (`core/tools/on_demand.py`, `ToolListing`).
+
 The optional host `inspect_prompt(config, project_id)` capability previews a temporary configuration with the owner's private Tools, the selected Project's context and Model-specific Tool routing. It returns combined text, rendered block details and Tool definitions without creating a Session or Run; API 24 also returns the resolved prospective Agent's `model` binding and `thinking_effort`, so an editor can check selected roles without resolving every catalog profile. `catalog()` includes public System Prompt block metadata and, since API 25, the Identity Agents `identity_profile` can name (`agents`; built-ins excluded). Each profile includes `id`, `name`, `description`, `placement` and `incarnation` (its stored creation timestamp, null if missing or invalid). Extension-owned profiles additionally carry `extension_owner`. Pickers can match exact members while saved jobs retain their addressable profiles. Its `models` list each Model with the usable Connections it allows, in Provider order, and `context_window`: the raw window of the first of them, the Connection a bare Model binding resolves to (`Model.context_window_for`; `null` stays unknown). The bundled Swarm uses these capabilities for explicit prompt composition; see `extensions/swarm.md` and `tests/core/runtime/test_runtime_extension_host.py`.
 
 ## Transient attention
