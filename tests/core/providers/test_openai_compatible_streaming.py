@@ -213,6 +213,28 @@ async def test_stream_in_band_error_is_classified_with_the_provider_detail(
     assert provider_detail in str(exc_info.value)
 
 
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.asyncio
+async def test_chat_selects_choice_zero_in_both_response_modes(batched: bool) -> None:
+    alternatives = [
+        {"index": 1, "finish_reason": "length", "message": {"content": "south"}},
+        {"index": 0, "finish_reason": "stop", "message": {"content": "north"}},
+    ]
+    completed = make_adapter().normalize_response({"choices": alternatives})
+    choices = [
+        {
+            "index": choice["index"],
+            "finish_reason": choice["finish_reason"],
+            "delta": choice["message"],
+        }
+        for choice in alternatives
+    ]
+    frames = [choices] if batched else [[choice] for choice in choices]
+    streamed = await _accumulate(sse(*({"choices": frame} for frame in frames)))
+    assert streamed.content == completed["content"] == "north"
+    assert streamed.finish_reason == completed["terminal_outcome"] == "stop"
+
+
 _TOOL_FRAGMENT = _delta_chunk(tool_calls=[{"index": 0, "function": {"name": "search"}}])
 
 

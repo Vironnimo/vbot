@@ -104,15 +104,26 @@ def _normalize_openai_finish_reason(
     return TERMINAL_OUTCOME_UNKNOWN
 
 
+def _openai_choice(response: Mapping[str, Any]) -> dict[str, Any]:
+    """Use choice zero throughout the response, even if another choice arrives first."""
+    choices = response.get("choices")
+    if not isinstance(choices, list):
+        return {}
+    for choice in choices:
+        if isinstance(choice, dict) and choice.get("index") in (0, "0"):
+            return choice
+    # Compatible servers may omit indexes. Keep just the first such choice.
+    if choices and isinstance(choices[0], dict) and choices[0].get("index") is None:
+        return choices[0]
+    return {}
+
+
 def _extract_openai_terminal_outcome(
     response: dict[str, Any],
     *,
     has_tool_calls: bool,
 ) -> TerminalOutcome:
-    choices = response.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return TERMINAL_OUTCOME_UNKNOWN
-    choice = choices[0]
+    choice = _openai_choice(response)
     transport_failure = _openai_transport_failure(
         choice.get("finish_reason"),
         choice.get("native_finish_reason"),
@@ -368,15 +379,7 @@ def _merge_stream_usage_options(payload: dict[str, Any]) -> None:
     payload["stream_options"] = {"include_usage": True}
 
 
-def _first_choice_message(response: dict[str, Any]) -> dict[str, Any]:
-    choices = response.get("choices", [])
-    if not choices:
-        return {}
-    message = choices[0].get("message", {})
-    return message if isinstance(message, dict) else {}
-
-
-def _extract_openai_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]] | None:
+def _extract_openai_tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]] | None:
     raw_tool_calls = message.get("tool_calls")
     if not raw_tool_calls:
         return None
@@ -470,12 +473,9 @@ def _extract_openai_reasoning_meta(
 
 
 def _openai_response_message(response: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The first choice's message, or ``None`` for a malformed shape (diagnostics only)."""
+    """The selected choice's message, or ``None`` for a malformed shape."""
 
-    choices = response.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-        return None
-    message = choices[0].get("message")
+    message = _openai_choice(response).get("message")
     return message if isinstance(message, Mapping) else None
 
 

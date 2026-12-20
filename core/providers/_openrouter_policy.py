@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from core.providers._chat_completions_stream import new_reasoning_details
-from core.providers._chat_completions_wire import _openai_transport_failure
+from core.providers._chat_completions_wire import _openai_choice, _openai_transport_failure
 from core.providers._messages_wire import has_explicit_cache_control, mark_recent_cache_turns
 from core.providers._openrouter_constants import (
     _REASONING_TRAILING_NEWLINES_STATE_KEY,
@@ -112,16 +112,9 @@ def _openrouter_rejection(
     return None
 
 
-def _first_choice(payload: Mapping[str, Any]) -> dict[str, Any]:
-    choices = payload.get("choices")
-    return (
-        choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-    )
-
-
 def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkError | None:
     """Classify errors without embedding partial output in the diagnostic."""
-    choice = _first_choice(payload)
+    choice = _openai_choice(payload)
     error = payload.get("error")
     if error is None:
         error = choice.get("error")
@@ -166,7 +159,7 @@ def _openrouter_partial_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
     An error can share a frame with the first answer delta. Deliver it before
     raising the original error, without a successful finish or executable Tool.
     """
-    delta = _first_choice(chunk).get("delta")
+    delta = _openai_choice(chunk).get("delta")
     partial: dict[str, Any] = {"usage": chunk.get("usage")}
     if isinstance(delta, dict):
         partial["choices"] = [{"delta": {k: v for k, v in delta.items() if k != "tool_calls"}}]
@@ -177,11 +170,8 @@ def _openrouter_accounting_chunk(
     chunk: dict[str, Any], state: dict[str, Any] | None
 ) -> dict[str, Any]:
     """Skip a repeated finish and repeated Reasoning on the final Chat usage frame."""
-    choices = chunk.get("choices")
-    if state is None or not isinstance(choices, list) or len(choices) != 1:
-        return chunk
-    choice = choices[0]
-    if not isinstance(choice, Mapping) or choice.get("finish_reason") is None:
+    choice = _openai_choice(chunk)
+    if state is None or choice.get("finish_reason") is None:
         return chunk
     delta = choice.get("delta")
     finish = (choice["finish_reason"], choice.get("native_finish_reason"))

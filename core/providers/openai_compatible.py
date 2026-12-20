@@ -64,7 +64,6 @@ from core.providers._chat_completions_wire import (
     _extract_openai_tool_calls,
     _extract_openai_usage,
     _find_openai_reasoning,
-    _first_choice_message,
     _merge_stream_usage_options,
     _openai_response_carries_reasoning,
     _openai_response_message,
@@ -333,7 +332,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         Readable reasoning is read from the wire profile's
         ``response.reasoning_fields`` in priority order.
         """
-        message = _first_choice_message(response)
+        message = _openai_response_message(response) or {}
         content = message.get("content")
         if isinstance(content, list):
             content = (
