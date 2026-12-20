@@ -21,10 +21,14 @@ from collections.abc import Collection, Container
 
 from core.utils.edit_distance import edit_distance
 
+APPLY_PATCH_TOOL_NAME = "apply_patch"
 BASH_TOOL_NAME = "bash"
 CODE_MODE_TOOL_NAME = "code_mode"
+EDIT_TOOL_NAME = "edit"
 READ_TOOL_NAME = "read"
 SUBAGENT_TOOL_NAME = "subagent"
+WRITE_TOOL_NAME = "write"
+EDIT_TOOL_NAMES = (APPLY_PATCH_TOOL_NAME, EDIT_TOOL_NAME, WRITE_TOOL_NAME)
 SHELL_MODEL_NAME = "powershell" if os.name == "nt" else BASH_TOOL_NAME
 
 _MODEL_NAMES = {BASH_TOOL_NAME: SHELL_MODEL_NAME} if SHELL_MODEL_NAME != BASH_TOOL_NAME else {}
@@ -93,13 +97,13 @@ _HARNESS_NAMES: dict[str, tuple[str, ...]] = {
             "texteditor",
             "replacefilecontent",
         ),
-        ("edit", "apply_patch"),
+        (EDIT_TOOL_NAME, APPLY_PATCH_TOOL_NAME),
     ),
     **dict.fromkeys(
         ("write", "writefile", "filewrite", "createfile", "writetofile"),
-        ("write", "apply_patch"),
+        (WRITE_TOOL_NAME, APPLY_PATCH_TOOL_NAME),
     ),
-    **dict.fromkeys(("patch", "applydiff"), ("apply_patch",)),
+    **dict.fromkeys(("patch", "applydiff"), (APPLY_PATCH_TOOL_NAME,)),
     # Claude Code's shell companions (BashOutput, KillShell, TaskOutput, TaskStop),
     # OpenClaw's process, and the companion's own spellings.
     **dict.fromkeys(

@@ -35,9 +35,9 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
   Results. The proxy keeps the normal bounded Model projection of MCP results, rather than Python raw data. It returns the target envelope directly; request media is
   re-correlated to its outer Result. History also retains the named target as
   child activity, outside Model Context, as for Python calls.
-- The parent schedules like its target (`scheduling_target`,
-  `ToolRegistry.is_parallel_safe`): calls to parallel-safe targets overlap, a
-  serial target stays a barrier, and a call naming no known target stays serial.
+- The parent inherits its target's scheduling policy, including file change
+  ordering (`tools/registry-dispatch.md` -> Concurrency and blocking work).
+  A call naming no known target stays serial.
   Chat dispatches the target in a separate child batch with its own capacity.
   Repetition advice observes the target, skipping the wrapper.
 - `parent_tool_name` is a host-authored child execution fact. Python may start

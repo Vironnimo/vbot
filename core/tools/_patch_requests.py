@@ -27,9 +27,8 @@ from core.tools._replacement_requests import (
 )
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, compile_tool_contract
+from core.tools.model_names import APPLY_PATCH_TOOL_NAME
 from core.tools.tools import JsonObject
-
-APPLY_PATCH_TOOL_NAME = "apply_patch"
 
 _TEXT: dict[str, Any] = {"type": "string"}
 _PATH: dict[str, Any] = {"type": "string", "minLength": 1}

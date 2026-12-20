@@ -994,44 +994,37 @@ async def test_batch_starts_each_call_before_later_calls_are_known() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("following", "programmatic"),
+    [("edit", False), ("read", True)],
+)
 @pytest.mark.asyncio
-async def test_unknown_tool_does_not_split_parallel_safe_siblings() -> None:
+async def test_unknown_tool_does_not_split_parallel_safe_siblings(
+    following: str, programmatic: bool
+) -> None:
     registry = ToolRegistry()
-    active_count = 0
-    max_active_count = 0
-    both_safe_calls_started = asyncio.Event()
+    together = asyncio.Barrier(2)
 
     async def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        nonlocal active_count, max_active_count
-        active_count += 1
-        max_active_count = max(max_active_count, active_count)
-        if active_count == 2:
-            both_safe_calls_started.set()
-        try:
-            await asyncio.wait_for(both_safe_calls_started.wait(), timeout=1)
-            return tool_success({"id": context.tool_call_id})
-        finally:
-            active_count -= 1
+        await together.wait()
+        return tool_success({"id": context.tool_call_id})
 
-    registry.register(
-        "safe",
-        "Parallel-safe tool for testing.",
-        {"type": "object"},
-        handler,
-        parallel_safe=True,
-    )
+    # A missing Tool leaves a file change group open. A Python caller can
+    # also overlap its own read with a write, regardless of submission order.
+    for name in ("write", following):
+        registry.register(name, "Parallel-safe tool for testing.", {"type": "object"}, handler)
     executor = ToolExecutor(registry, per_run_limit=3)
 
-    results = await executor.execute_many(
-        [
-            ToolCall(id="call-1", name="safe", arguments={}),
-            ToolCall(id="call-unknown", name="missing", arguments={}),
-            ToolCall(id="call-2", name="safe", arguments={}),
-        ],
-        make_execution_config(allowed_tools=["*"]),
-    )
+    async with asyncio.timeout(1):
+        results = await executor.execute_many(
+            [
+                ToolCall(id="call-1", name="write", arguments={}),
+                ToolCall(id="call-unknown", name="missing", arguments={}),
+                ToolCall(id="call-2", name=following, arguments={}),
+            ],
+            make_execution_config(allowed_tools=["*"], programmatic=programmatic),
+        )
 
-    assert max_active_count == 2
     assert results[0] == tool_success({"id": "call-1"})
     assert results[1]["error"]["code"] == "tool_not_found"
     assert results[2] == tool_success({"id": "call-2"})

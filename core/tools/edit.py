@@ -33,14 +33,11 @@ from core.tools._edit_arguments import (
     normalize_edit_arguments,
     normalize_write_arguments,
 )
-from core.tools._edit_arguments import EDIT_TOOL_NAME as EDIT_TOOL_NAME
 from core.tools._edit_arguments import EDIT_TOOL_PARAMETERS as EDIT_TOOL_PARAMETERS
-from core.tools._edit_arguments import WRITE_TOOL_NAME as WRITE_TOOL_NAME
 from core.tools._edit_arguments import WRITE_TOOL_PARAMETERS as WRITE_TOOL_PARAMETERS
 from core.tools._file_changes import cancelled_paths, change_batch, file_reports, run_operations
 from core.tools._patch_entries import _resolve
 from core.tools._patch_report import EQUAL_TEXT, _StepResult, failure_text, patch_result
-from core.tools._patch_requests import APPLY_PATCH_TOOL_NAME
 from core.tools._patch_syntax import _EditRef, _Operation, _PatchError
 from core.tools._permission_preflight import authorize_paths
 from core.tools._replacement_requests import content_operation, replacement_operation
@@ -48,7 +45,13 @@ from core.tools._ssh_files import FileTarget, SshFiles, file_access
 from core.tools._tool_display import _builtin_display
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.file_state import FileReadState
-from core.tools.model_names import model_tool_name
+from core.tools.model_names import (
+    APPLY_PATCH_TOOL_NAME,
+    EDIT_TOOL_NAME,
+    EDIT_TOOL_NAMES,
+    WRITE_TOOL_NAME,
+    model_tool_name,
+)
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -60,8 +63,6 @@ from core.tools.tools import (
     tool_failure,
 )
 
-# The file edit Tools of both dialects; ``apply_patch`` is the configurable one.
-EDIT_TOOL_NAMES = (APPLY_PATCH_TOOL_NAME, EDIT_TOOL_NAME, WRITE_TOOL_NAME)
 _REPLACE_TOOLS = frozenset({EDIT_TOOL_NAME, WRITE_TOOL_NAME})
 
 EditDialect = Literal["patch", "replace"]

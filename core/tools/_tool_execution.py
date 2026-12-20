@@ -236,13 +236,34 @@ class ToolExecutor:
             )
 
 
+def _after_all(tasks: Sequence[asyncio.Task[JsonObject]]) -> asyncio.Future[None] | None:
+    """Share one completion signal across all followers of a group."""
+    remaining = len(tasks)
+    if not remaining:
+        return None
+    ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    def settled(task: asyncio.Future[JsonObject]) -> None:
+        nonlocal remaining
+        # An ordinary Tool failure returns an envelope. Only an aborted
+        # task stops the group, with the original error owned by results().
+        if task.cancelled() or task.exception() is not None:
+            ready.cancel()
+        remaining -= 1
+        if not remaining and not ready.cancelled():
+            ready.set_result(None)
+
+    for task in tasks:
+        task.add_done_callback(settled)
+    return ready
+
+
 class ToolBatch:
     """One turn's Tool Calls, each started as soon as it is added.
 
-    Calls run concurrently by default. A call whose Tool is not parallel-safe is
-    an ordering barrier: it starts after every earlier call finished, and later
-    calls start after it finished. Results keep the order the calls were added,
-    so a caller can add calls while the Model still writes the rest of its turn.
+    Consecutive file changes can overlap each other and earlier parallel
+    work. Later calls wait for the changes. Serial Tools wait for all prior
+    work and block all later calls. Results keep the order of addition.
     """
 
     def __init__(
@@ -257,9 +278,11 @@ class ToolBatch:
         self._context = context
         self._per_run_semaphore = asyncio.Semaphore(executor._per_run_limit)
         self._tasks: list[asyncio.Task[JsonObject]] = []
-        # The latest barrier call and the parallel calls added after it.
-        self._barrier: asyncio.Task[JsonObject] | None = None
+        # Serial calls wait for the entire group. Parallel calls wait only
+        # for the latest serial call or the last closed group of file changes.
         self._group: list[asyncio.Task[JsonObject]] = []
+        self._barrier: asyncio.Future[None] | None = None
+        self._changes: list[asyncio.Task[JsonObject]] = []
 
     def __len__(self) -> int:
         return len(self._tasks)
@@ -267,21 +290,27 @@ class ToolBatch:
     def add(self, tool_call: ToolCall) -> None:
         """Start one call at the next position, after the calls it must follow."""
         index = len(self._tasks)
-        parallel = self._executor._registry.is_parallel_safe(tool_call.name, tool_call.arguments)
-        waits = [self._barrier] if self._barrier is not None else []
-        if not parallel:
-            waits.extend(self._group)
+        policy = self._executor._registry.scheduling_policy(tool_call.name, tool_call.arguments)
+        if policy == "serial":
+            self._barrier = _after_all(self._group)
+            self._group = []
+            self._changes = []
+        elif policy == "parallel" and self._changes:
+            self._barrier = _after_all(self._changes)
+            self._changes = []
         task = asyncio.create_task(
-            self._run(tool_call, index, waits),
+            self._run(tool_call, index, self._barrier),
             name=f"tool:{tool_call.name}:{tool_call.id}",
             context=self._context.copy() if self._context is not None else None,
         )
         self._tasks.append(task)
-        if parallel:
-            self._group.append(task)
-        else:
-            self._barrier = task
-            self._group = []
+        self._group.append(task)
+        if policy == "serial":
+            self._barrier = _after_all([task])
+        elif policy == "file_change" and not self._config.programmatic:
+            # Python threads control their own dependencies, unlike calls
+            # emitted together in a Model response.
+            self._changes.append(task)
 
     async def results(self) -> list[JsonObject]:
         """Wait for every added call and return the results in call order."""
@@ -320,13 +349,11 @@ class ToolBatch:
         self,
         tool_call: ToolCall,
         index: int,
-        waits: list[asyncio.Task[JsonObject]],
+        barrier: asyncio.Future[None] | None,
     ) -> JsonObject:
-        if waits:
-            await asyncio.wait(waits)
-            if any(task.cancelled() or task.exception() is not None for task in waits):
-                # An earlier call was aborted; the batch is being torn down.
-                raise asyncio.CancelledError
+        if barrier is not None:
+            # Cancelling one waiter must not release or cancel its siblings.
+            await asyncio.shield(barrier)
         return await self._executor._execute_one(
             tool_call, index, self._config, self._per_run_semaphore
         )

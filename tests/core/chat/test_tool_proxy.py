@@ -22,7 +22,7 @@ from core.tools.call_tool import register_call_tool
 from core.tools.load_tools import register_load_tools_tool
 from resources.extensions.mcp.content import RESULT_VIEW_CHARACTERS, ContentStore
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
-from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness
+from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness, call
 from tests.core.permissions.command_check_support import FakeAnalyzer, fake_checker
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
@@ -143,6 +143,48 @@ async def test_proxy_calls_keep_the_scheduling_of_their_target(
         calls, base_allowed_tools=["call_tool", "safe", "serial"]
     )
     assert peak == overlap
+
+
+async def test_following_calls_wait_for_direct_and_proxied_file_changes(tmp_path: Path) -> None:
+    tools = ToolRegistry()
+    register_call_tool(tools)
+    changes = {"write", "edit", "apply_patch"}
+    changing = asyncio.Barrier(3)
+    # An earlier independent call can stay active until both following calls start.
+    overlapping = asyncio.Barrier(3)
+    finished: set[str] = set()
+    observed: dict[str, set[str]] = {}
+
+    async def run(context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        name = context.tool_name
+        if name in changes:
+            await changing.wait()
+            finished.add(name)
+            if name == "edit":
+                return tool_failure("invalid_arguments", "Test edit failed.")
+        else:
+            if name != "lookup":
+                observed[name] = finished.copy()
+            await overlapping.wait()
+        return tool_success({})
+
+    names = [*changes, "lookup", "bash", "read"]
+    for name in names:
+        tools.register(name, "test sentinel", {"type": "object"}, run, open_input_schema=True)
+    calls = [
+        call("lookup"),
+        call("write", path="a.txt"),
+        _proxy("edit", {"path": "b.txt"}),
+        call("apply_patch", path="c.txt"),
+        call("bash"),
+        call("read"),
+    ]
+    async with asyncio.timeout(2):
+        result = await ToolDispatchHarness(tmp_path, tools).dispatch(
+            calls, base_allowed_tools=["call_tool", *names]
+        )
+    assert observed == {"bash": changes, "read": changes}
+    assert [item["ok"] for item in result.results] == [True, True, False, True, True, True]
 
 
 @pytest.mark.parametrize(

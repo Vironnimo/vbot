@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from difflib import SequenceMatcher
 from functools import partial
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from core.extensions._callback_tasks import ExtensionTaskExitError, extension_task_context
 from core.secrets._references import REDACTED, iter_strings
@@ -140,7 +140,12 @@ from core.tools.contracts import (
     declared_parameters,
     ignored_fields_note,
 )
-from core.tools.model_names import called_tool_name, model_tool_name, reserved_model_name
+from core.tools.model_names import (
+    EDIT_TOOL_NAMES,
+    called_tool_name,
+    model_tool_name,
+    reserved_model_name,
+)
 from core.utils.logging import get_logger
 from core.utils.workers import OwnerWorkerPools
 
@@ -160,6 +165,7 @@ BUILTIN_TOOL_FAMILY_LABELS = {
 }
 
 JsonObject = dict[str, Any]
+type ToolScheduling = Literal["parallel", "file_change", "serial"]
 
 
 def _arguments_fit(contract: ToolContract, arguments: Any) -> bool:
@@ -785,26 +791,25 @@ class ToolRegistry:
             self._tools = {key: tool for key, tool in self._tools.items() if key != name}
             self._changed()
 
-    def is_parallel_safe(self, name: str, arguments: Any = None) -> bool:
-        """Return whether a requested Tool Call may overlap a sibling call.
+    def scheduling_policy(self, name: str, arguments: Any) -> ToolScheduling | None:
+        """Resolve the handler's policy, including calls through a proxy.
 
-        Unknown Tools fail before invoking a handler, so they are safe to keep
-        in the same parallel group instead of becoming accidental barriers. A
-        Tool that runs another Tool (``scheduling_target``) follows that Tool's
-        policy for *arguments*; without one it can name, it stays serial.
+        An unknown direct call has no handler and never splits a group.
+        A proxy without a known target keeps its serial fallback.
         """
         tool = self._tools.get(name)
         if tool is None:
-            return True
-        if tool.scheduling_target is None or arguments is None:
-            return tool.parallel_safe
-        target_name = tool.scheduling_target(arguments)
-        target = (
-            None
-            if target_name is None
-            else self._tools.get(called_tool_name(target_name, self._tools, registered=self._tools))
-        )
-        return target is not None and target.scheduling_target is None and target.parallel_safe
+            return None
+        if tool.scheduling_target is not None:
+            target = tool.scheduling_target(arguments)
+            if target is None:
+                return "serial"
+            tool = self._tools.get(called_tool_name(target, self._tools, registered=self._tools))
+            if tool is None or tool.scheduling_target is not None:
+                return "serial"
+        if not tool.parallel_safe:
+            return "serial"
+        return "file_change" if tool.name in EDIT_TOOL_NAMES else "parallel"
 
     def schema_fingerprint(self, name: str) -> str:
         """Return the deterministic canonical schema fingerprint for a Tool."""
@@ -1587,6 +1592,7 @@ __all__ = [
     "ToolPromptBlockRegistry",
     "ToolReadinessPredicate",
     "ToolRegistry",
+    "ToolScheduling",
     "current_tool_readiness",
     "definition_change_announced",
     "READ_MEDIA_ARTIFACT_KIND",
