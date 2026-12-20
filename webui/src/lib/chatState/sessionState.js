@@ -161,13 +161,27 @@ export function sessionGenerationKey(key, generation) {
   return generation ? `${key}::${generation}` : key;
 }
 
-// A Run control can start before the first snapshot identifies the
-// generation. Learning it keeps that action, replacing it retires the
-// action even though the Session object and address are unchanged.
+// A Run can be announced before its History or edit admission arrives.
+// Keep controls submitted for that Run while its snapshot was in flight.
+export function retireSessionActions(session, keepRunId) {
+  if (keepRunId && session.actionRunId === keepRunId) return;
+  session.actionEpoch++;
+  session.actionRunId = keepRunId;
+  session.actionError = '';
+  session.pendingRunControls = {};
+  session.cancellingRunIds = [];
+  session.stoppingAll = false;
+  session.retryPending = false;
+}
+
 export function beginSessionAction(session) {
-  const epoch = session?.actionEpoch;
-  if (session) session.actionError = '';
-  return () => epoch === session?.actionEpoch;
+  if (!session) return () => true;
+  const runId = session.currentRun?.runId;
+  if (runId && session.actionRunId !== runId)
+    retireSessionActions(session, runId);
+  const epoch = session.actionEpoch;
+  session.actionError = '';
+  return () => epoch === session.actionEpoch;
 }
 
 export function sessionKey(agentId, sessionId) {
@@ -283,6 +297,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       historySnapshotVersion: 0,
       historyEditVersion: 0,
       historyGeneration: '',
+      generationEpoch: 0,
       retryRunId: null,
       retryPending: false,
       ownedInput: null,
@@ -302,6 +317,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       status: CHAT_STATUS_IDLE,
       error: null,
       actionEpoch: 0,
+      actionRunId: undefined,
       actionError: '',
       streamError: '',
       streamStatus: CHAT_STATUS_IDLE,

@@ -6,6 +6,7 @@ import {
   isRunActive,
   nextContextUsage,
   resetSessionCompletionActivity,
+  retireSessionActions,
   TERMINAL_RUN_STATUSES,
 } from './sessionState.js';
 
@@ -21,12 +22,10 @@ export function loadHistory(sessionState, messages, options = {}) {
   if (changedGeneration) {
     if (sessionState.notificationGeneration === sessionState.historyGeneration)
       resetSessionCompletionActivity(sessionState, options.generation);
-    sessionState.actionEpoch++;
-    sessionState.actionError = '';
-    sessionState.pendingRunControls = {};
-    sessionState.cancellingRunIds = [];
-    sessionState.stoppingAll = false;
-    sessionState.retryPending = false;
+    sessionState.generationEpoch++;
+    retireSessionActions(sessionState);
+  } else if (options.reset) {
+    retireSessionActions(sessionState, options.activeRunId);
   }
   const incremental =
     options.incremental === true && !changedGeneration && !options.reset;
@@ -319,6 +318,7 @@ export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
     message?.role === 'user' && message.id === messageId;
   const target = truncateTimelineForEdit(sessionState, isTarget, acceptedRunId);
   if (!target) return false;
+  retireSessionActions(sessionState, acceptedRunId);
   // A durable Run snapshot can expose an editable Steer before the next
   // History read. Its sequence protects an older User with the same id.
   const messages = sessionState.messages;

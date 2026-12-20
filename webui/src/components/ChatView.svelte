@@ -667,6 +667,7 @@
       pending: session.retryPending,
       async submit() {
         if (session.retryPending) return;
+        const epoch = session.actionEpoch;
         session.retryPending = true;
         try {
           if (
@@ -674,10 +675,10 @@
             !(await sessionSettings.flush(session.key))
           )
             return;
-          await chatController.retryRun(session, runId, generation);
+          if (session.actionEpoch === epoch)
+            await chatController.retryRun(session, runId, generation);
         } finally {
-          if (session.historyGeneration === generation)
-            session.retryPending = false;
+          if (session.actionEpoch === epoch) session.retryPending = false;
         }
       },
     };

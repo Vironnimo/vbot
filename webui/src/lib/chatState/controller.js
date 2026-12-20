@@ -507,6 +507,9 @@ export function createChatController({
       session.queue.length
     )
       return;
+    const epoch = session.actionEpoch;
+    const current = () =>
+      session.historyGeneration === generation && session.actionEpoch === epoch;
     session.actionError = '';
     try {
       const run = await operations.retryChatRun({
@@ -515,14 +518,9 @@ export function createChatController({
         run_id: runId,
         expected_generation_id: generation,
       });
-      if (session.historyGeneration === generation)
-        await admitSend(session, run, runId);
+      if (current()) await admitSend(session, run, runId);
     } catch (error) {
-      if (
-        session.historyGeneration !== generation ||
-        session.retryRunId !== runId
-      )
-        return;
+      if (!current() || session.retryRunId !== runId) return;
       session.actionError = `${t('chat.retryRunError')} ${errorMessage(error)}`;
       // Another window may have started work, or admission may have
       // succeeded despite a lost response. Reconcile before offering it again.
@@ -560,7 +558,12 @@ export function createChatController({
     if (!sessionState || !messageId) {
       return { kind: 'ignored' };
     }
-    const current = beginSessionAction(sessionState);
+    // Accepting this edit retires controls on the replaced Run. Its own
+    // persistence acknowledgement still belongs to the same Session,
+    // even if its first snapshot identified the generation mid-request.
+    sessionState.actionError = '';
+    const generationEpoch = sessionState.generationEpoch;
+    const current = () => generationEpoch === sessionState.generationEpoch;
     const previousRunId = sessionState.currentRun?.runId;
     const pending = { current, persisted: false };
     pendingEdits.set(sessionState, pending);
@@ -589,8 +592,8 @@ export function createChatController({
     if (!runId || sessionState.cancellingRunIds.includes(runId)) {
       return;
     }
-    sessionState.cancellingRunIds.push(runId);
     const current = beginSessionAction(sessionState);
+    sessionState.cancellingRunIds.push(runId);
     try {
       const run = await operations.cancelRun(runId, { reason: 'user' });
       if (!current()) return;
@@ -614,11 +617,11 @@ export function createChatController({
     if (!sessionState?.agentId || !sessionState?.sessionId) {
       return { kind: 'unavailable' };
     }
+    const current = beginSessionAction(sessionState);
     if (sessionState.stoppingAll) {
       return { kind: 'pending' };
     }
     sessionState.stoppingAll = true;
-    const current = beginSessionAction(sessionState);
     try {
       const result = await operations.stopAll(
         sessionState.agentId,
@@ -652,10 +655,10 @@ export function createChatController({
     )
       return;
     const pendingKey = toolCallId ?? action;
+    const current = beginSessionAction(sessionState);
     sessionState.pendingRunControls ??= {};
     if (sessionState.pendingRunControls[pendingKey]) return;
     sessionState.pendingRunControls[pendingKey] = true;
-    const current = beginSessionAction(sessionState);
     try {
       const run = await operations.controlRun({
         agentId: sessionState.agentId,

@@ -730,11 +730,15 @@ describe('send and edit admission', () => {
         },
       });
       const session = ensureSessionState(chatState, 'alpha', 'session');
-      loadHistory(session, [], { generation: 'original' });
+      if (content !== 'edit')
+        loadHistory(session, [], { generation: 'original' });
       const sending =
         content === 'edit'
           ? controller.editMessage(session, 'target', 'Edit')
           : controller.sendMessage(session, content);
+      // The first snapshot identifying the edited Session can arrive late.
+      if (content === 'edit')
+        loadHistory(session, [], { generation: 'original' });
       const replacement = [{ id: 'target', role: 'user', content: 'New' }];
       loadHistory(session, replacement, { generation: 'replacement' });
       response.resolve(acknowledgment);
@@ -1508,59 +1512,105 @@ describe('Queue', () => {
 });
 
 describe('Run controls and cancellation', () => {
-  it('retires pending controls and their replies when the Session is replaced at the same address', async () => {
-    const failed = deferred();
-    const accepted = deferred();
-    const next = deferred();
-    const controlRun = vi
-      .fn()
-      .mockReturnValueOnce(failed.promise)
-      .mockReturnValueOnce(next.promise);
-    const { controller, chatState, runStream } = setupController({
-      operationOverrides: {
-        controlRun,
-        cancelToolCall: () => failed.promise,
-        stopCommand: () => failed.promise,
-        cancelRun: () => accepted.promise,
-        stopAll: () => accepted.promise,
-      },
-    });
-    const session = ensureSessionState(chatState, 'alpha', 'one');
-    startRun(session, { run_id: 'run-one', status: 'running' });
-    // A Run can be announced before its first History identifies the Session.
-    const cancelling = controller.cancelActiveRun(session);
-    loadHistory(session, [], { generation: 'first', activeRunId: 'run-one' });
-    expect(session.cancellingRunIds).toEqual(['run-one']);
-    const pending = [
-      cancelling,
-      controller.controlRun(session, 'compact'),
-      controller.cancelTool({
-        sessionState: session,
-        runId: 'run-one',
-        toolCallId: 'tool',
-      }),
-      controller.stopCommand({ sessionState: session, commandId: 'command' }),
-      controller.stopAll(session),
-    ];
-    session.actionError = 'first error';
-    loadHistory(session, [], { generation: 'second' });
-    expect(session.actionError).toBe('');
-    expect(session.cancellingRunIds).toEqual([]);
-    expect(session.stoppingAll).toBe(false);
-    startRun(session, { run_id: 'run-two', status: 'running' });
-    const compact = controller.controlRun(session, 'compact');
-    expect(controlRun).toHaveBeenCalledTimes(2);
-    session.actionError = 'second error';
-    accepted.resolve({ run_id: 'run-one', stopped: 1 });
-    failed.reject(new Error('former Session'));
-    await Promise.all(pending);
-    expect(runStream.mergeRunResponse).not.toHaveBeenCalled();
-    expect(session.actionError).toBe('second error');
-    expect(session.pendingRunControls.compact).toBe(true);
-    next.resolve({ run_id: 'run-two' });
-    await compact;
-    controller.destroy();
-  });
+  it.each([
+    'new generation',
+    'History reset',
+    'History reset after a live start',
+    'local edit',
+  ])(
+    'retires pending controls and their replies on replacement by a %s',
+    async (replacement) => {
+      const failed = deferred();
+      const accepted = deferred();
+      const next = deferred();
+      const nextCancel = deferred();
+      const controlRun = vi
+        .fn()
+        .mockReturnValueOnce(failed.promise)
+        .mockReturnValueOnce(next.promise);
+      const { controller, chatState, runStream } = setupController({
+        operationOverrides: {
+          controlRun,
+          cancelToolCall: () => failed.promise,
+          stopCommand: () => failed.promise,
+          cancelRun: (id) =>
+            id === 'run-two' ? nextCancel.promise : accepted.promise,
+          stopAll: () => accepted.promise,
+          editChatMessage: async () => {
+            // The stream can announce the edited Run before admission returns.
+            startRun(session, { run_id: 'run-two' });
+            return { run_id: 'run-two' };
+          },
+        },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      startRun(session, { run_id: 'run-one', status: 'running' });
+      // A Run can be announced before its first History identifies the Session.
+      const cancelling = controller.cancelActiveRun(session);
+      const message = { id: 'original', role: 'user', content: 'Original' };
+      loadHistory(session, [message], {
+        generation: 'first',
+        activeRunId: 'run-one',
+      });
+      expect(session.cancellingRunIds).toEqual(['run-one']);
+      const pending = [
+        cancelling,
+        controller.controlRun(session, 'compact'),
+        controller.cancelTool({
+          sessionState: session,
+          runId: 'run-one',
+          toolCallId: 'tool',
+        }),
+        controller.stopCommand({ sessionState: session, commandId: 'command' }),
+        controller.stopAll(session),
+      ];
+      session.actionError = 'first error';
+      const earlyStart = replacement === 'History reset after a live start';
+      if (replacement === 'local edit' || earlyStart) {
+        appendRunEvent(session, {
+          run_id: 'run-one',
+          sequence: 2,
+          type: 'run_completed',
+        });
+      }
+      let cancel;
+      if (earlyStart) {
+        startRun(session, { run_id: 'run-two' });
+        cancel = controller.cancelActiveRun(session);
+      }
+      if (replacement === 'local edit') {
+        await controller.editMessage(session, 'original', 'Edited');
+      } else {
+        loadHistory(session, [], {
+          generation: replacement === 'new generation' ? 'second' : 'first',
+          activeRunId: 'run-two',
+          reset: replacement !== 'new generation',
+        });
+        startRun(session, { run_id: 'run-two', status: 'running' });
+      }
+      expect(session.actionError).toBe('');
+      expect(session.cancellingRunIds).toEqual(earlyStart ? ['run-two'] : []);
+      expect(session.stoppingAll).toBe(false);
+      const compact = controller.controlRun(session, 'compact');
+      expect(controlRun).toHaveBeenCalledTimes(2);
+      session.actionError = 'second error';
+      accepted.resolve({ run_id: 'run-one', stopped: 1 });
+      failed.reject(new Error('former Session'));
+      await Promise.all(pending);
+      expect(runStream.mergeRunResponse).not.toHaveBeenCalled();
+      expect(session.actionError).toBe('second error');
+      expect(session.pendingRunControls.compact).toBe(true);
+      if (earlyStart) {
+        expect(session.cancellingRunIds).toEqual(['run-two']);
+        nextCancel.reject(new Error('cancel failed'));
+        await cancel;
+        expect(session.cancellingRunIds).toEqual([]);
+      }
+      next.resolve({ run_id: 'run-two' });
+      await compact;
+      controller.destroy();
+    },
+  );
 
   it('submits controls to the captured Session and coalesces clicks', async () => {
     let resolve;
@@ -1576,6 +1626,7 @@ describe('Run controls and cancellation', () => {
     const session = ensureSessionState(chatState, 'agent@project', 'session');
     startRun(session, { run_id: 'one', status: 'running' });
     const pending = controller.controlRun(session, 'compact');
+    loadHistory(session, [], { reset: true, activeRunId: 'one' });
     await controller.controlRun(session, 'compact');
     expect(controlRun).toHaveBeenCalledTimes(1);
     expect(controlRun).toHaveBeenCalledWith({
