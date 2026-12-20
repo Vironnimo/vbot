@@ -38,8 +38,7 @@ from .anthropic_test_support import (
 
 TEXT_EVENTS: tuple[dict[str, Any], ...] = (
     {"type": "message_start", "message": {"id": "msg_01", "usage": {"input_tokens": 25}}},
-    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}},
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "Hello"}},
     {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " world"}},
     {"type": "content_block_stop", "index": 0},
     {
