@@ -104,11 +104,14 @@ def _mark_read(
 def schedule_activity(
     connection: sqlite3.Connection, busy: Sequence[SessionAddress] = ()
 ) -> dict[str, JsonObject]:
+    # A Run key identifies the acknowledgement boundary, but its order is
+    # admission order. Summary entries are allocated at durable completion.
     activity = {
         row["schedule_id"]: dict(row)
         for row in connection.execute(
+            "WITH activity AS ("
             "SELECT n.schedule_id, MAX(r.started_at) AS last_activity_at, "
-            "MAX(CASE WHEN r.completed_at IS NOT NULL THEN r.run_key END) AS read_through, "
+            "MAX(r.end_entry_key) AS last_completion, "
             "COUNT(*) AS run_count, "
             "SUM(n.eligible = 1 AND n.is_read = 0) AS unread_count, "
             "SUM(n.eligible = 1 AND n.is_read = 0 AND "
@@ -118,7 +121,10 @@ def schedule_activity(
             "WHERE n.schedule_id IS NOT NULL AND s.state = 'live' "
             "AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.entry_key = r.end_entry_key "
             "AND e.superseded_at_seq IS NOT NULL) "
-            "GROUP BY n.schedule_id"
+            "GROUP BY n.schedule_id) "
+            "SELECT a.schedule_id, a.last_activity_at, last.run_key AS read_through, "
+            "a.run_count, a.unread_count, a.unread_error_count FROM activity AS a "
+            "LEFT JOIN runs AS last ON last.end_entry_key = a.last_completion"
         )
     }
 
@@ -271,9 +277,12 @@ def mark_schedule_read(
         "SELECT s.project_id, s.agent_id, s.session_id, r.run_id FROM run_notifications AS n "
         "JOIN runs AS r ON r.run_key = n.run_key "
         "JOIN sessions AS s ON s.session_key = n.session_key "
-        "WHERE n.schedule_id = ? AND n.run_key <= ? AND n.is_read = 0 "
+        "WHERE n.schedule_id = ? AND n.is_read = 0 "
+        "AND r.end_entry_key <= (SELECT boundary.end_entry_key FROM runs AS boundary "
+        "JOIN run_notifications AS marker ON marker.run_key = boundary.run_key "
+        "WHERE boundary.run_key = ? AND marker.schedule_id = ?) "
         "AND r.completed_at IS NOT NULL AND s.state = 'live'",
-        (schedule_id, through),
+        (schedule_id, through, schedule_id),
     ).fetchall()
     by_address: dict[SessionAddress, list[str]] = {}
     for row in rows:

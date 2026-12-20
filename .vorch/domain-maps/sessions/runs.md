@@ -66,7 +66,7 @@ An eligible Run settles read with no toast when it answers its Parent or when th
 
 A fork starts with no unread results. `notification_generation_id` identifies the live Session generation and `notification_revision` orders its counter snapshots across lists, terminal events and acknowledgement responses. The Session attention count includes only non-Schedule results. The local unread count covers both sources, independent of policy. Latest completion identity still supports Session listing and existing clients. Generation 1 retains its existing columns.
 
-Schedule History uses descending Run keys and bounded keyset pages (default five, maximum 50). Bulk read acknowledges only completed results through a supplied Run key, so later fires stay unread. SessionActivity's supplied busy-Session snapshot filters visible attention without modifying stored read state. Current Schedule policy is applied by Cron; the stored policy snapshot preserves restart behavior.
+Schedule History uses descending Run keys and bounded keyset pages (default five, maximum 50). Bulk read uses the Run key of the most recently committed completion as its marker. It acknowledges results through that Run's summary entry in completion order, so an earlier start that finishes later stays unread. SessionActivity's supplied busy-Session snapshot filters visible attention without modifying stored read state. Current Schedule policy is applied by Cron; the stored policy snapshot preserves restart behavior.
 
 ## Run reads
 

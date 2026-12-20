@@ -256,6 +256,35 @@ async def test_schedule_history_and_read_state_follow_each_runs_source(manager):
 
 
 @pytest.mark.asyncio
+async def test_schedule_read_boundary_tracks_completion_order_across_sessions(manager):
+    def scheduled(run_id: str) -> Run:
+        return Run(
+            run_id=run_id,
+            agent_id="coder",
+            session_id=manager.create("coder").id,
+            run_kind=RunKind.CRON,
+            schedule_id="schedule_a",
+        )
+
+    slow, fast = scheduled("slow"), scheduled("fast")
+    await manager.start_run(slow)
+    await manager.start_run(fast)
+    await manager.finish_run(
+        fast, "completed", {"timing": _summary(fast.id).timing}, completion_reason=None
+    )
+    notifications = manager.notifications
+    displayed = notifications.schedule_activity()["schedule_a"]["read_through"]
+    await manager.finish_run(
+        slow, "failed", {"timing": _summary(slow.id).timing}, completion_reason=None
+    )
+    assert notifications.mark_schedule_read("schedule_a", displayed) == 1
+    assert notifications.mark_schedule_read("schedule_a", displayed) == 0
+    refreshed = notifications.schedule_activity()["schedule_a"]
+    assert refreshed["unread_count"] == refreshed["unread_error_count"] == 1
+    assert notifications.mark_schedule_read("schedule_a", refreshed["read_through"]) == 1
+
+
+@pytest.mark.asyncio
 async def test_schedule_overview_counts_runs_by_start_window(manager):
     from datetime import UTC, datetime, timedelta
 
