@@ -37,7 +37,7 @@ from core.tools._tool_display import small_projection_inputs
 from core.tools.availability import MEMORY_TOOL_NAME
 from core.tools.memory import is_memory_read_action
 from core.tools.on_demand import CALL_TOOL_NAME
-from core.tools.tools import project_secret_use_labels, run_tool_worker
+from core.tools.tools import ToolScheduling, project_secret_use_labels, run_tool_worker
 from core.utils.logging import get_logger
 from core.utils.surrogates import without_lone_surrogates
 from core.utils.timestamps import format_canonical_timestamp
@@ -196,10 +196,14 @@ class _EmittingToolRegistry(ToolRegistry):
         )
 
     @override
-    def is_parallel_safe(self, name: str, arguments: Any = None) -> bool:
+    def scheduling_policy(self, name: str, arguments: Any) -> ToolScheduling | None:
         """Delegate the wrapped Tool's execution policy."""
-        resolver = getattr(self._registry, "is_parallel_safe", None)
-        return bool(callable(resolver) and resolver(name, arguments))
+        resolver = getattr(self._registry, "scheduling_policy", None)
+        return (
+            cast(ToolScheduling | None, resolver(name, arguments))
+            if callable(resolver)
+            else "serial"
+        )
 
     @override
     def schema_fingerprint(self, name: str) -> str:

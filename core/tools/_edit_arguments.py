@@ -25,7 +25,7 @@ from core.tools.contracts import (
     compile_tool_contract,
     decode_json_argument,
 )
-from core.tools.model_names import model_tool_name
+from core.tools.model_names import EDIT_TOOL_NAME, WRITE_TOOL_NAME, model_tool_name
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -45,8 +45,6 @@ _NO_PATH = "The call names no file. Add path, relative to the working directory 
 _PAGE_ID = "page_id"
 
 
-EDIT_TOOL_NAME = "edit"
-WRITE_TOOL_NAME = "write"
 EDIT_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
