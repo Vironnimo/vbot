@@ -34,6 +34,7 @@ from .telegram_test_support import (
     make_adapter,
     make_media_update,
     make_update,
+    make_workflow_dispatcher,
     photo,
     sent_texts,
     telegram_file,
@@ -185,6 +186,56 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     assert isinstance(block, block_type)
     assert (block.media_type, block.filename) == (media_type, filename)
     assert store.get(block.attachment_id).media_type == media_type
+    await adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quoted", [False, True])
+@pytest.mark.parametrize("source", ["command", "addressed-command", "url"])
+async def test_group_caption_checks_both_visible_text_and_link_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quoted: bool, source: str
+) -> None:
+    adapter, _sessions, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[-10001],
+        bot_username="MyBot",
+        bot_id=999,
+        response_mode="all",
+        attachment_store=AttachmentStore(tmp_path),
+        command_dispatcher=make_workflow_dispatcher(),
+    )
+    bot.delete_message = AsyncMock(return_value=True)
+    bot.get_file.return_value = telegram_file(PNG_BYTES)
+    url = "https://example.test/"
+    if source == "url":
+        caption = "details"
+        url += "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+    else:
+        command = "/secret@MyBot" if source == "addressed-command" else "/secret"
+        caption = f"{command} TOKEN synthetic-value"
+    media = make_media_update(
+        chat_id=-10001,
+        message_id=700,
+        caption=caption,
+        caption_entities=[SimpleNamespace(type="text_link", offset=0, length=7, url=url)],
+        photo=photo("u1"),
+        from_user=SimpleNamespace(id=71),
+    )
+    if quoted:
+        reply = make_update(
+            chat_id=-10001,
+            message_id=701,
+            text="See this",
+            reply_to_message=media.effective_message,
+        )
+        await adapter._handle_inbound_message(reply, None)
+    else:
+        await adapter._handle_inbound_media(media, None)
+    await drain_chat_queue(adapter, -10001)
+    trigger.assert_not_awaited()
+    bot.delete_message.assert_awaited_once_with(chat_id=-10001, message_id=700)
+    bot.get_file.assert_not_awaited()
     await adapter.stop()
 
 

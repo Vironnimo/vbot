@@ -285,7 +285,7 @@ class ChannelConversationEngine:
         return self._command_dispatcher.prepare(message_text) is not None
 
     def is_sensitive_input_text(self, text: str) -> bool:
-        """Whether an adapter must keep this text out of its durable input buffer."""
+        """Whether an adapter must protect this text as a key or secret argument."""
         return bool(detect_api_keys(text)) or self._text_carries_secret_argument(text)
 
     async def handle_inbound_text(
@@ -495,15 +495,21 @@ class ChannelConversationEngine:
         *,
         command: PreparedCommand | None = None,
     ) -> bool:
+        # Actual commands go through secret argument handling at dispatch. Check
+        # plain media captions before observation or link rendering can disguise them.
         messages = {
             (facts.chat_id, facts.message_id)
-            for facts, text in (*sources, *context)
-            if facts.kind == "group" and text and detect_api_keys(text)
+            for facts, text in sources
+            if facts.kind == "group"
+            and text
+            and (
+                detect_api_keys(text) if command is not None else self.is_sensitive_input_text(text)
+            )
         }
         messages.update(
             (facts.chat_id, facts.message_id)
             for facts, text in context
-            if facts.kind == "group" and self._text_carries_secret_argument(text)
+            if facts.kind == "group" and self.is_sensitive_input_text(text)
         )
         if not messages:
             return False

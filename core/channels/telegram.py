@@ -140,6 +140,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             config.id,
             self._require_bot,
             attachment_store,
+            is_sensitive_input_text=self._is_sensitive_input_text,
             adopt_migration=self._adopt_outbound_migration,
             retarget_keyboard=self._retarget_migrated_keyboard if retarget_keyboard else None,
         )
@@ -271,6 +272,9 @@ class TelegramChannelAdapter(ChannelAdapter):
                 bot_id=inbox.bot,
             )
 
+    def _is_sensitive_input_text(self, text: str) -> bool:
+        return self._engine.is_sensitive_input_text(self._strip_bot_command_suffix(text.lstrip()))
+
     def _inbox_payload(self, update: Any) -> TelegramInput:
         chat = getattr(update, "effective_chat", None)
         if chat is None or not self._is_chat_allowed(str(chat.id)) or is_setup_update(update):
@@ -282,9 +286,7 @@ class TelegramChannelAdapter(ChannelAdapter):
                 return (
                     self._token in value
                     or is_setup_start(value)
-                    or self._engine.is_sensitive_input_text(
-                        self._strip_bot_command_suffix(value.lstrip())
-                    )
+                    or self._is_sensitive_input_text(value)
                 )
             if isinstance(value, dict):
                 return any(sensitive(k) or sensitive(v) for k, v in value.items())
