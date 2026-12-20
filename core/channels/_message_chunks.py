@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
 # CommonMark fences: up to three spaces of indentation, then three or more backticks
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
-_ZWJ = "\u200d"
+_BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 
 
 @dataclass(frozen=True)
@@ -89,8 +88,9 @@ def _choose_cut(
     """Return (chunk end, next start) within ``budget`` using the preferred boundary."""
     end = _fitting_length(text, budget, measure)
     if end == 0:
-        # Not even one character fits; send one grapheme to guarantee progress.
-        return (step := _grapheme_end(text, 1)), step
+        # Not even one character fits. Send one grapheme to guarantee progress.
+        step = _grapheme_cut(text, end)
+        return step, step
     earliest = 1
     if keep_opener:
         newline = text.find("\n", 0, end + 1)
@@ -104,12 +104,10 @@ def _choose_cut(
         index = text.rfind(separator, 0, end + len(separator))
         if index >= max(end // 2, earliest):
             return index, index + len(separator)
-    spaces = [match.start() for match in re.finditer(r"\s", text[: end + 1])]
+    spaces = [match.start() for match in _BREAK_SPACE.finditer(text, 0, end + 1)]
     if spaces and spaces[-1] >= earliest:
         return spaces[-1], spaces[-1] + 1
-    cut = _grapheme_start(text, end)
-    if cut == 0:
-        cut = end
+    cut = _grapheme_cut(text, end)
     return cut, cut
 
 
@@ -122,43 +120,15 @@ def _fitting_length(text: str, budget: int, measure: Callable[[str], int]) -> in
     return len(text)
 
 
-def _grapheme_start(text: str, index: int) -> int:
-    """Move ``index`` back until it does not split a grapheme cluster."""
-    while 0 < index < len(text) and _joins_previous(text, index):
-        index -= 1
-    return index
+def _grapheme_cut(text: str, end: int) -> int:
+    """Keep complete extended graphemes when one fits. Never normalize the text."""
+    import regex
 
-
-def _grapheme_end(text: str, index: int) -> int:
-    while index < len(text) and _joins_previous(text, index):
-        index += 1
-    return index
-
-
-def _joins_previous(text: str, index: int) -> bool:
-    character, previous = text[index], text[index - 1]
-    if character == _ZWJ or previous == _ZWJ:
-        return True
-    code = ord(character)
-    if (
-        0xFE00 <= code <= 0xFE0F  # variation selectors
-        or 0xE0100 <= code <= 0xE01EF
-        or 0x1F3FB <= code <= 0x1F3FF  # emoji skin tones
-        or 0xE0020 <= code <= 0xE007F  # emoji tag sequences
-        or unicodedata.category(character) in {"Mn", "Mc", "Me"}
-    ):
-        return True
-    if _is_regional_indicator(character) and _is_regional_indicator(previous):
-        # Flags pair regional indicators; an odd run length before means mid-flag.
-        run = 0
-        while index - run - 1 >= 0 and _is_regional_indicator(text[index - run - 1]):
-            run += 1
-        return run % 2 == 1
-    return False
-
-
-def _is_regional_indicator(character: str) -> bool:
-    return 0x1F1E6 <= ord(character) <= 0x1F1FF
+    for cluster in regex.finditer(r"\X", text):
+        if cluster.end() > end:
+            # A single cluster can exceed the whole budget.
+            return cluster.start() or end or cluster.end()
+    return end
 
 
 def _open_fence(text: str) -> _Fence | None:

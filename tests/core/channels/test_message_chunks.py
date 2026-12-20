@@ -20,6 +20,9 @@ def test_prefers_paragraph_then_line_then_word_boundaries() -> None:
     lines = "alpha beta gamma\ndelta epsilon zeta"
     assert split_message(lines, 25) == ["alpha beta gamma", "delta epsilon zeta"]
     assert split_message("one two three four five", 10) == ["one two", "three four", "five"]
+    for space in ("\u00a0", "\u2007", "\u202f"):
+        amount = f"12{space}345"
+        assert split_message(f"value {amount}", 8) == ["value", amount]
 
 
 @pytest.mark.parametrize("separator", ["\n", "\n\n", "\t", " "])
@@ -87,6 +90,7 @@ def test_long_unbroken_token_is_hard_cut_at_the_limit() -> None:
             ["\U0001f1e9\U0001f1ea", "\U0001f1eb\U0001f1f7"],
         ),
         ("e\u0301" * 3, 3, ["e\u0301", "e\u0301", "e\u0301"]),
+        ("abc\u1100\u1161\u11a8", 4, ["abc", "\u1100\u1161\u11a8"]),
         (
             "\U0001f44d\U0001f3fd" * 3,
             5,
