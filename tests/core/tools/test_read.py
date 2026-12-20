@@ -1202,6 +1202,15 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     assert len(speech.calls) == 1
     script = await registry.dispatch(replace(ctx, programmatic=True), {"path": "voice.mp3"})
     assert script["data"] == {"content": transcript}
+    speech._text = "updated\nnew ending"
+    refreshed = await registry.dispatch(ctx, {"path": "voice.mp3"})
+    assert content(refreshed).endswith(speech._text)
+    for programmatic in (False, True):
+        section = await registry.dispatch(
+            replace(ctx, programmatic=programmatic), {"path": "voice.mp3", "offset": 2}
+        )
+        assert content(section).endswith("new ending")
+    assert len(speech.calls) == 3
 
 
 @pytest.mark.asyncio

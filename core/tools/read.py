@@ -618,6 +618,7 @@ def make_read_handler(
             transcript = (
                 transcripts.get(key) if "offset" in arguments or "character" in arguments else None
             )
+            fresh = transcript is None
             if transcript is None:
                 recognized = await _read_audio(speech_service, prepared)
                 if isinstance(recognized, str):
@@ -626,6 +627,8 @@ def make_read_handler(
                     if observation is not None:
                         await check_ssh_access()
                     return recognized
+            else:
+                transcripts.move_to_end(key)
             result = await run_tool_worker(
                 _transcription_page, prepared, transcript, arguments, context
             )
@@ -633,11 +636,14 @@ def make_read_handler(
                 await check_ssh_access()
             if not result.get("ok"):
                 return result
-            if result["data"].get("next_offset") is not None and len(transcript) <= 2_000_000:
-                transcripts[key] = transcript
-                transcripts.move_to_end(key)
-                if len(transcripts) > 8:
-                    transcripts.popitem(last=False)
+            if fresh:
+                # A completed read supersedes an older paged version too. A
+                # continuation still rendering that version must not restore it.
+                transcripts.pop(key, None)
+                if len(transcript) <= 2_000_000:
+                    transcripts[key] = transcript
+                    if len(transcripts) > 8:
+                        transcripts.popitem(last=False)
             if result.get("ok") is True and prepared.stamp is not None:
                 file_state.record_tool_read(context, prepared.resolved, prepared.stamp)
         else:
