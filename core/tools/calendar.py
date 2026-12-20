@@ -282,7 +282,7 @@ class _CalendarTool(_CalendarRead):
         try:
             await self._calendar.load()
             if (
-                action in {"update", "delete", "get"}
+                action in {"update", "delete", "get", "list"}
                 and "original_start" in arguments
                 and "id" in arguments
             ):

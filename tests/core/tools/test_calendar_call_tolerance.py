@@ -388,6 +388,14 @@ def test_occurrence_selector_preserves_offset_seconds_and_explicit_target(
         }
     )
     assert tool.only_event().overrides == {"2030-01-02T09:00:30": {"title": "Changed"}}
+    selector = {"id": event.id, "original_start": "2030-01-02T08:00:30Z"}
+    expected = tool.succeeded({"action": "get", "id": f"{event.id}_20300102T090030"})
+    for action in ("get", "list", "search"):
+        assert tool.succeeded({"action": action, **selector}) == expected
+    bounded, _ = tool.call(
+        {"action": "search", **selector, "time_min": "2030-01-01", "time_max": "2030-01-04"}
+    )
+    assert bounded["data"]["occurrences"] == 1
     tool.refused(
         {
             "action": "delete",
@@ -557,6 +565,19 @@ def test_calls_with_different_readings_are_refused_with_the_corrected_call(
     tool: CalendarTool, call: dict[str, Any], message: str
 ) -> None:
     assert tool.refused(call) == message
+
+
+def test_when_and_start_must_describe_the_same_time_before_writing(tool: CalendarTool) -> None:
+    create = {"action": "create", "title": "Call", "when": "2030-01-03T11:00"}
+    tool.refused({**create, "start": "2030-01-04T11:00"})
+    tool.succeeded(create)
+    event = tool.only_event()
+    assert event.start == "2030-01-03T11:00:00"
+    update = {"action": "update", "id": event.id, "start": "2030-01-04T00:00"}
+    tool.refused({**update, "when": "2030-01-03T11:00"})
+    tool.refused({**update, "when": "2030-01-04"})
+    tool.succeeded({**update, "when": "2030-01-04T00:00:00"})
+    assert tool.only_event().start == "2030-01-04T00:00:00"
 
 
 def test_conflicting_zone_aliases_do_not_choose_one_for_a_mutation(tool: CalendarTool) -> None:

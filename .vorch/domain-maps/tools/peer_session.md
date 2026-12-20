@@ -40,7 +40,8 @@ still resolves `message_session` and `peer_sessions` to `peer_session`.
   when a Run has finished, Working Project and recent progress. `read` returns the latest
   human task and a bounded conversation page without Tool output or Reasoning. Pagination
   and wait cursors are opaque values copied from results. Fields belonging only to other
-  actions are ignored. Placeholder cursor, limit, timeout, project and `agent`/`agent_id`
+  actions are ignored. Nonblank project filters are literal ids, including `TBD`
+  and `N-A`. Placeholder cursor, limit, timeout and `agent`/`agent_id`
   values take their omission defaults; non-placeholder `agent`/`agent_id` refuses with
   targeted guidance instead of falling through to an unrelated near-name suggestion.
   `limit > 20` caps at 20 and `timeout > 60` or whole-thousand millisecond values (>= 1000)

@@ -108,7 +108,7 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     await h.runs.cancel(cancelled_run.id, reason="stopped by user", initiator="user")
     with pytest.raises(RunCancelledError):
         await cancelled_run.wait()
-    outsider = h.create("outsider", "outside", project="elsewhere")
+    outsider = h.create("outsider", "outside", project="TBD")
     outsider.append(ChatMessage.user("Other Project"))
     home = h.create("helper", "home", project=None)
     home.append(ChatMessage.user("Workspace task"))
@@ -195,11 +195,11 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     assert cancelled_item["last_run_status"] == "cancelled"
     other_summary = h.sessions.summary(other_owner.address)
     assert other_summary is not None and other_summary["latest_completion_status"] == "cancelled"
-    in_project = await h.call({"action": "list", "project": "elsewhere"})
+    in_project = await h.call({"action": "list", "project": "TBD"})
     assert [(item["id"], item["project"]) for item in in_project["data"]["items"]] == [
-        (h.reference(outsider), "elsewhere")
+        (h.reference(outsider), "TBD")
     ]
-    missing_project = await h.call({"action": "list", "project": "no-such-project"})
+    missing_project = await h.call({"action": "list", "project": "N-A"})
     assert missing_project["ok"] and missing_project["data"]["items"] == []
     assert "Omit project" in missing_project["data"]["content"]
     for hidden in (child, linked, by_kind, review, cron_idle, cron_active):
