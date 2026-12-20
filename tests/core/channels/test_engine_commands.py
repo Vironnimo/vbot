@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -460,6 +461,12 @@ async def test_a_command_whose_argument_can_hold_a_secret_removes_the_message(
             ],
         )
         assert transport.deleted == [("12345", "75")]
+        transport.deleted.clear()
+        assert not await engine.handle_inbound_media(
+            make_conversation(kind="group", message_id="74"),
+            (SimpleNamespace(caption="/workflow private-value"),),
+        )
+        assert transport.deleted == [("12345", "74")]
         transport.deleted.clear()
         transport.sent.clear()
         transport.sent_reply_targets.clear()

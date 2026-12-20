@@ -62,6 +62,7 @@ from ._telegram_messages import (
     _parse_message_id,
     _parse_platform_target,
     _parse_start_command,
+    _render_poll,
     _render_structured_message,
     _telegram_bot_display_name,
     _telegram_message_id,
@@ -139,6 +140,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             config.id,
             self._require_bot,
             attachment_store,
+            is_sensitive_input_text=self._is_sensitive_input_text,
             adopt_migration=self._adopt_outbound_migration,
             retarget_keyboard=self._retarget_migrated_keyboard if retarget_keyboard else None,
         )
@@ -270,6 +272,9 @@ class TelegramChannelAdapter(ChannelAdapter):
                 bot_id=inbox.bot,
             )
 
+    def _is_sensitive_input_text(self, text: str) -> bool:
+        return self._engine.is_sensitive_input_text(self._strip_bot_command_suffix(text.lstrip()))
+
     def _inbox_payload(self, update: Any) -> TelegramInput:
         chat = getattr(update, "effective_chat", None)
         if chat is None or not self._is_chat_allowed(str(chat.id)) or is_setup_update(update):
@@ -281,9 +286,7 @@ class TelegramChannelAdapter(ChannelAdapter):
                 return (
                     self._token in value
                     or is_setup_start(value)
-                    or self._engine.is_sensitive_input_text(
-                        self._strip_bot_command_suffix(value.lstrip())
-                    )
+                    or self._is_sensitive_input_text(value)
                 )
             if isinstance(value, dict):
                 return any(sensitive(k) or sensitive(v) for k, v in value.items())
@@ -622,14 +625,18 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message is None:
             return
 
-        rendered_text = _render_structured_message(message)
-        if rendered_text is None:
+        text = _render_structured_message(message)
+        if text is None:
             return
 
         conversation = await self._with_reply_origin(conversation, message)
         await self._inbound.flush_chat(conversation.chat_id)
         await self._engine.handle_inbound_text(
-            conversation, rendered_text, raw_message=message, inbox_claim=claim
+            conversation,
+            text,
+            rendered_text=_render_poll(getattr(message, "poll", None)),
+            raw_message=message,
+            inbox_claim=claim,
         )
 
     async def _handle_chat_migration(self, update: Any, claim: TelegramInboxClaim | None) -> None:

@@ -66,11 +66,29 @@ def record_notes_at_trigger(h: DiscordHarness) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_mention_backfills_history_since_last_bot_reply_in_order(tmp_path: Path) -> None:
+@pytest.mark.parametrize("observe", [False, True], ids=["backfill", "live"])
+async def test_mention_receives_earlier_posts_in_order(tmp_path: Path, observe: bool) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
+    first = FakeAttachment(300, "a.png", b"")
+    second = FakeAttachment(301, "b.png", b"")
+    third = FakeAttachment(302, "c.png", b"")
     channel.history_messages = [
-        make_message(channel, message_id=12, author_id=51, content="second", display_name="Bob"),
-        make_message(channel, message_id=11, author_id=50, content="first", display_name="Alice"),
+        make_message(
+            channel,
+            message_id=12,
+            author_id=51,
+            content=None,
+            display_name="Bob",
+            attachments=[second, third],
+        ),
+        make_message(
+            channel,
+            message_id=11,
+            author_id=50,
+            content="first",
+            display_name="Alice",
+            attachments=[first],
+        ),
         make_message(
             channel,
             message_id=10,
@@ -81,16 +99,21 @@ async def test_mention_backfills_history_since_last_bot_reply_in_order(tmp_path:
         ),
         make_message(channel, message_id=9, author_id=52, content="too old", display_name="Eve"),
     ]
-    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100], observe_unaddressed=observe)
     observed = record_notes_at_trigger(h)
 
+    if observe:
+        for message in reversed(channel.history_messages[:2]):
+            await h.receive(message)
     await h.receive(mention(channel, 13))
     await h.drain()
 
     assert observed == [
-        "[channel-message] [Alice|50|member]: first",
-        "[channel-message] [Bob|51|member]: second",
+        "[channel-message] [Alice|50|member]: first\n[media] a.png",
+        "[channel-message] [Bob|51|member]: [media] b.png\n[media] c.png",
     ]
+    for attachment in (first, second, third):
+        attachment.read.assert_not_awaited()
     assert_member_trigger(
         h.trigger,
         "assistant",
@@ -99,8 +122,11 @@ async def test_mention_backfills_history_since_last_bot_reply_in_order(tmp_path:
         sender=MessageSender(id="50", display_name="Alice"),
         reply_surface=GROUP_REPLY_SURFACE,
     )
-    assert channel.history_calls[0]["limit"] == 50
-    assert channel.history_calls[0]["oldest_first"] is False
+    if observe:
+        assert channel.history_calls == []
+    else:
+        assert channel.history_calls[0]["limit"] == 50
+        assert channel.history_calls[0]["oldest_first"] is False
     await h.adapter.stop()
 
 

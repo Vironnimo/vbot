@@ -61,6 +61,43 @@ def _extract_message_text(update: Any) -> str | None:
     return text
 
 
+def _linked_text(text: str, entities: Any) -> str | None:
+    """Expand hidden link targets beside their labels, keeping visible text for gating."""
+    links = [e for e in entities or () if getattr(e, "type", None) == "text_link"]
+    if not links:
+        return None
+    # Telegram counts both the start and length in UTF-16 units. Ignore malformed
+    # spans, including offsets inside a surrogate pair, without losing the message.
+    boundaries = {0: 0}
+    units = 0
+    for index, character in enumerate(text, 1):
+        units += _utf16_units(character)
+        boundaries[units] = index
+    targets: list[tuple[int, int, str]] = []
+    for entity in links:
+        offset = getattr(entity, "offset", None)
+        length = getattr(entity, "length", None)
+        url = getattr(entity, "url", None)
+        if not (_is_integer(offset) and _is_integer(length) and length > 0):
+            continue
+        start, end = boundaries.get(offset), boundaries.get(offset + length)
+        if start is None or end is None or not isinstance(url, str) or not url.strip():
+            continue
+        if text[start:end] != url:
+            targets.append((start, end, url))
+    if not targets:
+        return None
+    parts = []
+    cursor = 0
+    for start, end, target in sorted(targets):
+        if start < cursor:
+            continue
+        parts.append(f"{text[cursor:start]}[{text[start:end]}]({target})")
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def _user_display_name(user: Any) -> str | None:
     # full_name is derived from first_name (Bot-API-mandatory) + optional last_name;
     # username is optional and unset for many accounts.
@@ -122,7 +159,7 @@ def _render_structured_message(message: Any) -> str | None:
         return _render_contact(contact)
     poll = getattr(message, "poll", None)
     if poll is not None:
-        return _render_poll(poll)
+        return _render_poll(poll, results=False)
     return None
 
 
@@ -174,22 +211,30 @@ def _render_contact(contact: Any) -> str | None:
     return f"[contact shared] {name}, phone: {phone}"
 
 
-def _render_poll(poll: Any) -> str | None:
+def _render_poll(poll: Any, *, results: bool = True) -> str | None:
     question = getattr(poll, "question", None)
     if not isinstance(question, str) or not question.strip():
         return None
-    lines = [f"[poll] {question.strip()}"]
+    closed = getattr(poll, "is_closed", None) if results else None
+    status = " (closed)" if closed is True else " (open)" if closed is False else ""
+    lines = [f"[poll] {question.strip()}{status}"]
     for option in getattr(poll, "options", ()) or ():
         text = getattr(option, "text", None)
         if isinstance(text, str) and text.strip():
-            lines.append(f"- {text.strip()}")
+            count = getattr(option, "voter_count", None) if results else None
+            votes = ""
+            if _is_integer(count) and count >= 0:
+                votes = f" ({count} {'vote' if count == 1 else 'votes'})"
+            lines.append(f"- {text.strip()}{votes}")
     return "\n".join(lines)
 
 
-def _extract_caption(message: Any) -> str | None:
+def _extract_caption(message: Any, *, include_links: bool = False) -> str | None:
     caption = getattr(message, "caption", None)
     if not isinstance(caption, str):
         return None
+    if include_links:
+        caption = _linked_text(caption, getattr(message, "caption_entities", None)) or caption
     caption = caption.strip()
     return caption or None
 

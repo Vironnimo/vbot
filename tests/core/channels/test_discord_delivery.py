@@ -371,16 +371,26 @@ async def test_inbound_attachments_become_canonical_blocks(tmp_path: Path) -> No
         message_id=200,
         author_id=50,
         content="look",
-        attachments=[FakeAttachment(300, "image.png", b"\x89PNG\r\n\x1a\nDATA")],
+        attachments=[
+            FakeAttachment(300 + i, "image.png", b"\x89PNG\r\n\x1a\nDATA", description=description)
+            for i, description in enumerate(("north", "south", ""))
+        ],
     )
 
-    blocks = await h.adapter.build_media_blocks(message)
-
-    assert isinstance(blocks[0], TextBlock)
-    assert blocks[0].text == "look"
-    assert isinstance(blocks[1], MediaBlock)
-    assert blocks[1].filename == "image.png"
-    assert blocks[1].media_type == "image/png"
+    await h.receive(message)
+    await h.drain()
+    h.trigger.assert_awaited_once()
+    assert h.trigger.await_args is not None
+    caption, north, first, south, second, third = h.trigger.await_args.args[1]
+    assert caption == TextBlock(type="text", text="look")
+    assert isinstance(north, TextBlock) and "north" in north.text
+    assert isinstance(south, TextBlock) and "south" in south.text
+    for block in (first, second, third):
+        assert isinstance(block, MediaBlock)
+        assert block.filename == "image.png"
+        assert block.media_type == "image/png"
+    for attachment in message.attachments:
+        attachment.read.assert_awaited_once()
     await h.adapter.stop()
 
 

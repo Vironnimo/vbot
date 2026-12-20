@@ -37,10 +37,7 @@ _FILE_TOO_LARGE_REPLY = "Sorry, this file is too large to process."
 _MEDIA_FAILED_REPLY = "Sorry, I couldn't process the attached file. Please try again."
 
 
-_MEDIA_DOWNLOAD_FAILED_REPLY = (
-    "Sorry, the messaging platform couldn't download the attached file after several "
-    "attempts. Please resend it."
-)
+_MEDIA_DOWNLOAD_FAILED_REPLY = "Sorry, I couldn't retrieve the attached file. Please resend it."
 
 
 _SENDER_TAG_UNSAFE_CHARACTERS = str.maketrans("", "", "[]|\r\n")
@@ -223,11 +220,10 @@ class RunReply:
     """
 
     def __init__(self) -> None:
-        self._assistant_text: str | None = None
+        self._answer: list[str] = []
         # The latest output while it is a complete answer: a Run stopped after it
         # (for example during post-answer Compaction) still delivers it.
         self._has_final_answer = False
-        self._interrupted_segments: list[str] = []
         self._compaction_completed = False
 
     def observe_output(self, message: object) -> None:
@@ -235,16 +231,18 @@ class RunReply:
         if not isinstance(message, Mapping):
             return
         interrupted = message.get("interrupted") is True
-        extracted = _message_text(
-            message, preserve_whitespace=interrupted or bool(self._interrupted_segments)
-        )
-        if extracted is not None:
-            if interrupted or self._interrupted_segments:
-                self._interrupted_segments.append(extracted)
-            else:
-                self._assistant_text = extracted
-        is_answer = not interrupted and not message.get("tool_calls")
-        self._has_final_answer = is_answer and extracted is not None
+        if not interrupted and message.get("tool_calls"):
+            # A Tool step closes its preamble, including any recovered fragments.
+            self._answer.clear()
+            self._has_final_answer = False
+            return
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return
+        if self._has_final_answer:
+            self._answer.clear()
+        self._answer.append(content)
+        self._has_final_answer = not interrupted
 
     def observe_input(self) -> None:
         """Take a user input the Run received after it started (a steered message).
@@ -252,8 +250,7 @@ class RunReply:
         An answer given before it no longer answers the Run's latest input.
         """
         self._has_final_answer = False
-        self._assistant_text = None
-        self._interrupted_segments.clear()
+        self._answer.clear()
         self._compaction_completed = False
 
     def observe_compaction(self) -> None:
@@ -272,8 +269,7 @@ class RunReply:
         # post-answer Compaction) still delivers it, including recovered fragments.
         if status == "completed" or self._has_final_answer:
             return (
-                self._partial_answer()
-                or self._assistant_text
+                "".join(self._answer)
                 or (_COMPACTED_REPLY if self._compaction_completed else None)
                 or _EMPTY_ASSISTANT_REPLY
             )
@@ -282,20 +278,7 @@ class RunReply:
         if status == "cancelled" and reason != "shutdown":
             return _CANCELLED_REPLY
         # Interrupted, or stopped because vBot shut down: what the Run kept.
-        return self._partial_answer() or self._assistant_text or _INTERRUPTED_REPLY
-
-    def _partial_answer(self) -> str | None:
-        # These are consecutive fragments of one visible answer across internal
-        # Model boundaries. Preserve their bytes instead of inventing separators;
-        # the continuation Model owns any required whitespace or Markdown break.
-        return "".join(self._interrupted_segments) if self._interrupted_segments else None
-
-
-def _message_text(message: Mapping[str, object], *, preserve_whitespace: bool) -> str | None:
-    content = message.get("content")
-    if not isinstance(content, str) or not content.strip():
-        return None
-    return content if preserve_whitespace else content.strip()
+        return "".join(self._answer) or _INTERRUPTED_REPLY
 
 
 def _media_failure_reply(error: Exception) -> str:

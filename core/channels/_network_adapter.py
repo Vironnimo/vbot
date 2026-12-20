@@ -34,6 +34,7 @@ from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.utils.http_status import parse_retry_after
+from core.utils.retry import retry_async
 from core.utils.tls import shared_ssl_context
 
 # Readable per-message size for Slack, Mattermost and WhatsApp (below each wire limit).
@@ -213,7 +214,7 @@ class NetworkChannelAdapter(ChannelAdapter):
             if self._attachment_store is None:
                 raise ChannelError("Attachment storage is unavailable")
             self._attachment_store.ensure_within_limit(item.get("size"))
-            file = await self._resolve_file(item)
+            file = await retry_async(self._resolve_file, item)
             self._attachment_store.ensure_within_limit(file.get("size"))
             data = await self.download(file)
             record = await store_inbound_attachment(
@@ -234,6 +235,9 @@ class NetworkChannelAdapter(ChannelAdapter):
         raise NotImplementedError
 
     async def read_download(self, url: str, headers: dict[str, str]) -> bytes:
+        return await retry_async(self._stream_download, url, headers)
+
+    async def _stream_download(self, url: str, headers: dict[str, str]) -> bytes:
         if self._attachment_store is None:
             raise ChannelError("Attachment storage is unavailable")
         try:
@@ -271,10 +275,20 @@ class NetworkChannelAdapter(ChannelAdapter):
         """
         if write is None:
             write = method != "GET"
+        response = await self._request_response(method, url, write=write, **kwargs)
+        try:
+            return response.json()
+        except ValueError:
+            raise self.invalid_response(write=write) from None
+
+    async def _request_response(
+        self, method: str, url: str, *, write: bool, **kwargs: Any
+    ) -> httpx.Response:
         try:
             response = await self._http.request(method, url, **kwargs)
-            self.check_response(response, write=write)
-            return response.json()
+        except httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout:
+            # Redirects are disabled. No connection means no part of this request was sent.
+            raise ChannelError("Channel connection unavailable", retryable=True) from None
         except httpx.RequestError:
             # A failed write response does not establish whether delivery happened.
             raise ChannelError(
@@ -282,8 +296,8 @@ class NetworkChannelAdapter(ChannelAdapter):
                 retryable=not write,
                 possibly_delivered=write,
             ) from None
-        except ValueError:
-            raise self.invalid_response(write=write) from None
+        self.check_response(response, write=write)
+        return response
 
     @staticmethod
     def invalid_response(*, write: bool) -> ChannelError:

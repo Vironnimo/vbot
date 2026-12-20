@@ -20,6 +20,7 @@ from core.chat.content_blocks import (
     TextBlock,
 )
 from core.chat.messages import MessageSender
+from core.database import DatabaseUnavailableError
 from core.models.pricing import TokenPricing, TokenRates
 from core.providers.accounts import ConnectionRef
 from core.providers.errors import ProviderError
@@ -921,14 +922,26 @@ async def test_disabled_group_title_generation_stores_local_title_only(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid_title", [False, True], ids=["provider-error", "invalid-title"])
+@pytest.mark.parametrize("failure", ["provider", "invalid-title", "replacement"])
 async def test_failed_group_title_keeps_local_title_after_one_accounted_attempt(
-    manager, invalid_title
+    manager: ChatSessionManager, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    if invalid_title:
-        adapter = StubAdapter("[title=]", usage={"input_tokens": 50, "output_tokens": 5})
-    else:
+    if failure == "provider":
         adapter = StubAdapter(error=RuntimeError("provider down"))
+    else:
+        adapter = StubAdapter(
+            "[title=]" if failure == "invalid-title" else "New title",
+            usage={"input_tokens": 50, "output_tokens": 5},
+        )
+    if failure == "replacement":
+        store = manager.set_temporary_group_title_async
+
+        async def reject_replacement(**kwargs: Any) -> str | None:
+            if kwargs.get("expected_revision") is not None:
+                raise DatabaseUnavailableError("busy")
+            return await store(**kwargs)
+
+        monkeypatch.setattr(manager, "set_temporary_group_title_async", reject_replacement)
     runtime = StubRuntime(manager, enabled=True, adapters=[adapter, StubAdapter()])
     recorder = RecordingUsageRecorder()
 
@@ -944,7 +957,7 @@ async def test_failed_group_title_keeps_local_title_after_one_accounted_attempt(
     assert runtime.adapter_calls == [("openai", "openai:main")]
     (call,) = recorder.calls
     assert (call["kind"], call["group_id"]) == ("group_title", "swr_one")
-    if invalid_title:
+    if failure != "provider":
         assert (call["usage"]["input_tokens"], call["usage"]["output_tokens"]) == (50, 5)
     else:
         assert call["status"] == "failed"

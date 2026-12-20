@@ -220,11 +220,19 @@ async def test_failed_attachment_preserves_caption_and_other_file(
         for file_id, size in (("BIG", 99999999999), ("SMALL", 15))
     }
 
+    reads: list[str] = []
+
     def files(request: httpx.Request) -> httpx.Response | None:
         if request.url.path == "/api/files.info":
             file_id = json.loads(request.content)["file"]
+            reads.append(file_id)
+            if file_id == "SMALL" and reads.count(file_id) == 1:
+                return httpx.Response(503)
             return httpx.Response(200, json={"ok": True, "file": metadata[file_id]})
         if request.url.host == "files.slack.com":
+            reads.append(request.url.path)
+            if reads.count(request.url.path) == 1:
+                return httpx.Response(503)
             return httpx.Response(200, content=b"small text file")
         return None
 
@@ -240,8 +248,8 @@ async def test_failed_attachment_preserves_caption_and_other_file(
         assert content[0] == TextBlock(type="text", text="keep this caption")
         assert len(content) == 2
         assert content[1].filename == "small.txt"
-        # The oversized file is refused on its reported size, before any download.
-        assert [r.url.path for r in h.requests if r.url.host == "files.slack.com"] == ["/small"]
+        # Refuse the oversized file before download. Retry only the current read.
+        assert reads == (["BIG", "SMALL", "SMALL"] if lookup else []) + ["/small", "/small"]
     finally:
         await h.adapter.stop()
 

@@ -9,7 +9,7 @@ from itertools import batched
 from typing import Any, Protocol, cast
 
 from core.attachments import AttachmentStore
-from core.channels._group_attachments import store_inbound_attachment
+from core.channels._group_attachments import GroupAttachmentKeyError, store_inbound_attachment
 from core.channels.adapter import (
     DeliveryProgress,
     FileData,
@@ -88,6 +88,7 @@ class TelegramTransport:
         bot: Callable[[], Any],
         attachment_store: AttachmentStore | None,
         *,
+        is_sensitive_input_text: Callable[[str], bool] | None = None,
         adopt_migration: Callable[[int, int], Awaitable[bool]] | None = None,
         retarget_keyboard: Callable[[str, str, str | None, set[str]], Awaitable[None]]
         | None = None,
@@ -95,6 +96,7 @@ class TelegramTransport:
         self._channel_id = channel_id
         self._require_bot = bot
         self._attachment_store = attachment_store
+        self._is_sensitive_input_text = is_sensitive_input_text
         self.bot_id: int | None = None
         self.record_reply_origin: _RecordReplyOrigin | None = None
         self._adopt_migration = adopt_migration
@@ -438,12 +440,25 @@ class TelegramTransport:
         """Telegram typing indicator as the engine's activity-indicator callback."""
         return self._typing_indicator(platform_target, thread_id)
 
-    async def build_media_blocks(self, raw_message: Any) -> list[ContentBlock]:
+    async def build_media_blocks(
+        self, raw_message: Any, *, quoted: bool = False
+    ) -> list[ContentBlock]:
         """Convert one raw Telegram message into canonical content blocks."""
         blocks: list[ContentBlock] = []
 
-        caption = _extract_caption(raw_message)
+        caption = _extract_caption(raw_message, include_links=True)
         if caption is not None:
+            # Quoted originals skip ingress checks. A link can hide a command name
+            # from the dispatcher or introduce a key only present in its target.
+            chat_id = getattr(raw_message, "chat_id", None)
+            if self._is_sensitive_input_text and (
+                quoted or (isinstance(chat_id, int) and chat_id < 0)
+            ):
+                plain = _extract_caption(raw_message)
+                if self._is_sensitive_input_text(caption) or (
+                    plain and plain != caption and self._is_sensitive_input_text(plain)
+                ):
+                    raise GroupAttachmentKeyError(_telegram_message_id(raw_message))
             blocks.append(TextBlock(type="text", text=caption))
 
         photo_items = getattr(raw_message, "photo", None)
@@ -510,7 +525,7 @@ class TelegramTransport:
         if not _telegram_message_has_media(replied_message):
             return None
 
-        blocks = await self.build_media_blocks(replied_message)
+        blocks = await self.build_media_blocks(replied_message, quoted=True)
         if not any(not isinstance(block, TextBlock) for block in blocks):
             return QuotedMessageFacts(
                 user_id=user_id,

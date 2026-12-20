@@ -285,7 +285,7 @@ class ChannelConversationEngine:
         return self._command_dispatcher.prepare(message_text) is not None
 
     def is_sensitive_input_text(self, text: str) -> bool:
-        """Whether an adapter must keep this text out of its durable input buffer."""
+        """Whether an adapter must protect this text as a key or secret argument."""
         return bool(detect_api_keys(text)) or self._text_carries_secret_argument(text)
 
     async def handle_inbound_text(
@@ -293,6 +293,7 @@ class ChannelConversationEngine:
         conversation: ConversationFacts,
         message_text: str,
         *,
+        rendered_text: str | None = None,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: InboundClaim | None = None,
@@ -302,7 +303,7 @@ class ChannelConversationEngine:
         prepared_command = self._command_dispatcher.prepare(message_text)
         if await self._reject_group_keys(
             conversation,
-            ((conversation, message_text),),
+            ((conversation, message_text), (conversation, rendered_text)),
             observed_context,
             command=prepared_command,
         ):
@@ -364,11 +365,13 @@ class ChannelConversationEngine:
                 return False
             return True
 
+        # Hidden link targets are content, never Command arguments or wake words.
+        content = rendered_text or message_text
         if not self._access.should_respond(conversation, (message_text,)):
             if self._config.observe_unaddressed and conversation.kind == "group":
                 return await self._enqueue_observed_message(
                     conversation,
-                    _format_observed_message(conversation, message_text),
+                    _format_observed_message(conversation, content),
                     inbox_claim=inbox_claim,
                 )
             return False
@@ -378,7 +381,7 @@ class ChannelConversationEngine:
             conversation.chat_id,
             _QueuedInboundMessage(
                 conversation=conversation,
-                message=MessageFacts(content=message_text),
+                message=MessageFacts(content=content),
                 raw_message=raw_message,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
@@ -395,8 +398,10 @@ class ChannelConversationEngine:
         *,
         quote_source: Any | None = None,
         companion_text: str | None = None,
+        rendered_companion: str | None = None,
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
+        observation_body: str | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: InboundClaim | None = None,
     ) -> bool:
@@ -423,6 +428,7 @@ class ChannelConversationEngine:
             conversation,
             (
                 (companion, normalized_companion),
+                (companion, rendered_companion),
                 *(
                     (replace(conversation, message_id=source), caption)
                     for source, caption in zip(sources, caption_texts, strict=True)
@@ -433,6 +439,18 @@ class ChannelConversationEngine:
             return False
         if not self._access.should_respond(conversation, gating_texts):
             if self._config.observe_unaddressed and conversation.kind == "group":
+                if observation_body is not None:
+                    # An adapter can supply the same one-post summary as its history.
+                    # Check this additional text without treating it as a wake word.
+                    if await self._reject_group_keys(
+                        conversation, (), ((conversation, observation_body),)
+                    ):
+                        return False
+                    return await self._enqueue_observed_message(
+                        conversation,
+                        _format_observed_message(conversation, observation_body),
+                        inbox_claim=inbox_claim,
+                    )
                 notes = []
                 for caption in gating_texts:
                     body = (
@@ -458,7 +476,9 @@ class ChannelConversationEngine:
                 messages=tuple(raw_messages),
                 message_ids=sources,
                 raw_message=quote_source,
-                companion_text=normalized_companion,
+                companion_text=rendered_companion.strip()
+                if rendered_companion
+                else normalized_companion,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
             inbox_claim,
@@ -475,15 +495,21 @@ class ChannelConversationEngine:
         *,
         command: PreparedCommand | None = None,
     ) -> bool:
+        # Actual commands go through secret argument handling at dispatch. Check
+        # plain media captions before observation or link rendering can disguise them.
         messages = {
             (facts.chat_id, facts.message_id)
-            for facts, text in (*sources, *context)
-            if facts.kind == "group" and text and detect_api_keys(text)
+            for facts, text in sources
+            if facts.kind == "group"
+            and text
+            and (
+                detect_api_keys(text) if command is not None else self.is_sensitive_input_text(text)
+            )
         }
         messages.update(
             (facts.chat_id, facts.message_id)
             for facts, text in context
-            if facts.kind == "group" and self._text_carries_secret_argument(text)
+            if facts.kind == "group" and self.is_sensitive_input_text(text)
         )
         if not messages:
             return False

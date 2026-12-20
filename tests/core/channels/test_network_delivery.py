@@ -192,12 +192,17 @@ def _connection_lost(request: httpx.Request) -> httpx.Response:
     raise httpx.ReadError("secret-url?token=credential", request=request)
 
 
+def _pool_timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.PoolTimeout("secret-url?token=credential", request=request)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("server", "method", "retryable", "retry_after", "possibly_delivered"),
     [
         (_rate_limited, "chat.postMessage", True, 7, False),
         (_rate_limited_for_a_fraction, "chat.postMessage", True, 1.5, False),
+        (_pool_timeout, "chat.postMessage", True, None, False),
         (_connection_lost, "chat.postMessage", False, None, True),
         (lambda _: httpx.Response(200, json={}), "chat.postMessage", False, None, True),
         (lambda _: httpx.Response(200, json=[]), "chat.postMessage", False, None, True),
@@ -217,6 +222,7 @@ def _connection_lost(request: httpx.Request) -> httpx.Response:
     ids=[
         "rate-limited",
         "fractional-retry-after",
+        "no-connection",
         "ambiguous-write",
         "missing-ok",
         "array",
