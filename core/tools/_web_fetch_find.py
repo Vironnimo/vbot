@@ -33,6 +33,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from urllib.parse import urljoin
 
 from core.tools.fuzzy_match import SearchText, fold_for_search
 
@@ -292,9 +293,14 @@ def _links_match(passage: str, addresses: list[str], page_url: str) -> bool:
 
     targets = {link["address"] for link in _INLINE.finditer(passage) if link["target"]}
     try:
-        return all(
-            address in targets or site_path(address, page_url) in targets for address in addresses
-        )
+        for address in addresses:
+            if address in targets:
+                continue
+            if address.startswith("#"):
+                address = urljoin(page_url, address)
+            if site_path(address, page_url) not in targets:
+                return False
+        return True
     except ValueError:
         # A malformed address can still match literally, but has no site-relative form.
         return False

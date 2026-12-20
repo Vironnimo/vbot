@@ -313,6 +313,7 @@ _ELEMENT_PAGE = """<main>
 </table>
 <ul>
 <li><a href="/group">Group name</a>: Lanthanoid</li>
+<li><a href="/iron#history">History</a> and <a href="/copper#history">Copper</a></li>
 <li><a href="/melting"><img src="data:image/png;base64,AA" alt="spark table">
  Melting point</a>: 1811 K</li>
 <li>Density of solid: 968&nbsp;kg&#8239;m&#8209;3,
@@ -340,6 +341,8 @@ _ELEMENT_PAGE = """<main>
         ("[Group name](/group): Lanthanoid", "Group name](/group)"),
         # A link of the page's own site, named with the site.
         ("[Group name](https://example.com/group): Lanthanoid", "Group name](/group)"),
+        ("[History](#history)", "History](/iron#history)"),
+        ("[Copper](#history)", None),
         # Every other character still counts.
         ("Discovery date approx 3600BC", None),
         ("Iron is a chemical elements", None),
