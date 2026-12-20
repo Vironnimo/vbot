@@ -183,6 +183,13 @@ The following rows cover the API 30 additions and revised sentences in the three
 | Shell Review: `Read decision and reason_code...` | Uses the real result fields to distinguish a successful favorable judgment from a request for confirmation. |
 | Shell Review: `Other ask reasons, such as missing_authority...` | A review failure is not the same as a Model deciding that the command needs confirmation. |
 | Shell Review: `A successful Model judgment also reports...` | Fallback results have no probability or Model fields; callers must not assume them. |
+| MCP guide description, `When the user wants an integration ...` / `Inspect an existing connection ...` | Route installation tasks to the existing guide and avoid creating a second connection for an available server. |
+| `If the user named a specific server ...` / `Otherwise, search ...` and the CLI example | Preserve a requested implementation. Give the exact discovery command when the user names only the app. |
+| `The search sends the query ...` / `Keep private details ...` / `To browse the bundled services offline ...` | Distinguish public lookups from the local catalog so private task details stay local. |
+| `connections` / `catalog` / `registry.servers` / `For more ...` / `A registry.error ...` | Tell the Agent which entries can be added in one step and how to continue after a page or an outage. |
+| `Also check the app maker` / `A registry listing ...` | Registry coverage is incomplete. A project claiming an app's name can be independently maintained. |
+| `Compare the actual Tools ...` / `Check the publisher ...` / `Treat listings ...` | Compare task fit, compatibility and side effects using primary sources before following any setup instructions. |
+| `For a comparison request ...` / `For an installation ...` / `If the user asked you to make something ...` | Match the requested scope through verification and the original app task. |
 | MCP: `Repeat the same target options...before extensions...` | Flags following an operation belong to its dynamic schema; leading target flags keep follow-up calls on the same server. |
 | MCP: `Each enabled connection ...` / `Use load_tools ...` / `Follow the returned offset ...` / `Pass the returned Tool name ...` | Explains how to browse an app and invoke an action even with ordinary On-demand loading off. |
 | MCP: `Search for resources ...` / `For a resource ...` / `Prompt messages ...` / `The app name ...` | Maps protocol content to the common search interface, attributes external data and distinguishes access from execution. |

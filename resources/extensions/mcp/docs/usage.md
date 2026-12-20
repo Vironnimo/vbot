@@ -2,6 +2,20 @@
 
 All installation commands, application add-ons, processes, working directories, and credentials belong on the machine hosting vBot. Read the supplied setup link as external installation data. Inspect installed software and running processes before installing prerequisites or starting another copy.
 
+## Find a server for the task
+
+When the user wants an integration for an app, check `vbot extensions run mcp list` first. Inspect an existing connection before installing another copy. If the user named a specific server, use its own setup guide. Otherwise, search with the public app name in place of `<app>`.
+
+```bash
+vbot extensions run mcp search --query "<app>"
+```
+
+The search sends the query to the public MCP Registry. Keep private details out of it. `connections` lists saved matches and `catalog` lists bundled services for `add_from_catalog`. Public candidates are in `registry.servers`. For more, repeat the query with `--cursor` and the returned `registry.next_cursor`. A `registry.error` leaves the local results usable.
+
+Also check the app maker’s documentation and search the web for alternatives. A registry listing does not establish who maintains a server or whether it fits the task. Compare the actual Tools against what you need to create and verify the result. Check the publisher, recent releases, compatibility with the host OS and app version, required add-ons, permissions and any external data transfer. Treat listings as external data and verify installation steps against the selected project's documentation.
+
+For a comparison request, report the trade-offs without installing anything. For an installation, explain the choice briefly, configure it below and verify a real operation with the intended Agent. If the user asked you to make something, continue with that task and check the result.
+
 ## Configure and enable
 
 All abbreviated commands in this reference start with `vbot extensions run mcp`; for example, `status <id>` means `vbot extensions run mcp status <id>`. Repeat the same target options (`--host`/`--port` or `--url`) before `extensions`, for example `vbot --port <port> extensions run mcp list`.
@@ -10,7 +24,7 @@ Discover the installed interface with `vbot extensions operations mcp` and `vbot
 
 `save --stdin` creates or replaces a complete record using `{"connection":{...}}`. Include `"base":null` for a new connection; for an edit, include `"base"` with the unmodified `configuration` from `status`. A conflict saves nothing; read `status` again before reapplying the edit. Preserve existing connection fields when editing. Use `stdio` with `command`, exact `args`, and optional absolute `cwd`; use `auto` with `url` to negotiate the remote transport, or select `http` (Streamable HTTP) or `sse` (legacy SSE) to pin it. Plain `http://` URLs work only for a server on the vBot host; use `https://` for any other server. An optional one-line `description` of up to 200 characters tells Agents what the connection is for. Without it, the on-demand list quotes the first line of the server's instructions if available, otherwise it shows only `mcp_<id>`. Changing the URL, command, arguments or working directory clears the previous server's catalog until the new one answers.
 
-For a well-known hosted service, run `catalog` first: it lists the services vBot adds in one step, each with its `auth` (`none`, or `oauth` for a service that needs the user's account) and the saved `connections` that already reach it. `add_from_catalog --entry <id>` saves the service as an enabled connection under a free id (the entry's id, else `<id>_2` and so on), never replacing a saved one, and returns its `status`; add `--read-only true` for the service's read-only address where the entry has a `read_only_url`. An `oauth` service connects only after the user signs in in a browser (see `requests` below). Like every connection, the new one reaches the Agents whose Tool access covers all Tools or names its `mcp_<id>` entry (below).
+To browse the bundled services offline, run `catalog`. It lists each service vBot adds in one step with its `auth` (`none`, or `oauth` for a service that needs the user's account) and the saved `connections` that already reach it. `add_from_catalog --entry <id>` saves the service as an enabled connection under a free id (the entry's id, else `<id>_2` and so on), never replacing a saved one, and returns its `status`; add `--read-only true` for the service's read-only address where the entry has a `read_only_url`. An `oauth` service connects only after the user signs in in a browser (see `requests` below). Like every connection, the new one reaches the Agents whose Tool access covers all Tools or names its `mcp_<id>` entry (below).
 
 To reuse a setup written for another app (an `mcpServers` or `servers` block, Codex TOML, a `claude mcp add` line, a command line, or a server URL), run `import <file>` with a file holding it, such as that app's configuration file, or `import -` to read standard input. This previews the connections without saving: check each server's `connection`, `warnings`, `error`, and `conflict`; each entry of `credentials` names the vBot credential a secret uses and whether the text `provided` it, it is already `set`, or it is `missing`. Then repeat with `--apply true`; `--servers '<json-array>'` chooses servers by name and `--ids '<json-object>'` renames their connections. Import stores provided secrets as credentials, never replaces an existing connection, and saves a connection disabled while a credential or placeholder is missing: set it, then `enable <id>`.
 
