@@ -149,6 +149,19 @@ export function validateInput(
 
 function fieldProblem(field, value) {
   if (field.kind === 'boolean') return '';
+  // An integer constant may already have been rounded by JSON.parse, even
+  // when the option index and its label are distinct. Check only selections.
+  if (field.kind === 'select' || field.kind === 'multiselect') {
+    const indices = field.kind === 'select' ? [value] : (value ?? []);
+    for (const index of indices) {
+      const choice = field.options[index]?.const;
+      if (
+        typeof choice === 'number' &&
+        Math.abs(choice) > Number.MAX_SAFE_INTEGER
+      )
+        return t('extensions.inputIntegerRange');
+    }
+  }
   if (field.kind === 'multiselect') {
     const count = Array.isArray(value) ? value.length : 0;
     if (!count && !field.required) return '';
@@ -225,6 +238,8 @@ export function inputResponse(
   const content = {};
   for (const field of inputFields(request)) {
     const value = drafts[field.key];
+    const problem = fieldProblem(field, value);
+    if (problem) throw new Error(problem);
     if (field.kind === 'boolean') content[field.key] = value === true;
     else if (field.kind === 'multiselect') {
       const chosen = field.options.filter((item) =>
@@ -235,11 +250,8 @@ export function inputResponse(
     } else if (value === undefined || value === '') continue;
     else if (field.kind === 'select')
       content[field.key] = field.options[value].const;
-    else if (field.kind === 'number') {
-      const problem = numberProblem(field, value);
-      if (problem) throw new Error(problem);
-      content[field.key] = Number(value);
-    } else if (field.kind === 'json') content[field.key] = JSON.parse(value);
+    else if (field.kind === 'number') content[field.key] = Number(value);
+    else if (field.kind === 'json') content[field.key] = JSON.parse(value);
     else if (field.format === 'date-time') {
       content[field.key] = dateTimeChoice(
         field,

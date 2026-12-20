@@ -24,6 +24,26 @@ it('sends exact integers only within the safe range', () => {
     expect(validateInput(request, { id }).id).toBeTruthy();
     expect(() => inputResponse(request, { id })).toThrow();
   }
+
+  const choices = JSON.parse(
+    '[42,9007199254740992,9007199254740993,-9007199254740993]',
+  );
+  request.payload.requestedSchema.properties = {
+    one: { type: 'integer', oneOf: choices.map((value) => ({ const: value })) },
+    many: { type: 'array', items: { type: 'integer', enum: choices } },
+  };
+  for (const drafts of [{ one: '2' }, { many: ['0', '3'] }]) {
+    expect(Object.keys(validateInput(request, drafts))).toEqual(
+      Object.keys(drafts),
+    );
+    expect(() => inputResponse(request, drafts)).toThrow();
+  }
+  const valid = { one: '0', many: ['0'] };
+  expect(validateInput(request, valid)).toEqual({});
+  expect(inputResponse(request, valid).content).toEqual({
+    one: 42,
+    many: [42],
+  });
 });
 
 describe('Extension input date and time', () => {
