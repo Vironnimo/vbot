@@ -213,7 +213,11 @@
       };
     });
     const catalogIds = new Set(options.map((option) => option.value));
-    for (const modelId of Object.keys(overrides)) {
+    // The scope remains selected when its last override is removed.
+    const scopes = new Set(
+      [...Object.keys(overrides), selectedModelId].filter(Boolean),
+    );
+    for (const modelId of scopes) {
       if (!catalogIds.has(modelId)) {
         options.push({
           value: modelId,

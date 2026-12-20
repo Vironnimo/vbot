@@ -269,14 +269,17 @@ describe('OpenRouterRoutingSettings', () => {
     clickButton('Global routing');
     clickOption('retired/model');
 
-    expect(
-      document
-        .querySelector(
-          '[aria-label="Use a routing override for retired/model"]',
-        )
-        .getAttribute('aria-checked'),
-    ).toBe('true');
+    const override = document.querySelector(
+      '[aria-label="Use a routing override for retired/model"]',
+    );
+    expect(override.getAttribute('aria-checked')).toBe('true');
     expect(document.body.textContent).toContain('deepinfra');
+    override.click();
+    flushSync();
+    expect(override.getAttribute('aria-checked')).toBe('false');
+    expect(
+      document.getElementById('openrouter-routing-model').textContent,
+    ).toContain('retired/model');
   });
 
   // An empty or failed catalog read is not repeated at once; the next
