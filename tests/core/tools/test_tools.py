@@ -531,6 +531,21 @@ def test_results_block_keeps_titled_items_with_bounded_text_and_web_links() -> N
     assert block["items"][1] == {"title": "Second"}
 
 
+def test_file_diffs_distinguish_changes_to_line_endings() -> None:
+    context = make_context("probe")
+    for before, after, old, new in [
+        ("\n", "\r\n", "LF", "CRLF"),
+        ("\r\n", "\n", "CRLF", "LF"),
+        ("", "\n", "no EOL", "LF"),
+        ("\n", "", "LF", "no EOL"),
+    ]:
+        change = context.add_display_file_change("a", "updated", "Nord" + before, "Nord" + after)
+        assert change["added"] == change["removed"] == 1
+        assert change["hunks"][0]["lines"] == [f"-Nord ⟨{old}⟩", f"+Nord ⟨{new}⟩"]
+    ordinary = context.add_display_file_change("a", "updated", "Nord\r\n", "South\r\n")
+    assert ordinary["hunks"][0]["lines"] == ["-Nord", "+South"]
+
+
 def test_detail_blocks_follow_the_built_then_recorded_order_and_show_an_unnoticed_failure() -> None:
     display = ToolDisplay(
         detail_builder=lambda arguments, _result: (

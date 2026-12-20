@@ -161,7 +161,10 @@ def docx_bytes(body_xml: str, *, strict: bool = False) -> bytes:
 
 
 def xlsx_bytes(
-    *, worksheet_target: str | None = "worksheets/sheet1.xml", extra_rows: str = ""
+    *,
+    worksheet_target: str | None = "worksheets/sheet1.xml",
+    extra_rows: str = "",
+    missing_sheet: bool = False,
 ) -> bytes:
     """A one-sheet workbook; ``worksheet_target=None`` omits the workbook parts."""
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -180,16 +183,18 @@ def xlsx_bytes(
             f"{extra_rows}</sheetData></worksheet>",
         )
         if worksheet_target is not None:
+            missing = '<sheet name="South" sheetId="2" r:id="rId2"/>' if missing_sheet else ""
             archive.writestr(
                 "xl/workbook.xml",
                 f'<workbook xmlns="{main}" xmlns:r="http://schemas.openxmlformats.org/'
                 'officeDocument/2006/relationships"><sheets>'
-                '<sheet name="People" sheetId="1" r:id="rId1"/></sheets></workbook>',
+                f'<sheet name="People" sheetId="1" r:id="rId1"/>{missing}</sheets></workbook>',
             )
             archive.writestr(
                 "xl/_rels/workbook.xml.rels",
                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
                 f'relationships"><Relationship Id="rId1" Target="{worksheet_target}"/>'
+                '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>'
                 "</Relationships>",
             )
     return buffer.getvalue()
@@ -199,7 +204,29 @@ def ipynb_bytes() -> bytes:
     notebook = {
         "cells": [
             {"cell_type": "markdown", "source": ["# Title\n", "intro"]},
-            {"cell_type": "code", "source": "print('hi')"},
+            {
+                "cell_type": "code",
+                "source": "print('hi')",
+                "outputs": [
+                    {"output_type": "stream", "name": "stdout", "text": ["saved", " text"]},
+                    {
+                        "output_type": "execute_result",
+                        "data": {"text/plain": "value42", "image/png": "ignored"},
+                    },
+                    {
+                        "output_type": "error",
+                        "ename": "ValueError",
+                        "evalue": "ProbeSouth",
+                        "traceback": ["line 1", "ValueError: ProbeSouth"],
+                    },
+                    {
+                        "output_type": "error",
+                        "ename": "OSError",
+                        "evalue": "ProbeFallback",
+                        "traceback": [],
+                    },
+                ],
+            },
         ]
     }
     return json.dumps(notebook).encode("utf-8")

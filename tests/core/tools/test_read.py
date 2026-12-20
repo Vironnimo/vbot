@@ -1202,6 +1202,20 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     assert len(speech.calls) == 1
     script = await registry.dispatch(replace(ctx, programmatic=True), {"path": "voice.mp3"})
     assert script["data"] == {"content": transcript}
+    speech._text = "updated\nnew ending"
+    refreshed = await registry.dispatch(ctx, {"path": "voice.mp3"})
+    assert content(refreshed).endswith(speech._text)
+    speech._text = "different\nother ending"
+    for programmatic in (False, True):
+        first_line = await registry.dispatch(
+            replace(ctx, programmatic=programmatic), {"path": "voice.mp3", "offset": 1, "limit": 1}
+        )
+        assert "updated" in content(first_line)
+        section = await registry.dispatch(
+            replace(ctx, programmatic=programmatic), {"path": "voice.mp3", "offset": 2}
+        )
+        assert content(section).endswith("new ending")
+    assert len(speech.calls) == 3
 
 
 @pytest.mark.asyncio
@@ -1264,9 +1278,12 @@ async def test_failed_read_does_not_stamp_the_file(
 
 
 _DOCX_BODY = (
-    "<w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:t> World</w:t></w:r></w:p>"
+    '<w:p><w:pPr><w:tabs><w:tab w:pos="120"/></w:tabs></w:pPr>'
+    "<w:r><w:t>Hello</w:t></w:r><w:r><w:t> World</w:t></w:r></w:p>"
     "<w:p><w:r><w:t>Line</w:t><w:tab/><w:t>Two</w:t></w:r></w:p>"
+    "<w:p><w:r><w:t>QA</w:t><w:noBreakHyphen/><w:t>42</w:t></w:r></w:p>"
 )
+_WORD = "(Word document)]:\nHello World\nLine\tTwo\nQA\u201142"
 _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
 
 
@@ -1276,17 +1293,15 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
     [
         # A rendering, not editable source: no line number gutter. Extensions match
         # in any case.
-        ("report.DOCX", docx_bytes(_DOCX_BODY), "(Word document)]:\nHello World\nLine\tTwo"),
-        (
-            "strict.docx",
-            docx_bytes(_DOCX_BODY, strict=True),
-            "(Word document)]:\nHello World\nLine\tTwo",
-        ),
+        ("report.DOCX", docx_bytes(_DOCX_BODY), _WORD),
+        ("strict.docx", docx_bytes(_DOCX_BODY, strict=True), _WORD),
         (
             "nb.ipynb",
             ipynb_bytes(),
             "(Jupyter notebook)]:\n# Cell 1 [markdown]\n# Title\nintro\n\n# Cell 2 [code]\n"
-            "print('hi')",
+            "print('hi')\n\n# Output of cell 2\nsaved text\n\n# Output of cell 2\nvalue42"
+            "\n\n# Output of cell 2\nline 1\nValueError: ProbeSouth"
+            "\n\n# Output of cell 2\nOSError: ProbeFallback",
         ),
         (
             "paper.pdf",
@@ -1318,6 +1333,18 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
             xlsx_bytes(worksheet_target=None),
             f"(Excel spreadsheet)]:\n# Sheet: sheet1\n{_SHEET}",
         ),
+        (
+            "implicit.xlsx",
+            xlsx_bytes(
+                extra_rows=(
+                    '<row><c t="s"><v>1</v></c><c t="s"><v>0</v></c></row>'
+                    '<row><c r="C7"><v>3</v></c><c><v>4</v></c>'
+                    '<c r="IW7"><v>257</v></c><c><v>258</v></c></row>'
+                )
+            ),
+            f"(Excel spreadsheet)]:\n# Sheet: People\n{_SHEET}\nAge\tName\n"
+            "\t\t3\t4\tIW7=257\tIX7=258",
+        ),
     ],
     ids=[
         "docx",
@@ -1328,6 +1355,7 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         "scanned_pdf",
         *[f"xlsx_target_{index}" for index in range(5)],
         "xlsx_without_workbook",
+        "xlsx_implicit_columns",
     ],
 )
 async def test_documents_are_read_as_their_extracted_text(
@@ -1338,6 +1366,36 @@ async def test_documents_are_read_as_their_extracted_text(
     result = await read(tmp_path, {"path": name})
 
     assert content(result) == f"[Extracted text from {name} {expected}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cells(
+    tmp_path: Path,
+    programmatic: bool,
+) -> None:
+    path = tmp_path / "partial.xlsx"
+    extra = (
+        '<row r="3"><c t="s"><v>-1</v></c><c t="s"><v>-2</v></c>'
+        '<c t="s"><v>2</v></c><c t="s"><v>0_1</v></c><c t="s"><v>\u0661</v></c>'
+        '<c t="s"><v>00</v></c><c t="s"><v>+001</v></c></row>'
+    )
+    path.write_bytes(xlsx_bytes(extra_rows=extra, missing_sheet=True))
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    result = await read(tmp_path, {"path": path.name}, context=ctx)
+    assert result["data"]["content"].endswith("\n\t\t\t\t\tName\tAge")
+    for part in ("South", "People!A3", "People!B3", "People!C3", "People!D3", "People!E3"):
+        assert part in result["data"]["note"]
+    for pattern in ("South", "Bob"):
+        search = await read(tmp_path, {"path": path.name, "pattern": pattern}, context=ctx)
+        assert search["data"]["search_complete"] is False
+        assert "South" in search["data"]["note"]
+        assert ("Bob\t42" in search["data"]["content"]) == (pattern == "Bob")
+        if programmatic and pattern == "South":
+            assert search["data"]["content"] == ""
+    path.write_bytes(xlsx_bytes(worksheet_target="worksheets/missing.xml"))
+    failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
+    assert "People" in failure(failed, "document_unreadable")
 
 
 @pytest.mark.asyncio

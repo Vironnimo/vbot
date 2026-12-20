@@ -16,8 +16,11 @@ from __future__ import annotations
 import json
 import posixpath
 import zlib
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
+from string import ascii_letters
 from threading import RLock
 from xml.etree import ElementTree
 
@@ -164,7 +167,15 @@ def ensure_document_input_size(size_bytes: int) -> int:
     return _MAX_DOCUMENT_EXTRACTED_BYTES
 
 
-def extract_document_text(data: bytes, kind: str) -> str:
+@dataclass(frozen=True)
+class ExtractedDocument:
+    """Keep extraction problems separate from the searchable document text."""
+
+    text: str
+    warning: str = ""
+
+
+def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     """Render document bytes as plain text.
 
     ``kind`` is one that ``detect_extractable_document`` returned for the file.
@@ -172,12 +183,12 @@ def extract_document_text(data: bytes, kind: str) -> str:
     budget = _ExtractionBudget()
     if kind == "pdf":
         budget.consume(len(data))
-        return _extract_pdf(data, budget)
+        return ExtractedDocument(_extract_pdf(data, budget))
     if kind == "ipynb":
         budget.consume(len(data))
-        return _extract_ipynb(data)
+        return ExtractedDocument(_extract_ipynb(data))
     if kind == "docx":
-        return _extract_docx(data, budget)
+        return ExtractedDocument(_extract_docx(data, budget))
     return _extract_xlsx(data, budget)
 
 
@@ -250,6 +261,23 @@ def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _notebook_text(value: object) -> str:
+    if isinstance(value, list):
+        return "".join(part for part in value if isinstance(part, str))
+    return value if isinstance(value, str) else ""
+
+
+def _notebook_error(output: dict[str, object]) -> str:
+    # Unlike a stream's text fragments, traceback entries are distinct lines.
+    trace = output.get("traceback")
+    if isinstance(trace, list):
+        text = "\n".join(line for line in trace if isinstance(line, str))
+        if text.strip():
+            return text
+    parts = (_notebook_text(output.get(key)) for key in ("ename", "evalue"))
+    return ": ".join(part for part in parts if part)
+
+
 def _extract_ipynb(data: bytes) -> str:
     """Render a notebook as ``# Cell N [type]`` blocks joined by blank lines."""
     try:
@@ -271,12 +299,24 @@ def _extract_ipynb(data: bytes) -> str:
         if not isinstance(cell, dict):
             continue
         cell_type = cell.get("cell_type", "unknown")
-        source = cell.get("source", "")
-        if isinstance(source, list):
-            source = "".join(part for part in source if isinstance(part, str))
-        elif not isinstance(source, str):
-            source = ""
+        source = _notebook_text(cell.get("source"))
         blocks.append(f"# Cell {index} [{cell_type}]\n{source}")
+        outputs = cell.get("outputs")
+        if not isinstance(outputs, list):
+            continue
+        for output in outputs:
+            if not isinstance(output, dict):
+                continue
+            if output.get("output_type") == "stream":
+                text = _notebook_text(output.get("text"))
+            elif output.get("output_type") == "error":
+                text = _notebook_error(output)
+            elif isinstance(bundle := output.get("data"), dict):
+                text = _notebook_text(bundle.get("text/plain"))
+            else:
+                continue
+            if text:
+                blocks.append(f"# Output of cell {index}\n{text}")
 
     return "\n\n".join(blocks)
 
@@ -334,22 +374,51 @@ def _extract_docx(data: bytes, budget: _ExtractionBudget) -> str:
         if root.tag == f"{{{_STRICT_WORDPROCESSING_NS}}}document"
         else _WORDPROCESSING_NS
     )
-    for paragraph in root.iter(f"{{{namespace}}}p"):
+    paragraph_tag = f"{{{namespace}}}p"
+    skip = {paragraph_tag, f"{{{namespace}}}pPr", f"{{{namespace}}}rPr"}
+    controls = {
+        f"{{{namespace}}}tab": "\t",
+        f"{{{namespace}}}noBreakHyphen": "\u2011",
+        f"{{{namespace}}}br": "\n",
+        f"{{{namespace}}}cr": "\n",
+    }
+    for paragraph in root.iter(paragraph_tag):
         pieces: list[str] = []
-        for node in paragraph.iter():
-            tag = _local_name(node.tag)
-            if tag == "t":
+        # A tab in paragraph properties defines a stop. A paragraph inside a
+        # text box has its own turn. Keep text in other runs such as math.
+        pending = list(reversed(paragraph))
+        while pending:
+            node = pending.pop()
+            if _local_name(node.tag) == "t":
                 pieces.append(node.text or "")
-            elif tag == "tab":
-                pieces.append("\t")
-            elif tag in ("br", "cr"):
-                pieces.append("\n")
+            elif node.tag in controls:
+                pieces.append(controls[node.tag])
+            elif node.tag not in skip:
+                pending.extend(reversed(node))
         paragraphs.append("".join(pieces))
 
     return "\n".join(paragraphs)
 
 
-def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> str:
+@dataclass
+class _Unreadable:
+    """Bound the examples in an extraction warning even for damaged exports."""
+
+    examples: list[str] = field(default_factory=list)
+    count: int = 0
+
+    def add(self, name: str) -> None:
+        self.count += 1
+        if len(self.examples) < 12:
+            label = name if len(name) <= 80 else name[:80] + "..."
+            self.examples.append(json.dumps(label, ensure_ascii=False))
+
+    def summary(self) -> str:
+        extra = self.count - len(self.examples)
+        return ", ".join(self.examples) + (f" and {extra} more" if extra else "")
+
+
+def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     """Render each worksheet as tab-separated rows, sheets separated by headers."""
     shared_strings = _load_shared_strings(data, budget)
     sheets = _resolve_worksheet_targets(data, budget)
@@ -358,18 +427,40 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> str:
     # expanded text independently of the archive before paging or searching.
     output = _ExtractionBudget()
     rendered_sheets: list[str] = []
+    missing = _Unreadable()
+    invalid = _Unreadable()
     for sheet_name, member in sheets:
-        sheet_xml = _read_zip_member(data, member, budget)
-        if sheet_xml is None:
+        try:
+            sheet_xml = _read_zip_member(data, member, budget) if member else None
+            if sheet_xml is None:
+                missing.add(sheet_name)
+                continue
+            root = _parse_xml(sheet_xml)
+        except ExtractionLimitExceededError:
+            raise
+        except ExtractionError:
+            missing.add(sheet_name)
             continue
         body = "\n".join(
-            _render_row_cells(row, shared_strings, output)
-            for row in _parse_xml(sheet_xml).iter()
-            if _local_name(row.tag) == "row"
+            _render_row_cells(row, number, sheet_name, shared_strings, output, invalid)
+            for number, row in _worksheet_rows(root)
         )
         rendered_sheets.append(f"# Sheet: {sheet_name}\n{body}")
 
-    return "\n\n".join(rendered_sheets)
+    if missing.count and not rendered_sheets:
+        raise ExtractionError(
+            "no readable worksheet", cause=f"no worksheet could be read ({missing.summary()})"
+        )
+    problems = []
+    if missing.count:
+        problems.append(f"unreadable sheets {missing.summary()}")
+    if invalid.count:
+        problems.append(f"invalid text references left blank at {invalid.summary()}")
+    warning = ""
+    if problems:
+        warning = "Workbook extraction is partial (" + ", ".join(problems) + ")."
+        warning += " Use an intact copy to check the missing content."
+    return ExtractedDocument("\n\n".join(rendered_sheets), warning)
 
 
 def _load_shared_strings(data: bytes, budget: _ExtractionBudget) -> list[str]:
@@ -398,10 +489,12 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[t
     """
     workbook = _read_zip_member(data, "xl/workbook.xml", budget)
     relationships = _read_zip_member(data, "xl/_rels/workbook.xml.rels", budget)
-    if workbook is None or relationships is None:
+    if workbook is None:
         return _fallback_worksheet_targets(data)
 
-    relationship_targets = _relationship_targets(_parse_xml(relationships))
+    relationship_targets = (
+        _relationship_targets(_parse_xml(relationships)) if relationships is not None else {}
+    )
     sheets: list[tuple[str, str]] = []
     for sheet in _parse_xml(workbook).iter():
         if _local_name(sheet.tag) != "sheet":
@@ -409,12 +502,12 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[t
         name = sheet.attrib.get("name", "Sheet")
         relationship_id = _sheet_relationship_id(sheet.attrib)
         target = relationship_targets.get(relationship_id) if relationship_id else None
-        if target is None:
-            continue
-        member = posixpath.normpath(posixpath.join("/xl", target)).lstrip("/")
+        member = posixpath.normpath(posixpath.join("/xl", target)).lstrip("/") if target else ""
         sheets.append((name, member))
 
-    return sheets or _fallback_worksheet_targets(data)
+    if not any(member for _, member in sheets):
+        sheets.extend(_fallback_worksheet_targets(data))
+    return sheets
 
 
 def _sheet_relationship_id(attributes: dict[str, str]) -> str | None:
@@ -452,25 +545,57 @@ def _fallback_worksheet_targets(data: bytes) -> list[tuple[str, str]]:
     return [(Path(member).stem, member) for member in sorted(members)]
 
 
+def _worksheet_rows(root: ElementTree.Element) -> Iterator[tuple[int, ElementTree.Element]]:
+    """Infer row numbers for labels on sparse or unreadable implicit cells."""
+    number = 0
+    for row in root.iter():
+        if _local_name(row.tag) != "row":
+            continue
+        label = row.attrib.get("r", "")
+        if not label:
+            for cell in row:
+                if _local_name(cell.tag) == "c" and (address := cell.attrib.get("r")):
+                    label = address.lstrip(ascii_letters)
+                    break
+        number = int(label) if len(label) <= 7 and label.isdecimal() else number + 1
+        yield number, row
+
+
 def _render_row_cells(
-    row: ElementTree.Element, shared_strings: list[str], output: _ExtractionBudget
+    row: ElementTree.Element,
+    number: int,
+    sheet_name: str,
+    shared_strings: list[str],
+    output: _ExtractionBudget,
+    invalid: _Unreadable,
 ) -> str:
     cells_by_column: dict[int, str] = {}
     outside: list[str] = []
     max_column = 0
+    column = 0
     for cell in row:
         if _local_name(cell.tag) != "c":
             continue
-        column = _column_index(cell.attrib.get("r", ""))
-        if column == 0:
-            continue
+        address = cell.attrib.get("r")
+        if address:
+            explicit = _column_index(address)
+            if not explicit:
+                continue
+            column = explicit
+        else:
+            column += 1
         value = _cell_text(cell, shared_strings)
+        if not address and (value is None or column > _MAX_COLUMNS):
+            address = f"{_column_name(column)}{number}"
+        if value is None:
+            invalid.add(f"{sheet_name}!{address}")
+            value = ""
         output.consume(len(value.encode("utf-8")))
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
-            if value:
-                outside.append(f"{cell.attrib['r']}={value}")
-                output.consume(len(cell.attrib["r"].encode("utf-8")) + 2)
+            if value and address:
+                output.consume(len(address.encode("utf-8")) + 2)
+                outside.append(f"{address}={value}")
             continue
         cells_by_column[column] = value
         max_column = max(max_column, column)
@@ -480,7 +605,7 @@ def _render_row_cells(
     return "\t".join([*fields, *outside])
 
 
-def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str:
+def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | None:
     cell_type = cell.attrib.get("t")
     value = ""
     inline = ""
@@ -497,26 +622,42 @@ def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str:
     if not value and formula:
         return "=" + formula
     if cell_type == "s":
+        # Python int also accepts digit separators and non-ASCII numerals.
+        digits = value.strip(" \t\r\n").removeprefix("+")
+        if not digits.isascii() or not digits.isdecimal():
+            return None
         try:
-            return shared_strings[int(value)]
-        except ValueError, IndexError:
-            return ""
+            index = int(digits.lstrip("0") or "0")
+        except ValueError:
+            return None
+        return shared_strings[index] if index < len(shared_strings) else None
     if cell_type == "inlineStr":
         return inline
     return value
 
 
+def _column_name(column: int) -> str:
+    name = ""
+    while column:
+        column, letter = divmod(column - 1, 26)
+        name = chr(ord("A") + letter) + name
+    return name
+
+
 def _column_index(cell_reference: str) -> int:
     """Convert a cell ref like ``B12`` to a 1-based column index (``2``)."""
     index = 0
-    for character in cell_reference:
-        if not character.isalpha():
+    for position, character in enumerate(cell_reference):
+        if not character.isascii() or not character.isalpha():
             break
+        if position >= 3:
+            return 0
         index = index * 26 + (ord(character.upper()) - ord("A") + 1)
     return index
 
 
 __all__ = [
+    "ExtractedDocument",
     "ExtractionError",
     "ExtractionLimitExceededError",
     "detect_extractable_document",

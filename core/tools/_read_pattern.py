@@ -6,11 +6,12 @@ import asyncio
 import io
 import json
 import re
+import sys
 import time
 from collections import deque
 from collections.abc import Buffer, Generator, Iterable, Iterator
 from contextlib import closing
-from itertools import chain
+from itertools import chain, islice
 from typing import IO, override
 
 from core.tools._read_programmatic import _Content
@@ -295,6 +296,8 @@ def _render_matches(
             "give the line to start searching at"
         )
     limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
+    window = arguments.get("lines")
+    end_hint = f", view_range={window}" if window is not None else ""
     max_lines = limit or DEFAULT_LINE_LIMIT
     plain = _Content() if programmatic else None
     plain_lines = 0
@@ -328,7 +331,7 @@ def _render_matches(
             continuation = f"{number}:{character + _MATCH_LINE_CHARACTERS}"
             text = (
                 f"{text[:_MATCH_LINE_CHARACTERS]} [line continues; read "
-                f'offset="{continuation}" for the rest]'
+                f'offset="{continuation}"{end_hint} for the rest]'
             )
         invalid_at = text.find(_INVALID_UTF8)
         text = text.replace(_INVALID_UTF8, "\ufffd")
@@ -349,7 +352,15 @@ def _render_matches(
         # character so following next_offset cannot skip or repeat text.
         resume_at = continuation
 
-    context_start = position.line - context
+    if window is not None:
+        # Keep both matches and their context inside a closed source window.
+        first_line, end_line = window
+        lines = islice(lines, min(end_line, sys.maxsize))
+        context_start = max(first_line, position.line - context)
+        scope = f" in lines {position.line}-{end_line}"
+    else:
+        context_start = position.line - context
+        scope = f" from line {position.line} on" if position.line > 1 else ""
     deadline = time.monotonic() + _SEARCH_SECONDS
     unsearched_line = 1
     incomplete = ""
@@ -399,7 +410,6 @@ def _render_matches(
             note=(incomplete + note).strip() or None,
             invalid_utf8=plain.invalid_utf8,
         )
-    scope = f" from line {position.line} on" if position.line > 1 else ""
     quoted = json.dumps(pattern, ensure_ascii=False)
     if len(quoted.encode("utf-8")) > 4096:
         quoted = _truncate_utf8(quoted, 4096) + '..."'
@@ -424,7 +434,8 @@ def _render_matches(
         )
         if isinstance(resume_at, int):
             output += (
-                f"[Output stopped before line {resume_at}. Use offset={resume_at} to continue.]"
+                f"[Output stopped before line {resume_at}. "
+                f"Use offset={resume_at}{end_hint} to continue.]"
             )
         if len(output.encode("utf-8")) <= MAX_FILE_BYTES or not shown:
             return ReadPage(output, resume_at, search_incomplete=bool(incomplete))

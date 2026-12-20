@@ -72,16 +72,22 @@ def display_file_diff(
             removed += 0 if tag == "equal" else i2 - i1
             added += 0 if tag == "equal" else j2 - j1
             if tag == "equal":
-                marked = [(" ", line) for line in old[i1:i2]]
+                sides = [(" ", old, i1, i2, new, j1, j2)]
             else:
-                marked = [("-", line) for line in old[i1:i2]]
-                marked += [("+", line) for line in new[j1:j2]]
-            for marker, line in marked:
-                if shown >= line_budget:
-                    omitted += 1
-                    continue
-                lines.append(marker + _display_line(line))
-                shown += 1
+                sides = [("-", old, i1, i2, new, j1, j2), ("+", new, j1, j2, old, i1, i2)]
+            for marker, source, start, stop, other, other_start, other_stop in sides:
+                count = min(stop - start, max(0, line_budget - shown))
+                for offset in range(count):
+                    # Compare corresponding replacement lines. Where one side
+                    # is longer, the shorter side's last ending is the baseline.
+                    counterpart = (
+                        other[min(other_start + offset, other_stop - 1)]
+                        if tag == "replace"
+                        else None
+                    )
+                    lines.append(marker + _display_line(source[start + offset], counterpart))
+                shown += count
+                omitted += stop - start - count
         if lines:
             first = group[0]
             hunks.append({"old_start": first[1] + 1, "new_start": first[3] + 1, "lines": lines})
@@ -101,8 +107,18 @@ def display_diff_line_count(change: JsonObject) -> int:
     return sum(len(hunk.get("lines", ())) for hunk in hunks if isinstance(hunk, dict))
 
 
-def _display_line(line: str) -> str:
+def _ending(line: str) -> str:
+    if line.endswith("\n"):
+        return "CRLF" if line.endswith("\r\n") else "LF"
+    return "CR" if line.endswith("\r") else "no EOL"
+
+
+def _display_line(line: str, counterpart: str | None) -> str:
     text = line.rstrip("\r\n")
-    if len(text) <= MAX_DISPLAY_DIFF_LINE_LENGTH:
-        return text
-    return f"{text[: MAX_DISPLAY_DIFF_LINE_LENGTH - 1]}…"
+    suffix = ""
+    if counterpart is not None and (ending := _ending(line)) != _ending(counterpart):
+        suffix = f" ⟨{ending}⟩"
+    limit = MAX_DISPLAY_DIFF_LINE_LENGTH - len(suffix)
+    if len(text) > limit:
+        text = f"{text[: limit - 1]}…"
+    return text + suffix

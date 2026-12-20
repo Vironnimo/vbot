@@ -600,6 +600,13 @@ def make_read_handler(
         async def check_ssh_access() -> None:
             await context.revalidate_permissions(force_refresh=True)
 
+        # Line 1 addresses an existing transcript, but has no effect on the
+        # file read itself (even a whole-image read or directory listing).
+        positioned = "offset" in arguments or "character" in arguments
+        if arguments.get("offset") == 1:
+            arguments = arguments.copy()
+            del arguments["offset"]
+
         observation = None
         if context.ssh_directory is None:
             prepared = await run_tool_worker(prepare_read, context, arguments)
@@ -615,9 +622,8 @@ def make_read_handler(
                 prepared.label,
                 prepared.digest,
             )
-            transcript = (
-                transcripts.get(key) if "offset" in arguments or "character" in arguments else None
-            )
+            transcript = transcripts.get(key) if positioned else None
+            fresh = transcript is None
             if transcript is None:
                 recognized = await _read_audio(speech_service, prepared)
                 if isinstance(recognized, str):
@@ -626,6 +632,8 @@ def make_read_handler(
                     if observation is not None:
                         await check_ssh_access()
                     return recognized
+            else:
+                transcripts.move_to_end(key)
             result = await run_tool_worker(
                 _transcription_page, prepared, transcript, arguments, context
             )
@@ -633,11 +641,14 @@ def make_read_handler(
                 await check_ssh_access()
             if not result.get("ok"):
                 return result
-            if result["data"].get("next_offset") is not None and len(transcript) <= 2_000_000:
-                transcripts[key] = transcript
-                transcripts.move_to_end(key)
-                if len(transcripts) > 8:
-                    transcripts.popitem(last=False)
+            if fresh:
+                # A completed read supersedes an older paged version too. A
+                # continuation still rendering that version must not restore it.
+                transcripts.pop(key, None)
+                if len(transcript) <= 2_000_000:
+                    transcripts[key] = transcript
+                    if len(transcripts) > 8:
+                        transcripts.popitem(last=False)
             if result.get("ok") is True and prepared.stamp is not None:
                 file_state.record_tool_read(context, prepared.resolved, prepared.stamp)
         else:
@@ -672,7 +683,7 @@ def _read_extracted_document(
     layer) becomes an explicit note.
     """
     try:
-        extracted = extract_document_text(raw, kind)
+        document = extract_document_text(raw, kind)
     except ExtractionLimitExceededError as error:
         return tool_failure(
             "document_too_large",
@@ -682,29 +693,43 @@ def _read_extracted_document(
     except ExtractionError as error:
         if not identified:
             return None
+        recovery = (
+            "Ask the user for an intact workbook."
+            if kind == "xlsx"
+            else "Report the file to the user instead of retrying."
+        )
         return tool_failure(
             "document_unreadable",
             f"The text of {label} cannot be extracted. "
-            f"{unreadable_document_problem(kind, error, len(raw))} "
-            "Report the file to the user instead of retrying.",
+            f"{unreadable_document_problem(kind, error, len(raw))} {recovery}",
         )
+
+    def success(data: JsonObject) -> JsonObject:
+        result = tool_success(data)
+        return with_call_note(result, document.warning) if document.warning else result
 
     header = f"[Extracted text from {label} ({document_label(kind)})]:"
     try:
         if arguments.get("pattern") is not None:
             page = render_matching_text(
-                extracted, arguments, label, prefix=f"{header}\n", programmatic=programmatic
+                document.text,
+                arguments,
+                f"the readable part of {label}" if document.warning else label,
+                prefix=f"{header}\n",
+                programmatic=programmatic,
             )
-            return tool_success(page.data())
+            if document.warning:
+                page = replace(page, search_incomplete=True)
+            return success(page.data())
         if programmatic:
-            return tool_success(program.read_text(extracted, arguments))
+            return success(program.read_text(document.text, arguments))
         position = read_position(arguments)
         limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
     except ValueError as error:
         return tool_failure("invalid_arguments", str(error))
 
     page = render_text_page(
-        extracted,
+        document.text,
         position.line,
         limit,
         number=False,
@@ -713,7 +738,7 @@ def _read_extracted_document(
     )
     if not page.content.strip():
         page = replace(page, content="(no extractable text)")
-    return tool_success(page.prefixed(f"{header}\n").data())
+    return success(page.prefixed(f"{header}\n").data())
 
 
 def _read_image(
@@ -938,7 +963,7 @@ def _read_line_range_facts(
 ) -> tuple[JsonObject, ...]:
     """Describe an explicitly bounded read without coupling the UI to read arguments."""
     arguments = _normalized_for_display(arguments)
-    if "offset" not in arguments and "limit" not in arguments:
+    if arguments.get("offset", 1) == 1 and "limit" not in arguments and "lines" not in arguments:
         return ()
 
     raw_offset = arguments.get("offset", 1)
@@ -948,7 +973,11 @@ def _read_line_range_facts(
     limit = _display_line_number(arguments.get("limit", DEFAULT_LINE_LIMIT))
     if start is None or limit is None:
         return ()
-    return ({"kind": "line_range", "start": start, "end": start + limit - 1},)
+    window = arguments.get("lines")
+    end = start + limit - 1
+    if isinstance(window, list) and len(window) == 2:
+        end = _display_line_number(window[1]) or end
+    return ({"kind": "line_range", "start": start, "end": end},)
 
 
 def _display_line_number(value: object) -> int | None:
