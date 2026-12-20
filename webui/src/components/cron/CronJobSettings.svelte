@@ -29,6 +29,7 @@
     agents,
     projects,
     agentOptions,
+    modelsRefreshToken,
     agentLabel,
     onRepairDelivery,
   } = $props();
@@ -266,7 +267,13 @@
   {/if}
 
   <CronTimingSettings {editor} {channels} {systemTimezone} />
-  <CronExecutionSettings {editor} {agentOptions} {agents} {projects}>
+  <CronExecutionSettings
+    {editor}
+    {agentOptions}
+    {agents}
+    {projects}
+    {modelsRefreshToken}
+  >
     {#snippet taskSection()}
       <section
         class="s-section cron-task-section"

@@ -117,6 +117,27 @@ function createBridge(initialProfile = profile, detail = swarm) {
   let storedProfile = structuredClone(initialProfile);
   let autosaveParticipant;
   const invalidationListeners = new Set();
+  const models = [
+    {
+      id: 'demo/model',
+      name: 'Demo',
+      context_window: 128000,
+      capabilities: {
+        tools: true,
+        reasoning: {
+          supported: true,
+          control: 'levels',
+          levels: ['low', 'high'],
+        },
+      },
+    },
+    {
+      id: 'demo/plain',
+      name: 'Plain',
+      context_window: 128000,
+      capabilities: { tools: true, reasoning: { supported: false } },
+    },
+  ];
   const operation = vi.fn((name, args) => {
     if (name === 'profiles.save') {
       storedProfile = {
@@ -151,27 +172,6 @@ function createBridge(initialProfile = profile, detail = swarm) {
             wake: 'test-owned wake guidance',
             resume: 'test-owned resume guidance',
           },
-          models: [
-            {
-              id: 'demo/model',
-              name: 'Demo',
-              context_window: 128000,
-              capabilities: {
-                tools: true,
-                reasoning: {
-                  supported: true,
-                  control: 'levels',
-                  levels: ['low', 'high'],
-                },
-              },
-            },
-            {
-              id: 'demo/plain',
-              name: 'Plain',
-              context_window: 128000,
-              capabilities: { tools: true, reasoning: { supported: false } },
-            },
-          ],
           tools: [{ name: 'read' }, { name: 'write' }, { name: 'browser' }],
           agent_defaults: {
             tool_access: { mode: 'selected', allowed: ['read'] },
@@ -241,13 +241,13 @@ function createBridge(initialProfile = profile, detail = swarm) {
     }
     return Promise.resolve({ profile: structuredClone(profile) });
   });
-  let onContext;
+  const contexts = new Set();
   // The context the host shows. Like the host, the bridge sends a changed
   // route back to the page, here at once.
   let shown = { route: '' };
   const showContext = (next) => {
     shown = { ...shown, ...next };
-    onContext(shown);
+    for (const listener of contexts) listener(shown);
   };
   const moveTo = (route) => {
     if (route !== shown.route) showContext({ route });
@@ -256,8 +256,17 @@ function createBridge(initialProfile = profile, detail = swarm) {
   const layers = [];
   return {
     operation,
+    models,
     bridge: {
       operation,
+      services: {
+        query: vi.fn(async (name) => {
+          if (name === 'model.list') return { models: structuredClone(models) };
+          throw new Error(name);
+        }),
+      },
+      readModelFavorites: vi.fn().mockResolvedValue({ models: [] }),
+      setModelFavorite: vi.fn().mockResolvedValue({ models: [] }),
       registerAutosave: vi.fn((participant) => {
         autosaveParticipant = participant;
         return () => (autosaveParticipant = null);
@@ -307,8 +316,8 @@ function createBridge(initialProfile = profile, detail = swarm) {
         }),
       ),
       onContext(callback) {
-        onContext = callback;
-        return () => {};
+        contexts.add(callback);
+        return () => contexts.delete(callback);
       },
       onInvalidation(callback) {
         invalidationListeners.add(callback);

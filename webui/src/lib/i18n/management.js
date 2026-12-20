@@ -830,8 +830,6 @@ export default Object.freeze({
   'projects.manage.defaultAgentUnavailable': '{agentId} (not in team)',
   'projects.manage.defaultModel': 'Default model',
   'projects.manage.defaultThinkingEffort': 'Default thinking effort',
-  'projects.manage.modelSearchPlaceholder': 'Filter models…',
-  'projects.manage.modelSearchEmpty': 'No models match',
   'projects.manage.autoLoad': 'Additional file',
   'projects.manage.autoLoadPlaceholder': 'Type a file path and press Enter…',
   'projects.manage.autoLoadBrowse': 'Add file…',

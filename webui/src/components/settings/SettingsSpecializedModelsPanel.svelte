@@ -6,7 +6,7 @@
   import TaskModelOptions from './TaskModelOptions.svelte';
   import TaskModelFallbacks from './TaskModelFallbacks.svelte';
   import { createTaskModelEditor } from './taskModelEditor.svelte.js';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
@@ -221,7 +221,7 @@
         {/if}
       </div>
       <div class="s-row-control s-row-control--task-model">
-        <SearchableDropdown
+        <ModelPicker
           id={`settings-specialized-${row.taskType}`}
           value={binding.target}
           options={editor.targetOptions(row.taskType)}

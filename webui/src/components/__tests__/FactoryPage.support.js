@@ -249,20 +249,6 @@ export function createFactoryBridge({ established = true } = {}) {
             { id: 'planner', name: 'Planner' },
             { id: 'reviewer', name: 'Reviewer' },
           ],
-          models: [
-            {
-              id: 'demo/worker',
-              name: 'Demo Worker',
-              context_window: 128000,
-              capabilities: { tools: true },
-            },
-            {
-              id: 'demo/reviewer',
-              name: 'Demo Reviewer',
-              context_window: 128000,
-              capabilities: { tools: true },
-            },
-          ],
         },
       };
     }
@@ -572,6 +558,28 @@ export function createFactoryBridge({ established = true } = {}) {
 
   const bridge = {
     operation,
+    services: {
+      query: vi.fn(async (name) => {
+        if (name !== 'model.list') throw new Error(name);
+        return {
+          models: [
+            {
+              id: 'demo/worker',
+              name: 'Demo Worker',
+              context_window: 128000,
+              capabilities: { tools: true },
+            },
+            {
+              id: 'demo/reviewer',
+              name: 'Demo Reviewer',
+              context_window: 128000,
+              capabilities: { tools: true },
+            },
+          ],
+        };
+      }),
+    },
+    toast: vi.fn(),
     get context() {
       return context;
     },

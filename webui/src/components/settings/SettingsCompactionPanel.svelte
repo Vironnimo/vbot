@@ -4,11 +4,10 @@
     updateSettings as submitDraftSettings,
   } from '$lib/api.js';
 
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
   import CompactionPolicyEditor from '../compaction/CompactionPolicyEditor.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
-  import { listConnections, listModels } from '$lib/api.js';
   import {
     createDebouncedAutosave,
     useAutosaveContext,
@@ -17,15 +16,8 @@
     compactionPoliciesEqual,
     normalizeCompactionPolicy,
   } from '$lib/compactionPolicy.js';
-  import { t } from '$lib/i18n.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
-  import {
-    buildModelSelectOptions,
-    createModelCatalogLoader,
-    modelSelectionValue,
-    parseModelSelectionValue,
-    selectModelValue,
-  } from '$lib/modelSelection.js';
+  import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
 
   const noop = () => {};
 
@@ -50,27 +42,9 @@
     write: (next) => (policy = next),
     toPayload: (value) => ({ compaction: normalizeCompactionPolicy(value) }),
   });
-  let availableModels = $state([]);
-  let availableConnections = $state([]);
-  const modelCatalogLoader = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs: (catalogs) => {
-      availableModels = catalogs.models;
-      availableConnections = catalogs.connections;
-    },
-  });
-  let lastModelsRefreshToken = null;
-  let summaryModelOptions = $derived(
-    buildModelSelectOptions({
-      models: availableModels,
-      connections: availableConnections,
-      selectedModelValue: policy.strategy.summary_model ?? '',
-      emptyLabel: t('settings.compaction.summaryModelPlaceholder'),
-    }),
-  );
-  let summaryModelSelectValue = $derived(
-    selectModelValue(policy.strategy.summary_model ?? '', summaryModelOptions),
+  const catalog = createModelCatalog(
+    () => modelsRefreshToken,
+    (message) => onError(message),
   );
   let saveDisabled = $derived(
     saving || compactionPoliciesEqual(policy, settings?.compaction),
@@ -86,21 +60,8 @@
   );
 
   onDestroy(() => {
-    modelCatalogLoader.invalidate();
     unregisterCompactionAutosave();
     compactionAutosave.cancelPendingTimer();
-  });
-  onMount(() => void loadModelCatalogs());
-
-  $effect(() => {
-    if (lastModelsRefreshToken === null) {
-      lastModelsRefreshToken = modelsRefreshToken;
-      return;
-    }
-    if (modelsRefreshToken !== lastModelsRefreshToken) {
-      lastModelsRefreshToken = modelsRefreshToken;
-      void loadModelCatalogs();
-    }
   });
 
   $effect(() => {
@@ -112,28 +73,6 @@
   function update(next) {
     policy = next;
     onError('');
-  }
-
-  async function loadModelCatalogs() {
-    try {
-      await modelCatalogLoader.load();
-    } catch (error) {
-      onError(`${t('settings.models.loadError')} ${error.message}`);
-    }
-  }
-
-  function selectSummaryModel(selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    update({
-      ...policy,
-      strategy: {
-        ...policy.strategy,
-        summary_model: modelSelectionValue(
-          selection.model,
-          selection.connectionLocalId,
-        ),
-      },
-    });
   }
 
   async function save() {
@@ -152,10 +91,7 @@
     value={policy}
     onChange={update}
     idPrefix="settings-compaction"
-    {summaryModelOptions}
-    {summaryModelSelectValue}
-    onSummaryModelSelect={selectSummaryModel}
-    onSummaryModelOpenChange={modelCatalogLoader.trackPickerOpen}
+    summaryModelPicker={{ catalog }}
   />
 </div>
 

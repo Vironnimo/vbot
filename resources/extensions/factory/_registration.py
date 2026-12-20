@@ -142,7 +142,9 @@ def register(api: ExtensionAPI) -> None:
         run_finished=service.run_finished,
         quiesce=service.quiesce,
     )
-    api.register_page("board", "Software Factory", "web/page.html", icon="factory")
+    api.register_page(
+        "board", "Software Factory", "web/page.html", icon="factory", services=("model.list",)
+    )
     schemas: dict[str, Json] = {
         "catalog": {"type": "object", "properties": {}, "additionalProperties": False},
         **NATIVE_SCHEMAS,

@@ -77,7 +77,9 @@ describe('SettingsSpecializedModelsPanel', () => {
 
   it('keeps incomplete JSON input across a target catalog refresh', async () => {
     const target = 'test/image';
-    targetsFor('image_generation', [{ id: target, label: 'Image' }]);
+    targetsFor('image_generation', [
+      { id: target, label: 'Image', facts: { zdr: true } },
+    ]);
     api.getTaskModelOptions.mockResolvedValue({
       fields: [{ name: 'layout', type: 'json' }],
     });
@@ -94,7 +96,21 @@ describe('SettingsSpecializedModelsPanel', () => {
     flushSync();
     expect(field().getAttribute('aria-invalid')).toBe('true');
 
+    const picker = document.getElementById(
+      'settings-specialized-image_generation',
+    );
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+    );
+    picker.focus();
+    const hint = () =>
+      document.querySelector('#app-tooltip[data-floating-open="true"]')
+        ?.textContent ?? '';
+    expect(hint()).toContain(t('models.zdr'));
+    targetsFor('image_generation', [{ id: target, label: 'Image' }]);
     props.modelsRefreshToken += 1;
+    flushSync();
+    expect(hint()).not.toContain(t('models.zdr'));
     await waitForCondition(
       () => api.getTaskModelOptions.mock.calls.length === 2,
     );

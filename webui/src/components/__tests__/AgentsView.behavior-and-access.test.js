@@ -13,6 +13,8 @@ import {
   getDialog,
   getButtonByAriaLabel,
   submitAgentForm,
+  openSearchableDropdownSync,
+  selectSearchableOption,
   getAgentUpdateCalls,
   flushAsyncUpdates,
   createAgentsRpcMock,
@@ -426,6 +428,24 @@ describe('AgentsView behavior and access', () => {
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
       compaction_policy: effectivePolicy,
+    });
+
+    group
+      .querySelector(
+        'input[name="agent-compaction-strategy"][value="summary_tail"]',
+      )
+      .click();
+    flushSync();
+    openSearchableDropdownSync('agent-compaction-summary-model');
+    selectSearchableOption('agent-compaction-summary-model', 'openai/gpt-5.2');
+    await advanceAutosave();
+    expect(getAgentUpdateCalls().at(-1)[1]).toMatchObject({
+      compaction_policy: {
+        strategy: {
+          type: 'summary_tail',
+          summary_model: 'openai/gpt-5.2::api-key',
+        },
+      },
     });
   });
 

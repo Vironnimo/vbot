@@ -277,24 +277,30 @@ describe('Swarm profile settings', () => {
   });
 
   it('filters Models and snaps reasoning when the Model changes', async () => {
-    const { bridge, operation } = createBridge();
-    extendCatalog(operation, (catalog) => {
-      catalog.models.push({
-        id: 'demo/medium',
-        name: 'Medium',
-        context_window: 128000,
-        capabilities: {
-          tools: true,
-          reasoning: { supported: true, levels: ['medium'] },
-        },
-      });
-    });
+    const { bridge, operation, models } = createBridge();
     await openNewProfile(bridge);
     await vi.waitFor(() =>
       expect(document.getElementById('swarm-model-0')).not.toBeNull(),
     );
     document.getElementById('swarm-model-0').click();
     await tick();
+    // An open picker keeps its rows, then uses fresh Model facts for
+    // both the next selection and its thinking effort.
+    models.push({
+      id: 'demo/medium',
+      name: 'Medium',
+      context_window: 128000,
+      capabilities: {
+        tools: true,
+        reasoning: { supported: true, levels: ['medium'] },
+      },
+    });
+    bridge.invalidate({ resource: 'providers' }, 'public_resource_changed');
+    await settle();
+    expect(bridge.services.query).toHaveBeenCalledTimes(2);
+    expect(
+      document.querySelector('[role="listbox"]').textContent,
+    ).not.toContain('demo/medium');
     const search = document.querySelector(
       '.searchable-dropdown__search [role="combobox"]',
     );
@@ -336,12 +342,12 @@ describe('Swarm profile settings', () => {
   });
 
   it('shows the lowest mandatory effort while keeping the row on the shared default', async () => {
-    const { bridge, operation } = createBridge();
+    const { bridge, operation, models } = createBridge();
+    models.find(
+      (model) => model.id === 'demo/model',
+    ).capabilities.reasoning.mandatory = true;
     extendCatalog(operation, (catalog) => {
       catalog.agent_defaults.thinking_effort = 'none';
-      catalog.models.find(
-        (model) => model.id === 'demo/model',
-      ).capabilities.reasoning.mandatory = true;
     });
     await openEditor(bridge);
     expect(document.getElementById('swarm-effort-0').textContent.trim()).toBe(

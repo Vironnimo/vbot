@@ -117,7 +117,9 @@ describe('createModelCatalogLoader', () => {
   it('holds the latest catalog until every picker closes and drops invalidated reads and pending swaps', async () => {
     const applyCatalogs = vi.fn();
     const response = deferred();
-    const listModels = vi.fn().mockResolvedValue({ models: [{ id: 'first' }] });
+    const listModels = vi
+      .fn()
+      .mockResolvedValue({ models: [{ id: 'first', zdr: true }] });
     const loader = createModelCatalogLoader({
       listModels,
       listConnections: async () => ({ connections: [] }),
@@ -126,8 +128,17 @@ describe('createModelCatalogLoader', () => {
     loader.trackPickerOpen(true);
     loader.trackPickerOpen(true);
     await loader.load();
+    expect(applyCatalogs).toHaveBeenCalledExactlyOnceWith({
+      models: [{ id: 'first', zdr: true }],
+      connections: [],
+    });
     listModels.mockResolvedValue({ models: [{ id: 'latest' }] });
     await loader.load();
+    expect(applyCatalogs).toHaveBeenLastCalledWith({
+      models: [{ id: 'first', zdr: undefined }],
+      connections: [],
+    });
+    applyCatalogs.mockClear();
     const failure = new Error('catalog unavailable');
     listModels.mockRejectedValueOnce(failure);
     await expect(loader.load()).rejects.toBe(failure);
@@ -512,7 +523,7 @@ describe('buildModelSelectOptions', () => {
   });
 
   it('keeps ZDR in confirmed Model tooltips with the full route and suitability warnings', () => {
-    const options = buildModelSelectOptions({
+    const catalog = {
       models: [
         {
           ...catalogModel('demo/chat', 'demo'),
@@ -530,7 +541,8 @@ describe('buildModelSelectOptions', () => {
         usableConnection('other:key', 'other', 'Key'),
       ],
       selectedModelValue: 'demo/chat::key:unavailable',
-    });
+    };
+    const options = buildModelSelectOptions(catalog);
     const confirmed = options.filter((option) => option.tooltip);
     expect(confirmed.map((option) => option.value)).toEqual([
       'demo/chat::key:one',
@@ -541,6 +553,16 @@ describe('buildModelSelectOptions', () => {
       expect(option.tooltip.text).toContain(t('models.filter.belowMinContext'));
       expect(option.tooltip.rows).toEqual([{ value: t('models.zdr') }]);
     }
+    catalog.models[0].available_accounts = { key: ['one', 'two'] };
+    const inherited = (inheritedValue) =>
+      buildModelSelectOptions({
+        ...catalog,
+        selectedModelValue: '',
+        inheritedValue,
+        emptyLabel: 'Default',
+      })[0];
+    expect(inherited('demo/chat::key:one').retentionHint).toBe(t('models.zdr'));
+    expect(inherited('demo/chat::key:default').retentionHint).toBeUndefined();
   });
 
   it('marks a Model with the latest verification of its usable Connections', () => {

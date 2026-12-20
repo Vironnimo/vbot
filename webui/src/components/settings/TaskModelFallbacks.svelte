@@ -1,5 +1,5 @@
 <script>
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import SortableList from '../ui/SortableList.svelte';
   import Button from '../ui/Button.svelte';
   import TaskModelOptions from './TaskModelOptions.svelte';
@@ -59,7 +59,7 @@
     {/snippet}
   </SortableList>
   {#if entries.length < 8}
-    <SearchableDropdown
+    <ModelPicker
       id={`settings-fallback-${taskType}`}
       value=""
       options={editor.fallbackOptions(taskType)}

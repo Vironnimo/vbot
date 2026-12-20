@@ -4,27 +4,18 @@
     updateSettings as submitDraftSettings,
   } from '$lib/api.js';
 
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import Toggle from '../ui/Toggle.svelte';
-  import { listConnections, listModels } from '$lib/api.js';
   import {
     createDebouncedAutosave,
     useAutosaveContext,
   } from '$lib/autosave.js';
   import { t } from '$lib/i18n.js';
-  import {
-    buildModelSelectOptions,
-    createModelCatalogLoader,
-    filterModelSelectOptions,
-    modelFilterFooterLabel,
-    modelSelectionValue,
-    parseModelSelectionValue,
-    selectModelValue,
-  } from '$lib/modelSelection.js';
+  import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
   import {
     buildSessionTitleSettingsPayload,
@@ -54,41 +45,9 @@
     write: (next) => (formValues = next),
     toPayload: buildSessionTitleSettingsPayload,
   });
-  let availableModels = $state([]);
-  let availableConnections = $state([]);
-  const modelCatalogLoader = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs: (catalogs) => {
-      availableModels = catalogs.models;
-      availableConnections = catalogs.connections;
-    },
-  });
-  let showAllModels = $state(false);
-  let lastModelsRefreshToken = null;
-
-  let allModelOptions = $derived(
-    buildModelSelectOptions({
-      models: availableModels,
-      connections: availableConnections,
-      selectedModelValue: formValues.model,
-      emptyLabel: t('settings.sessionTitles.agentModel'),
-    }),
-  );
-  let modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: formValues.model,
-    }),
-  );
-  let modelSelectValue = $derived(
-    selectModelValue(formValues.model, modelOptions),
-  );
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
-    }),
+  const catalog = createModelCatalog(
+    () => modelsRefreshToken,
+    (message) => onError(message),
   );
   let saveDisabled = $derived(
     saving || sessionTitleSettingsMatch(formValues, settings),
@@ -103,22 +62,9 @@
     sessionTitlesAutosave.participant,
   );
 
-  onMount(() => void loadModelCatalogs());
   onDestroy(() => {
-    modelCatalogLoader.invalidate();
     unregisterSessionTitlesAutosave();
     sessionTitlesAutosave.cancelPendingTimer();
-  });
-
-  $effect(() => {
-    if (lastModelsRefreshToken === null) {
-      lastModelsRefreshToken = modelsRefreshToken;
-      return;
-    }
-    if (modelsRefreshToken !== lastModelsRefreshToken) {
-      lastModelsRefreshToken = modelsRefreshToken;
-      void loadModelCatalogs();
-    }
   });
 
   $effect(() => {
@@ -126,14 +72,6 @@
     sessionTitlesAutosave.scheduleRun();
     return () => sessionTitlesAutosave.cancelPendingTimer();
   });
-
-  async function loadModelCatalogs() {
-    try {
-      await modelCatalogLoader.load();
-    } catch (error) {
-      onError(`${t('settings.models.loadError')} ${error.message}`);
-    }
-  }
 
   function sessionTitleSettingsMatch(left, right) {
     const normalizedLeft = normalizeSessionTitleSettings(left);
@@ -147,13 +85,6 @@
   function update(next) {
     formValues = { ...formValues, ...next };
     onError('');
-  }
-
-  function selectModel(selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    update({
-      model: modelSelectionValue(selection.model, selection.connectionLocalId),
-    });
   }
 
   async function save() {
@@ -196,20 +127,16 @@
       </div>
     </div>
     <div class="s-row-control s-row-control--model">
-      <SearchableDropdown
+      <ModelPicker
         id="settings-session-title-model"
-        value={modelSelectValue}
-        options={modelOptions}
+        {catalog}
+        value={formValues.model}
+        emptyOptionLabel={t('settings.sessionTitles.agentModel')}
         placeholder={t('settings.sessionTitles.agentModel')}
-        searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-        emptyLabel={t('agents.form.modelSearchEmpty')}
         ariaLabel={t('settings.sessionTitles.model')}
         triggerClass="settings-view__dropdown"
         panelClass="settings-view__model-panel"
-        footerActionLabel={modelFilterFooter}
-        onFooterAction={() => (showAllModels = !showAllModels)}
-        onOpenChange={modelCatalogLoader.trackPickerOpen}
-        onValueChange={selectModel}
+        onValueChange={(model) => update({ model })}
       />
     </div>
   </div>

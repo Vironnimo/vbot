@@ -19,6 +19,7 @@ from core.tools.availability import ToolAccess
 async def test_editor_catalog_delivers_default_without_replacing_saved_instructions(board):
     from resources.extensions.swarm.agent_text import DEFAULT_INSTRUCTIONS
 
+    assert "model.list" in board.registry.records()[0].declarations.pages[0].services
     profile = await board.store.get_profile(board.swarm["profile_snapshot"]["id"])
     saved = await board.store.save_profile(
         {**profile, "instructions": "saved-instructions-sentinel"},

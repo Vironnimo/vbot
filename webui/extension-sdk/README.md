@@ -8,7 +8,7 @@ built-in UI. An Extension builds its assets independently and ships the resultin
 ## Install the SDK artifact
 
 Packaged vBot servers include the SDK at
-`<vbot_root>/resources/sdk/vbot-extension-sdk-1.6.0.tgz`. Install that artifact in
+`<vbot_root>/resources/sdk/vbot-extension-sdk-1.7.0.tgz`. Install that artifact in
 the Extension's own directory; no vBot checkout is needed. The standard WebUI
 build creates the tarball before application packaging copies `resources/`.
 
@@ -29,7 +29,7 @@ node scripts/extension-sdk.mjs
 npm pack ./extension-sdk --pack-destination .
 ```
 
-This produces `vbot-extension-sdk-1.6.0.tgz`. The build follows only the explicit
+This produces `vbot-extension-sdk-1.7.0.tgz`. The build follows only the explicit
 public exports and their dependencies. The tarball includes source components,
 local fonts, their license, and the page build helper. It contains no imports
 back into the vBot repository. Publishing to a registry is a separate operator
@@ -38,7 +38,7 @@ action; creating this artifact does not publish it.
 In the Extension's own directory:
 
 ```sh
-npm install --save-exact /path/to/vbot-extension-sdk-1.6.0.tgz
+npm install --save-exact /path/to/vbot-extension-sdk-1.7.0.tgz
 npm install --save-dev vite@^8 @sveltejs/vite-plugin-svelte@^7 svelte@^5 terser@^5
 ```
 
@@ -128,11 +128,51 @@ renderers come from the App context and are absent from an isolated page.
 
 The SDK's semantic version describes its public JavaScript imports and component
 contracts. The Extension manifest's `api_version` describes required host
-capabilities; this SDK release targets API 47. UI-only contributions can declare
+capabilities; this SDK release targets API 49. UI-only contributions can declare
 host features without creating a Python module. Optional capabilities must be
 checked against the host's advertised feature set before use. A reload retires
 the old registration and outstanding bridge requests; recreate state from the
 next context instead of replaying a mutation.
+
+## Model picker
+
+Declare `services=("model.list",)` on the page for automatic routing. Create
+one catalog in the page component and share it across its pickers. The page
+owns the saved Model value. The picker handles search, suitability, favorites,
+unavailable selections and Provider-reported Zero Data Retention in tooltips.
+
+```svelte
+<script>
+  import ModelPicker from '@vbot/extension-sdk/ui/ModelPicker.svelte';
+  import { createExtensionModelCatalog } from '@vbot/extension-sdk/lib/extensionModelCatalog.svelte.js';
+
+  let { client } = $props();
+  const catalog = createExtensionModelCatalog(client, {
+    modelOnly: true,
+    filters: { task: 'chat' },
+  });
+  let value = $state('');
+</script>
+
+<ModelPicker
+  {catalog}
+  {value}
+  ariaLabel="Model"
+  onValueChange={(next) => (value = next)}
+/>
+```
+
+For Connection and Account choices, declare `connection.list` too and omit
+`modelOnly`. Save the returned value intact to keep the pin. The optional
+`filters` object accepts the page Service's `model.list` filters. The picker
+shows Chat Models. “Show all” reveals Models hidden by the suitability
+filter within that selection. A favorite or the selected Model stays visible.
+
+Pass `emptyOptionLabel` for a reset or inherited choice and `inheritedValue`
+for its resolved Model. The catalog exposes `models`, `connections`, `ready`
+and `refresh()`. It loads on connection, refreshes on invalidation and retries
+a failed read on open. The picker keeps visible rows stable while open and
+discards stale ZDR confirmations. The page client supplies favorites.
 
 The page context exposes `api.version` and `api.features`. Check optional features
 inside `onContext`, for example `context.api.features.includes('services')`.

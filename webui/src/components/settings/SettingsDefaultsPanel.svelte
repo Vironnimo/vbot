@@ -4,32 +4,23 @@
     updateSettings as submitDraftSettings,
   } from '$lib/api.js';
 
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
   import SegmentedControl from '../ui/SegmentedControl.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import { tooltip } from '$lib/tooltip.js';
-  import { listConnections, listModels } from '$lib/api.js';
   import {
     createDebouncedAutosave,
     useAutosaveContext,
   } from '$lib/autosave.js';
   import { t } from '$lib/i18n.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
-  import {
-    buildModelSelectOptions,
-    createModelCatalogLoader,
-    filterModelSelectOptions,
-    modelFilterFooterLabel,
-    modelSelectionParts,
-    modelSelectionValue,
-    parseModelSelectionValue,
-    selectModelValue,
-  } from '$lib/modelSelection.js';
+  import { modelSelectionParts } from '$lib/modelSelection.js';
+  import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
   import {
     buildAgentDefaultsPayload,
     normalizeAgentDefaultsSettings,
@@ -80,47 +71,11 @@
     write: (next) => (agentDefaults = next),
     toPayload: buildAgentDefaultsPayload,
   });
-  let availableModels = $state([]);
-  let availableConnections = $state([]);
-  // A live model reload fetches in the background but holds the visible option
-  // swap while a picker is open, so an open selection is never disturbed; the
-  // form's selected value lives in `agentDefaults`, separate from these options.
-  let lastModelsRefreshToken = null;
-
-  let showAllModels = $state(false);
-  let allDefaultModelOptions = $derived(
-    selectModelOptions(
-      agentDefaults.model,
-      t('settings.defaults.noModelDefault'),
-    ),
+  const catalog = createModelCatalog(
+    () => modelsRefreshToken,
+    (message) => onError(message),
   );
-  let defaultModelOptions = $derived(
-    filterModelSelectOptions(allDefaultModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: agentDefaults.model,
-    }),
-  );
-  let modelFilterFooter = $derived(
-    modelFilterFooterLabel({
-      showAll: showAllModels,
-      hiddenCount: allDefaultModelOptions.length - defaultModelOptions.length,
-    }),
-  );
-  let defaultModelSelectValue = $derived(
-    selectModelValue(agentDefaults.model, defaultModelOptions),
-  );
-  // The fallback chain is an ordered list; every row shares one unfiltered
-  // option catalog (a chain is short — max 5 — so no per-row filtering).
   const MAX_FALLBACK_MODEL_ROWS = 5;
-  let allFallbackModelOptions = $derived(
-    selectModelOptions('', t('settings.defaults.noFallbackModelDefault')),
-  );
-  let fallbackModelRows = $derived(
-    agentDefaults.fallback_models.map((binding) => ({
-      binding,
-      selectValue: selectModelValue(binding, allFallbackModelOptions),
-    })),
-  );
   let canAddFallbackModelRow = $derived(
     agentDefaults.fallback_models.length < MAX_FALLBACK_MODEL_ROWS,
   );
@@ -138,7 +93,7 @@
           .filter(Boolean)
           .map(
             (value) =>
-              modelSelectionParts(value, availableConnections).model || value,
+              modelSelectionParts(value, catalog.connections).model || value,
           )
           .join(', ')
       : t('agents.form.fallbackNone'),
@@ -169,14 +124,6 @@
   });
   let saveDisabled = $derived(saving || !agentDefaultsDraftHasChanges());
   const autosaveContext = useAutosaveContext();
-  const modelCatalogLoader = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs: (catalogs) => {
-      availableModels = catalogs.models;
-      availableConnections = catalogs.connections;
-    },
-  });
   const agentDefaultsAutosave = createDebouncedAutosave({
     getSnapshot: () => ({ ...agentDefaults }),
     hasChanges: agentDefaultsDraftHasChanges,
@@ -186,12 +133,7 @@
     agentDefaultsAutosave.participant,
   );
 
-  onMount(() => {
-    void loadModelCatalogs();
-  });
-
   onDestroy(() => {
-    modelCatalogLoader.invalidate();
     unregisterAgentDefaultsAutosave();
     agentDefaultsAutosave.cancelPendingTimer();
   });
@@ -207,36 +149,6 @@
       agentDefaultsAutosave.cancelPendingTimer();
     };
   });
-
-  // Reload the model catalog when the generic invalidation channel signals a
-  // model/provider change (first run is a no-op: mount already loaded).
-  $effect(() => {
-    if (lastModelsRefreshToken === null) {
-      lastModelsRefreshToken = modelsRefreshToken;
-      return;
-    }
-    if (modelsRefreshToken !== lastModelsRefreshToken) {
-      lastModelsRefreshToken = modelsRefreshToken;
-      void loadModelCatalogs();
-    }
-  });
-
-  async function loadModelCatalogs() {
-    try {
-      await modelCatalogLoader.load();
-    } catch (error) {
-      onError(`${t('settings.models.loadError')} ${error.message}`);
-    }
-  }
-
-  function selectModelOptions(selectedModelValue, emptyLabel) {
-    return buildModelSelectOptions({
-      models: availableModels,
-      connections: availableConnections,
-      selectedModelValue,
-      emptyLabel,
-    });
-  }
 
   function agentDefaultsMatch(left, right) {
     const normalizedLeft = normalizeAgentDefaultsSettings(left);
@@ -266,24 +178,6 @@
       [key]: value,
     };
     onError('');
-  }
-
-  function updateAgentDefaultsModelSelection(key, selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    handleAgentDefaultsChange(
-      key,
-      modelSelectionValue(selection.model, selection.connectionLocalId),
-    );
-  }
-
-  function updateFallbackModelEntry(index, selectedValue) {
-    const selection = parseModelSelectionValue(selectedValue);
-    const next = [...agentDefaults.fallback_models];
-    next[index] = modelSelectionValue(
-      selection.model,
-      selection.connectionLocalId,
-    );
-    handleAgentDefaultsChange('fallback_models', next);
   }
 
   function addFallbackModelEntry() {
@@ -324,21 +218,15 @@
         </label>
         <InfoHint text={t('settings.defaults.modelDescription')} />
       </div>
-      <SearchableDropdown
+      <ModelPicker
         id="settings-defaults-model"
-        value={defaultModelSelectValue}
-        options={defaultModelOptions}
-        placeholder={t('settings.defaults.noModelDefault')}
-        searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-        emptyLabel={t('agents.form.modelSearchEmpty')}
+        {catalog}
+        value={agentDefaults.model}
+        emptyOptionLabel={t('settings.defaults.noModelDefault')}
         ariaLabel={t('settings.defaults.model')}
         triggerClass="settings-view__dropdown"
         panelClass="settings-view__model-panel"
-        footerActionLabel={modelFilterFooter}
-        onFooterAction={() => (showAllModels = !showAllModels)}
-        onOpenChange={modelCatalogLoader.trackPickerOpen}
-        onValueChange={(selectedValue) =>
-          updateAgentDefaultsModelSelection('model', selectedValue)}
+        onValueChange={(value) => handleAgentDefaultsChange('model', value)}
       />
     </div>
     <div class="agent-defaults-card__field">
@@ -377,21 +265,21 @@
           </div>
         </div>
         <div class="s-row-control agent-defaults-fallbacks">
-          {#each fallbackModelRows as row, index (index)}
+          {#each agentDefaults.fallback_models as value, index (index)}
             <div class="settings-view__fallback-row">
-              <SearchableDropdown
+              <ModelPicker
                 id={`settings-defaults-fallback-model-${index}`}
-                value={row.selectValue}
-                options={allFallbackModelOptions}
-                placeholder={t('settings.defaults.noFallbackModelDefault')}
-                searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-                emptyLabel={t('agents.form.modelSearchEmpty')}
+                {catalog}
+                {value}
+                emptyOptionLabel={t('settings.defaults.noFallbackModelDefault')}
                 ariaLabel={`${t('settings.defaults.fallbackModels')} ${index + 1}`}
                 triggerClass="settings-view__dropdown"
                 panelClass="settings-view__model-panel"
-                onOpenChange={modelCatalogLoader.trackPickerOpen}
-                onValueChange={(selectedValue) =>
-                  updateFallbackModelEntry(index, selectedValue)}
+                onValueChange={(next) =>
+                  handleAgentDefaultsChange(
+                    'fallback_models',
+                    agentDefaults.fallback_models.with(index, next),
+                  )}
               />
               <button
                 type="button"

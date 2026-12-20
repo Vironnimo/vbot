@@ -18,7 +18,7 @@
   import TaskModelOptions from './TaskModelOptions.svelte';
   import { createTaskModelEditor } from './taskModelEditor.svelte.js';
   import Dropdown from '../Dropdown.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import Button from '../ui/Button.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
@@ -361,7 +361,7 @@
       </div>
     </div>
     <div class="s-row-control s-row-control--task-model">
-      <SearchableDropdown
+      <ModelPicker
         id="settings-specialized-text_embedding"
         value={binding.target}
         options={modelOptions}

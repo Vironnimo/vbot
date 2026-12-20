@@ -1,5 +1,4 @@
 <script>
-  import { onDestroy } from 'svelte';
   import { t } from '$lib/i18n.js';
   import {
     defaultChoiceValue,
@@ -8,22 +7,16 @@
   } from '$lib/defaultChoice.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
   import { cronAgentSelection } from '$lib/cronView.js';
-  import { listModels, listConnections } from '$lib/api.js';
   import {
     reasoningForModelValue,
     effortOptionsForReasoning,
     effortForReasoning,
     inheritedEffortForReasoning,
   } from '$lib/agentForm.js';
-  import {
-    buildModelSelectOptions,
-    filterModelSelectOptions,
-    selectModelValue,
-    modelFilterFooterLabel,
-    createModelCatalogLoader,
-  } from '$lib/modelSelection.js';
+  import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
   import PermissionRulesEditor from '../permissions/PermissionRulesEditor.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
+  import ModelPicker from '../ModelPicker.svelte';
   import CronSessionSettings from './CronSessionSettings.svelte';
   import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -36,6 +29,7 @@
     agentOptions = [],
     agents = [],
     projects = [],
+    modelsRefreshToken = 0,
     taskSection,
     resultSection,
     advancedRows,
@@ -52,35 +46,11 @@
   let busy = $derived(editor.isCreating && editor.submittingForm);
   // The fixed Session's summary, from the Session picker.
   let session = $state(null);
-  let destroyed = false;
-  let models = $state([]);
-  let connections = $state([]);
-  let modelError = $state('');
   let advanced = $state(false);
-  let showAllModels = $state(false);
-  const modelCatalog = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs(catalog) {
-      if (!destroyed) {
-        models = catalog.models;
-        connections = catalog.connections;
-      }
-    },
-  });
-
-  onDestroy(() => {
-    destroyed = true;
-    modelCatalog.invalidate();
-  });
-
-  $effect(() => {
-    if (!advanced) return;
-    modelError = '';
-    modelCatalog.load().catch((error) => {
-      if (!destroyed) modelError = error.message;
-    });
-  });
+  const catalog = createModelCatalog(() =>
+    advanced ? modelsRefreshToken : null,
+  );
+  let models = $derived(catalog.models);
 
   let identityAgent = $derived(
     agents.find((agent) => agent.id === address.agentId),
@@ -109,20 +79,6 @@
         ? t('cron.execution.inheritSession')
         : t('cron.execution.inheritAgent');
   }
-  let allModelOptions = $derived(
-    buildModelSelectOptions({
-      models,
-      connections,
-      selectedModelValue: values.model_override,
-      emptyLabel: inheritLabel('model'),
-    }),
-  );
-  let modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: values.model_override,
-    }),
-  );
   let reasoning = $derived(
     reasoningForModelValue(values.model_override || inherited('model'), models),
   );
@@ -227,8 +183,8 @@
       blockId="cron-advanced-block"
       blockClass="s-group__block--list s-group__rows s-group__rows--flush"
     >
-      {#if modelError}<Banner variant="error"
-          >{t('cron.execution.loadModelsError')} {modelError}</Banner
+      {#if catalog.error}<Banner variant="error"
+          >{t('cron.execution.loadModelsError')} {catalog.error}</Banner
         >{/if}
       <!-- Model and Thinking effort share one line, as on an Agent's
            Model card (webui/design.md -> Configuration page design
@@ -239,21 +195,15 @@
             <label class="cfg-label" for="cron-run-model"
               >{t('agents.form.model')}</label
             >
-            <SearchableDropdown
+            <ModelPicker
               id="cron-run-model"
               disabled={busy}
-              value={selectModelValue(values.model_override, modelOptions)}
-              options={modelOptions}
+              {catalog}
+              value={values.model_override}
+              inheritedValue={inherited('model')}
+              emptyOptionLabel={inheritLabel('model')}
               ariaLabel={t('agents.form.model')}
-              searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-              emptyLabel={t('agents.form.modelSearchEmpty')}
               onValueChange={chooseModel}
-              footerActionLabel={modelFilterFooterLabel({
-                showAll: showAllModels,
-                hiddenCount: allModelOptions.length - modelOptions.length,
-              })}
-              onFooterAction={() => (showAllModels = !showAllModels)}
-              onOpenChange={modelCatalog.trackPickerOpen}
             />
           </div>
           <div class="cron-model-pair__field">

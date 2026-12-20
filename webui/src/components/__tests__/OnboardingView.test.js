@@ -1019,13 +1019,44 @@ describe('OnboardingView', () => {
     const modelReads = () =>
       rpcMock.mock.calls.filter(([method]) => method === 'model.list').length;
     const readsBefore = modelReads();
+    await openModelPicker();
+    rpcMock.mockImplementation(async (method, params) => {
+      const result = await server.rpc(method, params);
+      if (method === 'model.list') result.models[1].name = 'Renamed free Model';
+      return result;
+    });
     props.modelsRefreshToken += 1;
     flushSync();
     await waitFor(() => expect(modelReads()).toBeGreaterThan(readsBefore));
     await waitFor(() =>
       expect(byText('button', 'Start chatting').disabled).toBe(false),
     );
-    expect(document.querySelector('.onboarding-selection')).toBeTruthy();
+    expect(byText('.s-dropdown-opt', 'Llama 3')).toBeTruthy();
+    document.querySelector('#onboarding-model').click();
+    flushSync();
+    expect(byText('.onboarding-selection', 'Renamed free Model')).toBeTruthy();
+
+    await openModelPicker();
+    const beforeRemoval = modelReads();
+    rpcMock.mockImplementation(async (method, params) => {
+      const result = await server.rpc(method, params);
+      if (method === 'model.list') result.models.shift();
+      return result;
+    });
+    props.modelsRefreshToken++;
+    flushSync();
+    await waitFor(() => expect(modelReads()).toBeGreaterThan(beforeRemoval));
+    await waitFor(() =>
+      expect(byText('button', 'Start chatting').disabled).toBe(false),
+    );
+    byText('.s-dropdown-opt', 'Claude Sonnet 4').click();
+    flushSync();
+    expect(document.querySelector('.onboarding-selection')).toBeNull();
+    expect(byText('button', 'Start chatting').disabled).toBe(true);
+    await openModelPicker();
+    byText('.s-dropdown-opt', ':free').click();
+    flushSync();
+    expect(byText('button', 'Start chatting').disabled).toBe(false);
 
     server.state.connected = false;
     props.modelsRefreshToken += 1;

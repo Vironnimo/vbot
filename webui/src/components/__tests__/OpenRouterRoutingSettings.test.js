@@ -42,8 +42,17 @@ describe('OpenRouterRoutingSettings', () => {
         return Promise.resolve({
           models: [
             {
+              id: 'openrouter/anthropic/claude-sonnet-4',
               model_id: 'anthropic/claude-sonnet-4',
               name: 'Claude Sonnet 4',
+              context_window: 200000,
+              capabilities: { tools: true },
+            },
+            {
+              id: 'openrouter/demo/text',
+              model_id: 'demo/text',
+              name: 'Text only',
+              capabilities: { tools: false },
             },
           ],
         });
@@ -202,6 +211,13 @@ describe('OpenRouterRoutingSettings', () => {
     );
 
     clickButton('Global routing');
+    expect(
+      document.querySelector('[role="listbox"]').textContent,
+    ).not.toContain('Text only');
+    clickButton('Show all models (1 hidden)');
+    expect(document.querySelector('[role="listbox"]').textContent).toContain(
+      'Text only',
+    );
     clickOption('Claude Sonnet 4');
     const overrideToggle = document.querySelector(
       '[aria-label="Use a routing override for anthropic/claude-sonnet-4"]',
@@ -253,14 +269,17 @@ describe('OpenRouterRoutingSettings', () => {
     clickButton('Global routing');
     clickOption('retired/model');
 
-    expect(
-      document
-        .querySelector(
-          '[aria-label="Use a routing override for retired/model"]',
-        )
-        .getAttribute('aria-checked'),
-    ).toBe('true');
+    const override = document.querySelector(
+      '[aria-label="Use a routing override for retired/model"]',
+    );
+    expect(override.getAttribute('aria-checked')).toBe('true');
     expect(document.body.textContent).toContain('deepinfra');
+    override.click();
+    flushSync();
+    expect(override.getAttribute('aria-checked')).toBe('false');
+    expect(
+      document.getElementById('openrouter-routing-model').textContent,
+    ).toContain('retired/model');
   });
 
   // An empty or failed catalog read is not repeated at once; the next

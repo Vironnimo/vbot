@@ -19,14 +19,9 @@
   import InfoHint from '@vbot/extension-sdk/ui/InfoHint.svelte';
   import LazyContent from '@vbot/extension-sdk/ui/LazyContent.svelte';
   import Modal from '@vbot/extension-sdk/ui/Modal.svelte';
-  import SearchableDropdown from '@vbot/extension-sdk/ui/SearchableDropdown.svelte';
+  import ModelPicker from '@vbot/extension-sdk/ui/ModelPicker.svelte';
   import TextArea from '@vbot/extension-sdk/ui/TextArea.svelte';
   import TextField from '@vbot/extension-sdk/ui/TextField.svelte';
-  import {
-    buildModelSelectOptions,
-    filterModelSelectOptions,
-    modelFilterFooterLabel,
-  } from '@vbot/extension-sdk/lib/modelSelection.js';
   import { createFactoryPageModel } from './pageModel.svelte.js';
   import { newRequestId, projectName } from './presentation.js';
   import './factoryPage.css';
@@ -37,7 +32,6 @@
 
   let setupOpen = $state(false);
   let setupError = $state('');
-  let showAllModels = $state(false);
   let setupForm = $state({
     leader_agent_id: '',
     leader_name: '',
@@ -56,20 +50,6 @@
   const factoryRoute = (tab = '') =>
     `/factory/${encodeURIComponent(model.factoryId)}${tab ? '/' + tab : ''}`;
 
-  const allModelOptions = $derived(
-    buildModelSelectOptions({
-      models: model.catalog.models ?? [],
-      modelOnly: true,
-      selectedModelValue: setupForm.model,
-      emptyLabel: t('factory.team.inheritedModel'),
-    }).filter((option) => option.value),
-  );
-  const modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: setupForm.model,
-    }),
-  );
   const leaderAgentOptions = $derived.by(() => {
     const candidates = new SvelteMap(
       (model.catalog.agents ?? []).map((agent) => [
@@ -111,7 +91,6 @@
 
   function openSetup() {
     setupError = '';
-    showAllModels = false;
     setupForm = {
       leader_agent_id: '',
       leader_name: '',
@@ -359,19 +338,12 @@
             onInput={(value) => (setupForm.leader_name = value)}
           />
           <label for="factory-setup-model">{t('factory.setup.model')}</label>
-          <SearchableDropdown
+          <ModelPicker
             id="factory-setup-model"
             ariaLabel={t('factory.setup.model')}
             value={setupForm.model}
-            options={modelOptions}
+            catalog={model.modelCatalog}
             placeholder={t('factory.setup.selectModel')}
-            searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-            emptyLabel={t('agents.form.modelSearchEmpty')}
-            footerActionLabel={modelFilterFooterLabel({
-              showAll: showAllModels,
-              hiddenCount: allModelOptions.length - modelOptions.length,
-            })}
-            onFooterAction={() => (showAllModels = !showAllModels)}
             onOpenChange={model.pickerOpen}
             onValueChange={(value) => (setupForm.model = value)}
           />

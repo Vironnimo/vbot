@@ -25,6 +25,9 @@
     agent,
     onNavigateToSettingsPanel,
     memoriesRefreshToken,
+    availableModels,
+    availableConnections,
+    onModelDropdownOpenChange,
     formValues = $bindable(),
     formMode,
     handleCustomPromptToggle,
@@ -218,6 +221,11 @@
               value={formValues.compaction_policy}
               onChange={(next) => (formValues.compaction_policy = next)}
               idPrefix="agent-compaction"
+              summaryModelPicker={{
+                models: availableModels,
+                connections: availableConnections,
+                onOpenChange: onModelDropdownOpenChange,
+              }}
             />
           </div>
         {/if}

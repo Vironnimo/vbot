@@ -1137,6 +1137,7 @@
           {#snippet children(Component)}
             <Component
               navigation={navigator.view('cron')}
+              {modelsRefreshToken}
               subscribeAgentRenames={selection.subscribeAgentRenames}
               bind:newJobDraft={cronNewJobDraft}
               scheduleActivity={schedules.jobs}

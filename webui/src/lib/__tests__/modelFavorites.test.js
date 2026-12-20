@@ -51,9 +51,26 @@ describe('model favorites', () => {
 
   afterEach(() => configureModelFavorites(null));
 
-  it('offers no star on a page without favorites', () => {
+  it('retires the previous page and its in-flight saves when favorites are detached', async () => {
+    const accepted = deferred();
+    const refused = deferred();
+    transport.save
+      .mockReturnValueOnce(accepted.promise)
+      .mockReturnValueOnce(refused.promise);
+    const oldSave = favorite('openai/gpt-5.2').toggle();
+    const rejectedSave = favorite('other/model').toggle();
     configureModelFavorites(null);
     expect(modelFavoriteFields('openai/gpt-5.2')).toEqual({});
+    refused.reject(new Error('closed'));
+    await rejectedSave;
+    expect(transport.onError).not.toHaveBeenCalled();
+    saved = ['current/model'];
+    configureModelFavorites(transport);
+    await loadModelFavorites();
+    accepted.resolve({ models: ['openai/gpt-5.2'] });
+    await oldSave;
+    expect(favorite('current/model').active).toBe(true);
+    expect(favorite('openai/gpt-5.2').active).toBe(false);
   });
 
   it('lists favorites first, after the empty choice, in catalog order', async () => {

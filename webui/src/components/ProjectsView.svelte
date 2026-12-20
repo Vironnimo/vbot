@@ -210,9 +210,11 @@
     projectsController.updateProjectsRefreshToken(projectsRefreshToken);
   });
 
-  function trackModelDropdownOpen(open) {
-    projectsController.trackModelDropdownOpen(open);
-  }
+  let modelCatalog = $derived({
+    models: projectsState.availableModels,
+    connections: projectsState.availableConnections,
+    trackPickerOpen: projectsController.trackModelDropdownOpen,
+  });
 
   // Adding, re-pointing and removing a Project reload the Project list, which
   // replaces the shown Project's form and Team drafts: pending edits save
@@ -505,7 +507,7 @@
                 <ProjectDefaultsPanel
                   bind:projectsState
                   {projectsController}
-                  {trackModelDropdownOpen}
+                  {modelCatalog}
                 />
                 <ProjectTeamPanel
                   requestedMember={navigation.place[0] ===
@@ -515,7 +517,7 @@
                   bind:findingsExpanded
                   bind:projectsState
                   {projectsController}
-                  {trackModelDropdownOpen}
+                  {modelCatalog}
                   {updateToolAccessOverride}
                   {clearOverride}
                   {navigateToExtensions}

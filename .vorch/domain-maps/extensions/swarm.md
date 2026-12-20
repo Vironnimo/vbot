@@ -1018,7 +1018,7 @@ directory-only execution, without inferring Project identity from a path.
 Start validates the effective directory and catalog before creating Sessions;
 a directory that names no existing absolute folder, also a Project's folder that
 is gone, fails with `directory_not_found`, and a Model the catalog no longer
-offers with `model_unavailable` (the page names it). Skills and Tools the
+offers with `model_unavailable` (the page names it after refreshing `model.list`). The participant and Compaction pickers share the SDK's Model catalog, with automatic routing and no Connection list (`webui/extension-pages.md`). Skills and Tools the
 catalog no longer has are left out, as core does for Agent allowlists: they
 only narrow the grant. Every rejected page operation is logged with its code
 and field (`Swarm operation rejected`).

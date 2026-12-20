@@ -86,14 +86,16 @@ The following rows cover the API 30 additions and revised sentences in the three
 | `Declare pages in the manifest or Python...` and both examples | Shows the shared page declaration, required service names and portable asset entry. |
 | `navigation defaults to true...` | Authors know when they need explicit embedding and service declarations. |
 | `Assets stay under the page's build root...` | Prevents absolute repository paths and references outside served assets. |
-| `The installed SDK artifact is...` | Locates a distributable authoring package in an installed app without assuming a source checkout. |
-| `Extract the artifact into a temporary directory...` and the npm recipe | The template must be copied before installation so its package.json does not overwrite recorded dependencies. |
+| `The installed SDK artifact is...` | Locates the packaged WebUI SDK by its shipped version so authors can use ModelPicker outside a checkout. |
+| `Extract the artifact into a temporary directory...` and the npm recipe | Copying the template before installing that version preserves the recorded dependencies. |
 | `Replace <vbot_root> with the path...` | Placeholders and paths with spaces must become valid shell arguments. |
 | `Keep package-lock.json and use npm ci...` | Makes repeat builds deterministic and distinguishes build artifacts from runtime requirements. |
 | `The SDK's packaged README.md and package.json...` | Routes detailed component contracts to the actual public package instead of duplicating them in the Skill. |
 | `Import createExtensionPageClient...` | Gives the supported bridge, styles and shared-control entry points. |
 | `Create one client per page lifetime...` | Avoids duplicate message listeners and retained pending requests. |
 | `Apply the host's theme, locale, timezone and route...` | Maintains product presentation through the public theme-to-CSS mapping and directs lifecycle details to one canonical reference. |
+| `For a Model picker, declare...` | Gives authors the shared picker, its data source and its required Service instead of rebuilding a partial list from the Extension host catalog. |
+| `Add connection.list when...` | Connection choices need a second Service that automatic routing can omit. |
 | `Use the startup host's host.services...` | Names the integration boundary instead of encouraging direct Runtime or RPC access. |
 | `host.services.describe() returns...` | Supplies the discovery result shape needed to choose current capabilities. |
 | `Choose a returned name and its parameter schema...` | Preserves query/mutation separation and schema-based arguments. |

@@ -656,6 +656,9 @@
     {#snippet behaviorSection()}
       <AgentBehaviorPanel
         {agent}
+        {availableModels}
+        {availableConnections}
+        {onModelDropdownOpenChange}
         {onNavigateToSettingsPanel}
         {memoriesRefreshToken}
         bind:formValues

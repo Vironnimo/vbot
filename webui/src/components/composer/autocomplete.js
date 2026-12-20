@@ -95,6 +95,7 @@ function normalizeOptions(items) {
           : '',
       secondaryLabel: option.secondaryLabel ?? '',
       marker: optionDecorations(option).marker,
+      tooltip: option.tooltip,
       favorite: option.favorite ?? null,
       searchText:
         `${option.label ?? option.value} ${option.secondaryLabel ?? ''}`

@@ -94,7 +94,7 @@ def register(api: ExtensionAPI) -> None:
         acknowledge_delivery=service._acknowledge_delivery,
         reconcile_tool_batch=service._reconcile_tool_batch,
     )
-    api.register_page("swarms", "Swarms", "web/page.html")
+    api.register_page("swarms", "Swarms", "web/page.html", services=("model.list",))
     api.register_command(
         "swarm",
         "Start a Swarm from a profile and goal.",

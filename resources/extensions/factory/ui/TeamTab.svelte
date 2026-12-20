@@ -7,15 +7,10 @@
   import ConfirmDialog from '@vbot/extension-sdk/ui/ConfirmDialog.svelte';
   import Dropdown from '@vbot/extension-sdk/ui/Dropdown.svelte';
   import Modal from '@vbot/extension-sdk/ui/Modal.svelte';
-  import SearchableDropdown from '@vbot/extension-sdk/ui/SearchableDropdown.svelte';
+  import ModelPicker from '@vbot/extension-sdk/ui/ModelPicker.svelte';
   import TextArea from '@vbot/extension-sdk/ui/TextArea.svelte';
   import TextField from '@vbot/extension-sdk/ui/TextField.svelte';
   import Toggle from '@vbot/extension-sdk/ui/Toggle.svelte';
-  import {
-    buildModelSelectOptions,
-    filterModelSelectOptions,
-    modelFilterFooterLabel,
-  } from '@vbot/extension-sdk/lib/modelSelection.js';
   import RecordEditor from './RecordEditor.svelte';
 
   let { model } = $props();
@@ -23,7 +18,6 @@
   let editingMemberId = $state('');
   let retireTarget = $state(null);
   let addOpen = $state(false);
-  let showAllModels = $state(false);
   let formError = $state('');
   let form = $state({
     newAgent: false,
@@ -43,21 +37,6 @@
   );
   const agentName = (member) =>
     member.agent_name || member.name || member.agent_id;
-
-  const allModelOptions = $derived(
-    buildModelSelectOptions({
-      models: model.catalog.models ?? [],
-      modelOnly: true,
-      selectedModelValue: form.model,
-      emptyLabel: t('factory.team.inheritedModel'),
-    }),
-  );
-  const modelOptions = $derived(
-    filterModelSelectOptions(allModelOptions, {
-      showAll: showAllModels,
-      selectedModelValue: form.model,
-    }),
-  );
 
   const agentOptions = $derived.by(() => {
     const candidates = new SvelteMap(
@@ -84,7 +63,6 @@
 
   function openAdd() {
     formError = '';
-    showAllModels = false;
     form = {
       newAgent: false,
       agent_id: '',
@@ -268,19 +246,13 @@
             onInput={(value) => (form.name = value)}
           />
           <label for="member-new-model">{t('factory.setup.model')}</label>
-          <SearchableDropdown
+          <ModelPicker
             id="member-new-model"
             ariaLabel={t('factory.setup.model')}
             value={form.model}
-            options={modelOptions}
+            catalog={model.modelCatalog}
+            emptyOptionLabel={t('factory.team.inheritedModel')}
             placeholder={t('factory.team.inheritedModel')}
-            searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-            emptyLabel={t('agents.form.modelSearchEmpty')}
-            footerActionLabel={modelFilterFooterLabel({
-              showAll: showAllModels,
-              hiddenCount: allModelOptions.length - modelOptions.length,
-            })}
-            onFooterAction={() => (showAllModels = !showAllModels)}
             onOpenChange={model.pickerOpen}
             onValueChange={(value) => (form.model = value)}
           />
