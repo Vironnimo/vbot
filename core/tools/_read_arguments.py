@@ -31,6 +31,7 @@ READ_TOOL_NAME = "read"
 # a long line where a result cut it.
 READ_HIDDEN_PARAMETERS: dict[str, Any] = {
     "pattern": {"type": "string", "minLength": 1},
+    "end_line": {"type": "integer"},
     "ignore_case": {"type": "boolean"},
     "context": {"type": "integer", "minimum": 0},
     "character": {"type": "integer", "minimum": 1},
@@ -38,7 +39,6 @@ READ_HIDDEN_PARAMETERS: dict[str, Any] = {
 
 # Fields that exist only while a call is translated; none reaches the handler.
 _TRANSLATED_FIELDS: dict[str, Any] = {
-    "end_line": {"type": "integer"},
     "tail": {"type": "integer"},
     "lines": {},
     "entire": {"type": "boolean"},
@@ -369,14 +369,18 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
                 f"The line range {first}-{end_line} ends before it starts. To read lines "
                 f"{end_line}-{first}, send {_window_call(end_line, first)}."
             )
-        count = end_line - first + 1
-        if _is_int(limit) and limit > 0 and limit != count:
-            raise _conflict(
-                f"limit={limit} (lines {first}-{first + limit - 1})",
-                f"{_window_call(first, end_line)} (lines {first}-{end_line})",
-            )
         result["offset"] = first
-        result["limit"] = count
+        if "pattern" in result:
+            # A filter's limit counts output lines, not source lines.
+            result["end_line"] = end_line
+        else:
+            count = end_line - first + 1
+            if _is_int(limit) and limit > 0 and limit != count:
+                raise _conflict(
+                    f"limit={limit} (lines {first}-{first + limit - 1})",
+                    f"{_window_call(first, end_line)} (lines {first}-{end_line})",
+                )
+            result["limit"] = count
 
     if tail is not None:
         if end_line is not None:

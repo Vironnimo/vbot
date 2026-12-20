@@ -441,6 +441,31 @@ async def test_pattern_on_a_file_shows_the_matching_lines(project: Path) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("window", [{"view_range": [2, 4]}, {"start_line": 2, "end_line": 4}])
+async def test_a_filtered_range_limits_the_search_and_its_context(
+    project: Path, window: dict
+) -> None:
+    (project / "hits.txt").write_text("hit1 out\nbefore\nhit3\nafter\nhit5 out\nend\nhit7")
+    args = {"path": "hits.txt", **window}
+    registry = read_registry()
+    for programmatic in (False, True):
+        ctx = replace(make_context(project), programmatic=programmatic)
+        found = await registry.dispatch(ctx, {**args, "pattern": "hit"})
+        assert content(found).endswith("hit3\n")
+        assert "hit1" not in content(found) and "next_offset" not in found["data"]
+        context = await registry.dispatch(ctx, {**args, "pattern": "hit3", "context": 2})
+        assert "before" in content(context) and "after" in content(context)
+        assert "hit1" not in content(context) and "hit5" not in content(context)
+        outside = await registry.dispatch(ctx, {**args, "pattern": "out", "context": 1})
+        assert "before" not in content(outside) and "after" not in content(outside)
+        assert "hit1" not in content(outside) and "hit5" not in content(outside)
+        if programmatic:
+            assert content(outside) == ""
+        limited = await registry.dispatch(ctx, {**args, "pattern": "e", "limit": 1})
+        assert "before" in content(limited) and limited["data"]["next_offset"] == 4
+
+
+@pytest.mark.asyncio
 async def test_a_limited_pattern_search_identifies_the_first_unchecked_line(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
