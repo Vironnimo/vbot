@@ -247,7 +247,13 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         raw: Mapping[str, Any],
         defaults: Mapping[str, Any] | None = None,
     ) -> Model:
-        return catalog_model(raw, defaults, "opencode-go")
+        model = catalog_model(raw, defaults, "opencode-go")
+        go = raw.get("go")
+        zdr = go.get("zdr") if isinstance(go, Mapping) else None
+        if not isinstance(zdr, bool):
+            return model
+        facts = {**model.metadata.get("opencode_go", {}), "zdr": zdr}
+        return replace(model, metadata={**model.metadata, "opencode_go": facts})
 
     def _chat_protocol(self, model_id: str) -> Protocol:
         model = self._catalog_model(model_id)

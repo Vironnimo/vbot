@@ -3,6 +3,7 @@
   "name": "Ollama Cloud",
   "adapter": "ollama_cloud",
   "base_url": "https://ollama.com",
+  "zdr": true,
   "models_endpoint": "/api/tags",
   "defaults": {
     "max_tokens": 65536

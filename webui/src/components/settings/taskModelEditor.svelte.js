@@ -21,6 +21,7 @@ import {
   favoritesFirst,
   modelFavoriteFields,
 } from '$lib/modelFavorites.svelte.js';
+import { withModelRetention } from '$lib/modelSelection.js';
 import { shouldApplyReloadNow } from '$lib/resourceInvalidation.js';
 import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
 import {
@@ -560,13 +561,20 @@ export function createTaskModelEditor({
     const options = [
       { value: '', label: t('settings.specializedModels.noTarget') },
       ...favoritesFirst(
-        targets(taskType).map((target) => ({
-          value: target.id,
-          label:
-            target.kind === 'local' ? `${target.label} (local)` : target.label,
-          searchText: `${target.label} ${target.id} ${target.kind === 'local' ? 'local' : ''}`,
-          ...modelFavoriteFields(target.catalogId ?? target.id),
-        })),
+        targets(taskType).map((target) =>
+          withModelRetention(
+            {
+              value: target.id,
+              label:
+                target.kind === 'local'
+                  ? `${target.label} (local)`
+                  : target.label,
+              searchText: `${target.label} ${target.id} ${target.kind === 'local' ? 'local' : ''}`,
+              ...modelFavoriteFields(target.catalogId ?? target.id),
+            },
+            target.facts?.zdr,
+          ),
+        ),
       ),
     ];
 

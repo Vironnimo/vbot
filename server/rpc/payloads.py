@@ -16,6 +16,7 @@ from core.compaction import effective_compaction_policy
 from core.models.models import Model
 from core.permissions import PermissionRules, permission_rules_to_dict
 from core.providers.providers import (
+    model_has_zdr,
     model_is_local,
     resolve_effective_context_window,
 )
@@ -482,6 +483,8 @@ def _model_response(
         if window != effective_window:
             profiles[connection]["effective_context_window"] = window
     response["wire_profiles"] = profiles
+    if model_has_zdr(provider_config, model.metadata):
+        response["zdr"] = True
     if not compact or local:
         response["local"] = local
     # Shown as hints next to the sampling settings; zero is a valid recommendation.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { t } from '../i18n.js';
 
 import {
   buildEmbeddingModelOptions,
@@ -117,7 +118,9 @@ describe('embedding model picker', () => {
       usable: false,
       facts: { recommended_rank: null },
     }),
-    target('cloud/unpriced', { facts: { recommended_rank: null } }),
+    target('cloud/unpriced', {
+      facts: { recommended_rank: null, zdr: true, note: 'profile note' },
+    }),
   ];
 
   it('groups the Models by where they run, recommended first, with their facts', () => {
@@ -181,6 +184,11 @@ describe('embedding model picker', () => {
         (option) => option.value === 'openai/text-embedding-3-small',
       ).tooltip,
     ).toBe('Inexpensive general-purpose OpenAI model.');
+    const reported = buildEmbeddingModelOptions(targets).find(
+      (option) => option.value === 'cloud/unpriced',
+    );
+    expect(reported.tooltip.text).toContain('profile note');
+    expect(reported.tooltip.rows).toContainEqual({ value: t('models.zdr') });
   });
 
   it('says where conversation text goes, or which Model to choose', () => {

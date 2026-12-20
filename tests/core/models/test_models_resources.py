@@ -333,9 +333,11 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "hy4-flash",
             "glm-5.3-flash",
             "glm-5.3",
+            "glm-5.3-fast",
             "glm-5.4",
             "kimi-k3",
             "kimi-k3.1-pro",
+            "kimi-k3.1-pro-fast",
             "longcat-2.5",
             "deepseek-v4.1-flash-fast",
             "deepseek-v4-pro",
@@ -381,7 +383,16 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
         model.model_id for model in published if "chat" in model.capabilities.task_types
     } == set(expected)
     for task, ids in (
-        ("decision", {"jev-1.14", "gemini-decision-1", "gemini-decision-2", "gpt-6-luna-decision"}),
+        (
+            "decision",
+            {
+                "jev-1.14",
+                "jev-1.16",
+                "gemini-decision-1",
+                "gemini-decision-2",
+                "gpt-6-luna-decision",
+            },
+        ),
         ("text_embedding", {"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"}),
     ):
         assert {

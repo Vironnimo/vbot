@@ -4,6 +4,8 @@ Read this reference only for Provider/Connection configuration, Accounts, creden
 
 ## Configuration model
 
+`model_has_zdr` in `core/providers/providers.py` reads a boolean `metadata.<provider>.zdr` from the exact Provider's Model (see `opencode-go.md`). Only a literal true confirms Zero Data Retention (ZDR). Without that field, a Provider definition may supply `zdr: true` only for an unconditional declaration covering all its Models, Connections and Accounts (see `ollama.md`). Optional ZDR routing, a plan setting or a no-training policy cannot establish it.
+
 `ProviderConfig` owns id/name, Adapter selector, base URL, `connections`, request `defaults`, extra headers, optional Provider-level discovery endpoint/models.dev id, and an optional read-side `context_window` default. `ConnectionConfig` owns local id/label/type, auth metadata, optional OAuth metadata, optional `base_url`, `mode`, `models_endpoint`, and `auto_refresh`.
 
 Provider-level `catalog_scope` controls whether a generated catalog may ship with vBot: `shared` (default) or `instance`. Local Ollama and LM Studio declare `instance`; Custom Providers always parse as `instance`. This is independent of Connection credentials, reachability, and `auto_refresh`. System refresh skips instance inventories and strips their old generated files; runtime refresh still covers them (`models/refresh.md` -> Staging and publication).

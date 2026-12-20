@@ -7,7 +7,7 @@ import {
   modelFavoriteFields,
 } from '../modelFavorites.svelte.js';
 import { activeLocaleTag, t, tOr } from '../i18n.js';
-import { modelIdParts } from '../modelSelection.js';
+import { modelIdParts, withModelRetention } from '../modelSelection.js';
 import { formatRelativeTime } from '../timeText.js';
 import {
   describeLocalModelDownload,
@@ -207,16 +207,21 @@ export function buildEmbeddingModelOptions(targets, selectedId = '') {
   ];
   const options = groups.flatMap(([group, members]) =>
     favoritesFirst(
-      members.map((target) => ({
-        value: target.id,
-        label: target.label,
-        secondaryLabel: optionFacts(target),
-        group,
-        disabled: !target.usable && !embeddingTargetNeedsInstall(target),
-        searchText: `${target.label} ${target.id}`,
-        tooltip: textOrEmpty(target.facts?.note),
-        ...modelFavoriteFields(target.catalogId ?? target.id),
-      })),
+      members.map((target) =>
+        withModelRetention(
+          {
+            value: target.id,
+            label: target.label,
+            secondaryLabel: optionFacts(target),
+            group,
+            disabled: !target.usable && !embeddingTargetNeedsInstall(target),
+            searchText: `${target.label} ${target.id}`,
+            tooltip: textOrEmpty(target.facts?.note),
+            ...modelFavoriteFields(target.catalogId ?? target.id),
+          },
+          target.facts?.zdr,
+        ),
+      ),
     ),
   );
   if (selectedId && !list.some((target) => target.id === selectedId)) {

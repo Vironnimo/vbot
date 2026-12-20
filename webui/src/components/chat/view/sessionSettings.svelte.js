@@ -177,11 +177,23 @@ export function createSessionSettings(context) {
   // until a Session read succeeds; only a successfully read legacy row gets
   // the server default.
   let rows = $state({});
-  // The Model catalog (`{ models, connections }`), null until it answers.
+  // Keep the last complete catalog while refreshing, but a superseded
+  // Provider statement must disappear even if the new read fails.
   let catalog = $state.raw(null);
   let catalogFailed = $state(false);
-  let catalogRequested = false;
+  let requestedCatalogToken = null;
+  let modelPickerOpen = $state(false);
   let catalogRequestId = 0;
+  let visibleCatalog = $derived.by(() => {
+    if (!catalog || catalog.token === context.modelsRefreshToken)
+      return catalog;
+    return {
+      ...catalog,
+      models: catalog.models.map((model) =>
+        model.zdr === true ? { ...model, zdr: undefined } : model,
+      ),
+    };
+  });
 
   // Bumped when a Session invalidation names the displayed Session.
   let rowRevision = $state(0);
@@ -267,7 +279,7 @@ export function createSessionSettings(context) {
           refuseApprovals: refuse,
         });
       },
-      catalog,
+      catalog: visibleCatalog,
       catalogFailed,
       defaultModel: defaults.model,
       defaultThinkingEffort: defaults.thinkingEffort,
@@ -386,10 +398,18 @@ export function createSessionSettings(context) {
   // Let the first timeline settle before loading footer capabilities. The
   // Model picker can request its catalog immediately, including during recovery.
   $effect(() => {
-    if (!context.active || !current || catalogRequested) {
+    if (
+      !context.active ||
+      !current ||
+      requestedCatalogToken === context.modelsRefreshToken
+    ) {
       return;
     }
+    // The first list request can itself invalidate Models during discovery.
+    // Only defer a refresh when the open picker already has rows to keep.
+    if (modelPickerOpen && catalog?.models?.length) return;
     if (
+      !modelPickerOpen &&
       current.kind === 'session' &&
       !context.target.activeSessionState?.historyLoaded &&
       !context.historyError
@@ -399,12 +419,16 @@ export function createSessionSettings(context) {
   });
 
   async function loadCatalog() {
-    catalogRequested = true;
+    const token = context.modelsRefreshToken;
+    requestedCatalogToken = token;
     const requestId = ++catalogRequestId;
     try {
       const result = await context.loadModelCatalog();
-      if (requestId === catalogRequestId) {
-        catalog = result;
+      if (
+        requestId === catalogRequestId &&
+        token === context.modelsRefreshToken
+      ) {
+        catalog = { ...result, token };
         catalogFailed = false;
       }
       return result;
@@ -666,6 +690,10 @@ export function createSessionSettings(context) {
       return view;
     },
     loadCatalog,
+    setModelPickerOpen(open) {
+      modelPickerOpen = open;
+      if (open) void loadCatalog().catch(() => {});
+    },
     // The draft's Project: '' picks the Workspace, else a Project id.
     selectProject(value) {
       const shown = current;

@@ -312,6 +312,7 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
         "id": "future-chat",
         "type": "chat",
         "name": "Future Chat",
+        "go": {"zdr": True},
         "api": {"chat-completions": {"compatibility": {"reasoning_field": "reasoning_content"}}},
         "capabilities": {
             "tools": {"supported": False},
@@ -377,8 +378,10 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
         "deepseek/deepseek-r1",
         "future-chat",
     }
-    model = ModelRegistry.load(resources_dir).get("opencode-go", "deepseek/deepseek-r1")
+    registry = ModelRegistry.load(resources_dir)
+    model = registry.get("opencode-go", "deepseek/deepseek-r1")
     assert model.name == "DeepSeek R1"
+    assert registry.get("opencode-go", "future-chat").metadata["opencode_go"]["zdr"] is True
     assert route.calls.last.request.headers["Authorization"] == f"Bearer {API_KEY}"
 
     # When the gateway's upstream catalog is down, identity still confirms
@@ -388,6 +391,7 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
     registry = ModelRegistry.load(resources_dir)
     future = registry.get("opencode-go", "future-chat")
     assert future.name == "Future Chat"
+    assert "zdr" not in future.metadata["opencode_go"]
     assert future.pricing is not None
     assert future.pricing.source == "opencode-go:future-chat"
     assert (future.pricing.rates.input, future.pricing.rates.output) == (1, 2)

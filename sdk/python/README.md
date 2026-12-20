@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-48.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-49.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-48.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-49.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,19 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `48.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 48` in `extension.json` for Extensions using the new
+The SDK version is `49.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 49` in `extension.json` for Extensions using the new
 contract; the host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 49 adds optional `zdr: true` to Model entries in `await host.catalog()`
+when the Provider reports Zero Data Retention. Omit the indicator when absent.
+Set `ProviderConfig.zdr` only for an explicit declaration covering every Model,
+Connection and Account. For Model-specific declarations, an Adapter can supply
+a boolean `metadata.<provider>.zdr` using the Provider id with hyphens replaced
+by underscores. A Model declaration takes precedence.
 
 API 48 adds `await host.set_credential_async(key, value)` for async callbacks.
 An empty value removes the stored credential. The host writes off the Event Loop

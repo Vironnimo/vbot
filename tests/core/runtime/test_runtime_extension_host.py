@@ -656,6 +656,10 @@ async def test_owner_catalog_projects_registry_metadata_until_the_registration_r
     # the Model registry.
     models = {model["id"]: model for model in catalog["models"]}
     assert models
+    assert any(
+        row.get("zdr") is True for key, row in models.items() if key.startswith("opencode-go/")
+    )
+    assert "zdr" not in models[f"{zen_id}/{allowed_model}"]
     for model_id, entry in models.items():
         provider_id, _, model_name = model_id.partition("/")
         model = runtime.models.get(provider_id, model_name)

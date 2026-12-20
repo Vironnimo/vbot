@@ -156,6 +156,7 @@ class ProviderConfig:
     custom: bool = False
     extension_adapter: type[ProviderAdapter] | None = None
     registration_active: Callable[[], bool] | None = None
+    zdr: bool = False
 
     def ensure_available(self) -> None: ...
     def effective_models_dev_id(self) -> str: ...

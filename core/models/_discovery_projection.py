@@ -82,6 +82,13 @@ def _project_provider_models(
                 if key not in ("connections", "connection_context_windows")
             }
             data.update(fresh)
+            # An identity-only listing preserves the native route, but no
+            # longer confirms its retention policy.
+            metadata = data.get("metadata")
+            if isinstance(metadata, dict):
+                native = metadata.get(_provider_metadata_key(provider_config.id))
+                if isinstance(native, dict):
+                    native.pop("zdr", None)
             if facts is not None and facts.present:
                 _enrich_provider_model(data, provider_config.id, facts)
             projected[wire_id] = data
