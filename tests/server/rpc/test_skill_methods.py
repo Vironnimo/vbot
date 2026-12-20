@@ -164,9 +164,26 @@ async def test_skill_read_keeps_other_contents_on_read_failure(
     for name in ("demo", "other"):
         (root / name).mkdir(parents=True)
         (root / name / "SKILL.md").write_text(_skill_md(name), encoding="utf-8")
+    document = (root / "demo").rename(root / "folder") / "SKILL.md"
+    read_text = Path.read_text
+
+    def fail_scan(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == document:
+            raise OSError("temporary read failure")
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_scan)
+        partial = await rpc_result(state, "skill.read", scope="global")
     original = await rpc_result(state, "skill.read", scope="global")
+    assert [row["name"] for row in original["skills"]] == ["demo", "other"]
+    assert "invalid_skills" not in original
+    assert partial["skills"] == original["skills"][1:]
+    (diagnostic,) = partial["invalid_skills"]
+    assert diagnostic["path"] == str(document.resolve())
+    assert "temporary read failure" in diagnostic["warnings"][0]
+
     registry = SkillRegistry.load(root)
-    document = root / "demo" / "SKILL.md"
     unavailable = document.rename(document.with_suffix(".offline"))
     with monkeypatch.context() as patch:
         patch.setattr(SkillRegistry, "load", lambda _root: registry)

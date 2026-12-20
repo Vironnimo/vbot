@@ -219,6 +219,8 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `server.md` lists Automations in configuration validation | Routes a stored Automation problem to the configuration checks. |
 | `projects-sessions.md` and `agents.md` name Automations that block removal | Identifies the records to inspect when a Project or Agent remains in use. |
 | `channels.md`: `Automations with an email trigger can act on them.` | The absence of a Channel conversation does not exclude other mail handling. |
+| `Unloaded Skill packages (labels may be folder names):` / `Some Skill packages could not be loaded. Retry the read.` | Packages that failed during discovery appear separately, so the caller knows which documents may be missing. |
+| `Could not confirm whether ... exists in ...` | The folder name in a diagnostic does not establish whether the requested Skill is present. |
 | `Could not read SKILL.md for ...` / `Some Skill files could not be read. Retry the read.` | An unreadable document cannot be used as empty source for an edit. Unaffected files remain available in a scope read. |
 | `undo with: vbot skill revert <revision>...` retains the original target and scope. | Revision numbers belong to one Skill home on one server. |
 | `skill history`: `planned move to ...: Automation '...'` | The reference name alone cannot identify what was due to move. |

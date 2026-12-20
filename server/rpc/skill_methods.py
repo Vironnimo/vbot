@@ -72,6 +72,7 @@ from server.rpc.errors import (
     RpcError,
 )
 from server.rpc.event_bridge import publish_resource_changed
+from server.rpc.payloads import _invalid_skill_response
 from server.rpc.permission_methods import cli_permission_errors
 from server.rpc.statistics_methods import statistics_service
 from server.rpc.validation import (
@@ -220,7 +221,8 @@ def _read_skills(state: Any, params: JsonObject) -> JsonObject:
         except OSError, UnicodeError:
             row.update(content=None, error="skill_unreadable")
         skills.append(row)
-    return {"skills": skills}
+    invalid = [_invalid_skill_response(item) for item in registry.invalid_diagnostics()]
+    return {"skills": skills, "invalid_skills": invalid} if invalid else {"skills": skills}
 
 
 async def _skill_create(state: Any, params: JsonObject) -> JsonObject:

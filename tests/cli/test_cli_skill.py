@@ -385,6 +385,30 @@ def test_skill_read_prints_only_the_named_skill(rpc: FakeRpc, run_cli: RunCli) -
     assert result["result"]["skills"][2]["error"] == "skill_unreadable"
 
 
+def test_skill_read_separates_unloaded_packages_from_declared_names(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    healthy = {"name": "wanted", "content": "usable"}
+    package = {"name": "folder", "path": "folder/SKILL.md", "warnings": ["scan failed"]}
+    rpc.reply("skill.read", {"skills": [healthy], "invalid_skills": [package]})
+
+    code, out, _ = run_cli("skill", "read", "--scope", "global", "--json")
+    result = json.loads(out)
+    assert code == 0 and result["warnings"]
+    assert result["result"]["skills"] == [healthy]
+    assert result["result"]["invalid_skills"] == [package]
+    args = ("skill", "read", "--scope", "global", "--limit", "1")
+    _, first, _ = run_cli(*args, "--json")
+    code, out, _ = run_cli(*args, "--cursor", json.loads(first)["result"]["page"]["next_cursor"])
+    assert code == 0 and "scan failed" in out and "no editable skills" not in out
+
+    code, out, _ = run_cli("skill", "read", "wanted", "--scope", "global", "--json")
+    assert code == 0 and "folder" not in out and not json.loads(out).get("warnings")
+    for name in ("folder", "weather"):
+        code, out, _ = run_cli("skill", "read", name, "--scope", "global", "--json")
+        assert code == 1 and "Could not confirm" in out and "not found" not in out
+
+
 def test_skill_inspect_prints_the_exact_source_package(rpc: FakeRpc, run_cli: RunCli) -> None:
     content = "# Skill\n" + "complete instruction\n" * 80
     rpc.reply("skill.inspect", {"id": "source-package-id", "content": content})
