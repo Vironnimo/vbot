@@ -6,6 +6,26 @@ import {
   validateInput,
 } from '../extensionInputs.js';
 
+it('sends exact integers only within the safe range', () => {
+  const request = {
+    payload: { requestedSchema: { properties: { id: { type: 'integer' } } } },
+  };
+  for (const id of ['42', '9007199254740991', '-9007199254740991']) {
+    expect(validateInput(request, { id })).toEqual({});
+    expect(inputResponse(request, { id }).content.id).toBe(Number(id));
+  }
+  for (const id of [
+    '1.5',
+    '1.0000000000000001',
+    '9007199254740992',
+    '9007199254740993',
+    '-9007199254740993',
+  ]) {
+    expect(validateInput(request, { id }).id).toBeTruthy();
+    expect(() => inputResponse(request, { id })).toThrow();
+  }
+});
+
 describe('Extension input date and time', () => {
   it.each([
     ['2026-07-01T09:30', 'Europe/Berlin', '2026-07-01T09:30:00+02:00'],

@@ -48,8 +48,10 @@ async def test_extension_dialog_routes_typed_answers_and_preserves_unanswered_re
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "metadata": {"type": "object"},
                     "selections": {"type": "array", "items": {"enum": ["first", "second"]}},
+                    "prefix": {"oneOf": [{"const": "", "title": "No prefix"}, {"const": "auto"}]},
+                    "unused": {"enum": ["", "auto"]},
                 },
-                "required": ["name"],
+                "required": ["name", "prefix"],
             },
         },
     }
@@ -91,6 +93,7 @@ async def test_extension_dialog_routes_typed_answers_and_preserves_unanswered_re
             app.screen.query_one("#field-3", Select).value = "1"
             app.screen.query_one("#field-4", TextArea).load_text('["one", "two"]')
             app.screen.query_one("#field-6", SelectionList).select(1)
+            app.screen.query_one("#field-7", Select).value = "0"
             expected = {
                 "action": "accept",
                 "content": {
@@ -100,6 +103,7 @@ async def test_extension_dialog_routes_typed_answers_and_preserves_unanswered_re
                     "level": 2,
                     "tags": ["one", "two"],
                     "selections": ["second"],
+                    "prefix": "",
                 },
             }
             app.screen.query_one("#accept", Button).press()

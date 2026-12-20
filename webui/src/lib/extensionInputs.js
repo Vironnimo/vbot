@@ -78,22 +78,27 @@ function inputField(key, property, required) {
 }
 
 // The choices of a single-select property: titled `oneOf`/`anyOf` constants,
-// or an `enum` with the legacy `enumNames` as labels.
+// or an `enum` with the legacy `enumNames` as labels. Use the option index
+// for the control so '' (no selection) stays distinct from a selected ''.
 function choiceOptions(schema) {
   const titled = schema.oneOf ?? schema.anyOf;
   if (Array.isArray(titled) && titled.every((choice) => 'const' in choice))
-    return titled.map((choice) => ({
-      value: String(choice.const),
-      label: choice.title || String(choice.const),
-      const: choice.const,
-    }));
+    return titled.map((choice, index) =>
+      choiceOption(index, choice.const, choice.title),
+    );
   if (Array.isArray(schema.enum))
-    return schema.enum.map((value, index) => ({
-      value: String(value),
-      label: schema.enumNames?.[index] || String(value),
-      const: value,
-    }));
+    return schema.enum.map((value, index) =>
+      choiceOption(index, value, schema.enumNames?.[index]),
+    );
   return null;
+}
+
+function choiceOption(index, value, label) {
+  return {
+    value: String(index),
+    label: label || String(value) || '""',
+    const: value,
+  };
 }
 
 // The starting answers: each field's schema default, in the form its control
@@ -171,8 +176,10 @@ function fieldProblem(field, value) {
 function numberProblem(field, value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return t('extensions.inputNumber');
-  if (field.integer && !Number.isInteger(number))
-    return t('extensions.inputInteger');
+  if (field.integer) {
+    if (!/^[+-]?\d+(?:\.0+)?$/.test(value)) return t('extensions.inputInteger');
+    if (!Number.isSafeInteger(number)) return t('extensions.inputIntegerRange');
+  }
   if (field.minimum != null && number < field.minimum)
     return t('extensions.inputMinimum', { minimum: field.minimum });
   if (field.maximum != null && number > field.maximum)
@@ -227,10 +234,12 @@ export function inputResponse(
         content[field.key] = chosen.map((item) => item.const);
     } else if (value === undefined || value === '') continue;
     else if (field.kind === 'select')
-      content[field.key] =
-        field.options.find((item) => item.value === value)?.const ?? value;
-    else if (field.kind === 'number') content[field.key] = Number(value);
-    else if (field.kind === 'json') content[field.key] = JSON.parse(value);
+      content[field.key] = field.options[value].const;
+    else if (field.kind === 'number') {
+      const problem = numberProblem(field, value);
+      if (problem) throw new Error(problem);
+      content[field.key] = Number(value);
+    } else if (field.kind === 'json') content[field.key] = JSON.parse(value);
     else if (field.format === 'date-time') {
       content[field.key] = dateTimeChoice(
         field,
