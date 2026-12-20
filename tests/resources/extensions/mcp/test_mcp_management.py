@@ -36,11 +36,11 @@ from tests.resources.extensions.mcp.mcp_test_support import (
     start_service,
 )
 
-_USAGE = "Describe tools for their arguments schemas, then call them."
 _NO_TOOLS = "No tools reported yet; search lists them."
 _CONNECTION = {"id": "example", "transport": "stdio", "command": "unused"}
 _CATALOG = {
     "server_info": {"name": "blender-mcp", "title": "Blender"},
+    "instructions": "\n  Work with Blender scenes.  \r\nDetails for individual tools.",
     "tools": [
         {"name": "get_scene_info", "inputSchema": {"type": "object"}},
         {"name": "execute_blender_code", "inputSchema": {"type": "object"}},
@@ -525,22 +525,55 @@ async def test_description_only_save_republishes_without_reconnecting(host, monk
         assert service.runners["example"] is runner
         assert started == [runner]
         assert service.store.load()["example"]["description"] == "Studio Blender."
-        assert _description(registry) == f"MCP connection example: Studio Blender. {_USAGE}"
+        assert _description(registry).startswith("MCP connection example: Studio Blender. ")
+        assert registry.get("mcp_example").summary == "Studio Blender."
         assert _tools(registry) == "Tools: get_scene_info, execute_blender_code"
         assert registry.get(remote_tool_name("example", "get_scene_info")) is not None
 
-        # Any other change replaces the connection; its Tool names stay until a new catalog.
-        await service.management.manage("save", {"connection": {**_CONNECTION, "command": "other"}})
+        # Changing a timeout replaces the runner but keeps the same server's catalog.
+        await service.management.manage("save", {"connection": {**_CONNECTION, "timeout": 15}})
 
         assert service.runners["example"] is not runner
-        assert _description(registry) == f"MCP connection example: Blender. {_USAGE}"
+        assert _description(registry).startswith("MCP connection example: Blender. ")
+        assert registry.get("mcp_example").summary == (
+            'External server description: "Work with Blender scenes."'
+        )
         assert _tools(registry) == "Tools: get_scene_info, execute_blender_code"
     finally:
         await service.close()
 
 
 @pytest.mark.asyncio
-async def test_known_tool_names_survive_restarts_and_leave_with_the_connection(host, monkeypatch):
+@pytest.mark.parametrize("field", ["command", "args", "cwd", "url"])
+async def test_changing_server_discards_the_previous_catalog(host, monkeypatch, field):
+    monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
+    config = _CONNECTION
+    if field == "url":
+        config = {"id": "example", "transport": "http", "url": "https://one.test/mcp"}
+    replacements = {
+        "command": "different",
+        "args": ["other.py"],
+        "cwd": str(host.data_dir),
+        "url": "https://two.test/mcp",
+    }
+    service, registry = await start_service(host)
+    try:
+        await service.management.manage("save", {"connection": config})
+        service._publish(service.runners["example"], _CATALOG)
+        await service.management.manage(
+            "save", {"connection": {**config, field: replacements[field]}}
+        )
+
+        assert _description(registry).startswith("MCP connection example. ")
+        assert registry.get("mcp_example").summary == "mcp_example"
+        assert _tools(registry) == _NO_TOOLS
+        assert _tool_names(registry) == ["mcp_example"]
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_summary_survives_restarts_and_leaves_with_the_connection(host, monkeypatch):
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
     write_bootstrap_marker(host.data_dir)
     databases = ExtensionDatabases(host.data_dir)
@@ -580,17 +613,27 @@ async def test_known_tool_names_survive_restarts_and_leave_with_the_connection(h
 
         service, registry = await restart()
         assert _tools(registry) == known
+        assert registry.get("mcp_example").summary == (
+            'External server description: "Work with Blender scenes."'
+        )
+        assert _tool_names(registry) == ["mcp_example"]
         assert service.runners["example"].active_transport == "sse"
         await service.management.manage(
             "save", {"connection": {**remote, "url": "https://other.test/mcp"}}
         )
         assert service.runners["example"].active_transport == "http"
+        assert _tools(registry) == _NO_TOOLS
+        assert registry.get("mcp_example").summary == "mcp_example"
+        service._publish(service.runners["example"], _CATALOG)
         await service.management.manage("remove", {"id": "example"})
         await stop(service)
 
         service, registry = await restart()
-        await service.management.manage("save", {"connection": remote})
+        await service.management.manage(
+            "save", {"connection": {**remote, "url": "https://other.test/mcp"}}
+        )
         assert _tools(registry) == _NO_TOOLS
+        assert registry.get("mcp_example").summary == "mcp_example"
         await stop(service)
     finally:
         databases.close()

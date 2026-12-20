@@ -24,9 +24,6 @@ from core.chat._tool_context import (
 from core.chat._tool_context import (
     _resolve_tool_cwd as _resolve_tool_cwd,
 )
-from core.chat._tool_context import (
-    _runtime_allowed_tools as _runtime_allowed_tools,
-)
 from core.chat._tool_registry import TOOL_REMOVED_ERROR_CODE as TOOL_REMOVED_ERROR_CODE
 from core.chat._tool_registry import _EmittingToolRegistry, _leaving_call
 from core.chat._tool_result_projection import (
@@ -113,13 +110,20 @@ class ToolRound:
         self._started_ids: set[str] = set()
         self._preview_fields: dict[str, tuple[str, JsonObject]] = {}
         self._preview_tasks: dict[str, asyncio.Task[None]] = {}
+        allowed_tools = _dispatch_allowed_tools(
+            agent,
+            context.registry,
+            context.tool_restriction,
+            base_allowed_tools=context.base_allowed_tools,
+            session_tool_grants=context.session_tool_grants,
+        )
         self._registry = _EmittingToolRegistry(
             context.registry,
             run,
             context.extension_registry,
             note_hook=self._notes.append,
             assistant_message_id=assistant_message_id,
-            denial_resolver=context.tool_denial_resolver,
+            denial_resolver=context.dispatch_denial(allowed_tools),
             tool_restriction=context.tool_restriction,
             removed_tool_names=context.removed_tool_names,
             rejections=self._rejections,
@@ -270,13 +274,7 @@ class ToolRound:
             ),
             execution=context.execution,
             reply_surface=context.reply_surface,
-            allowed_tools=_dispatch_allowed_tools(
-                agent,
-                context.registry,
-                context.tool_restriction,
-                base_allowed_tools=context.base_allowed_tools,
-                session_tool_grants=context.session_tool_grants,
-            ),
+            allowed_tools=allowed_tools,
             session_tool_grants=context.session_tool_grants,
             allowed_skills=allowed_skills,
             skill_ceiling=getattr(context.skill_registry, "selection_ceiling", None),

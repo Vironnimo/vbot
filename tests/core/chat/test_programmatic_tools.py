@@ -129,6 +129,40 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
 
 
 @pytest.mark.asyncio
+async def test_script_calls_stop_when_the_deferred_tools_source_is_revoked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _runtime(tmp_path, lambda _c, _a: tool_success({}))
+    runtime.tools.register(
+        "remote",
+        "test remote",
+        {"type": "object"},
+        lambda context, _a: tool_success({"shown": context.offers("remote")}),
+        deferred=True,
+        catalog_visible=False,
+        activation="follows",
+        activation_source="probe",
+    )
+    results: list[dict[str, Any]] = []
+
+    async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
+        results.append(await kwargs["invoke"]("remote", {}))
+        results.append(await kwargs["invoke"]("remote", {}))
+        return CodeExecutionResult("completed", 0, "", "", 2, 1, [])
+
+    monkeypatch.setattr(execute_code, "run_python", worker)
+    run = await build_chat_loop(runtime).start_run(
+        "coder",
+        "go",
+        session_id="session-one",
+        tool_denial_resolver=lambda name: "policy changed" if results and name == "probe" else None,
+    )
+    await run.wait()
+    assert results[0] == tool_success({"shown": False})
+    assert results[1]["error"]["code"] == "tool_not_allowed"
+
+
+@pytest.mark.asyncio
 async def test_script_result_over_the_wire_limit_fails_once_in_history_and_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

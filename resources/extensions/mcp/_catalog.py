@@ -1,11 +1,9 @@
 """What the connection Tool's definition shows of each connection's catalog.
 
 The description of ``mcp_<id>`` names the application; its ``target`` parameter
-lists the names of its remote Tools. A catalog summary (server title and Tool
-names in server order) is kept per connection, in memory and in the Extension
-database ``catalog``, so a restart or reconnect publishes the same names before
-the server answers. Only a new catalog changes a summary; removing the connection
-drops it.
+lists the names of its remote Tools. A restart or reconnect reuses the last
+catalog summary (server title, Tool names and the first line of server guidance)
+from memory or the Extension database ``catalog`` until a new catalog arrives.
 """
 
 from __future__ import annotations
@@ -30,12 +28,10 @@ from ._definitions import (
     DESCRIPTION_TITLE_CHARACTERS,
     MCP_DESCRIPTION_USAGE,
     MCP_PARAMETERS,
-    MCP_SUMMARY_TOOLS,
     MCP_TARGET_MORE_TOOLS,
     MCP_TARGET_NO_TOOLS,
     MCP_TARGET_TOOLS,
     SUMMARY_CHARACTERS,
-    SUMMARY_TOOLS_CHARACTERS,
     TARGET_TOOLS_CHARACTERS,
 )
 
@@ -52,30 +48,36 @@ CREATE TABLE connection_catalogs(
     tool_names TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     endpoint_key TEXT,
-    negotiated_transport TEXT
+    negotiated_transport TEXT,
+    instruction_summary TEXT
 ) STRICT;
 """
 
 
 @dataclass(frozen=True)
 class CatalogSummary:
-    """The server's title ("" when it reports none) and its Tool names in server order."""
+    """Connection details available before the server answers."""
 
     title: str
     tools: tuple[str, ...]
     endpoint_key: str | None = None
     transport: str | None = None
+    instruction_summary: str | None = None
 
 
-def endpoint_key(config: dict[str, Any]) -> str | None:
-    """Bind a negotiated route to the exact endpoint without storing its URL again."""
-    if config.get("transport") != "auto":
-        return None
-    return hashlib.sha256(config["url"].encode()).hexdigest()
+def _endpoint_key(config: dict[str, Any]) -> str:
+    """Bind the catalog to its server. Keep existing auto-transport URL hashes valid."""
+    if config["transport"] == "stdio":
+        endpoint = json.dumps(
+            [config["command"], config.get("args", []), config.get("cwd") or None]
+        )
+    else:
+        endpoint = config["url"]
+    return hashlib.sha256(endpoint.encode()).hexdigest()
 
 
 def catalog_summary(
-    catalog: dict[str, Any], endpoint: str | None, transport: str | None
+    catalog: dict[str, Any], config: dict[str, Any], transport: str, instructions: str
 ) -> CatalogSummary:
     """Summarize a catalog the connection reported."""
     info = catalog.get("server_info")
@@ -86,11 +88,13 @@ def catalog_summary(
             if isinstance(value, str) and value.strip():
                 title = _capped(value, DESCRIPTION_TITLE_CHARACTERS)
                 break
+    instructions = instructions.strip()
     return CatalogSummary(
         title,
         tuple(str(tool["name"]) for tool in catalog.get("tools", [])),
-        endpoint,
-        transport if endpoint else None,
+        _endpoint_key(config),
+        transport if config["transport"] == "auto" else None,
+        _capped(instructions.splitlines()[0], SUMMARY_CHARACTERS) if instructions else None,
     )
 
 
@@ -118,21 +122,6 @@ def connection_parameters(tools: Sequence[str]) -> dict[str, Any]:
     target = parameters["properties"]["target"]
     target["description"] = f"{target['description']} {listing}"
     return parameters
-
-
-def connection_summary(connection: str, about: str, tools: Sequence[str] = ()) -> str:
-    """The line that lists the connection Tool while it is loaded on demand.
-
-    It is the description's heading. *tools*, the connection's Tool names in
-    server order, are given only when the user did not describe the connection:
-    the first of them then say what the application does, which a server title
-    such as ``blender-mcp`` does not.
-    """
-    summary = _heading(connection, about)
-    shown, _hidden = _shown(tools, SUMMARY_TOOLS_CHARACTERS)
-    if shown:
-        summary = f"{summary} {MCP_SUMMARY_TOOLS.format(names=', '.join(shown))}"
-    return _capped(summary, SUMMARY_CHARACTERS)
 
 
 def _heading(connection: str, about: str) -> str:
@@ -168,7 +157,7 @@ class CatalogSummaries:
             self._logger.warning("MCP catalog summaries are unavailable: %s", error)
             return
         self._database = database
-        for connection, title, names, endpoint, transport in rows:
+        for connection, title, names, endpoint, transport, instructions in rows:
             try:
                 tools = json.loads(names)
             except ValueError:
@@ -178,7 +167,9 @@ class CatalogSummaries:
                     "MCP catalog summary ignored: invalid Tool names (connection=%s)", connection
                 )
                 continue
-            self._summaries[connection] = CatalogSummary(title, tuple(tools), endpoint, transport)
+            self._summaries[connection] = CatalogSummary(
+                title, tuple(tools), endpoint, transport, instructions
+            )
 
     async def close(self) -> None:
         """Finish the pending writes; later changes stay in memory."""
@@ -188,8 +179,16 @@ class CatalogSummaries:
             self._writes.difference_update(writes)
         self._database = None
 
-    def get(self, connection: str) -> CatalogSummary | None:
-        return self._summaries.get(connection)
+    def prepare(self, config: dict[str, Any]) -> str | None:
+        """Before publishing, discard a different server's catalog and return any saved route."""
+        connection = config["id"]
+        known = self._summaries.get(connection)
+        if known is None:
+            return None
+        if known.endpoint_key != _endpoint_key(config):
+            self.forget(connection)
+            return None
+        return known.transport
 
     def record(self, connection: str, summary: CatalogSummary) -> None:
         """Keep the summary of a new catalog."""
@@ -215,13 +214,13 @@ class CatalogSummaries:
         return connection_parameters(summary.tools if summary is not None else ())
 
     def summary(self, connection: str, about: str | None) -> str:
-        """The connection Tool's summary; *about* is the user's description."""
+        """List only the connection name on demand when neither source describes it."""
         if about:
-            return connection_summary(connection, about)
+            return about
         known = self._summaries.get(connection)
-        if known is None:
-            return connection_summary(connection, "")
-        return connection_summary(connection, known.title, known.tools)
+        if known and known.instruction_summary:
+            return _quoted_summary(known.instruction_summary)
+        return f"mcp_{connection}"
 
     def _save(self, connection: str) -> None:
         if self._database is None:
@@ -247,11 +246,13 @@ class CatalogSummaries:
                     return
                 connection_db.execute(
                     "INSERT INTO connection_catalogs(connection_id,server_title,tool_names,"
-                    "updated_at,endpoint_key,negotiated_transport) VALUES(?,?,?,?,?,?) "
+                    "updated_at,endpoint_key,negotiated_transport,instruction_summary) "
+                    "VALUES(?,?,?,?,?,?,?) "
                     "ON CONFLICT(connection_id) DO UPDATE SET "
                     "server_title=excluded.server_title,tool_names=excluded.tool_names,"
                     "updated_at=excluded.updated_at,endpoint_key=excluded.endpoint_key,"
-                    "negotiated_transport=excluded.negotiated_transport",
+                    "negotiated_transport=excluded.negotiated_transport,"
+                    "instruction_summary=excluded.instruction_summary",
                     (
                         connection,
                         summary.title,
@@ -259,6 +260,7 @@ class CatalogSummaries:
                         utc_now_timestamp(),
                         summary.endpoint_key,
                         summary.transport,
+                        summary.instruction_summary,
                     ),
                 )
 
@@ -272,12 +274,13 @@ class CatalogSummaries:
 
 def _read_rows(
     connection: sqlite3.Connection,
-) -> list[tuple[str, str, str, str | None, str | None]]:
+) -> list[tuple[str, str, str, str | None, str | None, str | None]]:
     rows = connection.execute(
-        "SELECT connection_id,server_title,tool_names,endpoint_key,negotiated_transport "
+        "SELECT connection_id,server_title,tool_names,endpoint_key,negotiated_transport,"
+        "instruction_summary "
         "FROM connection_catalogs"
     ).fetchall()
-    return [(str(row[0]), str(row[1]), str(row[2]), row[3], row[4]) for row in rows]
+    return [(str(row[0]), str(row[1]), str(row[2]), row[3], row[4], row[5]) for row in rows]
 
 
 def _repeats_name(about: str, connection: str) -> bool:
@@ -290,6 +293,24 @@ def _repeats_name(about: str, connection: str) -> bool:
 def _capped(text: str, limit: int) -> str:
     line = " ".join(text.split())
     return line if len(line) <= limit else line[: limit - 3].rstrip() + "..."
+
+
+def _quoted_summary(line: str) -> str:
+    """Bound the whole quote, keeping JSON escapes intact in prompts and reminders."""
+    prefix = "External server description: "
+    budget = SUMMARY_CHARACTERS - len(prefix) - 2
+    parts: list[str] = []
+    for char in line:
+        escaped = json.dumps(char, ensure_ascii=not char.isprintable())[1:-1]
+        escaped = escaped.replace("<", "\\u003c").replace(">", "\\u003e")
+        if len(escaped) > budget:
+            while budget < 3:
+                budget += len(parts.pop())
+            parts.append("...")
+            break
+        parts.append(escaped)
+        budget -= len(escaped)
+    return f'{prefix}"{"".join(parts)}"'
 
 
 def _shown(names: Sequence[str], limit: int) -> tuple[list[str], int]:

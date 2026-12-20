@@ -136,6 +136,7 @@ class BackgroundCalls:
                 {
                     "state": "running",
                     "result_id": receipt,
+                    "connection_tool": f"mcp_{runner.id}",
                     "message": (
                         "The call is still running in the background. Its final result will "
                         "arrive in this Session. Do not repeat the call while it is running."

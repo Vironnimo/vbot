@@ -42,17 +42,17 @@ from core.utils.workers import settle_before_cancelling
 
 from ._arguments import browse_normalizer, connection_display
 from ._background import BackgroundCalls
-from ._catalog import CatalogSummaries, catalog_summary, endpoint_key
+from ._catalog import CatalogSummaries, catalog_summary
 from ._definitions import (
     GUIDANCE_PREVIEW_CHARACTERS,
     MAX_FINISHED_JOBS,
-    MCP_GUIDANCE,
     MCP_MESSAGES,
     MCP_OPERATION_DESCRIPTIONS,
     MCP_OPERATIONS,
     MCP_PARAMETERS,
     SEARCH_PAGE_SIZE,
     SEARCH_SUMMARY_CHARACTERS,
+    SUMMARY_CHARACTERS,
     TARGET_FINGERPRINT_LENGTH,
     TOOL_NAME_HASH_LENGTH,
     TOOL_NAME_LABEL_LENGTH,
@@ -98,7 +98,6 @@ __all__ = [
     "GUIDANCE_PREVIEW_CHARACTERS",
     "MAX_FINISHED_JOBS",
     "MCPService",
-    "MCP_GUIDANCE",
     "MCP_MESSAGES",
     "MCP_OPERATIONS",
     "MCP_OPERATION_DESCRIPTIONS",
@@ -289,7 +288,6 @@ class MCPService:
 
         identifier = config["id"]
         if identifier not in self.runners:
-            known = self.catalogs.get(identifier)
             self.runners[identifier] = ConnectionRunner(
                 config,
                 self._host(),
@@ -302,9 +300,7 @@ class MCPService:
                     else EMPTY_MASKER
                 ),
                 recovery=self.recovery,
-                preferred_transport=known.transport
-                if known and known.endpoint_key == endpoint_key(config)
-                else None,
+                preferred_transport=self.catalogs.prepare(config),
                 on_change=lambda: self._connection_changed(identifier),
             )
             self._publish(self.runners[identifier], None)
@@ -328,9 +324,15 @@ class MCPService:
             return
         removed = runner.id not in self.connections
         if catalog is not None and not removed and not remembered:
+            instructions = catalog.get("instructions")
             self.catalogs.record(
                 runner.id,
-                catalog_summary(catalog, endpoint_key(runner.config), runner.active_transport),
+                catalog_summary(
+                    catalog,
+                    runner.config,
+                    runner.active_transport,
+                    runner.redact(instructions) if isinstance(instructions, str) else "",
+                ),
             )
             self._connection_changed(runner.id)
         parent = f"mcp_{runner.id}"
@@ -389,16 +391,22 @@ class MCPService:
         ]
         remote_handlers: dict[str, Any] = {}
         for tool in (catalog or {}).get("tools", []):
-            description = tool.get("description") or tool.get("title") or tool["name"]
+            # Registry names contain only a short label and a hash. Keep the
+            # full remote name searchable even when it exceeds the summary limit.
+            name = tool["name"]
+            description = tool.get("description") or tool.get("title") or name
+            if len(name) > SUMMARY_CHARACTERS and name not in description:
+                description = f"{name}\n{description}"
             parameters = tool["inputSchema"]
-            target = target_for("tool", tool["name"], tool)
+            target = target_for("tool", name, tool)
             handler = callbacks.remote_handlers.get(target)
             if handler is None:
-                handler = self._handler(runner.id, tool["name"], copy.deepcopy(parameters))
+                handler = self._handler(runner.id, name, copy.deepcopy(parameters))
             remote_handlers[target] = handler
             declarations.append(
                 {
-                    "name": remote_tool_name(runner.id, tool["name"]),
+                    "name": remote_tool_name(runner.id, name),
+                    "summary": name[:SUMMARY_CHARACTERS].strip() or None,
                     "description": description,
                     "parameters": parameters,
                     "handler": handler,
@@ -511,18 +519,20 @@ class MCPService:
         registry = self.api.operations.tool_registry
         if registry is None:
             raise RuntimeError("MCP Tools are not bound")
-        allowed = resolve_tool_access(
+        # A restricted or denied connection cannot activate its followers, even
+        # when a caller names a remote Tool directly or it waited in the queue.
+        tools = [
+            tool
+            for tool in registry.list_tools()
+            if (context.tool_restriction is None or tool.name in context.tool_restriction)
+            and context.tool_denial(tool.name) is None
+        ]
+        return resolve_tool_access(
             agent.tool_access,
-            registry.list_tools(),
+            tools,
             agent.memory_prompt_mode,
             workspace=agent.workspace,
         ).allowed_tools
-        return tuple(
-            name
-            for name in allowed
-            if (context.tool_restriction is None or name in context.tool_restriction)
-            and (context.tool_denial_resolver is None or context.tool_denial_resolver(name) is None)
-        )
 
     async def _browse(
         self, runner: ConnectionRunner, context: ToolContext, arguments: dict[str, Any]
@@ -1192,5 +1202,6 @@ def register(api: ExtensionAPI) -> None:
     api.operations.pending_inputs = service.inputs.list
     api.operations.input_response_operation = "respond"
     api.on_shutdown(service.close)
-    api.register_prompt_block("mcp_guidance", default_text=MCP_GUIDANCE, requires_tool="mcp_*")
+    # Existing user overrides keep their place. The connection itself describes usage.
+    api.register_prompt_block("mcp_guidance", default_text="", requires_tool="mcp_*")
     register_management(api, service.management.manage)

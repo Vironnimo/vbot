@@ -139,6 +139,7 @@ async def test_background_call_returns_once_then_delivers_after_result_commit(de
     d = deferred
     result = await d.dispatch(CALL)
     assert result["ok"] and result["data"]["state"] == "running"
+    assert result["data"]["connection_tool"] == "mcp_example"
     receipt = result["data"]["result_id"]
     assert receipt == "etr_background"
     row = d.database.execute("SELECT arguments_json FROM protected_calls").fetchone()

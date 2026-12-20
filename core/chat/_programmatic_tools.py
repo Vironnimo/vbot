@@ -59,7 +59,7 @@ class ProgrammaticTools(_EmittingToolRegistry):
             context.run,
             context.extension_registry,
             note_hook=config.note_hook,
-            denial_resolver=context.tool_denial_resolver,
+            denial_resolver=context.dispatch_denial(config.allowed_tools or ()),
             tool_restriction=context.tool_restriction,
             result_payloads=context,
             removed_tool_names=context.removed_tool_names,
