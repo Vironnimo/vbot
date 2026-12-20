@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -405,7 +406,7 @@ async def test_pass_skips_unsafe_names_and_does_not_offer_a_shadowed_package(
 
 @pytest.mark.asyncio
 async def test_consolidation_runs_the_brief_only_over_changed_candidates(
-    harness: _Harness,
+    harness: _Harness, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = harness.home("main")
     # A built-in Agent may also own a shared Skill; it is absent from list().
@@ -509,6 +510,16 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
         ("main", "deploy-web", "change"),
         ("librarian", "deploy-web", "change"),
     }
+
+    # A shared owner's missing contribution must not turn into a smaller count.
+    deny_access(shared.parent / skill_history_module.HISTORY_FILE_NAME)
+    with pytest.raises(LibrarianStateError):
+        await harness.service.status("main")
+    with pytest.raises(LibrarianStateError):
+        await harness.service.overview()
+    monkeypatch.undo()
+    assert (await harness.service.status("main"))["changes"] == status["changes"]
+    assert (await harness.service.overview())["passes"][0]["changed"] == 2
 
     # Unchanged candidates are not consolidated again.
     harness.authoring.create(root, "deploy-cli", _document("deploy-cli"), writer=_AGENT)
@@ -864,6 +875,28 @@ async def test_shutdown_as_consolidation_start_returns_drains_its_run(
     finally:
         await harness.service.aclose()
         await runtime.chat_runs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_overview_limits_by_instant_and_keeps_the_pass_reference(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(librarian_module, "LIBRARIAN_OVERVIEW_PASSES", 1)
+    newest = "2031-01-01T02:20:00-06:00"
+    older = "2031-01-01T08:19:00Z"
+    for owner, stamp in (("main", older), ("other", newest)):
+        harness.agents[owner] = harness.agent(name=owner)
+        record = {
+            "started_at": stamp,
+            "finished_at": stamp,
+            "trigger": "schedule",
+            "consolidation": "disabled",
+        }
+        harness.write_state(owner, {"last_pass": record})
+    recent = await harness.service.overview()
+    complete = await harness.service.overview(all_retained=True)
+    assert [item["started_at"] for item in recent["passes"]] == [newest]
+    assert [item["started_at"] for item in complete["passes"]] == [newest, older]
 
 
 @pytest.mark.asyncio
