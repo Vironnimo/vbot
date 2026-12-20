@@ -23,6 +23,7 @@
     setToolsOnDemand,
     toolAccessPreferenceEnabled,
     toolCatalogForEditor,
+    toolHasLoadingChoice,
     toolIsAlwaysLoaded,
     toolIsConfigurable,
     toolLoadingInheritsList,
@@ -48,7 +49,7 @@
     // On-demand Tools: with `toolLoadingEditable` the editor shows the "Load
     // Tools on demand" choice for `toolLoading` (the Agent's own
     // `tool_loading`, null while it sets nothing) and, while the Agent loads
-    // Tools on demand, an "Always loaded" pin on every allowed Tool row.
+    // Tools on demand, an "Always loaded" pin on eligible allowed Tools.
     // `toolLoadingDefault` is what the Agent inherits for each part it does
     // not set (`tool_loading_default`). Editors that leave it out are
     // unchanged.
@@ -165,10 +166,8 @@
     );
   }
 
-  // Session-granted Tools are always sent while the Session grants them, so
-  // they have no "Always loaded" choice.
   function offersLoadingChoice(tool) {
-    return tool.allowed && tool.activation !== 'session_grant';
+    return tool.allowed && toolHasLoadingChoice(tool);
   }
 
   function alwaysLoaded(tool) {

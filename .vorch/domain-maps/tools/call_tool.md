@@ -14,10 +14,10 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
   when no normal Tool is selected yet or nothing is on demand, so a Tool enabled
   later needs no change to `tools[]`. Enabling On-demand pins `load_tools` too,
   even when all Tools are already loaded (`chat/request-building.md` -> Prompt epoch). Tool access
-  `none` offers neither. App chat profiles with exact Tool selection list
-  their eligible Tools directly and get no `call_tool`. The Agent's Tool loading
-  choice and always-loaded selection still decide which target definitions are
-  listed directly.
+  `none` offers neither. An offered app needs both transports even with
+  On-demand off or exact selection. Exact access still requires explicit
+  action grants. The Agent's loading choice and always-loaded selection
+  decide which ordinary target definitions are listed directly.
 - A Model call whose arguments contained an unpaired Unicode surrogate is refused before forwarding, so replacement characters from Session history cannot enter the target call.
 - `name` and object `arguments` identify one target call. Only `name` is
   required: `arguments` may be omitted, and `null` or `""` count as omitted.

@@ -1,4 +1,4 @@
-"""The connection Tool retains long calls and delivers each outcome to its Session."""
+"""Remote Tools retain long calls and deliver each outcome to their Session."""
 
 from __future__ import annotations
 
@@ -13,16 +13,25 @@ import pytest
 import pytest_asyncio
 
 from core.database import DatabaseUnavailableError
+from core.tools.background_tasks import register_background_tasks_tool
+from core.tools.command_manager import CommandManager
 from resources.extensions.mcp import _background, _tasks
 from resources.extensions.mcp._background import BackgroundCalls
+from resources.extensions.mcp._discovery import remote_tool_name
 from resources.extensions.mcp._recovery import TaskRecovery
-from tests.resources.extensions.mcp.mcp_test_support import context, run_inline, runner_for
+from tests.resources.extensions.mcp.mcp_test_support import (
+    allowed_tools,
+    context,
+    run_inline,
+    runner_for,
+)
 from tests.resources.extensions.mcp.test_mcp_tasks import _TaskServer
 
 
 @pytest_asyncio.fixture
 async def deferred(context_service, host, monkeypatch):
     service, registry, runner, calls = context_service
+    register_background_tasks_tool(registry, CommandManager())
     database = sqlite3.connect(":memory:")
     database.row_factory = sqlite3.Row
     delivered = []
@@ -56,7 +65,7 @@ async def deferred(context_service, host, monkeypatch):
         return SimpleNamespace(run_async=run_inline, write_async=transact, read_async=transact)
 
     async def capture(ctx):
-        assert ctx.tool_name == "mcp_example"
+        assert ctx.tool_name in {remote_tool_name("example", name) for name in ("inspect", "long")}
         receipts["etr_background"] = ctx
         return "etr_background"
 
@@ -95,7 +104,13 @@ async def deferred(context_service, host, monkeypatch):
     monkeypatch.setattr(_background, "_wait", deadline)
 
     async def dispatch(arguments, ctx=None):
-        return await registry.dispatch(ctx or current, arguments, ("mcp_example",))
+        name = "background_tasks"
+        if arguments.get("action") == "call":
+            name = remote_tool_name("example", arguments["target"])
+            arguments = arguments.get("arguments", {})
+        return await registry.dispatch(
+            replace(ctx or current, tool_name=name), arguments, allowed_tools(registry, host)
+        )
 
     async def persist():
         for callback in callbacks:
@@ -134,27 +149,63 @@ CALL = {"action": "call", "target": "inspect", "arguments": {"value": "test-owne
 
 
 @pytest.mark.asyncio
+async def test_list_rechecks_source_access_after_loading_other_receipts(deferred, monkeypatch):
+    d = deferred
+    revoked = set()
+
+    async def load(receipt, context, connection):
+        if receipt == "etr_second":
+            revoked.add(remote_tool_name("example", "inspect"))
+            return None
+        return {"source": "inspect", "payload": {"state": "running"}}
+
+    monkeypatch.setattr(d.background, "load_result", load)
+    monkeypatch.setattr(
+        d.background, "_connections", dict.fromkeys(("etr_first", "etr_second"), "example")
+    )
+    context = replace(
+        d.current, tool_denial_resolver=lambda name: "revoked" if name in revoked else None
+    )
+    result = await d.dispatch({"action": "list"}, context)
+    assert revoked and result["data"]["tasks"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["result", "cancel", "disconnect"])
 async def test_background_call_returns_once_then_delivers_after_result_commit(deferred, ending):
     d = deferred
     result = await d.dispatch(CALL)
     assert result["ok"] and result["data"]["state"] == "running"
-    assert result["data"]["connection_tool"] == "mcp_example"
     receipt = result["data"]["result_id"]
     assert receipt == "etr_background"
+    assert result["data"]["stop"] == {"tool": "background_tasks", "action": "stop", "id": receipt}
     row = d.database.execute("SELECT arguments_json FROM protected_calls").fetchone()
-    assert json.loads(row["arguments_json"]) == {"name": "inspect"}
+    assert json.loads(row["arguments_json"]) == {"name": "inspect", "background_tasks": True}
     pending = await d.background.load_result(receipt, d.current, "example")
     assert pending["payload"]["state"] == "running"
     other = replace(d.current, session_id="other-session")
     assert await d.background.load_result(receipt, other, "example") is None
-    denied = await d.dispatch({"action": "cancel", "result_id": receipt}, other)
+    recreated = replace(d.current, session_generation_id="other-generation")
+    assert await d.background.load_result(receipt, recreated, "example") is None
+    [active] = (await d.dispatch({"action": "list"}))["data"]["tasks"]
+    assert active["id"] == receipt and active["status"] == "running"
+    assert "_source_tool" not in active
+    assert not (await d.dispatch({"action": "list"}, other))["data"]["tasks"]
+    revoked = replace(
+        d.current,
+        tool_denial_resolver=lambda name: (
+            "access revoked" if name == remote_tool_name("example", "inspect") else None
+        ),
+    )
+    assert not (await d.dispatch({"action": "list"}, revoked))["data"]["tasks"]
+    assert not (await d.dispatch({"action": "stop", "id": receipt}, revoked))["ok"]
+    denied = await d.dispatch({"action": "stop", "id": receipt}, other)
     assert not denied["ok"]
     assert not d.delivered
     if ending == "result":
         d.release.set()
     elif ending == "cancel":
-        cancel = await d.dispatch({"action": "cancel", "result_id": receipt})
+        cancel = await d.dispatch({"action": "stop", "id": receipt})
         assert cancel["data"]["state"] == "cancellation_requested"
     else:
         await d.background.stop_connection("example")
@@ -172,21 +223,70 @@ async def test_background_call_returns_once_then_delivers_after_result_commit(de
         assert "test-owned-result" in json.dumps(stored)
         assert "test-owned-result" not in " ".join(d.database.iterdump())
     assert len(d.calls) == 1
-    read = await d.dispatch({"action": "read", "result_id": receipt})
+    assert not (await d.dispatch({"action": "list"}))["data"]["tasks"]
+    read = await d.dispatch({"action": "read", "id": receipt})
     assert read["ok"]
     await d.background.resume(d.service.runners)
     assert len(d.delivered) == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("completed", [False, True])
-async def test_restart_delivers_saved_outcome_or_unknown_without_replaying(deferred, completed):
+@pytest.mark.parametrize("controls", [True, False])
+async def test_deferred_large_result_offers_only_permitted_followups(
+    deferred, monkeypatch, controls
+):
+    d = deferred
+    invoke = d.runner.invoke
+    text = "test-owned" * 1000
+
+    async def large(*args):
+        await invoke(*args)
+        return {"content": [{"type": "text", "text": text}]}
+
+    monkeypatch.setattr(d.runner, "invoke", large)
+    context = replace(
+        d.current,
+        tool_denial_resolver=lambda name: (
+            "not allowed" if not controls and name == "background_tasks" else None
+        ),
+    )
+    pending = await d.dispatch(CALL, context)
+    assert ("stop" in pending["data"]) is controls
+    d.release.set()
+    await d.persist()
+    await asyncio.gather(*tuple(d.background._workers.values()))
+    [(receipt, note)] = d.delivered
+    assert ("background_tasks" in note) is controls and text not in note
+    if controls:
+        page = await d.dispatch(
+            {
+                "action": "read",
+                "id": receipt,
+                "pointer": "/data/value/content/0/text",
+                "offset": 4,
+                "limit": 5,
+            }
+        )
+        assert page["data"]["content"] == text[4:9]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("completed", "legacy"), [(False, False), (True, False), (True, True)])
+async def test_restart_delivers_saved_outcome_or_unknown_without_replaying(
+    deferred, completed, legacy
+):
     d = deferred
     await d.dispatch(CALL)
     if completed:
         d.release.set()
         await d.saved.wait()
     await d.background.close()
+    if legacy:
+        # A crash can leave an accepted Note awaiting its producer's final ack.
+        d.database.execute(
+            "UPDATE protected_calls SET arguments_json=?", (json.dumps({"name": "inspect"}),)
+        )
+        d.database.commit()
     restarted = d.service.background = BackgroundCalls(d.recovery, d.service._finish_background)
     await restarted.resume(d.service.runners)
     await asyncio.gather(*tuple(restarted._workers.values()))
@@ -194,23 +294,34 @@ async def test_restart_delivers_saved_outcome_or_unknown_without_replaying(defer
     assert len(d.delivered) == 1
     stored = await restarted.load_result("etr_background", d.current, "example")
     assert stored["payload"]["ok"] == completed
+    if legacy:
+        assert (
+            '"read": {"tool": "mcp_example", "action": "read", "result_id": "etr_background"}'
+            in d.delivered[0][1]
+        )
     if not completed:
         assert stored["payload"]["error"]["code"] == "mcp_call_unconfirmed"
 
 
 @pytest.mark.asyncio
-async def test_cancelled_foreground_wait_does_not_leave_background_work(deferred, monkeypatch):
+@pytest.mark.parametrize("stop", ["run", "call"])
+async def test_cancelled_foreground_wait_does_not_leave_background_work(
+    deferred, monkeypatch, stop
+):
     d = deferred
 
-    async def before_deadline(tasks, *, timeout):
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(_background, "_wait", before_deadline)
+    monkeypatch.setattr(_background, "_wait", asyncio.wait)
     task = asyncio.create_task(d.dispatch(CALL))
     await d.entered.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    if stop == "run":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        for cancel in d.cancellations:
+            cancel()
+        result = await task
+        assert result["error"]["code"] == "mcp_call_unconfirmed"
     assert not d.receipts and not d.background._pending and not d.delivered
     assert not d.database.execute("SELECT * FROM protected_calls").fetchall()
 

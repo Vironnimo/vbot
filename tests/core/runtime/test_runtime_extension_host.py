@@ -423,6 +423,20 @@ async def test_owner_prompt_inspection_uses_selected_blocks_and_private_tool_den
         "call_tool",
     }
 
+    refresh = AsyncMock()
+    runtime.tools.register(
+        "diagrams", "Manage diagrams.", {"type": "object"}, lambda *_: {}, catalog_refresh=refresh
+    )
+    with_app = replace(
+        config,
+        prompt_blocks=["tool:load_tools"],
+        tool_access=ToolAccess(mode="selected", allowed=("diagrams",), fixed=True, exact=True),
+    )
+    preview = await host.inspect_prompt(with_app, None)
+    assert "- App: diagrams" in preview["text"].splitlines()
+    assert {tool["name"] for tool in preview["tools"]} == {"call_tool", "load_tools"}
+    refresh.assert_not_awaited()
+
     runtime.projects.create("memory-repo", "Memory Repo", tmp_path)
     runtime.memory.add_entry(
         runtime.projects.memory_workspace("memory-repo"), "project", "project-memory-sentinel"

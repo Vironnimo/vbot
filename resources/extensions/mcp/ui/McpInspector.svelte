@@ -1,4 +1,7 @@
 <script>
+  import { onMount } from 'svelte';
+  import Dropdown from '@vbot/extension-sdk/ui/Dropdown.svelte';
+  import McpCatalogItem from './McpCatalogItem.svelte';
   import { t } from '@vbot/extension-sdk/lib/i18n.js';
   import Banner from '@vbot/extension-sdk/ui/Banner.svelte';
   import Button from '@vbot/extension-sdk/ui/Button.svelte';
@@ -6,8 +9,61 @@
   import Modal from '@vbot/extension-sdk/ui/Modal.svelte';
   import StatusChip from '@vbot/extension-sdk/ui/StatusChip.svelte';
   import TextField from '@vbot/extension-sdk/ui/TextField.svelte';
-  let { state: panelState, controller, status } = $props();
+  let { state: panelState, controller, status, client } = $props();
   let capabilityQuery = $state('');
+  let agents = $state([]);
+  let agentError = $state('');
+  let loadingAgents = $state(true);
+  let inspector = $derived(panelState.inspector);
+  let reading = $derived(Boolean(inspector?.preview?.loading));
+  let agent = $derived(inspector?.agent ?? '');
+  let categories = $derived([
+    { value: 'tool', label: t('mcp.tools'), field: 'tools' },
+    { value: 'resource', label: t('mcp.resources'), field: 'resources' },
+    {
+      value: 'template',
+      label: t('mcp.templates'),
+      field: 'resource_templates',
+    },
+    { value: 'prompt', label: t('mcp.serverPrompts'), field: 'prompts' },
+  ]);
+  let category = $derived(
+    categories.find((item) => item.value === inspector?.kind) ?? categories[0],
+  );
+
+  function inspect(params = {}) {
+    return controller.inspect(inspector.id, {
+      agent,
+      kind: category.value,
+      ...params,
+    });
+  }
+
+  onMount(() => {
+    // The roster supplies addresses only. The server resolves effective
+    // access for one selected Agent, including Project overrides.
+    void Promise.allSettled([
+      client.services.query('agent.list'),
+      client.services.query('project.list', { include_scan: true }),
+    ]).then(([identities, projects]) => {
+      loadingAgents = false;
+      agents = [
+        ...(identities.value?.agents ?? []).map(({ id, name }) => ({
+          value: id,
+          label: name || id,
+          secondaryLabel: name && name !== id ? id : '',
+        })),
+        ...(projects.value?.projects ?? []).flatMap((project) =>
+          (project.scan?.team ?? []).map((member) => ({
+            value: member.agent_id + '@' + project.project_id,
+            label: member.agent_id + '@' + project.project_id,
+            disabled: member.available === false,
+          })),
+        ),
+      ];
+      agentError = identities.reason?.message ?? projects.reason?.message ?? '';
+    });
+  });
 </script>
 
 {#if panelState.inspector}
@@ -22,30 +78,76 @@
   >
     {#snippet body()}
       <div class="modal-body mcp-inspector">
+        <div class="mcp-inspector__access">
+          <Dropdown
+            ariaLabel={t('mcp.inspectAgent')}
+            options={[{ value: '', label: t('mcp.pickAgent') }, ...agents]}
+            value={agent}
+            placeholder={loadingAgents
+              ? t('common.loading')
+              : agents.length
+                ? t('mcp.pickAgent')
+                : t('mcp.noAgents')}
+            disabled={!agents.length || reading}
+            onValueChange={(value) =>
+              inspect({
+                agent: value,
+                query: inspector.query,
+                offset: inspector.offset,
+              })}
+          />
+          {#if inspector.data?.agent_access}
+            <StatusChip
+              variant={inspector.data.agent_access.allowed ? 'success' : 'warn'}
+            >
+              {inspector.data.agent_access.allowed
+                ? t('mcp.accessAllowed', { agent })
+                : t('mcp.accessDenied', { agent })}
+            </StatusChip>
+          {/if}
+        </div>
+        {#if agentError}<Banner variant="warn">{agentError}</Banner>{/if}
+        <Dropdown
+          ariaLabel={t('mcp.inspectKind')}
+          options={categories.map(({ value, label, field }) => ({
+            value,
+            label,
+            secondaryLabel: String(inspector.data?.counts?.[field] ?? ''),
+          }))}
+          value={category.value}
+          disabled={reading}
+          onValueChange={(kind) => {
+            capabilityQuery = '';
+            void inspect({ kind });
+          }}
+        />
         <form
           class="mcp-capability-search"
           onsubmit={(event) => {
             event.preventDefault();
-            void controller.inspect(panelState.inspector.id, {
-              query: capabilityQuery,
-            });
+            if (!reading)
+              void inspect({
+                query: capabilityQuery,
+              });
           }}
         >
           <TextField
-            ariaLabel={t('mcp.searchTools')}
-            placeholder={t('mcp.searchTools')}
+            ariaLabel={t('mcp.searchItems', { category: category.label })}
+            placeholder={t('mcp.searchItems', { category: category.label })}
             value={capabilityQuery}
             onInput={(value) => {
               capabilityQuery = value;
             }}
           />
-          <Button type="submit" variant="secondary">{t('common.search')}</Button
+          <Button type="submit" variant="secondary" disabled={reading}
+            >{t('common.search')}</Button
           >
           <Button
             variant="secondary"
+            disabled={reading}
             onClick={() => {
               capabilityQuery = '';
-              void controller.inspect(panelState.inspector.id);
+              void inspect();
             }}>{t('mcp.showAll')}</Button
           >
         </form>
@@ -57,7 +159,7 @@
             <Button
               variant="secondary"
               onClick={() =>
-                controller.inspect(panelState.inspector.id, {
+                inspect({
                   query: panelState.inspector.query,
                   offset: panelState.inspector.offset,
                 })}>{t('common.retry')}</Button
@@ -65,17 +167,22 @@
           </Banner>
         {:else if panelState.inspector.data}
           {@const catalog = panelState.inspector.data}
+          {@const items = catalog[category.field] ?? []}
+          {@const current =
+            panelState.connections.find((item) => item.id === catalog.id) ??
+            catalog}
           <div class="mcp-heading">
             {#if catalog.catalog_available}
               <h4>
-                {t('mcp.availableTools', {
+                {t('mcp.availableItems', {
+                  category: category.label,
                   count: catalog.total,
                 })}
               </h4>
             {/if}
             <span class="mcp-inspector__state">
-              <StatusChip variant={status(catalog).variant}
-                >{status(catalog).label}</StatusChip
+              <StatusChip variant={status(current)?.variant ?? 'neutral'}
+                >{status(current)?.label ?? t('mcp.disabledState')}</StatusChip
               >
             </span>
           </div>
@@ -86,14 +193,25 @@
               description={t('mcp.catalogMissingHint')}
             />
           {:else}
-            {#if catalog.state !== 'connected'}
+            {#if current.state !== 'connected'}
               <Banner variant="warn">{t('mcp.catalogStale')}</Banner>
             {/if}
-            {#if catalog.tools.length}
+            {#if !items.length}
+              <EmptyState
+                density="compact"
+                title={t('mcp.noItemsFound')}
+                description={t('mcp.noItemsFoundHint')}
+              />
+            {:else if category.value === 'tool'}
               <ul class="mcp-capability-list">
-                {#each catalog.tools as tool (tool.target)}
+                {#each items as tool (tool.target)}
                   <li>
                     <strong>{tool.name}</strong>
+                    {#if tool.allowed === false}
+                      <StatusChip variant="warn"
+                        >{t('mcp.toolDenied')}</StatusChip
+                      >
+                    {/if}
                     <p>
                       {tool.description.slice(0, 160)}{tool.description.length >
                       160
@@ -106,51 +224,60 @@
                         <p class="mcp-guidance">{tool.description}</p>
                       </details>
                     {/if}
+                    {#if tool.inputSchema}
+                      <details>
+                        <summary>{t('mcp.toolSchema')}</summary>
+                        <pre class="mcp-guidance">{JSON.stringify(
+                            tool.inputSchema,
+                            null,
+                            2,
+                          )}</pre>
+                      </details>
+                    {/if}
                   </li>
                 {/each}
               </ul>
+            {:else}
+              <p>{t('mcp.readHelp')}</p>
+              <ul class="mcp-capability-list">
+                {#each items as item, index (index)}
+                  <McpCatalogItem
+                    kind={category.value}
+                    {item}
+                    itemKey={category.value + (inspector.offset + index)}
+                    {inspector}
+                    enabled={current.configuration.enabled}
+                    {controller}
+                  />
+                {/each}
+              </ul>
+            {/if}
+            {#if catalog.previous_offset != null || catalog.next_offset != null}
               <div class="mcp-actions">
                 <Button
                   variant="secondary"
-                  disabled={catalog.previous_offset == null}
+                  disabled={reading || catalog.previous_offset == null}
                   onClick={() =>
-                    controller.inspect(catalog.id, {
+                    inspect({
                       query: panelState.inspector.query,
                       offset: catalog.previous_offset,
                     })}>{t('common.previous')}</Button
                 >
                 <Button
                   variant="secondary"
-                  disabled={catalog.next_offset == null}
+                  disabled={reading || catalog.next_offset == null}
                   onClick={() =>
-                    controller.inspect(catalog.id, {
+                    inspect({
                       query: panelState.inspector.query,
                       offset: catalog.next_offset,
                     })}>{t('common.next')}</Button
                 >
               </div>
-            {:else}
-              <EmptyState
-                density="compact"
-                title={t('mcp.noToolsFound')}
-                description={t('mcp.noToolsFoundHint')}
-              />
             {/if}
             {#if catalog.instructions}
               <details>
                 <summary>{t('mcp.serverGuidance')}</summary>
                 <p class="mcp-guidance">{catalog.instructions}</p>
-              </details>
-            {/if}
-            {#if catalog.prompts.length}
-              <details>
-                <summary>{t('mcp.serverPrompts')}</summary>
-                <ul class="mcp-capability-list">
-                  {#each catalog.prompts as prompt (prompt.name)}<li>
-                      <strong>{prompt.name}</strong>
-                      <p>{prompt.description}</p>
-                    </li>{/each}
-                </ul>
               </details>
             {/if}
           {/if}

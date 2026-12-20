@@ -18,6 +18,8 @@ from core.sessions import SessionAddress
 from core.tools import ToolContext, ToolRegistry, tool_success
 from core.tools import _programmatic_results as bridge
 from core.tools._code_process import CodeExecutionResult
+from core.tools.call_tool import register_call_tool
+from core.tools.load_tools import register_load_tools_tool
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness, call
 from tests.core.permissions.command_check_support import FakeAnalyzer, fake_checker
@@ -129,37 +131,70 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("restriction", "permitted"),
+    [
+        (None, True),
+        (("code_mode", "app", "remote"), True),
+        (("code_mode", "app"), False),
+        (("code_mode", "remote"), False),
+    ],
+)
 async def test_script_calls_stop_when_the_deferred_tools_source_is_revoked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restriction: tuple[str, ...] | None,
+    permitted: bool,
 ) -> None:
     runtime = _runtime(tmp_path, lambda _c, _a: tool_success({}))
+    register_load_tools_tool(runtime.tools)
+    register_call_tool(runtime.tools)
+
+    async def discover(_context: ToolContext) -> None:
+        runtime.tools.register(
+            "remote",
+            "test remote",
+            {"type": "object"},
+            lambda context, _a: tool_success({"shown": context.offers("remote")}),
+            deferred=True,
+            catalog_visible=False,
+            activation="follows",
+            activation_source="app",
+        )
+
     runtime.tools.register(
-        "remote",
-        "test remote",
+        "app",
+        "Test app.",
         {"type": "object"},
-        lambda context, _a: tool_success({"shown": context.offers("remote")}),
-        deferred=True,
-        catalog_visible=False,
-        activation="follows",
-        activation_source="probe",
+        lambda _c, _a: tool_success({}),
+        catalog_refresh=discover,
     )
     results: list[dict[str, Any]] = []
 
     async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
+        results.append(await kwargs["invoke"]("load_tools", {"query": "app remote"}))
         results.append(await kwargs["invoke"]("remote", {}))
         results.append(await kwargs["invoke"]("remote", {}))
-        return CodeExecutionResult("completed", 0, "", "", 2, 1, [])
+        return CodeExecutionResult("completed", 0, "", "", 3, 1, [])
 
     monkeypatch.setattr(execute_code, "run_python", worker)
     run = await build_chat_loop(runtime).start_run(
         "coder",
         "go",
         session_id="session-one",
-        tool_denial_resolver=lambda name: "policy changed" if results and name == "probe" else None,
+        tool_restriction=restriction,
+        tool_denial_resolver=lambda name: (
+            "policy changed" if len(results) >= 2 and name == "app" else None
+        ),
     )
     await run.wait()
-    assert results[0] == tool_success({"shown": False})
-    assert results[1]["error"]["code"] == "tool_not_allowed"
+    found, first, second = results
+    assert found["ok"] and ("test remote" in found["data"]["content"]) == permitted
+    if permitted:
+        assert first == tool_success({"shown": False})
+        assert second["error"]["code"] == "tool_not_allowed"
+    else:
+        assert not first["ok"] and not second["ok"]
 
 
 @pytest.mark.asyncio

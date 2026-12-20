@@ -84,11 +84,25 @@ _CATALOG_LISTS = (
 )
 
 
-def remote_tool_name(connection: str, name: str) -> str:
-    """The deterministic, bounded registry name of a remote Tool."""
-    label = re.sub(r"[^a-zA-Z0-9_]", "_", name)[:TOOL_NAME_LABEL_LENGTH]
-    digest = hashlib.sha256(name.encode()).hexdigest()[:TOOL_NAME_HASH_LENGTH]
+def remote_tool_name(connection: str, name: str, *, kind: str = "tool") -> str:
+    """Bounded registry name. A Prompt or operation can have the same name as a Tool."""
+    identity = name if kind == "tool" else compact([kind, name])
+    visible = f"prompt_{name}" if kind == "prompt" else name
+    label = re.sub(r"[^a-zA-Z0-9_]", "_", visible)[:TOOL_NAME_LABEL_LENGTH]
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:TOOL_NAME_HASH_LENGTH]
     return f"mcp_{connection}_{label}_{digest}"
+
+
+def standard_tool_name(connection: str, operation: str, arguments: dict[str, Any]) -> str:
+    """The same access check for a deferred Tool, CLI target or exact protocol invocation."""
+    if operation in {"tools/call", "prompts/get"}:
+        name = arguments.get("name")
+        if not isinstance(name, str):
+            return ""
+        kind = "tool" if operation == "tools/call" else "prompt"
+        return remote_tool_name(connection, name, kind=kind)
+    kind = "resource" if operation == "resources/read" else "operation"
+    return remote_tool_name(connection, operation, kind=kind)
 
 
 def usable_tool(connection: str, tool: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
@@ -142,36 +156,72 @@ def entry_operation(entry: dict[str, Any]) -> str:
     return operation
 
 
+def catalog_entry(kind: str, definition: dict[str, Any]) -> dict[str, Any]:
+    """One server item with the same target in the inspector and the CLI."""
+    name = definition.get("name") or definition.get("uri") or definition.get("uriTemplate", "")
+    return {
+        "kind": kind,
+        "name": name,
+        "target": target_for(kind, name, definition),
+        "description": definition.get("description") or definition.get("title") or name,
+        "definition": definition,
+    }
+
+
+def permitted_catalog(
+    connection: str, catalog: dict[str, Any], allowed: tuple[str, ...]
+) -> dict[str, Any]:
+    """Project a catalog onto the caller's grants. Keep identity for an unchanged snapshot.
+
+    A saved catalog with newly denied entries cannot be paged safely. Filtering
+    its arrays would silently change what the caller's JSON pointers select.
+    """
+    names = frozenset(allowed)
+    visible = dict(catalog)
+    if standard_tool_name(connection, "guidance", {}) not in names:
+        for key in connection_details(catalog):
+            del visible[key]
+    may_read = standard_tool_name(connection, "resources/read", {}) in names
+    for kind, field in _CATALOG_LISTS:
+        items = catalog.get(field)
+        if not items:
+            continue
+        if kind in {"resource", "template"}:
+            if may_read:
+                continue
+            visible[field] = []
+        else:
+            kept = [
+                item
+                for item in items
+                if standard_tool_name(connection, _KIND_OPERATIONS[kind], item) in names
+            ]
+            if len(kept) != len(items):
+                visible[field] = kept
+    if visible == catalog:
+        return catalog
+    # Page cursors and server-supplied metadata concern the unfiltered lists.
+    visible.pop("pages", None)
+    return visible
+
+
 def catalog_entries(
     connection: str, catalog: dict[str, Any], allowed: tuple[str, ...] | None
 ) -> list[dict[str, Any]]:
-    """The connection's items; with *allowed*, only the remote Tools it contains.
+    """The connection's items; with *allowed*, only the application items it permits.
 
     Protocol operations the server does not offer under its protocol are left out.
     """
     from .client import operation_schema, unsupported_operations
 
-    allowed_names = frozenset(allowed) if allowed is not None else None
-    entries = []
-    for kind, field in _CATALOG_LISTS:
-        for definition in catalog.get(field, []):
-            name = definition.get("name") or definition.get("uri") or definition.get("uriTemplate")
-            if (
-                kind == "tool"
-                and allowed_names is not None
-                and remote_tool_name(connection, name) not in allowed_names
-            ):
-                continue
-            entries.append(
-                {
-                    "kind": kind,
-                    "name": name,
-                    "target": target_for(kind, name, definition),
-                    "description": definition.get("description") or definition.get("title") or name,
-                    "definition": definition,
-                }
-            )
     unsupported = unsupported_operations(catalog)
+    if allowed is not None:
+        catalog = permitted_catalog(connection, catalog, allowed)
+    entries = [
+        catalog_entry(kind, item)
+        for kind, field in _CATALOG_LISTS
+        for item in catalog.get(field, [])
+    ]
     entries.extend(
         {
             "kind": "operation",
@@ -183,17 +233,23 @@ def catalog_entries(
         for name, description in MCP_OPERATION_DESCRIPTIONS.items()
         if name not in unsupported
     )
-    listed = {field for _kind, field in _CATALOG_LISTS} | {"pages"}
-    entries.append(
-        {
-            "kind": "connection",
-            "name": connection,
-            "target": "connection",
-            "description": "Connection details: server, capabilities and guidance.",
-            "definition": {key: value for key, value in catalog.items() if key not in listed},
-        }
-    )
+    if allowed is None or standard_tool_name(connection, "guidance", {}) in allowed:
+        entries.append(
+            {
+                "kind": "connection",
+                "name": connection,
+                "target": "connection",
+                "description": "Connection details: server, capabilities and guidance.",
+                "definition": connection_details(catalog),
+            }
+        )
     return sorted(entries, key=lambda entry: (entry["kind"], entry["name"]))
+
+
+def connection_details(catalog: dict[str, Any]) -> dict[str, Any]:
+    """Server guidance and negotiated capabilities without the catalog lists."""
+    listed = {field for _kind, field in _CATALOG_LISTS} | {"pages"}
+    return {key: value for key, value in catalog.items() if key not in listed}
 
 
 def search_entries(
@@ -449,15 +505,18 @@ def unsupported_operation(operation: str) -> dict[str, Any]:
 def names_denied_tool(
     connection: str, catalog: dict[str, Any], target: str, allowed: tuple[str, ...]
 ) -> bool:
-    """Whether an unresolved target names a remote Tool the Agent may not use.
+    """Whether an unresolved target names an application item the Agent may not use.
 
     The connection Tool's description lists every remote Tool name, so such a
     target is refused for its real cause instead of reading as unknown.
     """
+    permitted = frozenset(allowed)
     denied = [
         entry
         for entry in catalog_entries(connection, catalog, None)
-        if entry["kind"] == "tool" and remote_tool_name(connection, entry["name"]) not in allowed
+        if entry["kind"] in _APPLICATION_KINDS
+        and standard_tool_name(connection, entry_operation(entry), entry["definition"])
+        not in permitted
     ]
     return len(lookup(denied, target)[0]) == 1
 
@@ -488,19 +547,25 @@ def arguments_schema(entry: dict[str, Any]) -> dict[str, Any]:
     if entry["kind"] == "template":
         return operation_schema("resources/read")
     if entry["kind"] == "prompt":
-        arguments = entry["definition"].get("arguments", [])
-        return {
-            "type": "object",
-            "properties": {
-                argument["name"]: {
-                    "type": "string",
-                    "description": argument.get("description", ""),
-                }
-                for argument in arguments
-            },
-            "required": [argument["name"] for argument in arguments if argument.get("required")],
-        }
+        return prompt_schema(entry["definition"])
     return {"type": "object", "properties": {}, "required": []}
+
+
+def prompt_schema(prompt: dict[str, Any]) -> dict[str, Any]:
+    """MCP Prompt arguments are named strings, individually optional or required."""
+    arguments = prompt.get("arguments") or []
+    return {
+        "type": "object",
+        "properties": {
+            argument["name"]: {
+                "type": "string",
+                "description": argument.get("description") or argument.get("title") or "",
+            }
+            for argument in arguments
+        },
+        "required": list(dict.fromkeys(a["name"] for a in arguments if a.get("required"))),
+        "additionalProperties": False,
+    }
 
 
 def describe_payload(entry: dict[str, Any], note: str | None) -> dict[str, Any]:

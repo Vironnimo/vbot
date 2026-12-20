@@ -32,6 +32,7 @@ from core.automation import (
 )
 from core.calendar import CalendarService
 from core.channels import ChannelConfig, ChannelService, ChannelStorage
+from core.channels._member_tools import member_tool_catalog
 from core.channels.himalaya import mailbox_channels
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, CommandDispatcher
 from core.chat.block_resolver import ContentBlockResolver
@@ -1008,7 +1009,7 @@ def bootstrap(
             attachment_store=runtime._attachment_store,
             command_dispatcher=runtime._command_dispatcher,
             interaction_dispatcher=runtime._dispatch_channel_interaction,
-            tool_catalog=lambda: runtime.tools.list_tools(include_session_scoped=True),
+            tool_catalog=member_tool_catalog(runtime._tools),
         )
 
         def open_channels() -> None:

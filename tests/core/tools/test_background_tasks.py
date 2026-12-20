@@ -22,12 +22,14 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.runtime import _bootstrap
 from core.runtime.runtime import Runtime
 from core.sessions import SessionAddress
 from core.subagents import SubAgentState, SubAgentStopOutcome
 from core.tools import _command_output as command_output_module
+from core.tools._ssh_process_definitions import project_ssh_process_definitions
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS, ToolAccess, resolve_tool_access
 from core.tools.background_tasks import (
     BACKGROUND_TASKS_TOOL_NAME,
@@ -38,7 +40,7 @@ from core.tools.file_state import os_error_reason
 from core.tools.model_names import called_tool_name
 from core.tools.process_tree import KillNotConfirmedError, RunningProcess
 from core.tools.shell import SHELL_TOOL_NAME, format_command_delivery, register_shell_tool
-from core.tools.tools import JsonObject, ToolContext, ToolRegistry
+from core.tools.tools import JsonObject, ToolContext, ToolRegistry, tool_success
 from core.utils.config import Config
 from tests.core.tools.command_manager_helpers import (
     OWNER,
@@ -1077,7 +1079,7 @@ async def test_ids_outside_this_session_and_its_subagents_are_refused(tasks: Tas
 # --- Availability ----------------------------------------------------------------
 
 
-def test_background_tasks_follows_the_shell_and_subagent() -> None:
+def test_background_tasks_follows_the_shell_subagent_and_task_groups() -> None:
     commands = CommandManager()
     tools = ToolRegistry()
     register_shell_tool(tools, commands)
@@ -1101,6 +1103,131 @@ def test_background_tasks_follows_the_shell_and_subagent() -> None:
         SHELL_TOOL_NAME,
         SUBAGENT,
     ]
+
+    async def group_task(context: ToolContext, arguments: JsonObject) -> None:
+        return None
+
+    # A connection can publish after the companion has already registered.
+    tools.register("group", "test group", schema, lambda _c, _a: {}, background_tasks=group_task)
+    selected = ToolAccess(mode="selected", allowed=("group",), fixed=True)
+    assert set(resolve_tool_access(selected, tools.list_tools(), "off").allowed_tools) == {
+        "group",
+        BACKGROUND_TASKS_TOOL_NAME,
+    }
+    for policy in (
+        dataclasses.replace(selected, denied=(BACKGROUND_TASKS_TOOL_NAME,)),
+        dataclasses.replace(selected, exact=True),
+    ):
+        assert resolve_tool_access(policy, tools.list_tools(), "off").allowed_tools == ("group",)
+
+
+@pytest.mark.asyncio
+async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_private(
+    tasks: Tasks,
+) -> None:
+    calls: list[JsonObject] = []
+
+    async def serve(context: ToolContext, arguments: JsonObject) -> JsonObject | None:
+        calls.append(arguments)
+        if arguments["action"] == "list":
+            row = {
+                "id": "etr_active",
+                "type": "tool",
+                "status": "running",
+                "_source_tool": "source",
+            }
+            return tool_success({"tasks": [row]})
+        if arguments["id"] == "res_saved":
+            return tool_success({"value": 42})
+        return None
+
+    async def hidden(context: ToolContext, arguments: JsonObject) -> None:
+        pytest.fail("A restricted group received an id")
+
+    for name, handler in (("group", serve), ("excluded", hidden)):
+        tasks.registry.register(
+            name, "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=handler
+        )
+    command, process = await tasks.background(command="serve")
+    group = ("group", "source")
+    listing = data(await tasks.call({"action": "list"}, tools=group))
+    assert [item["id"] for item in listing["tasks"]] == ["etr_active"]
+    result = await tasks.call(
+        {
+            "action": "read",
+            "result_id": "res_saved",
+            "pointer": "#/items",
+            "offset": "2",
+            "limit": 3,
+            "fields": "title,status",
+        },
+        tools=group,
+    )
+    assert data(result) == {"value": 42}
+    assert calls[-1] == {
+        "action": "read",
+        "id": "res_saved",
+        "pointer": "/items",
+        "offset": 2,
+        "limit": 3,
+        "fields": ["title", "status"],
+    }
+    assert data(await tasks.call({"action": "list"}, tools=()))["tasks"] == []
+    for granted in (group, ()):
+        for identifier in ("etr_other", command, "sub_child"):
+            refused = await tasks.call({"action": "stop", "id": identifier}, tools=granted)
+            assert error(refused)["code"] == "task_not_found"
+    assert not tasks.subagents.stopped and process.tree.terminations == 0
+    status = await tasks.call({"action": "status", "id": command}, tools=(SUBAGENT,))
+    assert data(status)["command_id"] == command
+
+    revoked: set[str] = set()
+
+    async def later(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        revoked.update(("source", SUBAGENT))
+        return tool_success({"tasks": []})
+
+    tasks.registry.register(
+        "later", "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=later
+    )
+    context = dataclasses.replace(
+        tasks.context(), tool_denial_resolver=lambda name: "denied" if name in revoked else None
+    )
+    allowed = [BACKGROUND_TASKS_TOOL_NAME, *group, SUBAGENT, "later"]
+    result = await dispatch_as_executor(tasks.registry, context, {"action": "list"}, allowed)
+    assert revoked and data(result)["tasks"] == []
+
+
+@pytest.mark.asyncio
+async def test_ssh_saved_results_preserve_json_keys_and_require_numeric_offsets(
+    tasks: Tasks,
+) -> None:
+    async def serve(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        return tool_success(arguments)
+
+    tasks.registry.register(
+        "group", "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=serve
+    )
+    allowed = [BACKGROUND_TASKS_TOOL_NAME, "group"]
+    projected = project_ssh_process_definitions(
+        tasks.registry.provider_definitions(allowed), shell_name="bash"
+    )
+    contracts = tasks.registry.contracts_for_provider_definitions(projected)
+    context = dataclasses.replace(
+        tasks.context(),
+        ssh_directory=SshDirectory("example", "/work"),
+        input_contract=contracts[BACKGROUND_TASKS_TOOL_NAME],
+    )
+    read = {"action": "read", "id": "res_saved", "limit": 2}
+    for pointer, offset in (("/ a ", 2), ("/", "2")):
+        args = {**read, "pointer": pointer, "offset": offset}
+        result = await dispatch_as_executor(tasks.registry, context, args, allowed)
+        assert data(result) == {**args, "offset": 2}
+    for bad in ("1:2", "-1"):
+        refused = await dispatch_as_executor(
+            tasks.registry, context, {**read, "offset": bad}, allowed
+        )
+        assert error(refused)["code"] == "invalid_arguments"
 
 
 # --- User requirement --------------------------------------------------------------

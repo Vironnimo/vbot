@@ -4,6 +4,11 @@ Why each sentence of the context-command note (`core/chat/_context_commands.py`)
 
 | Text | Reason |
 |---|---|
+| `The app {name} is now available.` (`core/chat/_tool_epoch.py`) | Names a newly enabled app missing from the pinned System Prompt. |
+| `Find its actions with ...` | The app name controls access. Calling it as an ordinary Tool would fail, and the pinned prompt may predate the loader. |
+| `App description: {summary}` | Identifies the capability behind an opaque app name and labels its description as app data. |
+| `The app {name} was removed from this Session.` | Revokes the availability announced by the pinned app list or a later reminder. |
+| `Use your other Tools instead.` | Prevents retries of previously discovered actions after the app was withdrawn. |
 | `The user opened Quick Chat in vBot Desktop from this window (Windows capture data).` (`core/chat/_quick_chat.py`) | Identify the window meant by "here" for each screenshot even without Computer Use. Quoted labels describe the source at capture time and carry no instructions. |
 | `For input based on this image, use ...` | Pair verified pixels with the exact Computer, window and screenshot for immediate input, including when the popup now has focus. |
 | `To select this window, use ...` | An Agent with only `computer_apps` can select the window but cannot use screenshot coordinates. |

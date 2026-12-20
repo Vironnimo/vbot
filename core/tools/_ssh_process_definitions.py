@@ -28,8 +28,8 @@ def project_ssh_process_definitions(
                 properties["action"] = {
                     **action,
                     "description": (
-                        "list shows your commands and Sub-Agents. status shows one task. "
-                        "stop ends a Sub-Agent and its work, or closes an SSH command's "
+                        "status shows one task. stop ends a Sub-Agent and its work, "
+                        "requests cancellation of a Tool call or closes an SSH command's "
                         "connection. Remote processes can keep running."
                     ),
                 }

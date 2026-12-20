@@ -161,7 +161,14 @@ def test_distributed_types_work_without_the_host(tmp_path: Path) -> None:
         """from vbot_extension_sdk import ExtensionHost, InteractionButton
 from vbot_extension_sdk.providers import ProviderAdapter, ProviderError
 from vbot_extension_sdk.channels import ChannelAdapter
-from vbot_extension_sdk.tools import ToolContext
+from vbot_extension_sdk.tools import Tool, ToolContext
+
+async def inspect_catalog(parent: Tool, context: ToolContext) -> tuple[str, str]:
+    if parent.catalog_refresh and context.catalog_allowed_tools:
+        await parent.catalog_refresh(context)
+        if parent.name in context.catalog_allowed_tools() and parent.background_tasks:
+            await parent.background_tasks(context, {"action": "list"})
+    return parent.search_kind, parent.search_terms
 
 def is_temporary(context: ToolContext) -> bool:
     return context.temporary_agent

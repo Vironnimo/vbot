@@ -565,16 +565,19 @@ class LiveVoiceService:
             raise LiveStartRejected("not_configured", str(exc)) from exc
 
     def _voice_setup(
-        self, plan: _CallPlan, voice_tools: Sequence[JsonObject], wake_phrases: Sequence[str]
+        self, plan: _CallPlan, voice: ExternalRun, wake_phrases: Sequence[str]
     ) -> _VoiceSetup:
-        tools = tuple(voice_tools)
+        tools = voice.tool_definitions
+        app_catalog = voice.app_catalog
         openai_backend: OpenAIBackend | None = None
         if plan.backend == LIVE_BACKEND_OPENAI:
             offered = tuple(tool for tool in tools if tool.get("name") != TOOL_VBOT_REQUEST)
             offered_names = {str(tool.get("name")) for tool in offered}
             openai_backend = OpenAIBackend(
                 model=plan.openai_backend_model or "",
-                instructions=live_tool_guidance(offered_names.__contains__),
+                instructions=live_tool_guidance(
+                    offered_names.__contains__, app_catalog=app_catalog
+                ),
                 tools=offered,
             )
         wire_tools = tools if plan.wire.tools else ()
@@ -582,6 +585,7 @@ class LiveVoiceService:
             tools=[str(tool.get("name")) for tool in wire_tools],
             delegates=not plan.wire.tools,
             wake_phrases=wake_phrases,
+            app_catalog=app_catalog,
         )
         return _VoiceSetup(
             instructions=instructions, tools=wire_tools, openai_backend=openai_backend
@@ -604,7 +608,7 @@ class LiveVoiceService:
         try:
             masker = voice.secret_masker
             setup = self._voice_setup(
-                plan, voice.tool_definitions, [masker.mask(phrase) for phrase in host.wake_phrases]
+                plan, voice, [masker.mask(phrase) for phrase in host.wake_phrases]
             )
             wire = await plan.wire.open(
                 self._runtime,

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from core.providers.adapter import tool_result_text
-from core.tools import ToolCall, ToolExecutor, ToolRegistry, tool_success
+from core.tools import ToolCall, ToolContext, ToolExecutor, ToolRegistry, tool_success
 from core.tools.load_tools import register_load_tools_tool
 from core.tools.on_demand import LOAD_TOOLS_TOOL_NAME
 from tests.core.tools.tools_test_support import JsonObject, make_execution_config
@@ -188,18 +188,99 @@ async def test_search_limits_results_to_matching_permitted_live_actions() -> Non
 
     text = await load(query="web fetch window screenshot")
     assert text.count("Parameters (JSON Schema)") == 5
+    assert "offset 5" in text
+    second = await load(query="web fetch window screenshot", offset=5)
+    assert "remote_7" in second and "remote_2" not in second and "offset 6" in second
+    mixed = await load(query="web fetch window screenshot", names=["remote_2"], offset=5)
+    assert "remote_7" not in mixed and "remote_8" in mixed and "remote_2" in mixed
     assert "remote_2" in text and "takeWindowScreenshot2" in text and '"url"' in text
     assert not any(name in text for name in ("remote_0", "remote_1", "remote_9", "hidden"))
     assert "remote_9" not in await load(query="web fetch takeWindowScreenshot9")
     assert "remote_8" not in await load(query="web search panorama")
     complete = await load(query="web fetch window screenshot", programmatic=True)
     assert complete.count("Parameters (JSON Schema)") == 7 and complete.count("details") == 1600
+    assert "tools.call(name, arguments)" in complete and "call_tool" not in complete
     oversized = await load(query="panorama")
     assert "remote_8" in oversized and "details " not in oversized
     assert (await load(names=["remote_8"])).count("details") == 1600
     combined = await load(query="takeWindowScreenshot9", names=["web_search"])
     assert "remote_9" in combined and _SEARCH_SECTION in combined
     assert "takeWindowScreenshot2" in await load(names=["remote_2"])
+
+
+@pytest.mark.asyncio
+async def test_only_named_apps_refresh_and_their_management_handlers_are_never_offered() -> None:
+    registry = _registry()
+    refreshes = []
+
+    async def refresh(context: ToolContext) -> None:
+        refreshes.append(context.tool_call_id)
+        if len(refreshes) > 1:
+            raise ValueError("Sign in to reconnect.")
+
+    registry.register(
+        "mcp_maps",
+        "Private management operations.",
+        _SEARCH_PARAMETERS,
+        lambda _c, _a: pytest.fail("management called from the Model"),
+        catalog_refresh=refresh,
+        open_input_schema=True,
+    )
+    registry.register(
+        "read_map",
+        "Read one map.",
+        _FETCH_PARAMETERS,
+        lambda _c, _a: tool_success({}),
+        deferred=True,
+        activation="follows",
+        activation_source="mcp_maps",
+        catalog_visible=False,
+        open_input_schema=True,
+    )
+    other_checks: list[int] = []
+
+    def other_ready() -> bool:
+        other_checks.append(1)
+        return True
+
+    registry.register(
+        "other_action",
+        "Read unrelated data.",
+        _FETCH_PARAMETERS,
+        lambda _c, _a: tool_success({}),
+        ready=other_ready,
+        deferred=True,
+        activation="follows",
+        activation_source="web_search",
+        catalog_visible=False,
+        open_input_schema=True,
+    )
+    allowed = ["load_tools", "mcp_maps", "read_map", "read", "other_action", "web_search"]
+    definitions = registry.provider_definitions(allowed, include_internal=True)
+    config = make_execution_config(
+        allowed_tools=allowed,
+        input_contracts=registry.contracts_for_provider_definitions(definitions),
+        loadable_tools={"mcp_maps": {"name": "mcp_maps"}},
+    )
+
+    async def call(name: str = "load_tools", **arguments: Any) -> JsonObject:
+        [result] = await ToolExecutor(registry).execute_many(
+            [ToolCall(id="find", name=name, arguments=arguments)],
+            config,
+        )
+        return result
+
+    assert "read_map" in _text(await call(query="read map"))
+    assert not refreshes
+    other_checks.clear()
+    found = _text(await call(names=["mcp_maps"]))
+    assert "Tool: read_map" in found and "Private management" not in found
+    assert not other_checks
+    assert refreshes == ["find"]
+    failed = await call(query="mcp_maps read")
+    assert not failed["ok"] and "Sign in" in _text(failed) and "read_map" not in _text(failed)
+    refused = await call("mcp_maps", query="read")
+    assert not refused["ok"] and "load_tools" in _text(refused)
 
 
 @pytest.mark.asyncio

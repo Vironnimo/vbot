@@ -1,4 +1,4 @@
-"""The ``background_tasks`` Tool: list, check and stop the caller's background work.
+"""The ``background_tasks`` Tool: manage background work and read saved Tool results.
 
 Background work is what runs on after the call that started it: shell commands
 that continue in the background (``cmd_`` ids, owned by ``CommandManager``) and
@@ -8,9 +8,9 @@ its own Session's work and that of its descendant Sessions, never a parent's or
 a sibling's (``SubAgentTree``). It never waits and never writes input or
 messages: results and answers arrive as new messages.
 
-The id's prefix selects the owner; a ``term_`` id belongs to ``terminal``, a
-``ses_`` id is read as the Sub-Agent working in that Session, and any other id
-names no task of the caller. The owners keep the behavior; this module owns the
+The id's prefix selects the owner. Groups resolve their own deferred calls and
+saved results against the calling Session. A ``term_`` id belongs to ``terminal``,
+a ``ses_`` id names the Sub-Agent working in that Session. This module owns the
 schema, the texts and the result layout. Command results use the shell result's
 fields (``_shell_results``).
 """
@@ -30,10 +30,12 @@ from core.tools._background_tasks_arguments import (
     BACKGROUND_TASKS_TOOL_NAME,
     BACKGROUND_TASKS_UNADVERTISED_PARAMETERS,
     COMMAND_ID_PREFIX,
+    COMMAND_OFFSET,
     INPUT_ACTION,
     MESSAGE_CONTENT,
     NO_EFFECT_FIELDS,
     NO_EFFECT_WAIT,
+    RESULT_ID_PREFIXES,
     SESSION_ID_PREFIX,
     SUBAGENT_ID_PREFIX,
     TERMINAL_ID_PREFIX,
@@ -84,8 +86,11 @@ from core.utils.paths import model_path
 if TYPE_CHECKING:
     # Imported for annotations only: ``core.subagents`` imports the Tool package.
     from core.subagents import SubAgentState, SubAgentTree
+    from core.tools._tool_definitions import Tool
 
-BACKGROUND_TASKS_TOOL_DESCRIPTION = "List, check or stop your background commands and Sub-Agents."
+BACKGROUND_TASKS_TOOL_DESCRIPTION = (
+    "Manage background commands, Sub-Agents and Tool calls, and read saved results."
+)
 BACKGROUND_TASKS_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
@@ -93,16 +98,32 @@ BACKGROUND_TASKS_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": list(BACKGROUND_TASK_ACTIONS),
             "description": (
-                "status shows one task's state and, for a command, its newest output; stop "
-                "stops a task and everything it started."
+                "status shows task state and recent command output. stop ends commands and "
+                "Sub-Agents with their work or requests cancellation of a Tool call."
             ),
         },
         "id": {
             "type": "string",
-            "description": (
-                "Id of a background command or Sub-Agent, from a result or from list. Required "
-                "for status and stop."
-            ),
+            "description": "Task id from list or result_id from a Tool. Required except for list.",
+        },
+        "pointer": {
+            "type": "string",
+            "description": "JSON Pointer for read, e.g. /content/0/text. Omit for the root.",
+        },
+        "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "For read, characters or entries to skip. Omit for the start.",
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "For read, maximum characters or entries. Omit for one page.",
+        },
+        "fields": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "For read, object fields to include. Omit for all fields.",
         },
     },
     "required": ["action"],
@@ -146,13 +167,25 @@ class _Tree:
         return matches[0] if len(matches) == 1 else None
 
 
+def _can_manage_processes(context: ToolContext) -> bool:
+    # A Run restricted to background_tasks alone has no command or
+    # Sub-Agent access, even if its App is absent from the allowlist.
+    return context.can_call(BASH_TOOL_NAME) or context.can_call(SUBAGENT_TOOL_NAME)
+
+
 class BackgroundTasksTool:
     """Serves ``background_tasks`` calls from the ``CommandManager`` and the Sub-Agent tree.
 
     Without *subagents* the caller sees only its own Session's commands.
     """
 
-    def __init__(self, commands: CommandManager, subagents: SubAgentTree | None = None) -> None:
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        commands: CommandManager,
+        subagents: SubAgentTree | None = None,
+    ) -> None:
+        self._registry = registry
         self._commands = commands
         self._subagents = subagents
         # How often status showed each command still running.
@@ -177,7 +210,15 @@ class BackgroundTasksTool:
         if isinstance(input_action, str):
             refusal = await self._input_refusal(context, caller, input_action, arguments, names)
             return tool_failure("invalid_arguments", refusal)
-        tree = await self._tree(caller)
+        action = arguments["action"]
+        task_id = arguments.get("id")
+        if action != "list" and isinstance(task_id, str) and task_id.startswith(RESULT_ID_PREFIXES):
+            return await self._saved_task(context, arguments)
+        if action == "read":
+            return tool_failure(
+                "invalid_arguments", "read needs id. Copy the result_id from the Tool result."
+            )
+        tree = await self._tree(caller) if _can_manage_processes(context) else _Tree((), {})
         if context.ssh_directory is not None:
             await context.revalidate_permissions(force_refresh=True)
             tree = replace(
@@ -185,8 +226,9 @@ class BackgroundTasksTool:
                 ssh_host=context.ssh_directory.host,
                 ssh_allowed=not context.permissions.restricted,
             )
-        action = arguments["action"]
-        requested_page = "offset" in arguments or "limit" in arguments
+        requested_page = (
+            COMMAND_OFFSET in arguments or "offset" in arguments or "limit" in arguments
+        )
         if context.ssh_directory is not None and requested_page:
             task_id = arguments.get("id")
             if action != "status" or not isinstance(task_id, str) or not task_id.startswith("cmd_"):
@@ -196,7 +238,7 @@ class BackgroundTasksTool:
             return await self._output_page(context, task_id, arguments, tree)
         no_effect = arguments.get(NO_EFFECT_FIELDS) or {}
         if action == "list":
-            data = self._list(caller, tree, context)
+            data = await self._list(caller, tree, context)
             ignored = _no_effect_notes(no_effect, shown="list")
             if ignored:
                 data["notes"] = [*ignored, *data.get("notes", [])]
@@ -242,6 +284,45 @@ class BackgroundTasksTool:
         if notes:
             data["notes"] = [*notes, *data.get("notes", [])]
         return tool_success(data)
+
+    async def _task_groups(self, context: ToolContext) -> list[Tool]:
+        """Only ask groups admitted on this route and allowed by the Run."""
+        groups = [
+            tool.name
+            for tool in self._registry.list_tools(context.dispatch_allowed_tools)
+            if tool.background_tasks is not None
+            and (context.ssh_directory is None or tool.supports_ssh_working_directory)
+            and context.can_call(tool.name)
+        ]
+        return await self._registry.list_ready_tools(groups) if groups else []
+
+    async def _saved_task(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
+        request: JsonObject = {
+            key: arguments[key]
+            for key in ("action", "id", "pointer", "offset", "limit", "fields")
+            if key in arguments
+        }
+        if isinstance(request.get("offset"), str):
+            # The SSH definition admits opaque command cursors. Saved results
+            # always use the regular contract's non-negative integer offset.
+            contract = self._registry.get(BACKGROUND_TASKS_TOOL_NAME).contract
+            request = contract.normalize_arguments(request)
+            contract.validate_arguments(request)
+        for group in await self._task_groups(context):
+            if group.background_tasks is None or not context.can_call(group.name):
+                continue
+            result = await group.background_tasks(context, request)
+            if result is not None:
+                if result["ok"] and (ignored := arguments.get(NO_EFFECT_FIELDS)):
+                    notes = _no_effect_notes(ignored, shown="output")
+                    result["data"]["notes"] = [*notes, *result["data"].get("notes", [])]
+                return result
+        stopped = "Nothing was stopped. " if arguments["action"] == "stop" else ""
+        return tool_failure(
+            "task_not_found",
+            f"{stopped}No Tool call or result with id {arguments['id']} is available here. "
+            "Use the id from the Tool result or list running tasks.",
+        )
 
     async def _input_refusal(
         self,
@@ -365,9 +446,10 @@ class BackgroundTasksTool:
         if report.log_path is None:
             return _unavailable_output_page(report, "This command has no output file.")
         try:
-            window = normalize_read_arguments(
-                {k: arguments[k] for k in ("offset", "limit") if k in arguments}
-            )
+            page_arguments = {"limit": arguments["limit"]} if "limit" in arguments else {}
+            if COMMAND_OFFSET in arguments:
+                page_arguments["offset"] = arguments[COMMAND_OFFSET]
+            window = normalize_read_arguments(page_arguments)
             page = await COMMAND_LOG_READ.for_owner(report.log_path).run(
                 render_text_path, report.log_path, window, command_log=True
             )
@@ -388,19 +470,36 @@ class BackgroundTasksTool:
 
     # list
 
-    def _list(self, caller: SessionAddress, tree: _Tree, context: ToolContext) -> JsonObject:
+    async def _list(self, caller: SessionAddress, tree: _Tree, context: ToolContext) -> JsonObject:
+        candidates: list[tuple[str, JsonObject]] = []
+        for group in await self._task_groups(context):
+            if group.background_tasks is not None and context.can_call(group.name):
+                result = await group.background_tasks(context, {"action": "list"})
+                if result is not None and result["ok"]:
+                    candidates.extend((group.name, row) for row in result["data"]["tasks"])
+        # A later group's lookup may outlive the grant for an earlier row.
+        if not _can_manage_processes(context):
+            tree = _Tree((), {})
         reports = [r for r in self._commands.commands(tree.sessions) if tree.permits(r)]
         shown = tree.subagents if context.programmatic else tree.subagents[:_SUBAGENT_ROWS_SHOWN]
         rows = [_subagent_fields(item, local_files=tree.ssh_host is None) for item in shown]
         rows.extend(_command_row(report, tree.sessions[report.owner]) for report in reports)
+        for group_name, row in candidates:
+            source = row.get("_source_tool")
+            if context.can_call(group_name) and (source is None or context.can_call(source)):
+                rows.append({key: value for key, value in row.items() if key != "_source_tool"})
         data: JsonObject = {"tasks": rows}
         notes: list[str] = []
-        if not rows:
+        if not rows and not tree.sessions:
+            notes.append("No Tool calls are running in this Session.")
+        elif not rows:
             notes.append(
                 "You have no Sub-Agents, and no background commands ran in this Session or its "
                 "Sub-Agents in the last 30 minutes."
             )
         else:
+            if any(row.get("type") == "tool" for row in rows):
+                notes.append("Final Tool results arrive as messages in this Session.")
             if any(item.answer_pending for item in tree.subagents) or any(
                 report.owner == caller and not report.ended for report in reports
             ):
@@ -572,7 +671,7 @@ class BackgroundTasksTool:
             if tree.permits(report) and (not report.ended or report.still_running)
         )
         if not running:
-            return "Nothing of yours is running now."
+            return "Use list to find running tasks."
         entries = ", ".join(running[:_YOURS_SHOWN])
         more = len(running) - _YOURS_SHOWN
         return f"Running now: {entries}{f' and {more} more' if more > 0 else ''}."
@@ -588,11 +687,9 @@ class BackgroundTasksTool:
 
     def _missing_id(self, action: str, tree: _Tree) -> str:
         if action == "stop":
-            problem = (
-                "stop needs id, the background command or Sub-Agent to stop; nothing was stopped."
-            )
+            problem = "Nothing was stopped. stop needs the id of a running task."
         else:
-            problem = f"{action} needs id, the id of a background command or Sub-Agent."
+            problem = f"{action} needs a task id from list or a result_id from a Tool."
         return f"{problem} {self._yours(tree)}"
 
     def _not_found(self, task_id: str, action: str, tree: _Tree) -> str:
@@ -976,13 +1073,14 @@ def register_background_tasks_tool(
     *,
     subagents: SubAgentTree | None = None,
 ) -> BackgroundTasksTool:
-    """Register ``background_tasks``, active while the shell Tool or ``subagent`` is."""
-    tool = BackgroundTasksTool(command_manager, subagents)
+    """Follow the shell, Sub-Agents and groups that provide background work."""
+    tool = BackgroundTasksTool(registry, command_manager, subagents)
     registry.register(
         BACKGROUND_TASKS_TOOL_NAME,
         BACKGROUND_TASKS_TOOL_DESCRIPTION,
         BACKGROUND_TASKS_TOOL_PARAMETERS,
         tool,
+        summary="Manage background work and read saved Tool results.",
         catalog_visible=False,
         family="execution",
         activation=TOOL_ACTIVATION_FOLLOWS,

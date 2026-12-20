@@ -561,7 +561,9 @@ async def test_failed_command_gets_a_hint_in_its_result_and_its_delivery(
         register_background_tasks_tool(shell.registry, shell.manager)
         arguments: JsonObject = {"action": "status", "id": command_id}
         context = dataclasses.replace(shell.context(), tool_name=BACKGROUND_TASKS_TOOL_NAME)
-        status = await dispatch_as_executor(shell.registry, context, arguments, list(COMPANIONS))
+        status = await dispatch_as_executor(
+            shell.registry, context, arguments, [SHELL_TOOL_NAME, *COMPANIONS]
+        )
         display = shell.registry.display_for_call(
             BACKGROUND_TASKS_TOOL_NAME, arguments, context=context, result=status
         )
@@ -608,7 +610,9 @@ async def test_powershell_error_signal_survives_exit_zero(
     register_background_tasks_tool(shell.registry, shell.manager)
     arguments = {"action": "status", "id": command_id}
     context = dataclasses.replace(shell.context(), tool_name=BACKGROUND_TASKS_TOOL_NAME)
-    result = await dispatch_as_executor(shell.registry, context, arguments, list(COMPANIONS))
+    result = await dispatch_as_executor(
+        shell.registry, context, arguments, [SHELL_TOOL_NAME, *COMPANIONS]
+    )
     payload = data(result)
     assert (payload["exit_code"], payload["output"]) == (0, output)
     assert payload.get("powershell_error") is (True if emitted else None)

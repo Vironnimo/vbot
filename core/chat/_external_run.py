@@ -45,6 +45,7 @@ from core.chat.tool_dispatch import ToolDispatchContext, ToolRound
 from core.computers.policy import working_directory_execution
 from core.permissions import PermissionBoundary
 from core.projects import AgentOverrides, resolve_skill_scope
+from core.prompts import format_app_catalog
 from core.providers.adapter import normalize_tool_call_candidate
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
@@ -56,6 +57,7 @@ from core.runs import (
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSession, SessionAddress
 from core.tools import ToolDefinitionProfileContext, called_tool_name, tool_failure
+from core.tools.on_demand import tool_group_names
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work, ssh_work_authority, ssh_work_scope
@@ -106,6 +108,7 @@ class ExternalRun:
         model: str,
         tool_definitions: Sequence[JsonObject],
         tool_contracts: Mapping[str, ToolContract],
+        tool_groups: Mapping[str, str],
         allowed_tools: Sequence[str],
         session_tool_grants: tuple[str, ...],
         on_cancel: Callable[[], None] | None,
@@ -120,6 +123,7 @@ class ExternalRun:
         self._model = model
         self._tool_definitions = tuple(dict(definition) for definition in tool_definitions)
         self._tool_contracts = tool_contracts
+        self._tool_groups = tool_groups
         self._allowed_tools = tuple(allowed_tools)
         self._session_tool_grants = session_tool_grants
         self._on_cancel = on_cancel
@@ -159,6 +163,13 @@ class ExternalRun:
     def secret_masker(self) -> SecretMasker:
         """The external Model's current Secret grants, including revocations during a call."""
         return self._dependencies.secret_masker_for(self._session.address, passed_only=False)
+
+    @property
+    def app_catalog(self) -> str:
+        """The app names and summaries available to the external Model."""
+        if not self._tool_groups:
+            return ""
+        return self.secret_masker.mask(format_app_catalog(self._tool_groups))
 
     @property
     def tool_definitions(self) -> tuple[JsonObject, ...]:
@@ -500,6 +511,7 @@ class ExternalRun:
             base_allowed_tools=self._allowed_tools,
             session_tool_grants=self._session_tool_grants,
             tool_contracts=self._tool_contracts,
+            loadable_tools={name: {"name": name} for name in self._tool_groups},
             change_tracker=dependencies.change_tracker,
         )
 
@@ -543,12 +555,13 @@ async def start_external_run(
             project_inputs.skills, skill_project_id, identity_agent_id
         )
         grants = app_chat_tool_grants(agent, ())
-        definitions, _ = await requests.tool_catalog.preview_prompt_inputs(
+        listing, _ = await requests.tool_catalog.preview_prompt_inputs(
             agent,
             session_tool_grants=grants,
             ssh_directory=prompt_project.ssh_directory if prompt_project else None,
         )
-        offered = {str(definition.get("name")) for definition in definitions}
+        definitions = list(listing.offered)
+        offered = {str(definition["name"]) for definition in definitions}
         extra = [name for name in dict.fromkeys(extra_tools) if name not in offered]
         if extra:
             candidates = await dependencies.tools.provider_definitions_async(
@@ -567,7 +580,13 @@ async def start_external_run(
                     )
                 ),
             ]
-        allowed = [str(definition.get("name")) for definition in definitions]
+        allowed = [str(definition["name"]) for definition in definitions]
+        groups = listing.tool_groups
+        if extra:
+            groups = groups.union(
+                tool_group_names(dependencies.tools.list_tools(extra)).intersection(allowed)
+            )
+        definitions = [tool for tool in definitions if tool["name"] not in groups]
         tool_contracts = await _CHAT_TRANSFORM_WORKERS.run(
             dependencies.tools.contracts_for_provider_definitions, definitions
         )
@@ -591,6 +610,7 @@ async def start_external_run(
                 definitions, ssh_directory=prompt_project.ssh_directory if prompt_project else None
             ),
             tool_contracts=tool_contracts,
+            tool_groups={name: listing.on_demand.get(name, "") for name in groups},
             allowed_tools=allowed,
             session_tool_grants=grants,
             on_cancel=on_cancel,

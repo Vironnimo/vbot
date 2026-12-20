@@ -179,6 +179,145 @@ afterEach(async () => {
 });
 
 describe('MCP management surface', () => {
+  it('checks the selected Agent before requesting a Resource or a Prompt', async () => {
+    records = [
+      {
+        id: 'example',
+        configuration: structuredClone(original),
+        state: 'connected',
+      },
+    ];
+    const handler = rpc.getMockImplementation();
+    const reads = [];
+    rpc.mockImplementation(async (method, params) => {
+      if (params?.operation === 'inspect') {
+        const { agent, kind, offset } = params.arguments;
+        const allowed = agent === 'artist@studio';
+        return {
+          ...records[0],
+          catalog_available: true,
+          tools: [],
+          total: kind === 'resource' ? 11 : 1,
+          next_offset: kind === 'resource' && !offset ? 10 : null,
+          previous_offset: offset ? 0 : null,
+          resources:
+            kind === 'resource'
+              ? [
+                  {
+                    name: 'Scene',
+                    uri: offset ? 'test://last' : 'test://scene',
+                    allowed,
+                  },
+                ]
+              : [],
+          resource_templates:
+            kind === 'template'
+              ? [{ name: 'Item', uriTemplate: 'test://items/{name}', allowed }]
+              : [],
+          prompts:
+            kind === 'prompt'
+              ? [
+                  {
+                    name: 'workflow',
+                    allowed,
+                    arguments: [{ name: 'subject', required: true }],
+                  },
+                ]
+              : [],
+          ...(agent ? { agent_access: { agent, allowed } } : {}),
+        };
+      }
+      if (params?.operation === 'invoke') {
+        reads.push(params.arguments);
+        return { job_id: 'read-job', state: 'running' };
+      }
+      if (params?.operation === 'job')
+        return {
+          state: 'completed',
+          result: {
+            ok: true,
+            data: {
+              value: {
+                contents: [
+                  { text: '<script>remote</script>', uri: 'test://scene' },
+                ],
+              },
+            },
+          },
+        };
+      return handler(method, params);
+    });
+    component = mountPanel({ target: document.body });
+    await settle();
+    button('Capabilities & access').click();
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    async function select(label, name) {
+      dialog.querySelector(`[aria-label="${label}"]`).click();
+      await settle();
+      const option = [...document.querySelectorAll('[role="option"]')].find(
+        (row) => row.textContent.includes(name),
+      );
+      option.click();
+      await settle();
+    }
+    expect(dialog.querySelector('.mcp-inspector__item')).toBeNull();
+    await select('Catalog category', 'Resources');
+    expect(dialog.textContent).not.toContain('test://items/{name}');
+    expect(button('Read Resource').disabled).toBe(true);
+    await select('Check Agent access', 'Alice');
+    expect(dialog.textContent).toContain('Connection blocked for alice');
+    expect(button('Read Resource').disabled).toBe(true);
+    await select('Check Agent access', 'artist@studio');
+    expect(dialog.textContent).toContain(
+      'Connection allowed for artist@studio',
+    );
+    button('Next').click();
+    await settle();
+    expect(dialog.textContent).toContain('test://last');
+    button('Previous').click();
+    await settle();
+    expect(reads).toEqual([]);
+    button('Read Resource').click();
+    await settle();
+    expect(dialog.textContent).toContain('<script>remote</script>');
+    expect(dialog.querySelector('script')).toBeNull();
+    await select('Catalog category', 'Resource templates');
+    const template = dialog.querySelector(
+      'input[placeholder="test://items/{name}"]',
+    );
+    template.value = 'test://items/test';
+    template.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    button('Read Resource').click();
+    await settle();
+    await select('Catalog category', 'Server prompts');
+    expect(button('Get Prompt').disabled).toBe(true);
+    input('subject (required)', 'scene');
+    button('Get Prompt').click();
+    await settle();
+    expect(reads).toEqual([
+      {
+        id: 'example',
+        agent: 'artist@studio',
+        operation: 'resources/read',
+        arguments: { uri: 'test://scene' },
+      },
+      {
+        id: 'example',
+        agent: 'artist@studio',
+        operation: 'resources/read',
+        arguments: { uri: 'test://items/test' },
+      },
+      {
+        id: 'example',
+        agent: 'artist@studio',
+        operation: 'prompts/get',
+        arguments: { name: 'workflow', arguments: { subject: 'scene' } },
+      },
+    ]);
+  });
+
   it('opens capabilities and searches without calling remote Tools', async () => {
     records = [
       {
@@ -235,7 +374,7 @@ describe('MCP management surface', () => {
     expect(rpc).toHaveBeenCalledWith('extensions.operation', {
       name: 'mcp',
       operation: 'inspect',
-      arguments: { id: 'example', query: 'scene', offset: 0 },
+      arguments: { id: 'example', kind: 'tool', query: 'scene', offset: 0 },
     });
     expect(
       rpc.mock.calls.some(([, params]) =>

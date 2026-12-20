@@ -97,6 +97,7 @@ async def context_service(
     runner = service._runner(service.connections["example"])
     runner.state = "connected"
     runner.catalog = {
+        "capabilities": {"logging": {}, "resources": {"subscribe": True}},
         "tools": [
             {
                 "name": "inspect",

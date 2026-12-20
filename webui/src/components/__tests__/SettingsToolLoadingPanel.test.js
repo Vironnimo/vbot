@@ -28,6 +28,7 @@ const TOOLS = [
   { name: 'bash', activation: 'configurable', loaded_by_default: true },
   { name: 'web_fetch', activation: 'configurable', loaded_by_default: false },
   { name: 'message_parent', activation: 'session_grant' },
+  { name: 'design_suite', activation: 'configurable', is_app: true },
 ];
 
 describe('SettingsToolLoadingPanel', () => {
@@ -76,8 +77,9 @@ describe('SettingsToolLoadingPanel', () => {
   // and removes each part again: off is the built-in default.
   it('stores the shared switch and list and removes them again', async () => {
     mountPanel();
-    // Session-granted Tools offer no Always loaded choice.
+    // Session-granted Tools and apps offer no Always loaded choice.
     expect(pin('message_parent')).toBeNull();
+    expect(pin('design_suite')).toBeNull();
     expect(checked()).toEqual(['read', 'bash']);
 
     onDemandSwitch().click();

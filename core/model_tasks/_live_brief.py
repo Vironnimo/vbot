@@ -19,6 +19,7 @@ from core.tools.live import (
     TOOL_START_AGENT_SESSION,
     TOOL_VBOT_REQUEST,
 )
+from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME
 
 ToolCheck = Callable[[str], bool]
 
@@ -94,15 +95,21 @@ def _rules(has: ToolCheck) -> str:
     return "\n".join(lines)
 
 
-def live_tool_guidance(has: ToolCheck) -> str:
-    """How to use the Live Tools *has* answers for; empty without any of them.
+def live_tool_guidance(has: ToolCheck, *, app_catalog: str = "") -> str:
+    """Give each Model only the guidance for its Live Tools and searchable apps.
 
     Every Model that calls the Live Tools gets it: the voice model that has
     them, OpenAI's backend model, and the Live backend Agent.
     """
-    if not any(has(name) for name in LIVE_TOOL_NAMES):
-        return ""
-    return f"{_HELPERS}\n\n{_rules(has)}"
+    blocks: list[str] = []
+    if any(has(name) for name in LIVE_TOOL_NAMES):
+        blocks.extend((_HELPERS, _rules(has)))
+    if app_catalog and has(LOAD_TOOLS_TOOL_NAME) and has(CALL_TOOL_NAME):
+        blocks.append(
+            "Find actions in these apps with `load_tools` and call the returned Tools through "
+            f"`call_tool`.\n{app_catalog}"
+        )
+    return "\n\n".join(blocks)
 
 
 def _wake_phrases(wake_phrases: Sequence[str]) -> str:
@@ -117,7 +124,11 @@ def _wake_phrases(wake_phrases: Sequence[str]) -> str:
 
 
 def voice_instructions(
-    *, tools: Collection[str], delegates: bool = False, wake_phrases: Sequence[str] = ()
+    *,
+    tools: Collection[str],
+    delegates: bool = False,
+    wake_phrases: Sequence[str] = (),
+    app_catalog: str = "",
 ) -> str:
     """The voice model's instructions for one call, the same for every Live Provider.
 
@@ -139,7 +150,7 @@ def voice_instructions(
         "Say briefly when an Agent's work finished or failed and name the Agent. Pass on an "
         "Agent's question to the user without answering it yourself.",
     ]
-    guidance = live_tool_guidance(has)
+    guidance = live_tool_guidance(has, app_catalog=app_catalog)
     if guidance:
         blocks.append(guidance)
     if wake_phrases:

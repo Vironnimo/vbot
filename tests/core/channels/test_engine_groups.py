@@ -6,14 +6,16 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from core.channels import _conversation_access
+from core.channels._member_tools import member_tool_catalog
 from core.chat import MessageSender
 from core.runs import RunKind
 from core.sessions import SessionAddress
+from core.tools import ToolRegistry
 from core.tools.availability import ToolAccess
 
 from .engine_test_support import (
@@ -397,11 +399,11 @@ async def test_group_commands_require_an_admin_sender(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["none", "selected", "all"])
 async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
-    tmp_path: Path, mode: str
+    tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     access = MemoryChannelAccessRegistry()
     access.member_tools["12345"] = ToolAccess(
-        mode=mode, allowed=("read",) if mode == "selected" else ()
+        mode=mode, allowed=("mcp_blender",) if mode == "selected" else ()
     )
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -413,16 +415,32 @@ async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
         return make_completed_run(output_text="ok")
 
     trigger = AsyncMock(side_effect=complete)
-    catalog = [
-        SimpleNamespace(name="read", activation="configurable"),
-        SimpleNamespace(name="read_more", activation="follows", activation_source="read"),
-    ]
+    tools = ToolRegistry()
+    tools.register(
+        "mcp_blender", "Blender", {"type": "object"}, Mock(), catalog_refresh=AsyncMock()
+    )
+
+    def register_action(name: str) -> None:
+        tools.register(
+            name,
+            "Blender action",
+            {"type": "object"},
+            Mock(),
+            activation="follows",
+            activation_source="mcp_blender",
+            deferred=True,
+            catalog_visible=False,
+        )
+
+    register_action("read_scene")
+    scans = Mock(wraps=tools.list_tools)
+    monkeypatch.setattr(tools, "list_tools", scans)
     engine, _sessions, _trigger, _transport = make_engine(
         tmp_path,
         response_mode="all",
         access_registry=access,
         trigger_run=trigger,
-        tool_catalog=lambda: catalog,
+        tool_catalog=member_tool_catalog(tools),
     )
     try:
         await engine.handle_inbound_text(make_conversation(kind="group"), "first")
@@ -436,19 +454,41 @@ async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
         for admitted in trigger.await_args_list:
             kwargs = admitted.kwargs
             deny = kwargs["tool_denial_resolver"]
-            assert (deny("read") is None) == (mode != "none")
-            assert (deny("read_more") is None) == (mode != "none")
+            assert (deny("mcp_blender") is None) == (mode != "none")
+            assert (deny("read_scene") is None) == (mode != "none")
             assert (deny("write") is None) == (mode == "all")
             if mode == "none":
                 assert kwargs["tool_restriction"] == ()
             elif mode == "selected":
-                assert set(kwargs["tool_restriction"]) == {"read", "read_more"}
+                assert set(kwargs["tool_restriction"]) == {"mcp_blender", "read_scene"}
+                assert deny("write") == (
+                    "Tool access denied for this group request. "
+                    "Allowed by group access: mcp_blender."
+                )
             else:
                 assert "tool_restriction" not in kwargs
+        if mode == "selected":
+            # Multiple action and source checks share a snapshot. A refresh
+            # can revoke an action, but cannot widen the admitted Run.
+            scans.assert_called_once()
+            access.member_tools["12345"] = ToolAccess(mode="selected", allowed=("mcp_blender",))
+            deny = trigger.await_args_list[-1].kwargs["tool_denial_resolver"]
+            assert deny("read_scene") is None
+            tools.unregister("read_scene")
+            register_action("new_action")
+            assert deny("read_scene") is not None
+            assert deny("new_action") is not None
+            assert deny("mcp_blender") is None
+            await engine.handle_inbound_text(make_conversation(kind="group"), "after refresh")
+            await drain(engine, 12345)
+            refreshed = trigger.await_args_list[-1].kwargs
+            assert "new_action" in refreshed["tool_restriction"]
+            assert refreshed["tool_denial_resolver"]("new_action") is None
+            assert scans.call_count == 2
         access.member_tools["12345"] = ToolAccess(mode="none")
         for admitted in trigger.await_args_list:
             deny = admitted.kwargs["tool_denial_resolver"]
-            assert deny("read") is not None
+            assert deny("mcp_blender") is not None
         # A grant after admission also cannot turn member work into admin work.
         access.admin_user_ids.add("50")
         deny = trigger.await_args_list[-1].kwargs["tool_denial_resolver"]

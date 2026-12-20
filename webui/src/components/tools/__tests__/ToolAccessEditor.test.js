@@ -77,6 +77,9 @@ const tools = [
   },
   {
     name: 'mcp_github',
+    is_app: true,
+    description: 'CLI management instructions',
+    summary: 'Repository access',
     family: null,
     activation: 'configurable',
     ready: true,
@@ -103,6 +106,7 @@ describe('ToolAccessEditor', () => {
 
   it.each([
     ['read', 'true', { mode: 'all', denied: ['read'] }],
+    ['mcp_github', 'true', { mode: 'all', denied: ['mcp_github'] }],
     // An Extension Tool is part of All mode like every other Tool.
     ['computer', 'true', { mode: 'all', denied: ['computer'] }],
   ])(
@@ -226,6 +230,9 @@ describe('ToolAccessEditor', () => {
     expect(
       toolChip('mcp_github').querySelector('.tool-catalog-source').textContent,
     ).toBe('mcp');
+    const appTip = toolTipWithText('Repository access');
+    expect(appTip.textContent).toContain(t('toolAccess.activation.app'));
+    expect(appTip.textContent).not.toContain('CLI management instructions');
     expect(readTip.dataset.floatingOpen).toBe('false');
 
     vi.useFakeTimers();
@@ -524,14 +531,15 @@ describe('ToolAccessEditor', () => {
         toolLoading: null,
         toolLoadingDefault: {
           on_demand: true,
-          always_loaded: ['read', 'write'],
+          always_loaded: ['read', 'write', 'mcp_github'],
         },
         onToolLoadingChange,
       });
 
       expect(pinNames(true)).toEqual(['read', 'write']);
-      // Disallowed and session-granted Tools are listed but offer no choice.
-      for (const name of ['generate_image', 'message_parent']) {
+      // An app can still be allowed or denied. An old pin stays in the
+      // saved list without becoming a choice or affecting either count.
+      for (const name of ['generate_image', 'message_parent', 'mcp_github']) {
         expect(toolChip(name)).toBeTruthy();
         expect(pinNames(false)).not.toContain(name);
       }
@@ -556,7 +564,7 @@ describe('ToolAccessEditor', () => {
         .querySelector('[data-tool-always-loaded="session_search"]')
         .click();
       expect(onToolLoadingChange).toHaveBeenCalledWith({
-        always_loaded: ['read', 'write', 'session_search'],
+        always_loaded: ['read', 'write', 'mcp_github', 'session_search'],
       });
     });
 

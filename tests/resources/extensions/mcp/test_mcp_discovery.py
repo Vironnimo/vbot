@@ -1,4 +1,4 @@
-"""MCP: the connection Tool lists its remote Tools, which discovery finds and describes."""
+"""MCP app discovery through Chat and the management catalog."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import pytest
 from core.extensions import ExtensionRecord, ExtensionRegistry
 from core.extensions.extensions import ExtensionAPI, ExtensionDeclarations
 from core.tools.availability import ToolAccess
+from core.tools.call_tool import register_call_tool
+from core.tools.load_tools import register_load_tools_tool
 from core.tools.tools import ToolDefinitionProfileContext
 from resources.extensions.mcp import _discovery as discovery
 from resources.extensions.mcp._tasks import TASKS_EXTENSION
@@ -20,6 +22,7 @@ from resources.extensions.mcp.client import TASK_OPERATIONS
 from resources.extensions.mcp.extension import register, remote_tool_name
 from tests.core.prompts.prompts_test_support import StubBlockStore, _agent, _manager
 from tests.resources.extensions.mcp.mcp_test_support import (
+    context,
     dispatch,
     model_text,
     payloads,
@@ -52,6 +55,76 @@ def test_remote_names_are_stable_unique_and_provider_safe():
 
 
 @pytest.mark.asyncio
+async def test_matching_tool_names_on_two_apps_stay_distinct_through_chat(
+    host, tmp_path, monkeypatch
+):
+    from mcp.server import MCPServer
+
+    from tests.core.chat.chat_loop_support import build_chat_loop, history
+    from tests.core.chat.chat_loop_tools_test_support import (
+        final,
+        tool_results,
+        tool_runtime,
+        tool_turn,
+    )
+
+    calls = []
+
+    async def in_memory(transport, stack):
+        app = transport._runner.id
+        server = MCPServer(app)
+
+        @server.tool()
+        def get_scene_info() -> str:
+            calls.append(app)
+            return f"Scene from {app}"
+
+        return server
+
+    monkeypatch.setattr(ConnectionTransport, "open", in_memory)
+    service, registry = await start_service(host)
+    register_load_tools_tool(registry)
+    register_call_tool(registry)
+    apps = ("blender", "godot")
+    names = {app: remote_tool_name(app, "get_scene_info") for app in apps}
+    try:
+        for app in apps:
+            await service.management.manage(
+                "save", {"connection": {"id": app, "transport": "stdio", "command": "unused"}}
+            )
+            await service.runners[app].ensure_catalog()
+        runtime = tool_runtime(
+            tmp_path,
+            registry,
+            [
+                tool_turn(("both", "load_tools", {"query": "get_scene_info"})),
+                tool_turn(("one", "load_tools", {"query": "godot get_scene_info"})),
+                tool_turn(("godot", "call_tool", {"name": names["godot"], "arguments": {}})),
+                tool_turn(("blender", "call_tool", {"name": names["blender"], "arguments": {}})),
+                final("done"),
+            ],
+            allowed_tools=[f"mcp_{app}" for app in apps],
+        )
+        try:
+            await build_chat_loop(runtime).send("coder", "Inspect both", session_id="session-one")
+            both, one, godot, blender = tool_results(
+                [m for m in history(runtime) if not m.programmatic]
+            )
+            for app, name in names.items():
+                assert name.startswith(f"mcp_{app}_")
+                expected = f"Tool: {name}\nServer Tool: get_scene_info"
+                assert expected in both["data"]["content"]
+                assert (expected in one["data"]["content"]) == (app == "godot")
+            assert "Scene from godot" in godot["data"]["content"]
+            assert "Scene from blender" in blender["data"]["content"]
+            assert calls == ["godot", "blender"]
+        finally:
+            runtime.chat_sessions.close()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_connection_target_lists_remote_tool_names_through_disconnects(
     context_service,
 ):
@@ -62,8 +135,7 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
     assert (
         registry.get("mcp_example").summary == 'External server description: "test-owned-guidance"'
     )
-    # A Session that knows the connection Tool hears when its listed names change,
-    # not when the server's title or the user's description does.
+    # The management schema retains its target help outside Chat.
     assert registry.get("mcp_example").announce_changes == ("parameters.target",)
     runner.catalog["server_info"] = {"name": "blender-mcp", "title": "Blender"}
     # Neither the title nor examples from the Tool list describe the connection on demand.
@@ -99,7 +171,7 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
     assert shown == names[: len(shown)]
     assert len(", ".join(shown)) <= 3000 < len(", ".join(names[: len(shown) + 1]))
     assert more == f"... and {len(names) - len(shown)} more; search lists all."
-    assert len(registry.list_tools()) == 502
+    assert len([tool for tool in registry.list_tools() if tool.search_kind == "tool"]) == 502
     assert [tool.name for tool in registry.list_tools(include_catalog_hidden=False)] == [
         "mcp_example"
     ]
@@ -215,6 +287,7 @@ async def test_describe_shows_several_targets_in_order_within_its_size(
 ):
     service, registry, runner, calls = context_service
     runner.catalog["prompts"] = [{"name": "workflow", "description": "test-owned-workflow"}]
+    service._publish(runner, runner.catalog)
     names = ["workflow", "missing", "inspect"]
 
     page = await dispatch(registry, host, {"action": "describe", "targets": names})
@@ -254,6 +327,7 @@ async def test_describe_shows_several_targets_in_order_within_its_size(
 async def test_discovery_leads_with_tools_and_delivers_guidance(context_service, host):
     service, registry, runner, calls = context_service
     runner.catalog["prompts"] = [{"name": "workflow", "description": "test-owned-workflow"}]
+    service._publish(runner, runner.catalog)
     result = await dispatch(registry, host, {"action": "search"})
     listed = targets(result)
     assert listed[0].startswith("tool:inspect:")
@@ -413,7 +487,7 @@ async def test_search_without_kind_covers_application_items_and_points_to_operat
         'resource subscriptions, events, logging and more: {"action":"search","kind":"operation"}'
     )
     assert "operations" not in following["data"]
-    assert operations["data"]["matches"] == "1-9 of 9"
+    assert operations["data"]["matches"] == "1-8 of 8"
     assert all(target.startswith("operation:") for target in targets(operations))
     assert connection["data"]["matches"] == "1-1 of 1"
     assert subscription["data"]["matches"] == "none"
@@ -486,8 +560,9 @@ async def test_long_server_guidance_is_explicitly_incomplete_and_readable(contex
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("management", [True, False])
 async def test_first_discovery_includes_tools_published_during_connect(
-    context_service, host, monkeypatch
+    context_service, host, monkeypatch, management
 ):
     service, registry, runner, calls = context_service
     catalog = runner.catalog
@@ -500,14 +575,29 @@ async def test_first_discovery_includes_tools_published_during_connect(
         runner.state = "connected"
         service._publish(runner, catalog)
 
-    monkeypatch.setattr(runner, "invoke", connect)
-    result = await dispatch(registry, host, {"action": "search", "kind": "tool"})
-    assert [target.split(":")[1] for target in targets(result)] == ["inspect"]
+    if management:
+        monkeypatch.setattr(runner, "invoke", connect)
+        result = await dispatch(registry, host, {"action": "search", "kind": "tool"})
+        assert [target.split(":")[1] for target in targets(result)] == ["inspect"]
+    else:
+        observed = []
+        call = context(host)
+
+        async def revalidate():
+            observed.append(runner.state)
+
+        call.add_permission_recheck(revalidate)
+        monkeypatch.setattr(runner, "_connected", connect)
+        await registry.get("mcp_example").catalog_refresh(call)
+        assert registry.get(remote_tool_name("example", "inspect")).summary == "inspect"
+        assert observed == ["connecting", "connected"]
+        assert calls == []
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("management", [True, False])
 async def test_tool_disabled_during_connection_does_not_disclose_catalog(
-    context_service, host, monkeypatch
+    context_service, host, monkeypatch, management
 ):
     service, registry, runner, calls = context_service
     runner.state = "connecting"
@@ -516,10 +606,16 @@ async def test_tool_disabled_during_connection_does_not_disclose_catalog(
         host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
         runner.state = "connected"
 
-    monkeypatch.setattr(runner, "invoke", connect)
-    result = await dispatch(registry, host, {"action": "search"})
-    assert result["ok"] is False
-    assert result["data"] is None
+    if management:
+        monkeypatch.setattr(runner, "invoke", connect)
+        result = await dispatch(registry, host, {"action": "search"})
+        assert result["ok"] is False
+        assert result["data"] is None
+    else:
+        monkeypatch.setattr(runner, "_connected", connect)
+        with pytest.raises(ValueError, match="settings"):
+            await registry.get("mcp_example").catalog_refresh(context(host))
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -567,7 +663,9 @@ async def test_mcp_discovery_preserves_the_chat_prefix(context_service, host):
     )
 
     service, registry, runner, calls = context_service
-    target = await tool_target(registry, host)
+    register_load_tools_tool(registry)
+    register_call_tool(registry)
+    remote = remote_tool_name("example", "inspect")
     adapter = StubAdapter(
         [
             {
@@ -575,18 +673,8 @@ async def test_mcp_discovery_preserves_the_chat_prefix(context_service, host):
                 "tool_calls": [
                     {
                         "id": "search",
-                        "name": "mcp_example",
-                        "arguments": {"action": "search", "query": "inspect"},
-                    }
-                ],
-            },
-            {
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "describe",
-                        "name": "mcp_example",
-                        "arguments": {"action": "describe", "target": target},
+                        "name": "load_tools",
+                        "arguments": {"query": "example inspect"},
                     }
                 ],
             },
@@ -595,10 +683,9 @@ async def test_mcp_discovery_preserves_the_chat_prefix(context_service, host):
                 "tool_calls": [
                     {
                         "id": "call",
-                        "name": "mcp_example",
+                        "name": "call_tool",
                         "arguments": {
-                            "action": "call",
-                            "target": target,
+                            "name": remote,
                             "arguments": {"value": "sentinel"},
                         },
                     }
@@ -624,7 +711,11 @@ async def test_mcp_discovery_preserves_the_chat_prefix(context_service, host):
         runtime.chat_sessions.close()
 
     assert len(calls) == 1
-    assert len(adapter.requests) == 4
+    assert len(adapter.requests) == 3
+    assert {t["name"] for t in adapter.requests[0]["kwargs"]["tools"]} == {
+        "load_tools",
+        "call_tool",
+    }
     for previous, current in zip(adapter.requests, adapter.requests[1:], strict=False):
         assert current["kwargs"]["tools"] == previous["kwargs"]["tools"]
         assert current["messages"][: len(previous["messages"])] == previous["messages"]
@@ -641,7 +732,13 @@ async def test_fixed_entry_point_uses_real_tools_resources_and_prompts(host, ser
         await service.management.manage(
             "save", {"connection": {"id": "example", "transport": "stdio", "command": "unused"}}
         )
+        group = registry.get("mcp_example")
         async with asyncio.timeout(10):
+            await group.catalog_refresh(context(host))
+            refreshed = registry.get("mcp_example")
+            assert refreshed.catalog_refresh is group.catalog_refresh
+            assert refreshed.background_tasks is group.background_tasks
+            assert registry.get(remote_tool_name("example", "echo")).summary == "echo"
             first = await dispatch(registry, host, {"action": "search"})
         catalog = service.runners["example"].catalog
         assert catalog["instructions"] == "test-owned-server-instructions"

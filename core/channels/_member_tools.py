@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any
 
 from core.channels.config import ChannelConfigError
 from core.tools.availability import ToolAccess, activation_sources, normalize_tool_access
+
+if TYPE_CHECKING:
+    from core.tools import Tool, ToolRegistry
 
 DEFAULT_MEMBER_TOOLS = ToolAccess(mode="selected", allowed=("web_search", "web_fetch"))
 
@@ -19,6 +23,16 @@ def normalize_member_tools(value: Any) -> ToolAccess:
         return normalize_tool_access(value)
     except ValueError as error:
         raise ChannelConfigError(str(error)) from error
+
+
+def member_tool_catalog(registry: ToolRegistry) -> Callable[[], tuple[Tool, ...]]:
+    """Share one immutable registration snapshot until the registry changes."""
+
+    @lru_cache(maxsize=1)
+    def snapshot(_revision: int) -> tuple[Tool, ...]:
+        return tuple(registry.list_tools())
+
+    return lambda: snapshot(registry.revision)
 
 
 def member_tool_names(policy: ToolAccess, catalog: Sequence[Any] = ()) -> tuple[str, ...] | None:
@@ -35,7 +49,8 @@ def member_tool_names(policy: ToolAccess, catalog: Sequence[Any] = ()) -> tuple[
         added = {
             tool.name
             for tool in catalog
-            if tool.activation == "follows" and names.intersection(activation_sources(tool))
+            if tool.activation == "follows"
+            and names.intersection(activation_sources(tool, catalog=catalog))
         } - names
         if not added:
             break

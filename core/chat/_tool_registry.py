@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, cast, override
@@ -22,7 +22,7 @@ from core.chat.events import _timing_payload
 from core.chat.messages import JsonObject, ToolCallRejection
 from core.extensions import ExtensionRegistry, HookContext
 from core.performance import measure, session_track
-from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT, Run
+from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.tools import (
     ToolContext,
@@ -75,32 +75,25 @@ class _EmittingToolRegistry(ToolRegistry):
 
     def __init__(
         self,
-        registry: Any,
-        run: Run,
+        dispatch_context: ToolDispatchContext,
+        *,
         extension_registry: ExtensionRegistry | None = None,
         note_hook: Callable[[str], None] | None = None,
         denial_resolver: Callable[[str], str | None] | None = None,
         rejections: Mapping[int, ToolCallRejection] | None = None,
-        tool_restriction: Sequence[str] | None = None,
         assistant_message_id: str | None = None,
-        result_payloads: ToolDispatchContext | None = None,
-        removed_tool_names: Collection[str] = frozenset(),
         parent_tool_call_id: str | None = None,
         assistant_message_ids: Mapping[str, str] | None = None,
-        tool_repetition_observer: Callable[[str, JsonObject], str | None] | None = None,
     ) -> None:
-        self._registry = registry
-        self._removed_tool_names = frozenset(removed_tool_names)
-        self._result_payloads = result_payloads
+        self._registry = dispatch_context.registry
+        self._context = dispatch_context
         self._assistant_message_id = assistant_message_id
         self._assistant_message_ids = assistant_message_ids
         self._parent_tool_call_id = parent_tool_call_id
-        self._tool_repetition_observer = tool_repetition_observer
-        self._run = run
+        self._run = dispatch_context.run
         self._extension_registry = extension_registry
         self._note_hook = note_hook
         self._denial_resolver = denial_resolver
-        self._tool_restriction = tool_restriction
         # Read at dispatch time: a Tool round adds rejections as calls arrive.
         self._rejections: Mapping[int, ToolCallRejection] = (
             rejections if rejections is not None else {}
@@ -243,11 +236,24 @@ class _EmittingToolRegistry(ToolRegistry):
         allowed_tools: Sequence[str] | None = None,
     ) -> JsonObject:
         self._run.raise_if_cancelled()
+        dispatch = self._context
+        denial = self._denial_resolver
+        # Code Mode can discover and call a new action in the same program.
+        # Use the same request and Run gates as the next ordinary Tool round.
+        try:
+            tool = dispatch.registry.get(context.tool_name)
+        except ToolNotFoundError:
+            pass  # Normal dispatch reports an unknown or removed Tool.
+        else:
+            if tool.deferred:
+                allowed_tools = dispatch.dispatch_allowed_tools()
+                denial = dispatch.dispatch_denial(allowed_tools)
         context = replace(
             context,
             assistant_message_id=self._declaring_message_id(context.tool_call_id),
-            tool_restriction=self._tool_restriction,
-            tool_denial_resolver=self._denial_resolver,
+            tool_restriction=dispatch.tool_restriction,
+            tool_denial_resolver=denial,
+            catalog_allowed_tools=dispatch.catalog_allowed_tools,
             background_registration_hook=lambda callback: self._run.register_tool_background(
                 context.tool_call_id, lambda reason: reason == "user" and callback()
             ),
@@ -267,10 +273,10 @@ class _EmittingToolRegistry(ToolRegistry):
         try:
             if (
                 context.tool_name != CALL_TOOL_NAME
-                and self._tool_repetition_observer is not None
+                and dispatch.tool_repetition_observer is not None
                 and self._note_hook is not None
             ):
-                note = self._tool_repetition_observer(context.tool_name, arguments)
+                note = dispatch.tool_repetition_observer(context.tool_name, arguments)
                 if note is not None:
                     self._note_hook(note)
             rejection = self._rejections.get(context.tool_call_index)
@@ -284,7 +290,7 @@ class _EmittingToolRegistry(ToolRegistry):
                     started_at=started_at,
                     started_perf=started_perf,
                 )
-            if context.tool_name in self._removed_tool_names:
+            if context.tool_name in dispatch.removed_tool_names:
                 name = context.model_tool_name()
                 removed_result = tool_failure(
                     TOOL_REMOVED_ERROR_CODE,
@@ -329,13 +335,10 @@ class _EmittingToolRegistry(ToolRegistry):
             # replace its authorization failure with a successful result.
             if self._extension_registry is not None:
                 self._registry.authorize(context, arguments, allowed_tools)
-            if (
-                self._result_payloads is not None
-                and self._result_payloads.owner_tool_guard is not None
-            ):
-                reason = await self._result_payloads.owner_tool_guard(context)
+            if dispatch.owner_tool_guard is not None:
+                reason = await dispatch.owner_tool_guard(context)
                 if reason is not None:
-                    self._result_payloads.request_turn_end(context.tool_call_id)
+                    dispatch.request_turn_end(context.tool_call_id)
                     return await self._answer_without_running(
                         context,
                         events,
@@ -495,8 +498,7 @@ class _EmittingToolRegistry(ToolRegistry):
             # Clearing on every exit path keeps the registry bounded and lets a
             # later call that re-uses the same id start from a clean slate.
             self._run.clear_tool_cancel(context.tool_call_id)
-            if self._result_payloads is not None:
-                self._result_payloads.close_result_payloads(context.tool_call_id, keep=returned)
+            dispatch.close_result_payloads(context.tool_call_id, keep=returned)
 
     async def _finish_result_hooks(
         self,
@@ -671,10 +673,9 @@ class _EmittingToolRegistry(ToolRegistry):
         started_at: datetime,
     ) -> None:
         async def admitted() -> None:
-            if self._result_payloads is not None:
-                await self._result_payloads.record_tool_started(
-                    context.tool_call_id, context.tool_name, format_canonical_timestamp(started_at)
-                )
+            await self._context.record_tool_started(
+                context.tool_call_id, context.tool_name, format_canonical_timestamp(started_at)
+            )
             masker = self.secret_masker_for(context)
             self._run.record_tool_call(
                 context.tool_name, programmatic=self._parent_tool_call_id is not None
@@ -779,8 +780,7 @@ class _EmittingToolRegistry(ToolRegistry):
         except Exception as error:
             # The failure envelope replaces whatever the handler staged.
             context._withhold_output()
-            if self._result_payloads is not None:
-                self._result_payloads.discard_result_payloads(context.tool_call_id)
+            self._context.discard_result_payloads(context.tool_call_id)
             return tool_failure_for_exception(
                 context.tool_name, error, model_name=context.model_tool_name()
             )

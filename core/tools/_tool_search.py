@@ -9,7 +9,9 @@ from collections.abc import Mapping
 from typing import Any
 
 _WORD = re.compile(r"[^\W_]+")
+_IDENTIFIER = re.compile(r"\w+(?:[./:-]\w+)*")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_ROW = re.compile(r"[^\n]+")
 _IGNORE = frozenset(
     _WORD.findall(
         "a an and are as at be by can for from how i in is it mcp of on or that the this to "
@@ -33,42 +35,47 @@ def _words(text: str) -> set[str]:
     return {_singular(word) for word in words if word not in _IGNORE}
 
 
-def _scope(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> tuple[set[str], set[str]]:
+def search_groups(query: str, groups: Mapping[str, str]) -> set[str]:
+    """Identify named groups from registry names and summaries before catalogs are available."""
+
+    return _scope(query, groups)[0]
+
+
+def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str]]:
     """Separate explicitly named groups from the action to rank within them."""
 
-    groups = {
-        (d["group"], (d.get("group_summary") or "").strip())
-        for d in definitions.values()
-        if d.get("group")
-    }
-    # A connection can be listed before its first catalog arrives. Keep an
-    # explicit app query scoped even if none of its actions are ready yet.
-    groups.update(
-        (key, (d.get("summary") or "").strip())
-        for key, d in definitions.items()
-        if key.startswith("mcp_") and not d.get("group")
-    )
     ids: dict[tuple[str, ...], set[str]] = defaultdict(set)
     aliases: dict[tuple[str, ...], set[str]] = defaultdict(set)
-    for group, summary in groups:
+    exact = {name.casefold(): name for name in groups}
+    for group, summary in groups.items():
         identifier = tuple(_WORD.findall(group.casefold()))
         ids[identifier].add(group)
         if identifier[:1] == ("mcp",):
             ids[identifier[1:]].add(group)
+            ids[(group.casefold().removeprefix("mcp_"),)].add(group)
         # A short application label can identify a connection with an arbitrary ID.
         # Never infer a group from individual words in server guidance.
-        if _WORD.fullmatch(summary):
-            aliases[(summary.casefold(),)].add(group)
+        if _WORD.fullmatch(label := summary.strip()):
+            aliases[(label.casefold(),)].add(group)
     aliases.update(ids)  # An ID takes precedence over another connection's label.
 
     # Consume the longest complete ID first, e.g. "work files" before "work".
     widths = sorted({len(alias) for alias in aliases if alias}, reverse=True)
-    words = _WORD.findall(query)
+    # Preserve app and action identifiers. Splitting get_scene_info would
+    # select an unrelated app named "scene" and could even start its server.
+    words = _IDENTIFIER.findall(query)
     folded = tuple(word.casefold() for word in words)
-    selected: set[str] = set()
+    selected = {exact[word] for word in folded if word in exact}
     action: list[str] = []
     i = 0
     while i < len(words):
+        if folded[i] in exact:
+            i += 1
+            continue
+        if selected and (i == 0 or folded[i - 1] != "and"):
+            action.append(words[i])
+            i += 1
+            continue
         for width in widths:
             if i + width > len(words):
                 continue
@@ -84,20 +91,29 @@ def _scope(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> tuple[se
 
 
 def _matches(terms: set[str], definition: Mapping[str, Any]) -> dict[str, float]:
-    name = terms & _words(definition["name"])
-    summary = terms & _words(definition.get("summary") or "")
-    description = terms & _words(definition.get("description") or "")
-    if not (name or summary or description):
-        return {}
+    # Keep each word's strongest field. Asking for a kind such as "prompts"
+    # should favor that kind over Tools that merely mention it in their names.
+    weights = dict.fromkeys(terms & _words(definition.get("description") or ""), 1.0)
+    weights.update(dict.fromkeys(terms & _words(definition.get("summary") or ""), 1.25))
+    weights.update(dict.fromkeys(terms & _words(definition["name"]), 1.5))
+    if (kind := definition.get("search_kind")) in terms:
+        weights[kind] = 2.0
+
+    # One action can cover thousands of Resource names and URIs. Scan rows
+    # lazily and retain only the query words, never the entire vocabulary.
+    if missing := terms - weights.keys():
+        for row in _ROW.finditer(definition.get("search_terms") or ""):
+            for word in missing & _words(row.group()):
+                weights[word] = 0.75
+            if len(weights) == len(terms):
+                break
 
     # Argument names can refine a match. A shared parameter like "path"
-    # should never qualify a Tool on its own. Count each word only once.
-    properties = definition.get("parameters", {}).get("properties", {})
-    arguments = terms & _words(" ".join(properties))
-    weights = dict.fromkeys(arguments, 0.25)
-    weights.update(dict.fromkeys(description, 1.0))
-    weights.update(dict.fromkeys(summary, 1.25))
-    weights.update(dict.fromkeys(name, 1.5))
+    # should never qualify a Tool on its own.
+    if weights and len(weights) < len(terms):
+        properties = definition.get("parameters", {}).get("properties", {})
+        arguments = (terms - weights.keys()) & _words(" ".join(properties))
+        weights.update(dict.fromkeys(arguments, 0.25))
     return weights
 
 
@@ -107,11 +123,17 @@ def search_tools(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> li
     lookup = query.strip().casefold()
     if exact := sorted(key for key in definitions if key.casefold() == lookup):
         return exact
-    groups, terms = _scope(query, definitions)
+    groups, terms = _scope(
+        query,
+        {d["group"]: d.get("group_summary") or "" for d in definitions.values() if d.get("group")},
+    )
     if groups:
-        definitions = {key: d for key, d in definitions.items() if d.get("group", key) in groups}
+        definitions = {key: d for key, d in definitions.items() if d.get("group") in groups}
         if not terms:
-            return sorted(definitions)
+            return sorted(
+                definitions,
+                key=lambda key: (definitions[key].get("search_kind", "tool") != "tool", key),
+            )
     exact = sorted(key for key, d in definitions.items() if d["name"].casefold() == lookup)
     if exact:
         return exact
@@ -140,4 +162,14 @@ def search_tools(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> li
         for key, hits in matches.items()
         if coverage[key] > cutoff
     }
-    return sorted(scores, key=lambda key: (-scores[key], key))
+    # Within a named app, put relevant task Tools before supporting entries.
+    # An explicit kind (e.g. "prompts") opts into ranking all kinds together.
+    prefer_tools = bool(groups) and not any(
+        d.get("search_kind") in terms for d in definitions.values()
+    )
+
+    def rank(key: str) -> tuple[bool, float, str]:
+        supporting = definitions[key].get("search_kind", "tool") != "tool"
+        return prefer_tools and supporting, -scores[key], key
+
+    return sorted(scores, key=rank)

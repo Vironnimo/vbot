@@ -409,6 +409,7 @@ class RequestBuilder:
             "model_direct_inputs": inputs.model_direct_inputs,
             "effective_tool_definitions": tool_pin.definitions,
             "on_demand_tools": tool_pin.on_demand,
+            "tool_groups": tool_pin.tool_groups,
         }
 
     def _prompt_block_pin(
@@ -578,7 +579,7 @@ class RequestBuilder:
         if pin is None:
             assert catalog is not None
             started_pin, payload = await _CHAT_TRANSFORM_WORKERS.run(
-                self._start_tool_pin, catalog, inputs
+                self._start_tool_pin, catalog, inputs, pins.get(PINNED_DYNAMIC_BLOCKS_SLOT)
             )
             pin = started_pin
             proposed_epoch = pin.epoch
@@ -759,18 +760,30 @@ class RequestBuilder:
             effort,
             model_shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
             startup_catalog=startup_catalog,
+            tool_groups=catalog.tool_groups if catalog is not None else frozenset(),
             pending_prompt_reads=tuple(prompt_read_paths) if inputs.fresh_prompt_epoch else (),
         )
 
     @staticmethod
     def _start_tool_pin(
-        catalog: LiveToolCatalog, inputs: RequestBuildInputs
+        catalog: LiveToolCatalog, inputs: RequestBuildInputs, existing_blocks: JsonObject | None
     ) -> tuple[ToolEpochPin, JsonObject | None]:
         pin = ToolEpochPin.start(
             catalog,
             keep=inputs.keep_listed_tools,
             shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
         )
+        if pin.tool_groups and PromptBlockPin.from_payload(existing_blocks) is not None:
+            # Replacing an obsolete Tool pin preserves the Session's earlier
+            # System Prompt. Its blocks never listed these apps. Let the first
+            # request boundary announce them as newly available instead.
+            pin = replace(
+                pin,
+                on_demand=tuple(
+                    entry for entry in pin.on_demand if entry[0] not in pin.tool_groups
+                ),
+                tool_groups=frozenset(),
+            )
         return pin, None if inputs.fresh_prompt_epoch else pin.to_payload()
 
     async def rebuild_live_request_state(

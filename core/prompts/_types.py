@@ -300,6 +300,13 @@ class SkillPromptRegistry(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class OnDemandEntry:
+    name: str
+    summary: str
+    is_group: bool
+
+
 @dataclass(frozen=True)
 class PinnedSkillCatalog:
     """A prompt-epoch snapshot of an Agent's Skill catalog text.

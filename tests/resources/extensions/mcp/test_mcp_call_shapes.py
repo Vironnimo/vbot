@@ -117,23 +117,28 @@ async def test_search_dialects_list_the_tool(context_service, host, arguments):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "extra",
+    "extra,pointer",
     [
-        {"pointer": "content/0/text"},
-        {"path": "#/content/0/text"},
-        {"action": "page", "json_pointer": "/content/0/text"},
+        ({"pointer": "content/0/text"}, "/content/0/text"),
+        ({"path": "#/content/0/text"}, "/content/0/text"),
+        ({"action": "page", "json_pointer": "/content/0/text"}, "/content/0/text"),
+        ({"pointer": "/ a "}, "/ a "),
+        ({"pointer": "/"}, "/"),
     ],
 )
-async def test_read_dialects_select_the_saved_text(context_service, host, extra):
+async def test_read_dialects_select_the_saved_text(context_service, host, extra, pointer):
     service, registry, runner, calls = context_service
+    text = "sentinel " * 1000
     receipt, _ = await service.content.present(
-        {"content": [{"type": "text", "text": "sentinel " * 1000}]}, context(host), "example"
+        {"content": [{"type": "text", "text": text}], " a ": text, "": text},
+        context(host),
+        "example",
     )
 
     result = await dispatch(registry, host, {"result_id": receipt["result_id"], **extra})
 
     assert result["ok"], result
-    assert result["data"]["pointer"] == "/content/0/text"
+    assert result["data"]["pointer"] == pointer
     assert result["data"]["content"].startswith("sentinel sentinel")
 
 
@@ -354,6 +359,7 @@ async def test_only_reads_run_with_a_fingerprint_that_does_not_match(
     runner.catalog["prompts"] = [
         {"name": "workflow", "arguments": [{"name": "subject", "required": True}]}
     ]
+    service._publish(runner, runner.catalog)
     listed = targets(
         await dispatch(registry, host, {"action": "search", "kind": kind, "query": name})
     )

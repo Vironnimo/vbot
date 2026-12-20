@@ -29,6 +29,7 @@ from ._calls import _CURRENT_CALL, _Call
 from ._calls import InvalidToolResultError as InvalidToolResultError
 from ._calls import InvocationNotSentError as InvocationNotSentError
 from ._calls import SubscriptionEndedError as SubscriptionEndedError
+from ._calls import TaskAccessChangedError as TaskAccessChangedError
 from ._calls import ToolChangedError as ToolChangedError
 from ._calls import UnsupportedOperationError as UnsupportedOperationError
 from ._events import ConnectionEvents
@@ -108,7 +109,7 @@ class ConnectionRunner:
         inputs: InputRequests,
         publish: Any,
         *,
-        authorize: Callable[[ToolContext], Awaitable[None] | None] | None = None,
+        authorize: Callable[[ToolContext], Awaitable[tuple[str, ...] | None] | None] | None = None,
         masker: Callable[[], SecretMasker] = lambda: EMPTY_MASKER,
         on_change: Callable[[], None] | None = None,
         recovery: Any = None,
@@ -439,7 +440,18 @@ class ConnectionRunner:
         resumed: TaskRun | None = None,
     ) -> _Call:
         schema = None
-        if operation == "tools/call" and resumed is None:
+        contract = (context.input_contract or context.result_contract) if context else None
+        if (
+            operation in {"tools/call", "prompts/get"}
+            and resumed is None
+            and context is not None
+            and contract is not None
+            and context.tool_name != f"mcp_{self.id}"
+        ):
+            # Use the schema the caller actually prepared. A catalog refresh can
+            # run between dispatch and admission to the connection's queue.
+            schema = deepcopy(contract.input_schema)
+        elif operation == "tools/call" and resumed is None:
             schema = next(
                 (
                     deepcopy(tool["inputSchema"])
@@ -471,6 +483,11 @@ class ConnectionRunner:
             call.retry = not self._closing
             call.result.set_exception(InvocationNotSentError(self.error or "MCP connection closed"))
         return call
+
+    async def ensure_catalog(self) -> None:
+        """Wait for the handshake's publication without listing a connected server twice."""
+        if self.state != "connected" or not self.catalog:
+            await self._connected()
 
     async def _connected(self) -> asyncio.Task[None]:
         """Wait until this connection is up, starting it when it is not running.
@@ -574,6 +591,7 @@ class ConnectionRunner:
                 await self._open_negotiated(stack)
                 assert self.client is not None
                 self._protocol._check_results(self.client)
+                self._protocol._task_owners.clear()
                 self._protocol._transport_warned = False
                 self._protocol._catalog_stale = False
                 await self._protocol._refresh()
@@ -748,6 +766,10 @@ class ConnectionRunner:
         if call is not None and call.runner is self:
             call.delivered = True
 
+    async def _authorized_tools(self, context: ToolContext) -> tuple[str, ...] | None:
+        check = self._authorize(context) if self._authorize is not None else None
+        return await check if check is not None else None
+
     async def _serve(self) -> None:
         slots = asyncio.Semaphore(CONNECTION_CONCURRENCY)
         while not self._closing:
@@ -763,9 +785,7 @@ class ConnectionRunner:
                 continue
             if call.context is not None and self._authorize is not None:
                 try:
-                    authorized = self._authorize(call.context)
-                    if authorized is not None:
-                        await authorized
+                    call.allowed_tools = await self._authorized_tools(call.context)
                 except (ValueError, VBotError) as error:
                     if not call.result.done():
                         call.result.set_exception(InvocationNotSentError(str(error), denied=True))
@@ -892,10 +912,10 @@ class ConnectionRunner:
         if isinstance(
             error,
             InvalidToolResultError
+            | TaskAccessChangedError
             | TaskEndedError
             | TaskUnknownError
-            | UnsupportedOperationError
-            | ToolChangedError
+            | InvocationNotSentError
             | SubscriptionEndedError,
         ):
             # The server's own account of the call, or vBot's refusal to send it,

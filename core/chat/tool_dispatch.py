@@ -110,25 +110,14 @@ class ToolRound:
         self._started_ids: set[str] = set()
         self._preview_fields: dict[str, tuple[str, JsonObject]] = {}
         self._preview_tasks: dict[str, asyncio.Task[None]] = {}
-        allowed_tools = _dispatch_allowed_tools(
-            agent,
-            context.registry,
-            context.tool_restriction,
-            base_allowed_tools=context.base_allowed_tools,
-            session_tool_grants=context.session_tool_grants,
-        )
+        allowed_tools = context.dispatch_allowed_tools()
         self._registry = _EmittingToolRegistry(
-            context.registry,
-            run,
-            context.extension_registry,
+            context,
+            extension_registry=context.extension_registry,
             note_hook=self._notes.append,
             assistant_message_id=assistant_message_id,
             denial_resolver=context.dispatch_denial(allowed_tools),
-            tool_restriction=context.tool_restriction,
-            removed_tool_names=context.removed_tool_names,
             rejections=self._rejections,
-            result_payloads=context,
-            tool_repetition_observer=context.tool_repetition_observer,
         )
         workspace = _agent_workspace(agent, context.data_root)
 
@@ -504,10 +493,8 @@ async def _fail_tool_calls_without_dispatch(
     """
 
     registry = _EmittingToolRegistry(
-        context.registry,
-        context.run,
+        context,
         assistant_message_id=context.session.assistant_message_id,
-        result_payloads=context,
     )
     for index, tool_call in enumerate(tool_calls, start=start_index):
         # Supply only the identity and policy used for event projection. No

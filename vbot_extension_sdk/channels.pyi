@@ -230,6 +230,7 @@ class ChannelConversationEngine:
         conversation: ConversationFacts,
         message_text: str,
         *,
+        rendered_text: str | None = None,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: Any | None = None,
@@ -241,8 +242,10 @@ class ChannelConversationEngine:
         *,
         quote_source: Any | None = None,
         companion_text: str | None = None,
+        rendered_companion: str | None = None,
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
+        observation_body: str | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: Any | None = None,
     ) -> bool: ...

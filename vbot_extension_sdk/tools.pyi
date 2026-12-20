@@ -27,6 +27,14 @@ class Tool:
     contract: Any = field(init=False)
     internal: bool = False
     deferred: bool = False
+    catalog_refresh: Callable[[ToolContext], Awaitable[None]] | None = field(
+        default=None, kw_only=True
+    )
+    background_tasks: (
+        Callable[[ToolContext, dict[str, Any]], Awaitable[dict[str, Any] | None]] | None
+    ) = field(default=None, kw_only=True)
+    search_kind: str = field(default="tool", kw_only=True)
+    search_terms: str = field(default="", kw_only=True)
     session_scoped: bool = False
     catalog_visible: bool = True
     family: str | None = None
@@ -67,6 +75,7 @@ class ToolContext:
     data_root: Path
     permissions: Any
     session_generation_id: str | None = None
+    assistant_message_id: str | None = field(default=None, kw_only=True)
     approval_hook: Any | None = None
     approval_refresh_hook: Any | None = None
     approval_wait_hook: Any | None = None
@@ -123,6 +132,7 @@ class ToolContext:
     result_contract: Any | None = field(init=False)
     offered_tools: Collection[str] | None = None
     dispatch_allowed_tools: Sequence[str] | None = field(init=False)
+    catalog_allowed_tools: Callable[[], Sequence[str]] | None = field(default=None, kw_only=True)
     presentation_facts: list[dict[str, Any]] = ...
     presentation_media: list[dict[str, Any]] = ...
     presentation_details: list[dict[str, Any]] = ...

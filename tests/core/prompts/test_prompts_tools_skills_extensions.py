@@ -631,6 +631,87 @@ def test_on_demand_tools_are_listed_in_their_block_instead_of_the_tool_list(
 
 
 @pytest.mark.parametrize(
+    "tool_loading",
+    [{"on_demand": False}, {"on_demand": True, "always_loaded": ["read", "design", "editor"]}],
+    ids=["ordinary-tools-listed", "apps-in-always-loaded"],
+)
+def test_only_offered_apps_are_listed_for_discovery_regardless_of_tool_loading(
+    workspace: Path, tmp_path: Path, tool_loading: dict[str, Any]
+) -> None:
+    registry = ToolRegistry()
+    blocks = ToolPromptBlockRegistry()
+    register_call_tool(registry)
+    register_load_tools_tool(registry, blocks)
+    registry.register("read", "Read a file.", {"type": "object"}, lambda *_: {})
+
+    async def refresh(_context: Any) -> None:
+        raise AssertionError("Rendering the prompt must not run app discovery")
+
+    for name, summary in (("design", "Draw diagrams."), ("editor", None), ("blocked", "Hidden.")):
+        registry.register(
+            name,
+            "Management only.",
+            {"type": "object"},
+            lambda *_: {},
+            summary=summary,
+            catalog_refresh=refresh,
+        )
+    manager = _manager(
+        tmp_path,
+        tools=registry,
+        block_store=_TOOLS_LIST_ON,
+        block_definitions=blocks.block_definitions(),
+    )
+    agent = replace(
+        _agent(workspace, allowed_tools=["read", "design", "editor"]),
+        tool_loading=tool_loading,
+    )
+    definitions = manager.provider_tool_definitions(agent)
+    listed = [d for d in definitions if d["name"] not in {"design", "editor"}]
+    assert {d["name"] for d in listed} == {"load_tools", "call_tool", "read"}
+    live = manager.build_system_prompt(agent)
+    assert "- App: design — Draw diagrams." in live.splitlines()
+    assert "- App: editor" in live.splitlines()
+    assert "Management only." not in live
+    assert "blocked" not in live
+    assert "- read: Read a file." in live
+
+    # A prompt epoch keeps its app labels even when the registry would disagree.
+    pinned = manager.build_system_prompt(
+        agent,
+        effective_tool_definitions=listed,
+        on_demand_tools=(("previous", "Old app."),),
+        tool_groups={"previous"},
+    )
+    assert "- App: previous — Old app." in pinned.splitlines()
+    assert "- App: design" not in pinned
+
+
+def test_fixed_tool_set_only_gets_app_transports_for_selected_apps(
+    workspace: Path, tmp_path: Path
+) -> None:
+    registry = ToolRegistry()
+    register_call_tool(registry)
+    register_load_tools_tool(registry)
+
+    async def refresh(_context: Any) -> None:
+        raise AssertionError("A definition read must not run app discovery")
+
+    registry.register(
+        "app", "Management only.", {"type": "object"}, lambda *_: {}, catalog_refresh=refresh
+    )
+    registry.register("read", "Read a file.", {"type": "object"}, lambda *_: {})
+    manager = _manager(tmp_path, tools=registry)
+    agent = _agent(workspace, allowed_tools=["app", "read"])
+    for selected in ((), ("app",)):
+        access = ToolAccess(mode="selected", allowed=("read", *selected), fixed=True, exact=True)
+        definitions = manager.provider_tool_definitions(replace(agent, tool_access=access))
+        assert {d["name"] for d in definitions} == (
+            {"read", "app", "load_tools", "call_tool"} if selected else {"read"}
+        )
+
+
+@pytest.mark.parametrize(
     ("caller", "expected"),
     [
         ("owner", ["owner", "private", "sibling"]),

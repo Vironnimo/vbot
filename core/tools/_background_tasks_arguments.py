@@ -21,6 +21,7 @@ import json
 from functools import cache
 from typing import Any
 
+from core.tools.availability import BACKGROUND_TASKS_TOOL_NAME
 from core.tools.call_syntax import (
     SpellingAliases,
     is_placeholder,
@@ -30,8 +31,7 @@ from core.tools.call_syntax import (
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import JsonObject
 
-BACKGROUND_TASKS_TOOL_NAME = "background_tasks"
-BACKGROUND_TASK_ACTIONS = ("list", "status", "stop")
+BACKGROUND_TASK_ACTIONS = ("list", "status", "read", "stop")
 # Set by the normalizer only. ``ACTION_MISSING``: the call named an id but no
 # action, so it runs as status with a note. ``INPUT_ACTION``: the action the call
 # sent to give a task input or a message, which the handler refuses;
@@ -43,6 +43,7 @@ INPUT_ACTION = "input_action"
 MESSAGE_CONTENT = "message_content"
 NO_EFFECT_FIELDS = "no_effect_fields"
 NO_EFFECT_WAIT = "wait"
+COMMAND_OFFSET = "command_offset"
 NO_EFFECT_FILTER = "filter"
 # Offered only for SSH working directories, whose local log files are outside their filesystem.
 SSH_OUTPUT_PARAMETERS: JsonObject = {
@@ -50,17 +51,17 @@ SSH_OUTPUT_PARAMETERS: JsonObject = {
         "type": "string",
         "description": (
             'For SSH command status, pass "1" for the first output page or next_offset '
-            "to continue. Omit offset and limit for the usual status."
+            "to continue. For read, characters or entries to skip."
         ),
     },
     "limit": {
         "type": "integer",
         "minimum": 1,
-        "description": "For SSH status, lines per page. Omit for up to 2000.",
+        "description": "For SSH status, lines per page. For read, maximum characters or entries.",
     },
 }
 BACKGROUND_TASKS_UNADVERTISED_PARAMETERS: JsonObject = {
-    **SSH_OUTPUT_PARAMETERS,
+    COMMAND_OFFSET: SSH_OUTPUT_PARAMETERS["offset"],
     ACTION_MISSING: {"type": "boolean"},
     INPUT_ACTION: {"type": "string"},
     MESSAGE_CONTENT: {"type": "string"},
@@ -75,10 +76,12 @@ COMMAND_ID_PREFIX = "cmd_"
 SUBAGENT_ID_PREFIX = "sub_"
 TERMINAL_ID_PREFIX = "term_"
 SESSION_ID_PREFIX = "ses_"
+RESULT_ID_PREFIXES = ("res_", "etr_")
 
 _ID_ALIASES = SpellingAliases(
     {
         "id": (
+            "result_id",
             "task_id",
             "command_id",
             "subagent_id",
@@ -109,7 +112,6 @@ _ACTION_SYNONYMS = SpellingAliases(
             "check",
             "get",
             "poll",
-            "read",
             "show",
             "inspect",
             "info",
@@ -153,14 +155,12 @@ def normalize_background_tasks_arguments(arguments: Any) -> Any:
         arguments,
         enum_fields=("action",),
         field_aliases=_ID_ALIASES,
-        field_normalizers={"action": _action_word},
+        field_normalizers={"action": _action_word, "pointer": _pointer, "fields": _fields},
         empty_as_omitted=("action", "id"),
         placeholder_as_omitted=("id",),
     )
     if not isinstance(normalized, dict):
         return normalized
-    if type(normalized.get("offset")) is int:
-        normalized["offset"] = str(normalized["offset"])
     _set_aside_no_effect_fields(normalized)
     _read_ids_by_value(normalized)
     for name in ("action", "id"):
@@ -170,14 +170,38 @@ def normalize_background_tasks_arguments(arguments: Any) -> Any:
     if action is None:
         if "id" not in normalized:
             raise ToolContractError(
-                f"{BACKGROUND_TASKS_TOOL_NAME} needs action: list, status or stop."
+                f"{BACKGROUND_TASKS_TOOL_NAME} needs action. Use list, status, read or stop."
             )
         normalized["action"] = action = "status"
         normalized[ACTION_MISSING] = True
     elif isinstance(action, str) and action not in BACKGROUND_TASK_ACTIONS:
         return _unknown_action(normalized, action)
     _read_one_id(normalized, action)
+    task_id = normalized.get("id")
+    if isinstance(task_id, str) and task_id.startswith(
+        (COMMAND_ID_PREFIX, SUBAGENT_ID_PREFIX, TERMINAL_ID_PREFIX, SESSION_ID_PREFIX)
+    ):
+        if action == "read":
+            normalized["action"] = "status"
+        # SSH command paging accepts an opaque continuation in addition to
+        # line numbers. A saved Tool result always uses a numeric offset.
+        if task_id.startswith(COMMAND_ID_PREFIX) and "offset" in normalized:
+            normalized[COMMAND_OFFSET] = str(normalized.pop("offset"))
     return normalized
+
+
+def _pointer(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    # The empty key is addressed by "/", and keys may end in whitespace.
+    text = value.lstrip().removeprefix("#")
+    return text if not text or text.startswith("/") else "/" + text
+
+
+def _fields(value: Any) -> Any:
+    if isinstance(value, str) and "," in value and not value.lstrip().startswith("["):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
 
 
 def _action_word(value: Any) -> Any:
@@ -250,8 +274,8 @@ def is_message_action(action: str) -> bool:
 def _wait_refusal(action: str) -> str:
     """The refusal of an action that waits for a task."""
     return (
-        f'Unknown action "{action}". Use one of: {_CHOICES}. Command results and Sub-Agent '
-        "answers arrive as new messages, so there is nothing to wait for."
+        f'Unknown action "{action}". Use one of: {_CHOICES}. '
+        "Background results and Sub-Agent answers arrive as new messages."
     )
 
 

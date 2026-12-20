@@ -7,7 +7,13 @@ from typing import Any
 
 from core.agents._types import runtime_delegation_bindings
 from core.agents.app_chats import app_chat_tool_grants
-from core.prompts._types import JsonObject, PromptAgent, PromptAgentStore, ToolPromptRegistry
+from core.prompts._types import (
+    JsonObject,
+    OnDemandEntry,
+    PromptAgent,
+    PromptAgentStore,
+    ToolPromptRegistry,
+)
 from core.prompts.blocks import ToolAvailability
 from core.tools.availability import (
     agent_tool_settings,
@@ -20,11 +26,12 @@ from core.tools.on_demand import (
     LOAD_TOOLS_TOOL_NAME,
     loads_tools_on_demand,
     on_demand_tool_entries,
+    tool_group_names,
 )
 from core.tools.tools import ToolDefinitionProfileContext
 
-# ``(registry name, summary)`` of each On-demand Tool, resolved on first use.
-OnDemandEntries = Callable[[], tuple[tuple[str, str], ...]]
+# Registry names and summaries of Tools and apps, resolved on first use.
+OnDemandEntries = Callable[[], tuple[OnDemandEntry, ...]]
 
 
 class PromptToolPolicy:
@@ -128,9 +135,10 @@ class PromptToolPolicy:
         ready_only: bool = True,
     ) -> list[JsonObject]:
         profile_context = ToolDefinitionProfileContext.for_agent(agent)
+        registered = self._registry.list_tools()
         resolution = resolve_tool_access(
             agent.tool_access,
-            self._registry.list_tools(),
+            registered,
             profile_context.memory_prompt_mode,
             workspace=agent.workspace,
             project_memory_enabled=profile_context.project_memory_enabled,
@@ -144,6 +152,7 @@ class PromptToolPolicy:
         )
         return _with_on_demand_transports(
             agent,
+            registered,
             apply_agent_target_tool_visibility(
                 definitions,
                 agent_id=agent.id,
@@ -163,9 +172,10 @@ class PromptToolPolicy:
         session_tool_grants: Sequence[str] = (),
     ) -> list[JsonObject]:
         profile_context = ToolDefinitionProfileContext.for_agent(agent)
+        registered = self._registry.list_tools()
         resolution = resolve_tool_access(
             agent.tool_access,
-            self._registry.list_tools(),
+            registered,
             profile_context.memory_prompt_mode,
             workspace=agent.workspace,
             project_memory_enabled=profile_context.project_memory_enabled,
@@ -178,6 +188,7 @@ class PromptToolPolicy:
         )
         return _with_on_demand_transports(
             agent,
+            registered,
             apply_agent_target_tool_visibility(
                 definitions,
                 agent_id=agent.id,
@@ -196,6 +207,7 @@ class PromptToolPolicy:
         *,
         effective_tool_definitions: Sequence[Mapping[str, Any]] | None,
         on_demand_tools: Sequence[tuple[str, str]] | None,
+        tool_groups: Collection[str],
         session_tool_grants: Sequence[str],
     ) -> OnDemandEntries:
         """Return the On-demand Tools one build lists, resolved on first use.
@@ -205,20 +217,31 @@ class PromptToolPolicy:
         Tools the Agent's Tool list would offer.
         """
         if on_demand_tools is not None:
-            given = tuple((str(name), str(summary)) for name, summary in on_demand_tools)
+            given = tuple(
+                OnDemandEntry(name, summary, name in tool_groups)
+                for name, summary in on_demand_tools
+            )
             return lambda: given
-        if effective_tool_definitions is not None or not loads_tools_on_demand(agent):
+        if effective_tool_definitions is not None:
             return tuple
-        resolved: tuple[tuple[str, str], ...] | None = None
+        resolved: tuple[OnDemandEntry, ...] | None = None
 
-        def entries() -> tuple[tuple[str, str], ...]:
+        def entries() -> tuple[OnDemandEntry, ...]:
             nonlocal resolved
             if resolved is None:
-                resolved = on_demand_tool_entries(
+                groups = tool_group_names(self._registry.list_tools())
+                if not groups and not loads_tools_on_demand(agent):
+                    resolved = ()
+                    return resolved
+                summaries = on_demand_tool_entries(
                     self._registry,
                     agent,
                     self.provider_definitions(agent, session_tool_grants),
                     session_tool_grants=session_tool_grants,
+                    tool_groups=groups,
+                )
+                resolved = tuple(
+                    OnDemandEntry(name, summary, name in groups) for name, summary in summaries
                 )
             return resolved
 
@@ -235,17 +258,21 @@ def _tool_names(
     if definitions is None:
         return None
     return frozenset(
-        [*(str(definition["name"]) for definition in definitions), *(n for n, _ in on_demand())]
+        [
+            *(str(definition["name"]) for definition in definitions),
+            *(entry.name for entry in on_demand()),
+        ]
     )
 
 
 def _with_on_demand_transports(
     agent: PromptAgent,
+    registered: Sequence[Any],
     definitions: list[JsonObject],
     transports: Callable[[], list[JsonObject]],
 ) -> list[JsonObject]:
-    """On-demand always includes both transports, even with no targets to load."""
-    if not loads_tools_on_demand(agent):
-        return definitions
+    """Only an offered app or ordinary On-demand loading needs the transports."""
     names = {definition["name"] for definition in definitions}
+    if not loads_tools_on_demand(agent) and names.isdisjoint(tool_group_names(registered)):
+        return definitions
     return [*definitions, *(tool for tool in transports() if tool["name"] not in names)]

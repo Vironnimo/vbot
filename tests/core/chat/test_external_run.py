@@ -20,7 +20,9 @@ from core.permissions import normalize_permission_rules
 from core.runs import RunCancelledError, RunKind, RunStatus
 from core.secrets.agent_secrets import AgentSecrets
 from core.tools import ToolContext, ToolDefinitionProfile, ToolRegistry, tool_success
+from core.tools.call_tool import register_call_tool
 from core.tools.change_tracker import ChangeTracker
+from core.tools.load_tools import register_load_tools_tool
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -175,6 +177,62 @@ async def test_external_run_records_the_conversation_and_runs_tool_calls(
     assert (await external.run_tool("call_3", "lookup", {}))["ok"] is False
     assert runtime.adapter.requests == []
     assert acknowledged == ["call_1"]
+
+
+@pytest.mark.asyncio
+async def test_external_run_offers_search_and_calls_for_apps_without_the_group_schema(
+    tmp_path: Path,
+) -> None:
+    tools = ToolRegistry()
+    register_load_tools_tool(tools)
+    register_call_tool(tools)
+
+    async def refresh(_context: ToolContext) -> None:
+        pass
+
+    def lookup(_context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        return tool_success({"value": 5})
+
+    tools.register(
+        "lookup",
+        "Private group.",
+        {"type": "object"},
+        lookup,
+        catalog_refresh=refresh,
+        summary="Studio assets",
+    )
+    tools.register(
+        "outside",
+        "Private group.",
+        {"type": "object"},
+        lookup,
+        catalog_refresh=refresh,
+        summary="Hidden assets",
+    )
+    tools.register(
+        "find_item",
+        "Find an item.",
+        {"type": "object"},
+        lookup,
+        deferred=True,
+        catalog_visible=False,
+        activation="follows",
+        activation_source="lookup",
+    )
+    loop = build_chat_loop(_runtime(tmp_path, tools))
+    external = await loop.start_external_run("coder", model="voice-model", title="Live call")
+    try:
+        assert {tool["name"] for tool in external.tool_definitions} == {"call_tool", "load_tools"}
+        assert external.app_catalog == "- App: lookup — Studio assets"
+        found = await external.run_tool("find", "load_tools", {"query": "lookup find item"})
+        assert (
+            "find_item" in found["data"]["content"]
+            and "Private group." not in found["data"]["content"]
+        )
+        result = await external.run_tool("use", "call_tool", {"name": "find_item"})
+        assert result == tool_success({"value": 5})
+    finally:
+        await external.finish()
 
 
 @pytest.mark.asyncio
