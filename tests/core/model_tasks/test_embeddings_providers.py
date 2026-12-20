@@ -140,6 +140,7 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
             httpx.Response(200, json=_vectors_for(["x"])),
             httpx.Response(200, json=_vectors_for(["x"])),
             httpx.Response(400, json={"error": {"message": "encoding_format is required"}}),
+            httpx.Response(422, json=detail),
             httpx.Response(200, json=_vectors_for(["x"])),
         ]
     )
@@ -152,6 +153,7 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
         None,
         None,
         None,
+        "base64",
         "float",
     ]
 
@@ -180,6 +182,49 @@ async def test_rejected_base64_value_falls_back_to_float_for_the_same_route(stat
         "float",
         "base64",
     ]
+
+
+@pytest.mark.parametrize("fallback", ["float", None])
+@pytest.mark.parametrize("status", [400, 200])
+@respx.mock
+@pytest.mark.asyncio
+async def test_rejection_of_a_remembered_format_restores_the_route_default(
+    fallback: str | None,
+    status: int,
+) -> None:
+    accepted = fallback
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "dimensions" in body:
+            return httpx.Response(
+                status,
+                json={
+                    "error": {"code": 400, "param": "dimensions", "message": "Unsupported value."}
+                },
+            )
+        sent = body.get("encoding_format")
+        if sent == accepted:
+            return httpx.Response(200, json=_vectors_for(["x"]))
+        if accepted == "base64":
+            message = "Field required." if sent is None else "Value must be 'base64'."
+            error = {"code": 400, "param": "encoding_format", "message": message}
+        else:
+            error = {"code": 400, "message": f"Unsupported encoding format: {sent}"}
+        return httpx.Response(status, json={"error": error})
+
+    route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(side_effect=respond)
+    preference = EmbeddingEncodingPreference()
+    await _client().embed(["x"], options={}, encoding_preference=preference)
+    with pytest.raises(ProviderError):
+        await _client().embed(["x"], options={"dimensions": 123}, encoding_preference=preference)
+    accepted = "base64"
+    for _ in range(2):
+        answer = await _client().embed(["x"], options={}, encoding_preference=preference)
+        assert answer.vectors == ([0.1],)
+    learned = ["base64", "float"] if fallback else ["base64", "float", None]
+    sent = [json.loads(call.request.content).get("encoding_format") for call in route.calls]
+    assert sent == [*learned, fallback, fallback, "base64", "base64"]
 
 
 @pytest.mark.parametrize(
@@ -492,29 +537,46 @@ async def test_unusable_response_fails_and_only_transient_ones_are_retried(
     assert route.call_count == (MAX_RETRIES + 1 if retryable else 1)
 
 
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        ({"code": 404, "message": "No endpoints found for baai/bge-m3."}, False),
+        (
+            {"code": 429, "error_type": "insufficient_quota", "message": "Account unavailable."},
+            False,
+        ),
+        ({"code": 429, "message": "Throttled", "availability": {"retry_after": 60}}, True),
+    ],
+)
 @respx.mock
 @pytest.mark.asyncio
-async def test_provider_error_object_in_a_200_is_final_and_passes_its_message_through() -> None:
+async def test_embedding_error_in_a_200_preserves_the_status_and_message(
+    error: dict[str, Any],
+    retryable: bool,
+) -> None:
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
-        return_value=httpx.Response(
-            200, json={"error": {"message": "No endpoints found for baai/bge-m3.", "code": 404}}
-        )
+        return_value=httpx.Response(200, json={"error": {**error, "metadata": {"raw": "private"}}})
     )
 
-    with pytest.raises(ProviderError, match="No endpoints found for baai/bge-m3") as raised:
+    with caller_owns_retries(), pytest.raises(ProviderError) as raised:
         await _client().embed(["alpha"], options={})
 
-    assert raised.value.retryable is False
-    assert "code=404" in str(raised.value)
+    assert raised.value.retryable is retryable
+    assert raised.value.status_code == error["code"]
+    assert raised.value.retry_after == error.get("availability", {}).get("retry_after")
+    assert error["message"] in str(raised.value)
+    assert "private" not in str(raised.value)
     assert route.call_count == 1
 
 
+@pytest.mark.parametrize("code", [429, 503, 529])
+@pytest.mark.parametrize("in_band", [False, True])
 @respx.mock
 @pytest.mark.asyncio
-async def test_overloaded_provider_is_retried() -> None:
+async def test_overloaded_provider_is_retried(code: int, in_band: bool) -> None:
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
         side_effect=[
-            httpx.Response(529, text="overloaded"),
+            httpx.Response(200 if in_band else code, json={"error": {"code": code}}),
             httpx.Response(200, json=_vectors_for(["alpha"])),
         ]
     )
@@ -523,6 +585,7 @@ async def test_overloaded_provider_is_retried() -> None:
 
     assert response.vectors == ([0.1],)
     assert route.call_count == 2
+    assert route.calls[0].request.content == route.calls[1].request.content
 
 
 # --- Google's native batchEmbedContents route ---------------------------------

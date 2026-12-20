@@ -36,6 +36,8 @@ The answer's non-thought `inlineData` audio parts are the track (media type snif
 
 Not verified live: the free tier has no Lyria quota (HTTP 429 `limit: 0` for all three Models on 2026-11-17, and Google's pricing lists Lyria as paid only). The [current music generation guide](https://aistudio.google.com/docs/music-generation) shows the Interactions API. The current vBot route uses the `generateContent` contract, with mocked response coverage.
 
+The task client's buffered JSON path keeps decoding and audio assembly for large responses off the Event Loop. For multipart WAV responses the RIFF length determines file boundaries independently of transfer chunks. A single split file is kept byte for byte. Separate PCM files with matching channels, sample width and sample rate become one WAV in playback order. An unreadable or incompatible combination fails without a second generation.
+
 ## Tests
 
 Music-vs-generic-Audio classification lives in `tests/core/providers/test_openrouter_catalog.py`; payload and streamed Base64 assembly, and the Google request, parsing and outcomes, live in `tests/core/model_tasks/test_generated_media_providers.py`; Google format fields in `test_options.py`; terminal outcomes and response cleanup live in `tests/core/model_tasks/test_music_stream_outcomes.py`; Tool profiles and caller-owned paths live in `tests/core/tools/test_media_generation.py`.

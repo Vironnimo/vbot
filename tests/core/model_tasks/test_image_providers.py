@@ -679,8 +679,8 @@ async def test_google_returns_the_final_images_and_records_token_usage() -> None
                 # An interim thought image is a draft, never a result.
                 _inline_image(b"draft", thought=True),
                 {"text": "Here is your cat.", "thoughtSignature": "c2ln"},
-                _inline_image(b"final-png", thoughtSignature="c2ln"),
-                _inline_image(b"final-jpeg", "image/jpeg"),
+                _inline_image(b"final-png", "IMAGE/PNG", thoughtSignature="c2ln"),
+                _inline_image(b"final-jpeg", "Image/Jpeg"),
                 usageMetadata=usage_metadata,
                 modelVersion=_GOOGLE_MODEL,
             ),

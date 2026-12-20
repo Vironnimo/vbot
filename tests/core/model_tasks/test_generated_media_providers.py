@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
+import wave
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -13,6 +15,7 @@ import respx
 
 from core.model_tasks.image_types import ImageInput
 from core.model_tasks.music_providers import MUSIC_REQUEST_TIMEOUT_SECONDS, ProviderMusicClient
+from core.model_tasks.speech_audio import pcm_to_wav
 from core.model_tasks.video_providers import (
     ProviderVideoClient,
     VideoJobEndedError,
@@ -406,12 +409,13 @@ def _google_audio(data: bytes, mime_type: str = "audio/mpeg") -> dict:
 @pytest.mark.asyncio
 @respx.mock
 async def test_google_music_sends_one_generate_content_and_reads_track_and_lyrics() -> None:
+    track = pcm_to_wav(b"\x01\x00" * 48000, 24000)
     route = respx.post(GOOGLE_MUSIC_URL).respond(
         200,
         json=_google_music_answer(
             {"text": "[Verse]\nRain on the window"},
             {"text": "draft plan", "thought": True},
-            _google_audio(b"RIFF....WAVEfmt ", "audio/wav"),
+            _google_audio(track, "Audio/Wav"),
             {"text": "[Chorus]\nMorning light"},
             usageMetadata={"promptTokenCount": 9, "candidatesTokenCount": 40},
         ),
@@ -446,13 +450,35 @@ async def test_google_music_sends_one_generate_content_and_reads_track_and_lyric
     }
     assert request.extensions["timeout"]["read"] == MUSIC_REQUEST_TIMEOUT_SECONDS
     assert (result.data, result.media_type, result.model) == (
-        b"RIFF....WAVEfmt ",
+        track,
         "audio/wav",
         "lyria-3.5",
     )
     assert result.text == "[Verse]\nRain on the window\n[Chorus]\nMorning light"
     usage = observer.finish.await_args.kwargs["usage"]
     assert (usage["input_tokens"], usage["output_tokens"]) == (9, 40)
+
+
+@pytest.mark.parametrize("split_container", [False, True])
+@pytest.mark.asyncio
+@respx.mock
+async def test_google_music_keeps_all_wav_samples_in_order(split_container: bool) -> None:
+    first, second = b"\x01\x00" * 4, b"\x02\x00" * 5
+    track = pcm_to_wav(first + second, 24000)
+    chunks = (
+        [track[:5], track[5:]]
+        if split_container
+        else [pcm_to_wav(first, 24000), pcm_to_wav(second, 24000)]
+    )
+    respx.post(GOOGLE_MUSIC_URL).respond(
+        200, json=_google_music_answer(*[_google_audio(chunk, "audio/wav") for chunk in chunks])
+    )
+    result = await _google_music_client().generate("A song", options={})
+    if split_container:
+        assert result.data == track
+    with wave.open(io.BytesIO(result.data), "rb") as wav:
+        assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 24000)
+        assert wav.readframes(wav.getnframes()) == first + second
 
 
 @pytest.mark.parametrize(
@@ -480,6 +506,18 @@ async def test_google_music_sends_one_generate_content_and_reads_track_and_lyric
             id="text-instead-of-audio",
         ),
         # An answer that cannot be confirmed may follow a billed track.
+        pytest.param(
+            httpx.Response(
+                200,
+                json=_google_music_answer(
+                    _google_audio(pcm_to_wav(b"\x01\x00", 24000), "audio/wav"),
+                    _google_audio(pcm_to_wav(b"\x02\x00", 16000), "audio/wav"),
+                ),
+            ),
+            ProviderOutcomeUnknownError,
+            1,
+            id="incompatible-wav-parts",
+        ),
         pytest.param(
             httpx.Response(200, json=_google_music_answer(_google_audio(b"ID3"), finish="OTHER")),
             ProviderOutcomeUnknownError,

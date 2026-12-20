@@ -26,6 +26,8 @@ Every Task Model wire selects Google by Adapter `google`, reuses the Connection'
 - Video (Gemini Omni): Interactions API, background interaction polled to completion; Veo 3.1 Preview was shut down on the Gemini API on 2026-10-22 -> `model_tasks/video.md` -> Google route.
 - Live voice (`*-live*`, `*-native-audio-*`): `BidiGenerateContent` WebSocket -> `model_tasks/live-wires.md` -> Google wire.
 
+Image and Music generation match `inlineData.mimeType` case-insensitively. The shared Gemini codec normalizes only the MIME type and subtype, preserving parameter values.
+
 ## Errors and quota
 
 - An invalid key is HTTP 400 `INVALID_ARGUMENT` with `ErrorInfo.reason: API_KEY_INVALID`; the Adapter raises `ProviderAuthError` for it. Other 400s keep the shared classification.

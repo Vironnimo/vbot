@@ -11,6 +11,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import io
+import struct
+import wave
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Literal, override
@@ -22,7 +25,11 @@ import httpx
 from core.attachments import sniff_media_type
 from core.model_tasks.image_types import ImageInput
 from core.model_tasks.music_types import MusicGenerationResult
-from core.providers._gemini_wire import _gemini_finish_reason, _normalize_gemini_usage
+from core.providers._gemini_wire import (
+    _gemini_finish_reason,
+    _gemini_inline_media_type,
+    _normalize_gemini_usage,
+)
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED, TERMINAL_OUTCOME_STOP
 from core.providers.errors import (
     NetworkError,
@@ -128,22 +135,18 @@ class ProviderMusicClient(ProviderTaskClient):
         return await self.post_and_parse(
             f"/models/{quote(model_id, safe='')}:generateContent",
             timeout=MUSIC_REQUEST_TIMEOUT_SECONDS,
-            parse=lambda response: _google_music_result(response, model_id),
+            parse_json=lambda body: _google_music_result(body, model_id),
             json=payload,
             retry_policy=_GOOGLE_MUSIC_RETRY_POLICY,
         )
 
     @override
-    async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
+    def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
         if self._provider.adapter != "google":
-            return await super()._observe_response_usage(response)
-        try:
-            body = response.json()
-        except ValueError, UnicodeError:
+            return super()._observe_json_response_usage(payload)
+        if not isinstance(payload, Mapping):
             return None
-        if not isinstance(body, Mapping):
-            return None
-        return _normalize_gemini_usage(body.get("usageMetadata"))
+        return _normalize_gemini_usage(payload.get("usageMetadata"))
 
     @asynccontextmanager
     async def _stream_response(
@@ -276,7 +279,7 @@ def _google_music_payload(
     return payload
 
 
-def _google_music_result(response: httpx.Response, model_id: str) -> MusicGenerationResult:
+def _google_music_result(body: Any, model_id: str) -> MusicGenerationResult:
     """Read one ``generateContent`` answer: the audio part and the text beside it.
 
     A blocked prompt, a safety finish or a text-only answer is the Model
@@ -284,7 +287,6 @@ def _google_music_result(response: httpx.Response, model_id: str) -> MusicGenera
     non-replayable request policy reports as an unknown outcome.
     """
 
-    body = response.json()
     if not isinstance(body, Mapping):
         raise ProviderError("Google answered the music request with a non-object body.")
     feedback = body.get("promptFeedback")
@@ -308,8 +310,8 @@ def _google_music_result(response: httpx.Response, model_id: str) -> MusicGenera
         inline = part.get("inlineData")
         if not isinstance(inline, Mapping):
             continue
-        mime_type = inline.get("mimeType")
-        if isinstance(mime_type, str) and mime_type.startswith("audio/"):
+        mime_type = _gemini_inline_media_type(inline)
+        if mime_type.startswith("audio/"):
             data = inline.get("data")
             if not isinstance(data, str):
                 raise ProviderError("Google sent a malformed music audio part.")
@@ -338,12 +340,47 @@ def _google_music_result(response: httpx.Response, model_id: str) -> MusicGenera
     if not audio:
         raise ProviderError("Google returned empty music audio.")
     sniffed = sniff_media_type(audio, "music")
+    if len(encoded_audio) > 1 and sniffed == "audio/wav":
+        audio = _assemble_wav(audio)
     return MusicGenerationResult(
         data=audio,
         media_type=sniffed if sniffed.startswith("audio/") else declared_type or "audio/mpeg",
         model=model_id,
         text=text,
     )
+
+
+def _assemble_wav(audio: bytes) -> bytes:
+    """Preserve one split WAV, or join successive PCM containers in order."""
+    # RIFF lengths exclude the eight-byte header. Transfer boundaries can
+    # fall anywhere, even in the middle of that header.
+    if 8 + int.from_bytes(audio[4:8], "little") == len(audio):
+        return audio
+    source = io.BytesIO(audio)
+    output = io.BytesIO()
+    offset = 0
+    try:
+        with wave.open(output, "wb") as track:
+            while offset < len(audio):
+                end = offset + 8 + int.from_bytes(audio[offset + 4 : offset + 8], "little")
+                if end > len(audio):
+                    raise wave.Error("Incomplete RIFF container")
+                source.seek(offset)
+                with wave.open(source, "rb") as part:
+                    if offset == 0:
+                        track.setparams(part.getparams())
+                    elif part.getparams()[:3] != track.getparams()[:3]:
+                        raise wave.Error("Incompatible PCM formats")
+                    frames = part.readframes(part.getnframes())
+                    if not frames or len(frames) != (
+                        part.getnframes() * part.getsampwidth() * part.getnchannels()
+                    ):
+                        raise wave.Error("Incomplete PCM audio")
+                    track.writeframesraw(frames)
+                offset = end
+    except (wave.Error, EOFError, RuntimeError, struct.error) as exc:
+        raise ProviderError("Google returned WAV parts that could not be joined.") from exc
+    return output.getvalue()
 
 
 class _MusicStream:

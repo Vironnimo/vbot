@@ -36,7 +36,7 @@ from core.model_tasks.options import (
     TaskModelOptionValidationError,
     validate_text_embedding_options,
 )
-from core.providers.errors import ProviderError
+from core.providers.errors import ProviderError, classify_in_band_provider_error
 from core.providers.task_client import ProviderTaskClient, TaskRequestRoute, merge_extra_options
 from core.usage import request_token_count
 
@@ -120,12 +120,31 @@ _BASE64_REJECTION = re.compile(
     r"""[ :=]+['"`]?base64\b|\bbase64\b['"`]? (?:is )?(?:not supported|unsupported)\b""",
     re.IGNORECASE,
 )
+# Unlike "base64", a bare "float" refusal could concern another input field.
+_FLOAT_REJECTION = re.compile(
+    r"""\bencoding_format\b.{0,64}\b(?:must be|only supports?|supports? only|expected)\b"""
+    r""".{0,32}\bbase64\b|\b(?:unsupported|invalid) (?:encoding(?: format)?|encoding_format)"""
+    r"""[ :=]+['"`]?float\b""",
+    re.IGNORECASE,
+)
 
 
 def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncoding) -> bool:
     if error.status_code not in (400, 415, 422) and not error._in_band_request_rejection:
         return False
+    if error._in_band_rejected_parameter is not None:
+        return error._in_band_rejected_parameter == "encoding_format"
     message = str(error)
+    # HTTP refusals include the structured error in the status detail.
+    # A field can be rejected for being absent as well as for its value.
+    try:
+        body, _ = json.JSONDecoder().raw_decode(message[message.index("{") :])
+    except ValueError, RecursionError:
+        body = None
+    item = body.get("error") if isinstance(body, dict) else None
+    parameter = item.get("param") if isinstance(item, dict) else None
+    if isinstance(parameter, str) and parameter:
+        return parameter == "encoding_format"
     omitted = encoding is None
     if omitted:
         if re.search(
@@ -135,23 +154,15 @@ def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncodi
             re.IGNORECASE,
         ):
             return True
-    elif _ENCODING_REJECTION.search(message) or (
-        encoding == "base64" and _BASE64_REJECTION.search(message)
+    elif (
+        _ENCODING_REJECTION.search(message)
+        or (encoding == "base64" and _BASE64_REJECTION.search(message))
+        or (encoding == "float" and _FLOAT_REJECTION.search(message))
     ):
         return True
     # FastAPI/Pydantic reports the field path and reason in one validation entry.
-    detail = message[message.find("{") :]
-    try:
-        body, _ = json.JSONDecoder().raw_decode(detail)
-    except ValueError:
-        return False
-    item = body.get("error") if isinstance(body, dict) else None
-    if not omitted and isinstance(item, dict) and item.get("param") == "encoding_format":
-        return True
     errors = body.get("detail") if isinstance(body, dict) else None
-    permitted_types: tuple[str, ...] = ("missing",) if omitted else ("extra_forbidden",)
-    if encoding == "base64":
-        permitted_types += ("literal_error", "enum")
+    permitted_types = ("missing",) if omitted else ("extra_forbidden", "literal_error", "enum")
     return isinstance(errors, list) and any(
         isinstance(entry, dict)
         and entry.get("type") in permitted_types
@@ -201,14 +212,13 @@ class ProviderEmbeddingClient(ProviderTaskClient):
         default_encoding: _EmbeddingEncoding = (
             "base64" if (self._provider.id, self._connection.id) in _BASE64_CONNECTIONS else "float"
         )
-        encoding = default_encoding
+        initial_encoding = default_encoding
         if (
             encoding_preference is not None
             and encoding_preference.route == route
             and encoding_preference.expires > monotonic()
         ):
-            encoding = encoding_preference.encoding
-        initial_encoding = encoding
+            initial_encoding = encoding_preference.encoding
 
         async def send() -> ProviderEmbeddingResponse:
             return await self.post_and_parse(
@@ -218,9 +228,17 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 json=payload,
             )
 
-        attempted: set[_EmbeddingEncoding] = set()
+        # A remembered fallback can become stale when the upstream route
+        # changes. Resume the normal order, skipping every tried format.
+        choices: tuple[_EmbeddingEncoding, ...] = (
+            initial_encoding,
+            default_encoding,
+            "float",
+            None,
+        )
+        remaining = list(dict.fromkeys(choices))
         while True:
-            attempted.add(encoding)
+            encoding = remaining.pop(0)
             if encoding is None:
                 payload.pop("encoding_format", None)
             else:
@@ -229,10 +247,7 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 result = await send()
                 break
             except ProviderError as error:
-                if not _rejects_encoding_format(error, encoding=encoding):
-                    raise
-                encoding = None if encoding == "float" else "float"
-                if encoding in attempted:
+                if not remaining or not _rejects_encoding_format(error, encoding=encoding):
                     raise
         if encoding_preference is not None and encoding != initial_encoding:
             encoding_preference.route = None if encoding == default_encoding else route
@@ -423,20 +438,22 @@ def _parse_embeddings_response(
         )
     data = payload.get("data")
     if not isinstance(data, list) or not data:
-        # OpenRouter reports routing/credit/availability failures as an
-        # ``error`` object with an HTTP 200, so a missing ``data`` array
-        # usually carries the real reason. Surface it instead of a bare
-        # "no data", and treat a definitive ``error`` as non-retryable —
-        # retrying returns the same error. A genuinely empty ``data: []``
-        # with no error may be a transient blip, so that stays retryable.
+        # OpenRouter can report the upstream failure inside an HTTP 200.
+        # Use a summary so the failure log does not include upstream metadata.
         body_error = payload.get("error")
-        error = ProviderError(
-            f"Embeddings response contains no data: {_describe_payload(payload)}",
-            retryable=not body_error,
-        )
-        if isinstance(body_error, dict) and body_error.get("code") in (400, 415, 422):
-            error._in_band_request_rejection = True
-        raise error
+        detail = f"Embeddings response contains no data: {_describe_payload(payload)}"
+        if isinstance(body_error, dict) and body_error:
+            code = body_error.get("code")
+            error = classify_in_band_provider_error(
+                body_error,
+                detail=detail,
+                lenient_unknown=isinstance(code, int)
+                and code in ProviderEmbeddingClient.EXTRA_RETRYABLE_STATUS_CODES,
+            )
+            if isinstance(code, int) and 400 <= code <= 599:
+                error.status_code = code
+            raise error
+        raise ProviderError(detail, retryable=not body_error)
 
     if expected_count <= 0:
         raise ProviderError("Expected embedding count must be positive", retryable=False)
@@ -577,8 +594,7 @@ def _describe_payload(payload: Any) -> str:
             code = error.get("code")
             if code is not None:
                 parts.append(f"code={code}")
-            if parts:
-                return "; ".join(parts)
+            return "; ".join(parts) or "unspecified provider error"
         elif isinstance(error, str) and error:
             return error
     try:
