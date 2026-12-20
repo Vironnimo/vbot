@@ -254,6 +254,17 @@ def gemini_returned_reasoning(response: Mapping[str, Any]) -> bool:
     )
 
 
+def _complete_function_call(part: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    call = part.get("functionCall")
+    if not isinstance(call, Mapping):
+        return None
+    # This wire requests complete calls. Never replay or dispatch an unexpected
+    # JSONPath fragment as a parameterless or already complete call.
+    if call.get("willContinue") is True or "partialArgs" in call:
+        raise ProviderError("Gemini returned partial function call arguments", retryable=False)
+    return call
+
+
 def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
     candidates = response.get("candidates")
     candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
@@ -275,8 +286,8 @@ def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
         text = part.get("text")
         if isinstance(text, str):
             (reasoning_parts if part.get("thought") is True else text_parts).append(text)
-        function_call = part.get("functionCall")
-        if isinstance(function_call, Mapping):
+        function_call = _complete_function_call(part)
+        if function_call is not None:
             tool_calls.extend(
                 normalize_tool_call_candidates(
                     tool_call_id=_gemini_tool_call_id(function_call, response, index),
@@ -353,15 +364,7 @@ class GeminiStreamDecoder:
         for raw_part in part_values:
             if not isinstance(raw_part, Mapping):
                 continue
-            function_call = raw_part.get("functionCall")
-            if isinstance(function_call, Mapping) and (
-                function_call.get("willContinue") is True or "partialArgs" in function_call
-            ):
-                # This wire requests complete calls. Replaying or dispatching an
-                # unexpected JSONPath fragment as an empty call would change its meaning.
-                raise ProviderError(
-                    "Gemini returned partial function call arguments", retryable=False
-                )
+            function_call = _complete_function_call(raw_part)
             # Generated Call IDs use the native part position, independently of
             # how many of the preceding text parts were joined for replay.
             part_index = self._received_parts
@@ -376,7 +379,7 @@ class GeminiStreamDecoder:
                         "text": text,
                     }
                 )
-            if isinstance(function_call, Mapping):
+            if function_call is not None:
                 self.has_tool_calls = True
                 name = function_call.get("name")
                 arguments = function_call.get("args")

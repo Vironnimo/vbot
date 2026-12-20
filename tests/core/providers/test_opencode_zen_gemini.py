@@ -914,11 +914,21 @@ async def test_gemini_stream_idless_calls_survive_chat_accumulation(
     assert fields.reasoning_meta == {"gemini_parts": [{"text": "Checking now."}, *parts[2:]]}
 
 
+@pytest.mark.parametrize(
+    "fragment",
+    [{"willContinue": True}, {"willContinue": True, "args": {"path": "a"}}, {"partialArgs": [{}]}],
+)
 @pytest.mark.asyncio
-async def test_gemini_unsolicited_partial_arguments_never_become_an_empty_call() -> None:
-    partial = {"functionCall": {"name": "read", "willContinue": True}}
-    with pytest.raises(ProviderError, match="partial function call arguments"):
-        await gemini_stream(zen_adapter(), {"candidates": [{"content": {"parts": [partial]}}]})
+async def test_gemini_unsolicited_partial_arguments_never_become_a_call(
+    fragment: dict[str, Any],
+) -> None:
+    partial = {"functionCall": {"name": "read", **fragment}}
+    response = {"candidates": [{"finishReason": "STOP", "content": {"parts": [partial]}}]}
+    adapter = zen_adapter()
+    with pytest.raises(ProviderError):
+        adapter.normalize_response(response, model_id=GEMINI_MODEL)
+    with pytest.raises(ProviderError):
+        await gemini_stream(adapter, response)
 
 
 @pytest.mark.asyncio
