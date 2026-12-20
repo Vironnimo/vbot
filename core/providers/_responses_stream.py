@@ -420,7 +420,9 @@ def _output_text_delta(
             # Keep the text's position even if a later Tool Call has no index either.
             last = max(state.output_items_by_index, default=-1)
             item = state.output_items_by_index.get(last, {})
-            pending = item.get("type") == "message" and not item.get("content")
+            pending = item.get("type") == "message" and not any(
+                _message_output_text_parts(item.get("content"))
+            )
             state.unindexed_text_position = last if pending else last + 1
     if snapshot:
         if not text.startswith(parts.getvalue()):
@@ -950,8 +952,8 @@ def _matches_text_slot(
     if observed is not None:
         if observed.get("type") != "message":
             return False
-        content = observed.get("content")
-        if content and "".join(_message_output_text_parts(content)) != text:
+        observed_text = "".join(_message_output_text_parts(observed.get("content")))
+        if observed_text and observed_text != text:
             return False
         if observed.get("id") and observed["id"] != slot_id:
             return False

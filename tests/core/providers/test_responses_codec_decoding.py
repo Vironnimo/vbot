@@ -1012,6 +1012,19 @@ def _arguments(delta: str, **fields: Any) -> str:
         ),
         pytest.param(
             [
+                _added(
+                    {**_PARTIAL_MESSAGE, "content": [{"type": "output_text", "text": ""}]},
+                    output_index=0,
+                ),
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
+                _completed({"output": [_FINAL_MESSAGE]}),
+            ],
+            _EARLIER_THEN_FINAL,
+            id="unindexed-text-precedes-a-message-with-an-empty-text-placeholder",
+        ),
+        pytest.param(
+            [
                 sse_event("response.output_text.delta", {"delta": "Almost"}),
                 sse_event("response.output_text.done", {"output_index": 0, "text": "Done"}),
                 sse_event(
