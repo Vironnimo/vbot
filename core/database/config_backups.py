@@ -239,23 +239,6 @@ def is_configuration_path(path: str) -> bool:
     return json_documents.path_matches_patterns(path, _patterns())
 
 
-type ConfigurationFingerprint = tuple[tuple[str, int, int, int, int, int], ...]
-
-
-def configuration_fingerprint(data_dir: Path) -> ConfigurationFingerprint:
-    """Check the identity, modification time, length and mode of each configuration file."""
-    stamps: list[tuple[str, int, int, int, int, int]] = []
-    for path in configuration_paths(data_dir):
-        try:
-            status = _data_path(data_dir, path).stat()
-        except FileNotFoundError:
-            continue
-        stamps.append(
-            (path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_mode)
-        )
-    return tuple(stamps)
-
-
 def _data_path(data_dir: Path, path: str) -> Path:
     return Path(data_dir).joinpath(*path.split("/"))
 

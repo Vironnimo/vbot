@@ -101,6 +101,12 @@ def register_session_text(connection: sqlite3.Connection) -> None:
                 _SQL_READ.set((identity, True))
             raise
 
+    def session_slice(text: str | None, offset: int, width: int) -> str | None:
+        # SQLite's text substr() stops at U+0000. Offsets count Unicode code
+        # points, so taking a substring of the UTF-8 bytes would split characters.
+        return None if text is None else text[offset : offset + width]
+
+    connection.create_function("session_slice", 3, session_slice, deterministic=True)
     connection.create_function("session_text", 2, session_text, deterministic=True)
     connection.create_function("session_text", 3, session_text, deterministic=True)
 

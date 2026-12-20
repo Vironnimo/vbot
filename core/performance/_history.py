@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from core.performance._metrics import HistogramData
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("performance")
+_RETENTION_ERRORS = LoggedConditions()
 
 HISTORY_DIRECTORY = "history"
 REASON_INTERVAL = "interval"
@@ -77,8 +79,7 @@ def window_record(
         if change:
             counter_changes[name] = change
     return {
-        "started_at": start.started_at.isoformat(),
-        "ended_at": ended_at.isoformat(),
+        **_bounds(start.started_at, ended_at),
         "reason": reason,
         "process_started_at": process_started_at.isoformat(),
         "metrics": metrics,
@@ -88,6 +89,15 @@ def window_record(
         "stalls": [_compact_stall(stall) for stall in stalls],
         "stalls_dropped": stalls_dropped,
     }
+
+
+def _bounds(started_at: datetime, ended_at: datetime) -> dict[str, str]:
+    # A backwards clock jump cannot establish an elapsed interval. Keep the
+    # opening reading but index all observations at the recorded close.
+    bounds = {"started_at": min(started_at, ended_at).isoformat(), "ended_at": ended_at.isoformat()}
+    if started_at > ended_at:
+        bounds["clock_reversed_from"] = started_at.isoformat()
+    return bounds
 
 
 def append_window(
@@ -122,7 +132,15 @@ def prune_history(directory: Path, *, today: date, retention_days: int, max_byte
     Reserve the current day's space first, even after a clock correction.
     """
     total = 0
-    files = _day_files(directory)
+    try:
+        files = _day_files(directory)
+    except OSError:
+        # The window is already written. Retry retention on the next append.
+        if _RETENTION_ERRORS.started(directory):
+            _LOGGER.warning("Could not list performance history for retention")
+        return
+    if _RETENTION_ERRORS.ended(directory):
+        _LOGGER.info("Performance history listing for retention recovered")
     # Keep the remaining days in newest-first order.
     files.sort(key=lambda item: item[0] != today)
     for day, path in files:
@@ -145,24 +163,32 @@ def read_history(
     until: datetime | None,
     limit: int,
     names: Collection[str] | None,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """Return the newest ``limit`` windows that overlap ``since``..``until``, oldest first.
 
     With ``names``, each window keeps only those metrics, counters and gauges.
     """
     windows: list[dict[str, Any]] = []
     since_day = None if since is None else since.astimezone(UTC).date()
-    for day, path in _day_files(directory):
+    incomplete_days: set[str] = set()
+    try:
+        days = _day_files(directory)
+    except OSError:
+        return {"windows": [], "complete": False, "incomplete_days": []}
+    for day, path in days:
         if since_day is not None and day < since_day:
             break
         try:
             lines = path.read_bytes().split(b"\n")
         except OSError:
+            incomplete_days.add(day.isoformat())
             _LOGGER.warning("Skipped an unreadable performance history file (day=%s)", day)
             continue
         for line in reversed(lines):
             window = _parse_window(line)
             if window is None:
+                if line.strip():
+                    incomplete_days.add(day.isoformat())
                 continue
             started_at, ended_at, record = window
             if since is not None and ended_at < since:
@@ -171,15 +197,21 @@ def read_history(
                 continue
             windows.append(_filtered(record, names))
             if len(windows) >= limit:
-                return windows[::-1]
-    return windows[::-1]
+                break
+        if len(windows) >= limit:
+            break
+    return {
+        "windows": windows[::-1],
+        "complete": not incomplete_days,
+        "incomplete_days": sorted(incomplete_days),
+    }
 
 
 def _day_files(directory: Path) -> list[tuple[date, Path]]:
     """Return the day files of ``directory``, newest day first."""
     try:
-        paths = list(directory.glob(f"*{_FILE_SUFFIX}"))
-    except OSError:
+        paths = list(directory.iterdir())
+    except FileNotFoundError:
         return []
     files: list[tuple[date, Path]] = []
     for path in paths:
@@ -204,6 +236,9 @@ def _parse_window(line: bytes) -> tuple[datetime, datetime, dict[str, Any]] | No
         return None
     if not isinstance(record, dict) or started_at.tzinfo is None or ended_at.tzinfo is None:
         return None
+    if started_at > ended_at:
+        record.update(_bounds(started_at, ended_at))
+        started_at = ended_at
     return started_at, ended_at, record
 
 

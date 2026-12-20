@@ -219,10 +219,21 @@ def performance_history(
         params["names"] = list(metrics or _HISTORY_NAMES)
     windows: list[dict[str, Any]] = []
     overlap = 0
+    complete: bool | None = True
+    incomplete_days: set[str] = set()
     while True:
         payload = _rpc_call(instance, "performance.history", params)
         if not payload.ok:
             return payload.to_command_result()
+        if payload.data.get("complete") is False:
+            complete = False
+        elif complete and payload.data.get("complete") is not True:
+            complete = None
+        incomplete_days.update(
+            inline_text(day)
+            for day in _sequence(payload.data.get("incomplete_days"))
+            if isinstance(day, str)
+        )
         batch = payload.data.get("windows")
         if not isinstance(batch, list) or any(not isinstance(window, dict) for window in batch):
             return CommandResult(
@@ -243,31 +254,52 @@ def performance_history(
         # The RPC takes an inclusive upper bound on window start times. Keep its
         # overlapping boundary rows exactly once, including equal timestamps.
         first_start = batch[0].get("started_at")
-        if not isinstance(first_start, str) or first_start == params.get("until"):
+        first_time = _local_datetime(first_start)
+        if first_time is not None and first_time < datetime.fromisoformat(params["since"]):
+            # The oldest window already straddles the inclusive lower bound.
+            break
+        if first_time is None or first_start == params.get("until"):
             return CommandResult(
                 False, "The server could not advance to older performance windows.", instance
             )
         params["until"] = first_start
         overlap = sum(window.get("started_at") == first_start for window in batch)
     interval = payload.data.get("interval_seconds")
+    days = sorted(incomplete_days)
     return list_result(
         instance,
         windows,
-        lambda page: _format_history(page, interval, metrics, at),
-        project=lambda page: {"windows": page, "interval_seconds": interval},
+        lambda page: _format_history(page, interval, metrics, at, complete, days),
+        project=lambda page: {
+            "windows": page,
+            "interval_seconds": interval,
+            "complete": complete,
+            "incomplete_days": days,
+        },
     )
 
 
 def _format_history(
-    windows: list[Any], interval: object, metrics: Sequence[str], at: str | None
+    windows: list[Any],
+    interval: object,
+    metrics: Sequence[str],
+    at: str | None,
+    complete: bool | None,
+    days: Sequence[str],
 ) -> str:
+    lines = []
+    if complete is None:
+        lines.append("The server did not report whether performance history is complete.")
+    elif not complete:
+        missing = f" (UTC days: {', '.join(days)})" if days else ""
+        lines.append(f"Incomplete performance history{missing}. Retry after checking read access.")
     if not windows:
-        return "no performance history stored for this period"
-    lines = [
+        return lines[0] if lines else "no performance history stored for this period"
+    lines.append(
         f"performance history: {len(windows)} windows of "
         f"{_value_text(interval)} s, oldest first, "
         "window times in local time with UTC offsets"
-    ]
+    )
     previous_process: object = None
     for window in windows:
         process = window.get("process_started_at")
@@ -342,6 +374,9 @@ def _window_span(window: Mapping[str, Any]) -> str:
     ended = _local_datetime(window.get("ended_at"))
     if started is None or ended is None:
         return "?"
+    if "clock_reversed_from" in window:
+        original = _local_time(window["clock_reversed_from"])
+        return f"{_local_time(window.get('ended_at'))} (clock moved back from {original})"
     end_text = ended.isoformat(sep=" ", timespec="minutes")
     if started.date() == ended.date():
         end_text = end_text.split(" ", 1)[1]

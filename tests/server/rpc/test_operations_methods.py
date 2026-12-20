@@ -362,7 +362,11 @@ async def test_log_list_and_read_return_the_log_viewer_results(tmp_path: Path) -
     # An older page ends before a byte offset and carries no stream cursor.
     size = (tmp_path / "logs" / "2026-05-11").stat().st_size
     older = await dispatch_rpc(
-        state, {"method": "log.read", "params": {"file": "2026-05-11", "before": size}}
+        state,
+        {
+            "method": "log.read",
+            "params": {"file": "2026-05-11", "before": size, "cursor": read["result"]["cursor"]},
+        },
     )
     assert older == {
         "ok": True,

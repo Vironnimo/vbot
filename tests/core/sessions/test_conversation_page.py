@@ -26,16 +26,18 @@ async def test_conversation_page_follows_lineage_and_excludes_replaced_and_priva
     fork = manager.get(fork.address)
     question = ChatMessage.user("Current task " + "x" * 150)
     peer = ChatMessage.user(
-        "Peer question", sender=MessageSender("other-ref", "reviewer", "member", kind="session")
+        "Peer\x00question", sender=MessageSender("other-ref", "reviewer", "member", kind="session")
     )
-    fork.append_many([question, peer, ChatMessage.assistant(model="test", content="Latest answer")])
+    fork.append_many(
+        [question, peer, ChatMessage.assistant(model="test", content="\x00Latest answer")]
+    )
     generation = fork.generation_id
     assert generation is not None
 
     page = manager.conversation_page(
         fork.address, expected_generation_id=generation, limit=2, max_text_chars=40
     )
-    assert [message.text for message in page.messages] == ["Peer question", "Latest answer"]
+    assert [message.text for message in page.messages] == ["Peer\x00question", "\x00Latest answer"]
     assert page.latest_user is not None and page.latest_user.message_id == question.id
     assert page.latest_user.truncated and len(page.latest_user.text) == 40
     assert page.latest_input is not None and page.latest_input.message_id == peer.id

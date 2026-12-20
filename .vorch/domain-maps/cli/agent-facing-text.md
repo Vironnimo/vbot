@@ -79,6 +79,7 @@ Session preferences and message search:
 | Text | Reason |
 |---|---|
 | `List Runs that overlap an exact time interval`, interval flags and the truncated count | Identifies a Run that started before a Provider limit interval and continued into it. The total distinguishes the latest returned runs from all matches. |
+| Log read's `--cursor` with `--before`, "The log file changed. Restart from the newest page." and the Next command in diagnostics.md | A byte offset alone can silently join entries from two different files after rotation. |
 | Log read's `--query` and invalid older-page cursor error | Finds a message, logger or traceback across page boundaries. A stalled or invalid cursor cannot confirm the search reached the start of the file. |
 | `config-backup list` help and `references/data-store.md` name the next older readable backup, the comparison id and unreadable manifests | Retention and failed reads can change the baseline. A difference between two retained backups cannot identify the original operation. |
 | `Oversized log entries were split.` and the unfiltered `--all` read | A fragment cannot prove its original level or a query crossing the split. Zero filtered matches therefore cannot exclude a hit. |
@@ -88,6 +89,9 @@ Session preferences and message search:
 | `previous window: none` in overview and Runs | A missing comparison also occurs for an active measurement period and an end-only window. Only the reported bounds establish the range. |
 | `Choose either --period or explicit --since/--until bounds.` and the period flag help | The exact shared start and explicit rounded bounds produce different results. |
 | Statistics `activity`, `extensions` and `--json` help | Directs questions about active days or Extension costs to the right section and makes its complete data available to scripts. |
+| `The server did not report whether performance history is complete.` | A remote server can omit the completeness flag, leaving an empty response inconclusive. |
+| `Incomplete performance history`, UTC days and retry guidance | A failed read must not imply that no measurements exist. The affected files can contain missing windows. |
+| `clock moved back from` | A point window after a clock correction still holds measurements collected since the indicated opening. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |
 | `--at ... does not occur locally` and the unsupported local range refusal | An absent clock time during the spring change silently resolved to a different hour. An old local date could instead surface an operating-system error. Offering an explicit offset lets the caller supply the intended instant. |
 | Performance Recording stop and Debug probe trace hints with target options | A copied command must inspect or stop the same target that produced its id. |

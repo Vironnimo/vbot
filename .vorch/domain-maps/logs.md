@@ -27,11 +27,11 @@ The logs subsystem exposes server log files from `<data_dir>/logs/` for inspecti
 
 - `core/utils/log_viewer.py` owns the async watcher and subscriber lifecycle; its blocking backend `core/utils/_log_reader.py` owns configured log sources, safe discovery, parsing, bounded page/tail reads and stateless cursors.
   - `await LogViewer.list_files()` -> `{ files, default_file }`
-  - `await LogViewer.read_file(file_name, *, before=None)` -> the newest page with a `cursor`, or with `before` the page ending there without one
+  - `await LogViewer.read_file(file_name, *, before=None, cursor=None)` -> the newest page with a `cursor`, or with `before` the page ending there without one
   - `LogViewer.subscribe(file_name, cursor?)` -> async generator of entry and catalog events
 - Server RPC
   - `log.list` - returns the log catalog
-  - `log.read { file, before? }` - returns one page of parsed entries; without `before` the newest page plus a read cursor. `before` is a positive byte offset, normally a result's `next_before`; one greater than the file size -> `invalid_request`.
+  - `log.read { file, before?, cursor? }` - returns one page of parsed entries; without `before` the newest page plus a read cursor. `before` is a positive byte offset, normally a result's `next_before`; one greater than the file size -> `invalid_request`. Supplying the newest page's `cursor` with `before` also rejects a changed source (`logs/page-reads.md`).
 - CLI: `vbot log list|read` (`cli/log_management.py`; paging: `cli/system-commands.md`).
 - Server transport
   - `GET /ws/logs?file=<name>&cursor=<cursor>` - streams append/reset events for the selected file plus catalog events when the directory's daily file list changes; with a cursor it first replays what changed since that `log.read` (a `reset` with the newest page when the file no longer starts with what the read covered). Without a cursor the stream starts at the file's current end. Invalid file name, missing file or malformed cursor -> close code `1008`. When the file's watcher stops unexpectedly the stream ends and the socket closes with `1011`; the WebUI's reconnect then reads again and resubscribes to a fresh watcher. A stream file read that fails with another `OSError` (a share lock or virus scanner while the stream starts or resyncs) closes the socket with `1011` too and logs one WARNING without traceback.

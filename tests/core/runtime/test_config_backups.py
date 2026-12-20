@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -88,8 +89,65 @@ async def test_the_schedule_backs_up_at_start_after_changes_and_at_stop(
         await next_check()
         assert _reasons(data_dir) == ["change", "change", "change", "start"]
 
-        _write_settings(data_dir, "Asia/Tokyo")
+        # In-place writes can preserve every file stamp, even on the final check.
+        before = settings.stat()
+
+        def overwrite(zone: str) -> None:
+            _write_settings(tmp_path, zone)
+            source = tmp_path / "settings.json"
+            os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+            shutil.copy2(source, settings)
+            assert settings.stat().st_size == before.st_size
+
+        overwrite("America/Edmonton")
+        await next_check()
+        assert _reasons(data_dir) == ["change"] * 4 + ["start"]
+        assert _saved_settings(data_dir) == settings.read_bytes()
+        overwrite("America/New_York")
     finally:
         await schedule.aclose()
 
-    assert _reasons(data_dir) == ["stop", "change", "change", "change", "start"]
+    assert _reasons(data_dir) == ["stop"] + ["change"] * 4 + ["start"]
+    assert _saved_settings(data_dir) == settings.read_bytes()
+
+
+def _saved_settings(data_dir: Path) -> bytes:
+    newest = list_config_backups(data_dir)[0]
+    digest = newest.files["settings.json"].sha256
+    return (
+        config_backups_module.config_backup_root(data_dir) / "objects" / digest[:2] / digest
+    ).read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_schedule_compares_against_the_captured_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_bootstrap_marker(tmp_path)
+    _write_settings(tmp_path, "Etc/GMT")
+    prompt = tmp_path / "prompts" / "example.md"
+    prompt.parent.mkdir()
+    sleeping = asyncio.Event()
+
+    async def controlled_sleep(_seconds: float) -> None:
+        sleeping.set()
+        await asyncio.Event().wait()
+
+    def capture(data_dir: Path, *, reason: str, barrier: SnapshotBarrier) -> None:
+        if reason == "start":
+            prompt.write_text("temporary", encoding="utf-8")
+        config_backups_module.capture_config_backup(data_dir, reason=reason, barrier=barrier)
+
+    monkeypatch.setattr(schedule_module, "capture_config_backup", capture)
+    monkeypatch.setattr(schedule_module, "_sleep", controlled_sleep)
+    schedule = ConfigBackupSchedule(tmp_path, SnapshotBarrier())
+    schedule.start()
+    try:
+        await asyncio.wait_for(sleeping.wait(), 10)
+        prompt.unlink()
+    finally:
+        await schedule.aclose()
+    latest, first = list_config_backups(tmp_path)
+    assert "prompts/example.md" in first.files
+    assert "prompts/example.md" not in latest.files
+    assert latest.reason == "stop"

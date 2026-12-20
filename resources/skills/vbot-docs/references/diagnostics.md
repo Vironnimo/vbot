@@ -11,7 +11,7 @@ vbot log list
 vbot log read <daily-log-name> --page-size 20 --level error
 ```
 
-- Use the file name from `log list`. With `--page-size`, follow `Next:` to read older entries. Add `--json` for complete entries on a page. Without paging flags, `log read` prints the newest 100 matches in full, in file order. `--limit N` sets the count. `--query` matches timestamps, levels, logger names, messages and continuation lines without matching case. Use `--all` or `--limit 0` to read every match.
+- Use the file name from `log list`. With `--page-size`, follow `Next:` with both `--before` and `--cursor` to read older entries from the same file. Add `--json` for complete entries on a page. Without paging flags, `log read` prints the newest 100 matches in full, in file order. `--limit N` sets the count. `--query` matches timestamps, levels, logger names, messages and continuation lines without matching case. Use `--all` or `--limit 0` to read every match.
 
 ## Debug traces: raw Provider traffic
 

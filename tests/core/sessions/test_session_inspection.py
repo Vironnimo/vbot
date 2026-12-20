@@ -16,7 +16,8 @@ from core.subagents.links import link_session
 
 def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(manager):
     session = manager.create("coder", session_id="inspect")
-    session.append(ChatMessage.user("Implement the requested change"))
+    task = "\x00" + "\U0001f4bb" * 3199 + "\x00last"
+    session.append(ChatMessage.user(task))
     assistant = ChatMessage.assistant(
         model="test",
         content="Changing files",
@@ -72,7 +73,15 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     page = manager.inspection_page(session.address, summary=True)
     text = json.dumps(page)
     assert "PRIVATE" not in text and "padding" not in text and "diffdiff" not in text
-    assert page["task"]["text"] == "Implement the requested change"
+    assert page["task"]["text"] == task[:600] and page["task"]["truncated"]
+    seq = page["task"]["seq"]
+    first = manager.inspection_page(session.address, entry=seq)
+    assert first["next_offset"] == 3200
+    second = manager.inspection_page(session.address, entry=seq, offset=first["next_offset"])
+    assert first["entries"][0]["text"] + second["entries"][0]["text"] == task
+    assert not second["entries"][0]["truncated"] and "next_offset" not in second
+    past_end = manager.inspection_page(session.address, entry=seq, offset=2**63)
+    assert past_end["entries"][0]["text"] == "" and "next_offset" not in past_end
     assert page["latest_answer"]["text"] == "The change failed"
     tool = next(entry for entry in page["entries"] if entry.get("tool"))
     assert tool["status"] == "failed" and tool["error"] == "write refused"

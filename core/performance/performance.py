@@ -512,6 +512,8 @@ class PerformanceService:
         for bound in (since, until):
             if bound is not None and bound.tzinfo is None:
                 raise ValueError("since and until must include a time zone offset")
+        if since is not None and until is not None and since > until:
+            raise ValueError("since must be earlier than or equal to until")
         if (
             not isinstance(limit, int)
             or isinstance(limit, bool)
@@ -520,7 +522,7 @@ class PerformanceService:
             raise ValueError(f"limit must be an integer from 1 to {MAX_HISTORY_WINDOWS}")
         if names is not None and len(names) > MAX_HISTORY_NAMES:
             raise ValueError(f"names must list at most {MAX_HISTORY_NAMES} names")
-        windows = await self._workers.run(
+        history = await self._workers.run(
             read_history,
             self._history_dir,
             since=since,
@@ -531,7 +533,7 @@ class PerformanceService:
         return {
             "interval_seconds": self._history_interval_s,
             "retention_days": self._history_retention_days,
-            "windows": windows,
+            **history,
         }
 
     def start_recording(
