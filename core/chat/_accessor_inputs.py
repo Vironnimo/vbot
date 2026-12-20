@@ -17,7 +17,7 @@ from core.chat._secret_capture import capture_user_input
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.app_view import app_view_note
 from core.chat.content_blocks import ContentBlock, masked_content
-from core.chat.errors import ChatError, QueueItemSteeringError
+from core.chat.errors import ChatError, QueueItemChangedError, QueueItemSteeringError
 from core.chat.file_mentions import MentionRead, record_mention_reads
 from core.chat.messages import (
     ChatMessage,
@@ -699,6 +699,7 @@ class AccessorInputs:
         input_origin: InputOrigin | None,
         reply_surface: ReplySurface | None,
         file_reads: Sequence[MentionRead],
+        expected_content: str | None,
     ) -> bool:
         item = self._item(address, item_id)
         if item is None:
@@ -727,6 +728,8 @@ class AccessorInputs:
                     )
                 if not current.editable:
                     return False
+                if expected_content is not None and current.display_content != expected_content:
+                    raise QueueItemChangedError("The queued message changed since editing began.")
                 await self.check_queued_owner(address, current)
                 if current.admission.reserve_start is not None and input_origin == "live_voice":
                     raise ChatError("A Live relay cannot edit this queued input.")

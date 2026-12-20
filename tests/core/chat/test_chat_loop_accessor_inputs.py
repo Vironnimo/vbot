@@ -12,7 +12,7 @@ from typing import Any, cast, override
 import pytest
 
 from core.activity import SessionActivity
-from core.chat.errors import ChatError, QueueItemSteeringError
+from core.chat.errors import ChatError, QueueItemChangedError, QueueItemSteeringError
 from core.chat.messages import ChatMessage, ReplySurface
 from core.chat.session_peers import PeerReplyForwarding, SessionPeers
 from core.computers.ssh import SshDirectory
@@ -332,7 +332,13 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
         removed = await _submit(loop, "remove", "removed input", session_id=address.session_id)
         selected = await _submit(loop, "selected", "selected input", session_id=address.session_id)
         with ssh_work_scope(False):
-            assert await loop.update_accessor_queued(address, edited.record.queue_id, "after")
+            assert await loop.update_accessor_queued(
+                address, edited.record.queue_id, "after", expected_content="before"
+            )
+            with pytest.raises(QueueItemChangedError):
+                await loop.update_accessor_queued(
+                    address, edited.record.queue_id, "stale", expected_content="before"
+                )
             await loop.steer_accessor_queued(address, selected.record.queue_id)
         for input_id in ("edit", "selected"):
             record = await runtime.chat_sessions.lookup_accessor_input_async(input_id)

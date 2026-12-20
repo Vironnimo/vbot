@@ -198,6 +198,7 @@ async def test_queue_update_rebuilds_the_item_under_its_address(
         session_id="s1",
         item_id="queue-1",
         content=content,
+        expected_content=item.display_content,
         **({"reply_surface": surface} if surface else {}),
     )
 

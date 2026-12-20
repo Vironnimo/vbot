@@ -76,6 +76,8 @@ Its `last_usage` preserves the newest public Assistant Usage before child window
 
 A Queue edit snapshots file mentions from the replacement text. The optional `expected_file_root` guard works as for `chat.send` (Chat submission target above). A refusal leaves the Queue item unchanged. Chat records the file read stamps against the Queue item's Session generation after the edit succeeds.
 
+An editor can supply the exact original text as `expected_content` on `chat.queue_update`. Chat checks it under the Session's Queue mutation lock before updating the receipt or executor. A mismatch returns `queue_item_changed`.
+
 Public Queue mutations await Chat-owned persistence before acknowledging removal, steering selection or edited content. Public Queue mutations publish `resource_changed(kind="queue")` with the full Session scope (`project_id`, bare `agent_id`, `session_id`); the TUI refreshes the addressed conversation when another accessor changes it.
 
 The mutation checks for steering again under the Queue lock so a concurrent selection or delivery reports `queue_item_steering`.

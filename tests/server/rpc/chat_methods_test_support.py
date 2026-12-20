@@ -141,6 +141,7 @@ class _RecordingLoop:
         self, address: SessionAddress, item_id: str, content: Any, **kwargs: Any
     ) -> bool:
         kwargs.pop("file_reads", None)
+        kwargs.pop("expected_content", None)
         items = getattr(self.manager, "items", None)
         if items is None:
             items = self.manager.list_queued(

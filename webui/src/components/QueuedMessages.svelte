@@ -83,14 +83,18 @@
 
   // Admission and reconciliation may remove the item while its editor is
   // open. Keep that editor visible until the user copies or discards the draft.
+  let editedItem = $derived(
+    queuedMessages.find((message) => message.id === editDraft.id),
+  );
   let editUnavailable = $derived(
     editDraft.id !== '' &&
-      !queuedMessages.some(
-        (message) =>
-          message.id === editDraft.id &&
-          message.editable === true &&
-          !message.steering,
-      ),
+      (editedItem?.editable !== true || editedItem.steering),
+  );
+  let editConflict = $derived(
+    editedItem &&
+      !editUnavailable &&
+      !editDraft.saving &&
+      editedItem.content !== editDraft.original,
   );
   let displayedMessages = $derived(
     editDraft.id &&
@@ -136,7 +140,12 @@
     const currentEditingId = draft.id;
     // Leading whitespace can put a file reference inside indented code.
     const nextContent = draft.content;
-    if (!currentEditingId || editUnavailable) {
+    if (
+      !currentEditingId ||
+      editUnavailable ||
+      editConflict ||
+      !hasUnsavedDraft()
+    ) {
       return;
     }
 
@@ -153,7 +162,11 @@
     let saved;
     try {
       saved =
-        (await onEditQueuedMessage?.(currentEditingId, nextContent)) === true;
+        (await onEditQueuedMessage?.(
+          currentEditingId,
+          nextContent,
+          draft.original,
+        )) === true;
     } catch {
       saved = false;
     }
@@ -218,10 +231,21 @@
             <div class="queued-messages__actions">
               {#if editUnavailable}
                 <CopyButton text={editDraft.content} />
+              {:else if editConflict && hasUnsavedDraft()}
+                <Button
+                  variant="tertiary"
+                  ariaLabel={t('queue.keepDraft')}
+                  onClick={() => {
+                    editDraft.original = message.content;
+                    editDraft.error = '';
+                    focusEditor();
+                  }}>{t('queue.keepDraft')}</Button
+                >
               {:else}
                 <Button
                   variant="tertiary"
-                  disabled={editDraft.saving ||
+                  disabled={!hasUnsavedDraft() ||
+                    editDraft.saving ||
                     removingIds.includes(message.id)}
                   ariaLabel={t('queue.saveEdit')}
                   onClick={saveEdit}
@@ -251,6 +275,13 @@
             {#if editUnavailable}
               <p class="queued-messages__notice" role="status">
                 {t('queue.editUnavailable')}
+              </p>
+            {:else if editConflict}
+              <p
+                class="queued-messages__notice queued-messages__conflict"
+                role="status"
+              >
+                {t('queue.editConflict', { content: message.content })}
               </p>
             {:else if editDraft.error}
               <p class="queued-messages__error">{editDraft.error}</p>
@@ -448,5 +479,11 @@
   }
   .queued-messages__notice {
     color: var(--text-med);
+  }
+  .queued-messages__conflict {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 8em;
+    overflow: auto;
   }
 </style>

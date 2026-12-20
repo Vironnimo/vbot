@@ -25,6 +25,10 @@ class QueueItemSteeringError(ChatError):
     """A queued input cannot change while selected or being delivered."""
 
 
+class QueueItemChangedError(ChatError):
+    """Another edit replaced the text this editor started with."""
+
+
 class CompactionUnavailableError(ChatError):
     """Raised when manual Compaction has no configured execution service."""
 

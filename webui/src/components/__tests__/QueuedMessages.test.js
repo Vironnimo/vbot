@@ -182,6 +182,36 @@ describe('QueuedMessages', () => {
     expect(editor().value).toBe('Original');
   });
 
+  it('never submits a stale untouched editor and keeps conflicts for explicit review', () => {
+    const onEditQueuedMessage = vi.fn().mockResolvedValue(true);
+    const props = reactiveProps({
+      queuedMessages: [{ id: 'q', content: 'Original', editable: true }],
+      onEditQueuedMessage,
+    });
+    mountQueue(props);
+    button('queue.editMessage').click();
+    flushSync();
+    props.queuedMessages = [{ id: 'q', content: 'Revised', editable: true }];
+    flushSync();
+    button('queue.saveEdit').click();
+    expect(onEditQueuedMessage).not.toHaveBeenCalled();
+    typeInEditor('My draft');
+    expect(document.querySelector('[role="status"]').textContent).toContain(
+      'Revised',
+    );
+    expect(button('queue.saveEdit')).toBeUndefined();
+    button('queue.keepDraft').click();
+    flushSync();
+    expect(editor().value).toBe('My draft');
+    expect(onEditQueuedMessage).not.toHaveBeenCalled();
+    button('queue.saveEdit').click();
+    expect(onEditQueuedMessage).toHaveBeenCalledWith(
+      'q',
+      'My draft',
+      'Revised',
+    );
+  });
+
   it('keeps a failed Queue edit open with its unsaved content', async () => {
     const onEditQueuedMessage = vi.fn().mockResolvedValue(false);
     mountQueue({
@@ -199,7 +229,11 @@ describe('QueuedMessages', () => {
     button('queue.saveEdit').click();
 
     await vi.waitFor(() => {
-      expect(onEditQueuedMessage).toHaveBeenCalledWith('queue-one', code);
+      expect(onEditQueuedMessage).toHaveBeenCalledWith(
+        'queue-one',
+        code,
+        'Original',
+      );
       expect(
         document.body.querySelector('.queued-messages__error'),
       ).not.toBeNull();
@@ -263,19 +297,21 @@ describe('QueuedMessages', () => {
 
   it('uses the last accepted content when judging edits made during a Queue save', async () => {
     const save = Promise.withResolvers();
-    mountQueue({
+    const props = reactiveProps({
       queuedMessages: [
         { id: 'first', content: 'Original', editable: true },
         { id: 'second', content: 'Next', editable: true },
       ],
       onEditQueuedMessage: () => save.promise,
     });
+    mountQueue(props);
     previews()[0].click();
     flushSync();
     typeInEditor('Update that was saved');
     button('queue.saveEdit').click();
     flushSync();
     typeInEditor('Original');
+    props.queuedMessages[0].content = 'Update that was saved';
     save.resolve(true);
     await vi.waitFor(() =>
       expect(button('queue.saveEdit').disabled).toBe(false),

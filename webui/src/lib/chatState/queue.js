@@ -49,6 +49,7 @@ export function createChatQueue({
   function replaceQueue(session, items) {
     const hadItems = session.queue.length > 0;
     syncQueueFromServer(session, items);
+    session.queueSyncError = '';
     if (hadItems) refreshRetryAfterDrain(session);
   }
 
@@ -84,7 +85,7 @@ export function createChatQueue({
       if (!isLatestRequest()) {
         return;
       }
-      sessionState.actionError = `${t('queue.syncError')} ${errorMessage(error)}`;
+      sessionState.queueSyncError = `${t('queue.syncError')} ${errorMessage(error)}`;
       return false;
     }
   }
@@ -140,7 +141,12 @@ export function createChatQueue({
     return true;
   }
 
-  async function updateQueued(sessionState, queuedMessageId, newContent) {
+  async function updateQueued(
+    sessionState,
+    queuedMessageId,
+    newContent,
+    expectedContent,
+  ) {
     if (!sessionState) {
       return false;
     }
@@ -165,7 +171,7 @@ export function createChatQueue({
         sessionId,
         queuedMessageId,
         newContent,
-        { fileMentions, expectedFileRoot },
+        { fileMentions, expectedFileRoot, expectedContent },
       );
       // Acceptance proves this edit was saved, not that it is still current:
       // another window may have changed or consumed the item before this reply.
@@ -174,6 +180,10 @@ export function createChatQueue({
       return true;
     } catch (error) {
       if (await reportQueueItemSteering(sessionState, error)) return false;
+      if (error?.code === 'queue_item_changed') {
+        await syncSessionQueue(sessionState);
+        return false;
+      }
       sessionState.actionError = `${t('queue.editError')} ${errorMessage(error)}`;
       return false;
     }

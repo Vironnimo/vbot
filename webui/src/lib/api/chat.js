@@ -749,12 +749,14 @@ export function updateQueueItem(
     );
   }
 
-  const { fileMentions, expectedFileRoot, ...requestOptions } = options;
+  const { fileMentions, expectedFileRoot, expectedContent, ...requestOptions } =
+    options;
   const params = {
     agent_id: agentId,
     session_id: sessionId,
     item_id: itemId,
     content,
+    expected_content: expectedContent,
   };
   if (Array.isArray(fileMentions) && fileMentions.length > 0) {
     params.file_mentions = fileMentions;

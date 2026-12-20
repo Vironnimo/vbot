@@ -28,7 +28,7 @@ from core.channels import (
     ChannelTelegramGrantsConflictError,
 )
 from core.chat import ChatError, ChatSessionError
-from core.chat.errors import QueueItemSteeringError
+from core.chat.errors import QueueItemChangedError, QueueItemSteeringError
 from core.computers import ComputerError
 from core.computers.ssh import SshError
 from core.database import DatabaseError, IncidentConflictError
@@ -89,6 +89,7 @@ from server.rpc.errors import (
     RPC_ERROR_PROJECT_ALREADY_EXISTS,
     RPC_ERROR_PROJECT_NOT_FOUND,
     RPC_ERROR_PROJECT_ORDER_CONFLICT,
+    RPC_ERROR_QUEUE_ITEM_CHANGED,
     RPC_ERROR_QUEUE_ITEM_STEERING,
     RPC_ERROR_RUN_NOT_FOUND,
     RPC_ERROR_SESSION_CAPABILITY_EXPIRED,
@@ -164,6 +165,8 @@ def _map_expected_error(error: Exception) -> RpcError:
         return RpcError(RPC_ERROR_INPUT_CONFLICT, str(error))
     if isinstance(error, QueueItemSteeringError):
         return RpcError(RPC_ERROR_QUEUE_ITEM_STEERING, str(error))
+    if isinstance(error, QueueItemChangedError):
+        return RpcError(RPC_ERROR_QUEUE_ITEM_CHANGED, str(error))
     if isinstance(error, ArchiveEntryError):
         return _map_archive_error(error)
     if isinstance(error, SessionCapabilityExpiredError):
