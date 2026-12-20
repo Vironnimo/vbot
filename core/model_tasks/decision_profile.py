@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.model_tasks.decision_pricing import pricing_for_decision
+from core.model_tasks.decision_pricing import has_only_decision_output, pricing_for_decision
 from core.model_tasks.decision_types import DecisionError
 from core.models.pricing import TokenPricing
 from core.providers.wire_profile import DecisionWire
@@ -64,7 +64,7 @@ def decision_profile(model: Any | None, wire: DecisionWire, connection_id: str) 
 
     window = limit("max_input_tokens")
     # A Chat Model's Context is not evidence for its separate Decisions endpoint.
-    if window is None and "decisions" in getattr(capabilities, "output_modalities", ()):
+    if window is None and has_only_decision_output(capabilities):
         getter = getattr(model, "context_window_for", None)
         reported = (
             getter(connection_id) if callable(getter) else getattr(model, "context_window", None)

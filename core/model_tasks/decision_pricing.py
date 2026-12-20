@@ -10,6 +10,11 @@ from core.providers._opencode_usage import opencode_usage
 from core.usage import normalize_request_usage
 
 
+def has_only_decision_output(capabilities: Any) -> bool:
+    """Only dedicated Decision Models can supply task facts from their general catalog fields."""
+    return getattr(capabilities, "output_modalities", ()) == ("decisions",)
+
+
 def pricing_for_decision(model: Any | None) -> TokenPricing | None:
     """Read a task price, or the exact price of a Decisions-only catalog Model.
 
@@ -22,7 +27,7 @@ def pricing_for_decision(model: Any | None) -> TokenPricing | None:
     facts = tasks.get("decision", {}) if isinstance(tasks, Mapping) else {}
     if isinstance(facts, Mapping) and "pricing" in facts:
         return TokenPricing.from_dict(_json_shape(facts["pricing"]))
-    if "decisions" in getattr(capabilities, "output_modalities", ()):
+    if has_only_decision_output(capabilities):
         pricing = getattr(model, "pricing", None)
         if isinstance(pricing, TokenPricing):
             return pricing

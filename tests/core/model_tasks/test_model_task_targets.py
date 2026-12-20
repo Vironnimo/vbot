@@ -554,7 +554,9 @@ def test_decision_targets_carry_published_limits_and_prices_without_reusing_chat
         "future/chat-and-decision",
         ("chat", "text_output", TASK_DECISION),
         name="Chat and Decision",
+        output_modalities=("text", "decisions"),
     )
+    chat_and_decision.pricing = TokenPricing.from_cost({"input": 5}, source="openrouter:chat")
     service = TaskModelService(
         _Providers(),
         _Models([limited, decision_only, chat_and_decision]),
