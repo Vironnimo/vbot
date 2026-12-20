@@ -19,6 +19,7 @@
 // storage leaves the store working in memory.
 
 import { isPlainObject } from './values.js';
+import { identityAgentRename } from './agentAddress.js';
 
 const STORAGE_KEY = 'vbot.chat.widgetStates.v1';
 // Bounds for a long-lived browser profile: the least recently changed
@@ -335,13 +336,23 @@ export function markWidgetStatesSent(sessionKey, widgetStates) {
 
 // An Identity Agent was renamed: its Sessions' entries (`<old>::...`) move to
 // the new id. Repeating it in another tab changes nothing.
-export function renameWidgetStatesAgent(oldAgentId, newAgentId) {
+export function renameWidgetStatesAgent(
+  oldAgentId,
+  newAgentId,
+  replayActiveRuns,
+  roster,
+) {
   if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) return;
-  const prefix = `${oldAgentId}::`;
+  const rename = identityAgentRename(
+    oldAgentId,
+    newAgentId,
+    replayActiveRuns,
+    roster,
+  );
   const changes = {};
   for (const [key, entry] of Object.entries(entries)) {
-    if (!entry.sessionKey.startsWith(prefix)) continue;
-    const sessionKey = `${newAgentId}::${entry.sessionKey.slice(prefix.length)}`;
+    const sessionKey = rename.key(entry.sessionKey);
+    if (sessionKey === entry.sessionKey) continue;
     changes[key] = null;
     changes[entryKey(sessionKey, entry.widgetId)] = { ...entry, sessionKey };
   }

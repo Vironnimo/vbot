@@ -848,7 +848,11 @@ describe('App controller', () => {
 
   it('applies an Agent rename mapping before reloading', async () => {
     const onAgentIdChanged = vi.fn();
-    const { actions, controller, state } = setup({ onAgentIdChanged });
+    const onConnectionReady = vi.fn();
+    const { actions, controller, state } = setup({
+      onAgentIdChanged,
+      onConnectionReady,
+    });
     await controller.handleServerEvent({
       type: 'connection_ready',
       active_runs: [],
@@ -874,6 +878,7 @@ describe('App controller', () => {
     // The renamed Agent's working Session moves to its new address.
     expect(Object.keys(state.sessionActivity)).toEqual(['analyst::one']);
     expect(state.sessionActivity['analyst::one'].agentAddress).toBe('analyst');
+    expect(onConnectionReady).toHaveBeenCalledBefore(onAgentIdChanged);
     expect(onAgentIdChanged).toHaveBeenNthCalledWith(
       1,
       'alpha',

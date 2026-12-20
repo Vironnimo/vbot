@@ -624,7 +624,7 @@ describe('ChatWorkspace', () => {
     ).toEqual([]);
   });
 
-  it('keeps both areas on their Agents, Sessions and drafts through Agent renames', async () => {
+  it.each(['live', 'replay', 'draft', 'idle'])('%s rename', async (kind) => {
     let agents = [
       createAgent(),
       createAgent({
@@ -654,16 +654,29 @@ describe('ChatWorkspace', () => {
           renameListeners.splice(renameListeners.indexOf(listener), 1);
       },
     });
+    const draft = kind === 'draft';
+    const runs =
+      kind !== 'live'
+        ? [
+            {
+              agent_id: 'beta',
+              session_id: kind === 'idle' ? 'other' : 'session-beta',
+              run_id: 'ongoing',
+            },
+          ]
+        : undefined;
     // What App does for a rename another window or the CLI made.
     function renameAgent(oldId, newId) {
-      renameComposerAgent(oldId, newId);
-      for (const listener of [...renameListeners]) listener(oldId, newId);
+      renameComposerAgent(oldId, newId, runs, agents);
+      for (const listener of [...renameListeners])
+        listener(oldId, newId, runs, agents);
       if (props.sharedSelectedAgentId === oldId) {
         props.sharedSelectedAgentId = newId;
       }
-      agents = agents.map((agent) =>
-        agent.id === oldId ? { ...agent, id: newId } : agent,
-      );
+      if (!runs)
+        agents = agents.map((agent) =>
+          agent.id === oldId ? { ...agent, id: newId } : agent,
+        );
       props.sharedAgents = agents;
       props.agentsRefreshToken += 1;
       flushSync();
@@ -673,12 +686,37 @@ describe('ChatWorkspace', () => {
     action(0, 'Split view');
     await selectAgentFromPicker('Beta', pane(1));
     await waitForCondition(() => pane(1).textContent.includes('Beta sentinel'));
+    if (draft) {
+      action(0, 'New session');
+      await waitForCondition(() => !pane(0).textContent.includes('Hello'));
+    }
     const inputs = [0, 1].map((index) =>
       pane(index).querySelector('.msg-input'),
     );
     setInputValue(inputs[0], 'Alpha draft sentinel');
     setInputValue(inputs[1], 'Beta draft sentinel');
     flushSync();
+
+    if (runs) {
+      // The roster beat replay. The first area retained its old Session,
+      // while the second already shows the Agent that reused beta's id.
+      agents = [
+        createAgent({ current_session_id: draft ? '' : 'reused' }),
+        agents[1],
+        createAgent({
+          id: 'delta',
+          name: 'Delta',
+          current_session_id: 'earlier',
+        }),
+        createAgent({
+          id: 'gamma',
+          name: 'Gamma',
+          current_session_id: 'elsewhere',
+        }),
+      ];
+      props.sharedAgents = agents;
+      flushSync();
+    }
 
     renameAgent('beta', 'delta');
     renameAgent('alpha', 'gamma');
@@ -690,19 +728,35 @@ describe('ChatWorkspace', () => {
 
     expect(testChatStateRefs.map((state) => state.selectedAgentId)).toEqual([
       'gamma',
-      'delta',
+      runs ? 'beta' : 'delta',
     ]);
-    expect(pane(0).textContent).toContain('Hello');
+    if (!draft) expect(pane(0).textContent).toContain('Hello');
     expect(pane(1).textContent).toContain('Beta sentinel');
     expect(
       [0, 1].map((index) => pane(index).querySelector('.msg-input').value),
     ).toEqual(['Alpha draft sentinel', 'Beta draft sentinel']);
     for (const state of testChatStateRefs) {
       expect(
-        Object.keys(state.sessions).filter((key) =>
-          /^(alpha|beta)::/.test(key),
+        Object.keys(state.sessions).filter(
+          (key) =>
+            key.startsWith('alpha::') ||
+            (kind === 'live' && key.startsWith('beta::')),
         ),
       ).toEqual([]);
+    }
+    if (runs) {
+      expect(testChatStateRefs[1].sessions['beta::session-beta']).toBeDefined();
+      expect(
+        testChatStateRefs[0].agents.map(({ id, current_session_id }) => [
+          id,
+          current_session_id,
+        ]),
+      ).toEqual([
+        ['alpha', draft ? '' : 'reused'],
+        ['beta', 'session-beta'],
+        ['delta', 'earlier'],
+        ['gamma', draft ? '' : 'session-1'],
+      ]);
     }
   });
 

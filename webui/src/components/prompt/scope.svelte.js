@@ -1,4 +1,5 @@
 import { agentDisplayOrder, agentDisplayName } from '$lib/agentPlacement.js';
+import { identityAgentRename } from '$lib/agentAddress.js';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import {
   createAgentTargetCatalogLoader,
@@ -111,7 +112,7 @@ export function createPromptScope(context) {
 
   // App remaps the current place immediately after this notification. Follow
   // first so it recognizes the renamed Agent instead of falling back to Default.
-  function followAgentRename(oldId, newId) {
+  function followAgentRename(oldId, newId, replayActiveRuns) {
     agentsShown = ++agentsRequested;
     if (!promptScopes.length) {
       void loadData();
@@ -119,16 +120,24 @@ export function createPromptScope(context) {
     }
     const oldKey = `agent:${oldId}`;
     const newKey = `agent:${newId}`;
-    agents = agents.map((agent) =>
-      agent.id === oldId ? { ...agent, id: newId } : agent,
-    );
-    promptScopes = withAgentNames(
-      promptScopes.map((scope) =>
-        scope.key === oldKey
-          ? { ...scope, agent_id: newId, key: newKey }
-          : scope,
-      ),
-    );
+    const rename = identityAgentRename(oldId, newId, replayActiveRuns);
+    if (!rename.hasBoth(agents))
+      agents = agents.map((agent) =>
+        agent.id === oldId ? { ...agent, id: newId } : agent,
+      );
+    // The roster and prompt scopes load independently. The open editor
+    // follows its place even when either list already shows the new id.
+    if (
+      !replayActiveRuns ||
+      !promptScopes.some((scope) => scope.key === newKey)
+    )
+      promptScopes = withAgentNames(
+        promptScopes.map((scope) =>
+          scope.key === oldKey
+            ? { ...scope, agent_id: newId, key: newKey }
+            : scope,
+        ),
+      );
     if (editTarget.key === oldKey) editTarget.key = newKey;
     if (selectedAgentId === oldId) selectedAgentId = newId;
     if (isLoadingData) void reloadBlocks();

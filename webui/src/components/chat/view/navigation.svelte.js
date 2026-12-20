@@ -543,9 +543,9 @@ export function createChatViewNavigation(context) {
 
   // An Identity Agent rename keeps a Session shown from that Agent as a
   // foreign override on the same Session under the new id.
-  const renameAgent = (oldAgentId, newAgentId) => {
-    if (viewingSessionAgentId === oldAgentId) {
-      viewingSessionAgentId = newAgentId;
+  const renameAgent = (rename) => {
+    if (rename.moves(viewingSessionAgentId, viewingSessionId)) {
+      viewingSessionAgentId = rename.toAgent;
     }
   };
 

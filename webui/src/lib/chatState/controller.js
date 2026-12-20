@@ -220,7 +220,7 @@ export function createChatController({
   // An Identity Agent was renamed: its Sessions keep their ids and History
   // under the new address. Their Run streams close (a rename admits no
   // active Run); requests still in flight for the old address are superseded.
-  function renameAgent(oldAgentId, newAgentId, replayActiveRuns) {
+  function renameAgent(oldAgentId, newAgentId, replayActiveRuns, area) {
     if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) {
       return;
     }
@@ -231,6 +231,7 @@ export function createChatController({
       oldAgentId,
       newAgentId,
       replayActiveRuns,
+      area,
     );
     for (const [oldKey, newKey] of renamed) {
       runStream.closeSubscriptionFor(oldKey);

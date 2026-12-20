@@ -1,7 +1,6 @@
 import { getContext, onDestroy, onMount } from 'svelte';
 import {
   isRunActive,
-  renameAgentInKey,
   visibleTimelineItemsForRender,
   selectAgent,
 } from '../../../lib/chatState.js';
@@ -68,12 +67,8 @@ export function createChatViewActions(context) {
 
   // An Identity Agent rename keeps the displayed Session under a new key: it
   // keeps its transient cards and presentation generation.
-  const renameAgent = (oldAgentId, newAgentId) => {
-    generationSessionKey = renameAgentInKey(
-      generationSessionKey,
-      oldAgentId,
-      newAgentId,
-    );
+  const renameAgent = (rename) => {
+    generationSessionKey = rename.key(generationSessionKey);
   };
 
   // Capture synchronously too: a navigation can change the displayed key

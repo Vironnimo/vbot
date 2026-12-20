@@ -1,4 +1,5 @@
 import { defaultChatOperations } from '$lib/api/chatOperations.js';
+import { identityAgentRename } from '$lib/agentAddress.js';
 import {
   createChatController,
   newestDisplayedCompletion,
@@ -106,19 +107,39 @@ export function createChatViewLifecycle(context) {
   // keeps showing the same Session, with its History, drafts and Session
   // settings, under the new id. A History read in flight for the old id is
   // superseded, so the shown Session is read again.
-  function renameAgent(oldAgentId, newAgentId, replayActiveRuns) {
+  function renameAgent(
+    oldAgentId,
+    newAgentId,
+    replayActiveRuns,
+    roster = lastSharedAgents,
+  ) {
     if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) {
       return;
     }
-    chatController.renameAgent(oldAgentId, newAgentId, replayActiveRuns);
-    navigation.renameAgent(oldAgentId, newAgentId);
-    sessionSettings.renameAgent(oldAgentId, newAgentId);
-    actions.renameAgent(oldAgentId, newAgentId);
-    if (lastSharedSelectedAgentId === oldAgentId) {
+    const rename = identityAgentRename(
+      oldAgentId,
+      newAgentId,
+      replayActiveRuns,
+      roster,
+    );
+    const before = navigation.shownSession();
+    const movesSelection = rename.movesSelection(
+      lastSharedSelectedAgentId,
+      before,
+      chatState.agents,
+    );
+    chatController.renameAgent(oldAgentId, newAgentId, replayActiveRuns, {
+      shown: before,
+      roster,
+    });
+    navigation.renameAgent(rename);
+    sessionSettings.renameAgent(rename);
+    actions.renameAgent(rename);
+    if (movesSelection) {
       lastSharedSelectedAgentId = newAgentId;
     }
     const shown = target.activeSessionState;
-    if (shown?.agentId === newAgentId) {
+    if (shown?.agentId === newAgentId && before?.agentId === oldAgentId) {
       void actions.loadHistoryForSession(newAgentId, shown.sessionId);
     }
   }

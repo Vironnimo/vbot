@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import { parseAgentAddress } from '$lib/agentAddress.js';
+import { identityAgentRename, parseAgentAddress } from '$lib/agentAddress.js';
 import { sameLocation } from '$lib/navigation.svelte.js';
 
 // Synchronizes ChatWorkspace's chosen area with shell locations and external
@@ -168,7 +168,8 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
 
   // A remembered Location with an Identity Agent's old id replaced by its
   // new one.
-  function renameAgentInLocation(location, oldAgentId, newAgentId) {
+  function renameAgentInLocation(location, rename) {
+    const { fromAgent: oldAgentId, toAgent: newAgentId } = rename;
     const resolve = (agentId) =>
       agentId === oldAgentId ? newAgentId : agentId;
     const remapScope = (segment) =>
@@ -177,6 +178,8 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
         : segment;
     if (location.view === 'chat') {
       const [agentId, ...rest] = location.place;
+      if (agentId === oldAgentId && !rename.moves(agentId, rest[0]))
+        return location;
       const chatSelection = location.extra?.selection;
       return {
         ...location,
@@ -189,7 +192,13 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
               ...location.extra,
               selection: {
                 ...chatSelection,
-                agentId: resolve(chatSelection.agentId),
+                agentId: rename.movesSelection(
+                  chatSelection.agentId,
+                  { agentId, sessionId: rest[0] },
+                  selection.agents,
+                )
+                  ? newAgentId
+                  : chatSelection.agentId,
               },
             }
           : location.extra,
@@ -219,13 +228,17 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
   const openSessionLink = ({ agentId, sessionId }) =>
     navigateToSession(agentId, sessionId);
 
-  function remapIdentityAgentId(oldAgentId, newAgentId) {
-    if (chatShownSession?.agentId === oldAgentId) {
+  function remapIdentityAgentId(oldAgentId, newAgentId, replayActiveRuns) {
+    const rename = identityAgentRename(
+      oldAgentId,
+      newAgentId,
+      replayActiveRuns,
+      selection.serverAgents,
+    );
+    if (rename.moves(chatShownSession?.agentId, chatShownSession?.sessionId)) {
       chatShownSession = { ...chatShownSession, agentId: newAgentId };
     }
-    navigator.remapAll((location) =>
-      renameAgentInLocation(location, oldAgentId, newAgentId),
-    );
+    navigator.remapAll((location) => renameAgentInLocation(location, rename));
   }
 
   return {

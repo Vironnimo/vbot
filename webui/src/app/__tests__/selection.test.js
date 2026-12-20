@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSelectionHarness } from './selection.support.svelte.js';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
+import {
+  createChatNavigationHarness,
+  createSelectionHarness,
+} from './selection.support.svelte.js';
 
 const { listAgents, listProjects, reorderProjects } = vi.hoisted(() => ({
   listAgents: vi.fn(),
@@ -127,25 +138,81 @@ describe('App selection', () => {
     },
   );
 
-  it('tells each subscribed surface of an Agent rename before the selection follows', () => {
-    listAgents.mockResolvedValue({ agents: [] });
-    selection.syncAgents([{ id: 'alpha' }]);
-    const seen = [];
-    selection.subscribeAgentRenames((oldId, newId, runs) =>
-      seen.push([oldId, newId, selection.selectedAgentId, runs]),
-    );
-    const unsubscribe = selection.subscribeAgentRenames(() =>
-      seen.push('unsubscribed'),
-    );
-    unsubscribe();
+  it.each([
+    ['earlier', 'gamma'],
+    ['one', 'alpha'],
+    ['idle', 'alpha'],
+  ])(
+    'tells each subscribed surface of a replayed Agent rename before reconciling Session %s',
+    async (sessionId, expected) => {
+      listAgents.mockResolvedValue({
+        agents: [{ id: 'alpha', current_session_id: 'idle' }, { id: 'gamma' }],
+      });
+      await selection.seedAgentsFromServer();
+      // A Chat area can publish an older local pointer. It is not evidence
+      // that the Session belongs to the Agent that reused this id.
+      selection.syncAgents([
+        { id: 'alpha', current_session_id: 'earlier' },
+        { id: 'gamma' },
+      ]);
+      const { chat, navigator, dispose } =
+        createChatNavigationHarness(selection);
+      onTestFinished(dispose);
+      chat.handleSessionNavigation({ agentId: 'alpha', sessionId });
+      const seen = [];
+      selection.subscribeAgentRenames((oldId, newId, runs) =>
+        seen.push([oldId, newId, selection.selectedAgentId, runs]),
+      );
+      const unsubscribe = selection.subscribeAgentRenames(() =>
+        seen.push('unsubscribed'),
+      );
+      unsubscribe();
 
-    const activeRuns = [
-      { agent_id: 'alpha', session_id: 'one', run_id: 'current' },
-    ];
-    selection.remapIdentityAgentId('alpha', 'gamma', activeRuns);
+      const activeRuns = [
+        { agent_id: 'alpha', session_id: 'one', run_id: 'current' },
+      ];
+      selection.remapIdentityAgentId(
+        'alpha',
+        'gamma',
+        activeRuns,
+        chat.shownSession,
+      );
+      chat.remapIdentityAgentId('alpha', 'gamma', activeRuns);
 
-    expect(seen).toEqual([['alpha', 'gamma', 'alpha', activeRuns]]);
+      expect(seen).toEqual([['alpha', 'gamma', 'alpha', activeRuns]]);
+      expect(selection.selectedAgentId).toBe(expected);
+      expect(chat.shownSession).toMatchObject({ agentId: expected, sessionId });
+      expect(navigator.location.place).toEqual([expected, sessionId]);
+      expect(navigator.location.extra.selection.agentId).toBe(expected);
+    },
+  );
+
+  it('moves the shown Session through a rename chain before a new roster arrives', async () => {
+    const previous = {
+      agents: [{ id: 'alpha', current_session_id: 'earlier' }, { id: 'gamma' }],
+    };
+    const response = deferred();
+    listAgents
+      .mockResolvedValueOnce(previous)
+      .mockReturnValueOnce(response.promise);
+    await selection.seedAgentsFromServer();
+    const refreshing = selection.reloadAgentsFromServer();
+    selection.resetReplayRoster();
+    expect(selection.serverAgents).toEqual([]);
+    response.resolve(previous);
+    await refreshing;
+    const { chat, navigator, dispose } = createChatNavigationHarness(selection);
+    onTestFinished(dispose);
+    chat.handleSessionNavigation({ agentId: 'alpha', sessionId: 'earlier' });
+    for (const [from, to] of [
+      ['gamma', 'delta'],
+      ['alpha', 'gamma'],
+    ]) {
+      selection.remapIdentityAgentId(from, to, [], chat.shownSession);
+      chat.remapIdentityAgentId(from, to, []);
+    }
     expect(selection.selectedAgentId).toBe('gamma');
+    expect(navigator.location.place).toEqual(['gamma', 'earlier']);
   });
 
   it('ignores a server read after its App owner is destroyed', async () => {

@@ -188,6 +188,7 @@ export function createAppController({
   onAppError,
   onLoadProjects,
   canRemountViews = () => true,
+  onConnectionReady = () => {},
   onAgentIdChanged = () => {},
   onReloadAgents,
   onRecoverInitialAgents = () => {},
@@ -395,6 +396,7 @@ export function createAppController({
       return;
     }
     if (event.type === CONNECTION_READY_EVENT_TYPE) {
+      onConnectionReady();
       onSpeechEvent(event);
       invalidateCatalogReads();
       state.connectionSnapshot = event;

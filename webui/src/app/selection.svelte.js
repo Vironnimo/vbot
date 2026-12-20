@@ -1,4 +1,5 @@
 import { firstChatAgent } from '$lib/agentPlacement.js';
+import { identityAgentRename } from '$lib/agentAddress.js';
 import { listProjects, listAgents, reorderProjects } from '$lib/api.js';
 import { catalogEntries } from '$lib/values.js';
 
@@ -65,6 +66,16 @@ export function createAppSelection() {
   };
 
   let agents = $state([]);
+  // Chat may republish its own Session pointers. Keep the latest server
+  // roster separately as evidence of id reuse during reconnect replay.
+  let serverAgents = [];
+  let rosterEpoch = 0;
+  function resetReplayRoster() {
+    // A short reconnect can replay a chain of renames before the next
+    // read. Even a response still in flight can describe the old owners.
+    rosterEpoch += 1;
+    serverAgents = [];
+  }
   let agentsLoaded = $state(false);
   let agentsError = $state(null);
   let agentsLoadRequestId = 0;
@@ -325,11 +336,22 @@ export function createAppSelection() {
     };
   };
 
-  const remapIdentityAgentId = (oldAgentId, newAgentId, replayActiveRuns) => {
+  const remapIdentityAgentId = (
+    oldAgentId,
+    newAgentId,
+    replayActiveRuns,
+    shown,
+  ) => {
+    const rename = identityAgentRename(
+      oldAgentId,
+      newAgentId,
+      replayActiveRuns,
+      serverAgents,
+    );
     for (const listener of [...agentRenameListeners]) {
-      listener(oldAgentId, newAgentId, replayActiveRuns);
+      listener(oldAgentId, newAgentId, replayActiveRuns, serverAgents);
     }
-    if (selectedAgentId === oldAgentId) {
+    if (rename.movesSelection(selectedAgentId, shown, agents)) {
       selectedAgentId = newAgentId;
     }
   };
@@ -345,6 +367,7 @@ export function createAppSelection() {
     const requestId = ++agentsLoadRequestId;
     while (requestId === agentsLoadRequestId) {
       const snapshotVersion = agentsSnapshotVersion;
+      const epoch = rosterEpoch;
       try {
         const result = await listAgents();
         if (requestId !== agentsLoadRequestId) return;
@@ -352,6 +375,7 @@ export function createAppSelection() {
         // invalidation still reaches every surface with a canonical roster.
         if (snapshotVersion !== agentsSnapshotVersion) continue;
         refreshAgents(result.agents);
+        if (epoch === rosterEpoch) serverAgents = agents;
         return;
       } catch (error) {
         if (requestId !== agentsLoadRequestId) return;
@@ -368,6 +392,7 @@ export function createAppSelection() {
   const readAgentSeed = async () => {
     const requestId = ++agentsLoadRequestId;
     const snapshotVersion = agentsSnapshotVersion;
+    const epoch = rosterEpoch;
     try {
       const result = await listAgents();
       if (
@@ -375,6 +400,7 @@ export function createAppSelection() {
         snapshotVersion === agentsSnapshotVersion
       ) {
         syncAgents(result.agents);
+        if (epoch === rosterEpoch) serverAgents = agents;
       }
     } catch (error) {
       if (
@@ -418,8 +444,12 @@ export function createAppSelection() {
 
   return {
     destroy,
+    resetReplayRoster,
     get agents() {
       return agents;
+    },
+    get serverAgents() {
+      return serverAgents;
     },
     get agentsLoaded() {
       return agentsLoaded;

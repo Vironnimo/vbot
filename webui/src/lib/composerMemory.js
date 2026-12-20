@@ -29,6 +29,7 @@
 // localStorage.
 
 import { holdsSecretArgument } from './agentSecrets.js';
+import { identityAgentRename } from './agentAddress.js';
 import { containsPotentialApiKey } from './secretDetection.js';
 import {
   ACCESS_LOSS_DEVICES_UNAVAILABLE,
@@ -262,9 +263,7 @@ function persistNow() {
 
 function withPendingDrafts(stored, renames = pendingDraftRenames) {
   let merged = { ...stored };
-  for (const { fromAgent, toAgent } of renames) {
-    merged = withRenamedSessionKeys(merged, fromAgent, toAgent);
-  }
+  for (const rename of renames) merged = rename.keys(merged);
   for (const [key, { text, base, removed }] of pendingDraftEdits) {
     // A send can finish before the storage event for another tab's next
     // draft. Only remove the version we saw or the text we just consumed.
@@ -303,7 +302,7 @@ function withPendingAttachments(base) {
   let merged = { ...base };
   for (const change of pendingAttachmentChanges) {
     if (change.fromAgent) {
-      merged = withRenamedSessionKeys(merged, change.fromAgent, change.toAgent);
+      merged = change.keys(merged);
       continue;
     }
     const { sessionKey, removed, added } = change;
@@ -662,63 +661,49 @@ export function subscribeComposerAgentRenames(listener) {
 // (`<old>::<session>`, also an unsaved draft's key) and its send history move
 // to the new id. Every open tab applies the rename it was told about; a key
 // another tab already moved is simply absent, so repeating it changes nothing.
-export function renameComposerAgent(oldAgentId, newAgentId) {
+export function renameComposerAgent(
+  oldAgentId,
+  newAgentId,
+  replayActiveRuns,
+  roster,
+) {
   if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) {
     return;
   }
-  const prefix = `${oldAgentId}::`;
-  const rename = { fromAgent: oldAgentId, toAgent: newAgentId };
+  const rename = identityAgentRename(
+    oldAgentId,
+    newAgentId,
+    replayActiveRuns,
+    roster,
+  );
   pendingDraftRenames.push(rename);
   const edits = pendingDraftEdits;
   pendingDraftEdits = new Map();
   for (const [key, edit] of edits) {
-    recordDraftEdit(
-      key.startsWith(prefix)
-        ? `${newAgentId}::${key.slice(prefix.length)}`
-        : key,
-      edit,
-    );
+    recordDraftEdit(rename.key(key), edit);
   }
   const stored = readStore(DRAFTS_STORAGE_KEY);
   drafts = stored
     ? withPendingDrafts(stored)
     : withPendingDrafts(drafts, [rename]);
   for (const [key, entries] of [...parkedMedia]) {
-    if (key.startsWith(prefix)) {
-      const next = `${newAgentId}::${key.slice(prefix.length)}`;
+    const next = rename.key(key);
+    if (next !== key) {
       parkedMedia.set(next, [...(parkedMedia.get(next) ?? []), ...entries]);
       parkedMedia.delete(key);
     }
   }
   for (const entry of detachedUploads) {
-    if (entry.key.startsWith(prefix))
-      entry.key = newAgentId + '::' + entry.key.slice(prefix.length);
+    entry.key = rename.key(entry.key);
   }
   notifyDrafts();
-  attachments = withRenamedSessionKeys(attachments, oldAgentId, newAgentId);
-  pendingAttachmentChanges.push({
-    fromAgent: oldAgentId,
-    toAgent: newAgentId,
-  });
-  notifyPendingAttachments({ fromAgent: oldAgentId, toAgent: newAgentId });
+  attachments = rename.keys(attachments);
+  pendingAttachmentChanges.push(rename);
+  notifyPendingAttachments(rename);
   histories = withRenamedHistory(histories, oldAgentId, newAgentId);
   pendingHistoryChanges.push({ from: oldAgentId, to: newAgentId });
-  for (const listener of agentRenameListeners) listener(oldAgentId, newAgentId);
+  for (const listener of agentRenameListeners) listener(rename);
   schedulePersist();
-}
-
-function withRenamedSessionKeys(store, oldAgentId, newAgentId) {
-  const prefix = `${oldAgentId}::`;
-  const renamed = {};
-  for (const [key, value] of Object.entries(store)) {
-    if (!key.startsWith(prefix)) {
-      renamed[key] = value;
-      continue;
-    }
-    const newKey = `${newAgentId}::${key.slice(prefix.length)}`;
-    renamed[newKey] = value;
-  }
-  return renamed;
 }
 
 // The old id's history leads, followed by anything already kept for the new

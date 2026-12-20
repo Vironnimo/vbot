@@ -16,7 +16,7 @@
     saveSessionListFilters,
     saveSessionListOpen,
   } from '$lib/sessionListView.js';
-  import { parseAgentAddress } from '$lib/agentAddress.js';
+  import { identityAgentRename, parseAgentAddress } from '$lib/agentAddress.js';
   import { openFile } from './chat/deliveredFiles.js';
 
   let {
@@ -174,20 +174,40 @@
   // areas' shown Sessions under the new id; each ChatView re-keys its own
   // state through the same subscription.
   $effect(() =>
-    chatProps.subscribeAgentRenames?.((oldAgentId, newAgentId) => {
-      if (localSelection?.agentId === oldAgentId) {
-        localSelection.agentId = newAgentId;
-      }
-      for (const index of paneIds) {
-        if (places[index]?.agentId === oldAgentId)
-          places[index] = { ...places[index], agentId: newAgentId };
-      }
-      sessions = sessions.map((session) =>
-        session?.agentId === oldAgentId
-          ? { ...session, agentId: newAgentId }
-          : session,
-      );
-    }),
+    chatProps.subscribeAgentRenames?.(
+      (
+        oldAgentId,
+        newAgentId,
+        replayActiveRuns,
+        roster = chatProps.sharedAgents,
+      ) => {
+        const rename = identityAgentRename(
+          oldAgentId,
+          newAgentId,
+          replayActiveRuns,
+          roster,
+        );
+        if (
+          localSelection &&
+          rename.movesSelection(
+            localSelection.agentId,
+            places[1 - appPane],
+            chatProps.sharedRoster?.agents ?? chatProps.sharedAgents ?? [],
+          )
+        ) {
+          localSelection.agentId = newAgentId;
+        }
+        for (const index of paneIds) {
+          if (rename.moves(places[index]?.agentId, places[index]?.sessionId))
+            places[index] = { ...places[index], agentId: newAgentId };
+        }
+        sessions = sessions.map((session) =>
+          rename.moves(session?.agentId, session?.sessionId)
+            ? { ...session, agentId: newAgentId }
+            : session,
+        );
+      },
+    ),
   );
 
   function forwardSessionDeletion(fromIndex, deletion) {
