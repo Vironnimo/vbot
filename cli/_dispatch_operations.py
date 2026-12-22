@@ -204,13 +204,14 @@ def dispatch_log_command(
             )
         from cli._output import json_requested
 
-        paged = (
-            args.page_size is not None
-            or args.before is not None
-            or args.all
+        paged = args.page_size is not None or args.before is not None or args.all
+        if (
+            paged
+            or args.limit != 100
+            or args.level is not None
+            or args.query is not None
             or json_requested(args)
-        )
-        if paged or args.limit != 100 or args.level is not None or args.query is not None:
+        ):
             return log_read(
                 instance,
                 args.file,

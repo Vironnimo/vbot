@@ -930,6 +930,7 @@ async def test_overview_limits_by_instant_and_keeps_the_pass_reference(
         harness.write_state(owner, {"last_pass": record})
     recent = await harness.service.overview()
     complete = await harness.service.overview(all_retained=True)
+    assert recent["total_passes"] == complete["total_passes"] == 2
     assert [item["started_at"] for item in recent["passes"]] == [newest]
     assert [item["started_at"] for item in complete["passes"]] == [newest, older]
 

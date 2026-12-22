@@ -199,7 +199,9 @@ def statistics_run_activity(
             False, _report_error(message, json_output, "invalid_response"), instance
         )
 
-    def command(start: int, count: int | None, *, as_json: bool = False) -> str:
+    page_limit = limit or 200
+
+    def command(start: int, count: int, *, as_json: bool = False) -> str:
         tokens = [
             "vbot",
             "statistics",
@@ -210,9 +212,9 @@ def statistics_run_activity(
             str(until),
             "--offset",
             str(start),
+            "--limit",
+            str(count),
         ]
-        if count is not None:
-            tokens.extend(("--limit", str(count)))
         if as_json:
             tokens.append("--json")
         return format_command((*tokens, *target_options(instance)))
@@ -250,7 +252,7 @@ def statistics_run_activity(
         remaining = max(0, total - offset - len(runs))
         more = len(batch) < remaining
         if (
-            len(batch) > min(limit or 200, remaining)
+            len(batch) > min(page_limit, remaining)
             or (more and not batch)
             or ("truncated" in payload.data and payload.data["truncated"] is not more)
         ):
@@ -270,22 +272,17 @@ def statistics_run_activity(
     def present(rows: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         following = offset + len(rows) if offset + len(rows) < total else None
         result = {**payload.data, "runs": rows}
-        if limit is not None or offset or all_rows:
+        if not json_output or limit is not None or offset or all_rows:
             result.update(offset=offset, next_offset=following, truncated=following is not None)
         if json_output:
             return json.dumps(result, ensure_ascii=True), result
         message = _format_overlapping_runs(result, result.get("window"))
         if following is not None:
-            message += "\nNext: " + command(following, limit)
+            message += "\nNext: " + command(following, page_limit)
         return message, result
 
     message, result = present(runs)
-    if (
-        not all_rows
-        and not json_output
-        and (limit is not None or offset)
-        and len(message) + 1 > PAGE_CHARACTERS
-    ):
+    if not all_rows and not json_output and len(message) + 1 > PAGE_CHARACTERS:
         if len(runs) > 1:
             count = fitting_count(
                 len(runs), lambda n: len(present(runs[:n])[0]) + 1, PAGE_CHARACTERS
@@ -296,7 +293,7 @@ def statistics_run_activity(
                 offset, 1, as_json=True
             )
             if (next_offset := result.get("next_offset")) is not None:
-                message += "\nNext: " + command(next_offset, limit)
+                message += "\nNext: " + command(next_offset, page_limit)
     return CommandResult(True, message, instance, data=result)
 
 

@@ -380,7 +380,7 @@ STARTED_LINE = f"server started {PROCESS_STARTED.isoformat(sep=' ', timespec='se
             ["process.rss_mb", "process.cpu_percent", "runs.active", "event_loop.lag", "gc.gen2"],
             [
                 f"- {WINDOW_SPAN} rss_mb_max=812.5 cpu_percent_max=95.0 runs_active_max=5 "
-                "lag_p99_ms=41.0 gc_gen2=12x max_ms=350.0 stalls=1"
+                "lag_p99_ms=41.0 gc_gen2=12x max_ms=350.0 stalls=37"
             ],
             id="health",
         ),
@@ -410,7 +410,9 @@ def test_history_prints_window_health_or_metric_series(
             "interval_seconds": 600,
             "retention_days": 14,
             "complete": True,
-            "windows": [HISTORY_WINDOW],
+            "windows": [
+                {**HISTORY_WINDOW, "stalls": HISTORY_WINDOW["stalls"] * 20, "stalls_dropped": 17}
+            ],
         },
     )
 

@@ -371,18 +371,19 @@ def skill_archived(instance: ServerInstance, scope: str) -> CommandResult:
     return list_result(
         instance,
         archived,
-        lambda rows: _archived_text(scope, rows),
+        lambda rows: _archived_text(instance, scope, rows),
         project=lambda rows: {**payload.data, "archived": rows},
     )
 
 
-def _archived_text(scope: str, archived: list[dict[str, Any]]) -> str:
+def _archived_text(instance: ServerInstance, scope: str, archived: list[dict[str, Any]]) -> str:
     if not archived:
         return f"no archived skills in {scope}"
     lines = [f"archived skills in {scope}, newest first:"]
     lines.extend(_format_archived(entry) for entry in archived)
-    lines.append(f"restore with: vbot skill restore <archive-id> --scope {scope}")
-    lines.append(f"delete permanently with: vbot skill purge <archive-id> --scope {scope} --yes")
+    options = format_command(("--scope", scope, *target_options(instance)))
+    lines.append(f"restore with: vbot skill restore <archive-id> {options}")
+    lines.append(f"delete permanently with: vbot skill purge <archive-id> {options} --yes")
     return "\n".join(lines)
 
 
@@ -479,7 +480,7 @@ def skill_inventory(instance: ServerInstance) -> CommandResult:
     return grouped_list_result(
         instance,
         groups,
-        lambda page: _format_inventory(page, has_skills=bool(groups["skills"])),
+        lambda page: _format_inventory(instance, page, has_skills=bool(groups["skills"])),
     )
 
 
@@ -814,7 +815,7 @@ def _format_archived(entry: Mapping[str, Any]) -> str:
     )
 
 
-def _format_inventory(data: object, *, has_skills: bool = False) -> str:
+def _format_inventory(instance: ServerInstance, data: object, *, has_skills: bool = False) -> str:
     """Render the manager inventory payload as deterministic plain text."""
 
     if not isinstance(data, dict):
@@ -832,7 +833,11 @@ def _format_inventory(data: object, *, has_skills: bool = False) -> str:
     archived = _records(data.get("archived"))
     if archived:
         lines.append("")
-        lines.append("archived skills (restore with: vbot skill restore <archive-id> --scope ...):")
+        target = format_command(target_options(instance))
+        lines.append(
+            "archived skills (restore with: "
+            f"vbot skill restore <archive-id> --scope <scope> {target}):"
+        )
         lines.extend(
             f"{_format_archived(entry)}; scope: {_string_or_default(entry.get('scope'), '?')}"
             for entry in archived

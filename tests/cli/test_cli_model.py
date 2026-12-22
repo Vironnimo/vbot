@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from cli import model_management
+from cli._recovery import format_command, target_options
 from cli.server_management import ServerInstance
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
@@ -259,7 +260,8 @@ def test_model_refresh_refreshes_the_model_database(
     result: dict[str, Any],
     shown: list[str],
 ) -> None:
-    rpc.reply("model.refresh_db", result)
+    count = 1 if provider else 2
+    rpc.reply("model.refresh_db", {**result, "invalid_entry_count": count})
 
     code, out, _err = run_cli("model", "refresh", *provider)
 
@@ -267,6 +269,10 @@ def test_model_refresh_refreshes_the_model_database(
     assert rpc.calls == [("model.refresh_db", params)]
     for text in shown:
         assert text in out
+    code, payload, _ = run_cli("model", "refresh", *provider, "--json")
+    report = json.loads(payload)
+    assert code == 0 and report["result"]["invalid_entry_count"] == count
+    assert report["warnings"][0] in out and str(count) in report["warnings"][0]
 
 
 @pytest.mark.parametrize(
@@ -305,9 +311,11 @@ def test_model_forget_wire_facts(
     assert out.splitlines() == [shown]
 
 
+@pytest.mark.parametrize("selected", [(), ("openrouter",)])
 def test_model_refresh_fails_and_names_the_providers_it_skipped(
-    rpc: FakeRpc, run_cli: RunCli
+    rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance, selected: tuple[str, ...]
 ) -> None:
+    failed = ["openrouter:api-key", "openrouter:second"]
     rpc.reply(
         "model.refresh_db",
         {
@@ -316,18 +324,21 @@ def test_model_refresh_fails_and_names_the_providers_it_skipped(
             "errors": [
                 {
                     "provider_id": "openrouter",
-                    "connection_id": "openrouter:api-key",
+                    "connection_id": connection,
                     "error": "503 upstream down",
                 }
+                for connection in failed
             ],
         },
     )
-
-    code, out, _err = run_cli("model", "refresh")
-
-    assert code == 1
-    for text in ("1", "25", "openrouter:api-key"):
-        assert text in out
+    options = target_options(instance)
+    code, out, _err = run_cli("model", "refresh", *selected)
+    assert code == 1 and "25" in out
+    for connection in failed:
+        assert format_command(("vbot", "provider", "status", connection, *options)) in out
+    assert format_command(("vbot", "model", "refresh", *selected, *options)) in out
+    code, payload, _ = run_cli("model", "refresh", *selected, "--json")
+    assert code == 1 and json.loads(payload)["error"]["message"] == out.strip()
 
 
 def test_model_favorites_change_one_model_across_connections(rpc: FakeRpc, run_cli: RunCli) -> None:

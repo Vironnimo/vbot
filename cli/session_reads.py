@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -317,26 +318,37 @@ def session_usage(
         return _session_list_failure(payload.to_command_result(), json_output)
     data = dict(payload.data)
     rows = data.get("sessions")
-    if not isinstance(rows, list) or not isinstance(data.get("total"), dict):
-        return _failure(instance, "RPC result missing Session usage totals", json_output)
+    requested = set(session_ids)
+    if (
+        not isinstance(rows, list)
+        or len(rows) != len(requested)
+        or not all(isinstance(row, dict) and _valid_usage_row(row) for row in rows)
+        or {row["session_id"] for row in rows} != requested
+        or type(data.get("session_count")) is not int
+        or data["session_count"] < len(requested)
+        or not _valid_usage_totals(data.get("total"))
+    ):
+        return _failure(
+            instance,
+            "The server returned incomplete or invalid Session usage. "
+            "Repeat the read and check that the CLI and server versions match.",
+            json_output,
+        )
     if json_output:
         return _success(instance, json.dumps({"ok": True, **data}, ensure_ascii=True))
     lines = [
         f"Usage for {len(rows)} selected Sessions; "
-        f"{data.get('session_count', '?')} distinct Sessions including Sub-Agents"
+        f"{data['session_count']} distinct Sessions including Sub-Agents"
     ]
     lines.append(
         "Note: own Runs only; inherited history is excluded. "
         "Costs are USD; estimates are API equivalents, not subscription invoices."
     )
     for row in rows:
-        lines.append(f"Session {_text(row.get('session_id'))} ({_text(row.get('agent_address'))}):")
-        lines.append("  own: " + _usage_line(row.get("session", {})))
-        lines.append(
-            f"  Sub-Agents ({row.get('subagent_count', 0)}): "
-            + _usage_line(row.get("subagents", {}))
-        )
-        lines.append("  tree total: " + _usage_line(row.get("total", {})))
+        lines.append(f"Session {_text(row['session_id'])} ({_text(row['agent_address'])}):")
+        lines.append("  own: " + _usage_line(row["session"]))
+        lines.append(f"  Sub-Agents ({row['subagent_count']}): " + _usage_line(row["subagents"]))
+        lines.append("  tree total: " + _usage_line(row["total"]))
     lines.append("Combined total (each Session counted once): " + _usage_line(data["total"]))
     message = "\n".join(lines)
     if len(message) + 1 > SESSION_TEXT_BUDGET:
@@ -507,10 +519,43 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
     return "\n".join(lines)
 
 
+def _valid_usage_row(row: JsonObject) -> bool:
+    return (
+        isinstance(row.get("session_id"), str)
+        and isinstance(row.get("agent_address"), str)
+        and type(row.get("subagent_count")) is int
+        and row["subagent_count"] >= 0
+        and all(_valid_usage_totals(row.get(key)) for key in ("session", "subagents", "total"))
+    )
+
+
+def _valid_usage_totals(totals: object) -> bool:
+    if not isinstance(totals, dict):
+        return False
+    for key in ("input_tokens", "output_tokens"):
+        if type(totals.get(key)) is not int or totals[key] < 0:
+            return False
+    for key in (
+        "unpriced_calls",
+        "unreported_calls",
+        "estimated_input_tokens",
+        "estimated_output_tokens",
+    ):
+        if key in totals and (type(totals[key]) is not int or totals[key] < 0):
+            return False
+    for key in ("cost_usd", "reported_cost_usd", "estimated_cost_usd"):
+        amount = totals.get(key)
+        if amount is not None and (
+            type(amount) not in (int, float) or not 0 <= amount <= sys.float_info.max
+        ):
+            return False
+    return True
+
+
 def _usage_line(totals: JsonObject) -> str:
     line = (
-        f"input={totals.get('input_tokens', 0)} tokens; "
-        f"output={totals.get('output_tokens', 0)} tokens; "
+        f"input={totals['input_tokens']} tokens; "
+        f"output={totals['output_tokens']} tokens; "
         f"cost={_usd(totals.get('cost_usd'))}"
     )
     line += (

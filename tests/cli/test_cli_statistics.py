@@ -272,6 +272,27 @@ def test_statistics_overlapping_runs_keep_the_exact_interval(rpc: FakeRpc, run_c
     assert rpc.calls[-1][1] == {**bounds, "limit": 1, "offset": 1}
 
 
+def test_statistics_first_text_page_keeps_the_default_limit_and_interval(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rows = [{"run_id": f"run-{i}", "session_id": "s" * 40} for i in range(200)]
+    rpc.reply("statistics.run_activity", {"total_runs": len(rows), "runs": rows})
+    args = (
+        "statistics",
+        "run-activity",
+        "--since",
+        "2026-06-01T13:00Z",
+        "--until",
+        "2026-06-01T14:00Z",
+    )
+    code, out, _ = run_cli(*args)
+    assert code == 0 and len(out) <= 10_000
+    assert run_cli(*args, "--limit", "200")[1] == out
+    shown = sum(line.startswith("  run-") for line in out.splitlines())
+    assert 0 < shown < len(rows)
+    assert f"Next: vbot {' '.join(args)} --offset {shown} --limit 200" in out
+
+
 def test_statistics_run_activity_detects_drift_and_keeps_oversized_runs_reachable(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
