@@ -310,8 +310,9 @@ async def test_schedule_overview_counts_runs_by_start_window(manager):
         ("week_old", 200, "completed", "schedule_a"),
         ("days_old", 72, "failed", "schedule_a"),
         ("still_running", 30, None, "schedule_a"),
-        ("hours_old", 5, "completed", "schedule_a"),
         ("recent_failure", 2, "interrupted", "schedule_b"),
+        ("hours_old", 5, "completed", "schedule_a"),
+        ("future", -1, "failed", "schedule_b"),
         ("foreign", 1, "completed", "other_schedule"),
     ]
     for run_id, hours, status, schedule in plan:
@@ -325,15 +326,30 @@ async def test_schedule_overview_counts_runs_by_start_window(manager):
         run.created_at = (now - timedelta(hours=hours)).isoformat()
         await manager.start_run(run)
         if status is not None:
-            timing = {**_summary(run_id).timing, "duration_ms": 1000 * hours}
+            timing = {**_summary(run_id).timing, "duration_ms": 1000 * abs(hours)}
             await manager.finish_run(run, status, {"timing": timing}, completion_reason=None)
 
-    overview = manager.notifications.schedule_overview(
-        ["schedule_a", "schedule_b"],
-        day_since=now - timedelta(days=1),
-        week_since=now - timedelta(days=7),
-        timeline_limit=1,
-    )
+    ids = ["schedule_a", "schedule_b"]
+
+    def report(limit, at=now):
+        return manager.notifications.schedule_overview(
+            ids,
+            day_since=at - timedelta(days=1),
+            week_since=at - timedelta(days=7),
+            now=at,
+            timeline_limit=limit,
+        )
+
+    overview = report(1)
+    assert report(2)["next_before"] is None
+    assert report(3, now + timedelta(hours=1))["summary"]["day"]["failed"] == 1
+    before = overview["next_before"]
+    assert before == overview["runs"][0]["run_key"]
+    for failed_only, expected in [(False, "hours_old"), (True, "days_old")]:
+        older = manager.notifications.recent_schedule_runs(
+            ids, before=before, failed_only=failed_only, limit=1
+        )
+        assert older["runs"][0]["run_id"] == expected
 
     assert overview["summary"] == {
         "day": {

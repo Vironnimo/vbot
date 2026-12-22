@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.agents import AGENT_FORMAT_VERSION
 from core.archive import _purge, _restore, _retention
@@ -90,8 +90,11 @@ def show(
         and isinstance(workspace.get("path"), str)
         else None
     )
+    retention_days, unknown = _retention_days(services)
     return ArchiveEntryDetail(
-        listing=listing(services, entry, _retention_days(services)[0]),
+        listing=listing(services, entry, retention_days),
+        retention_days=retention_days,
+        retention_unknown=unknown,
         sessions=ledger.members(entry.entry_key, limit=session_limit, offset=session_offset),
         files=files,
         restore=_restore.check(services, entry_id, None),
@@ -124,7 +127,8 @@ def _restores_session_access(services: ArchiveServices, entry: ArchiveEntry) -> 
 def listing(
     services: ArchiveServices, entry: ArchiveEntry, retention_days: int | None
 ) -> ArchiveListing:
-    reason = _not_restorable_reason(services, entry)
+    members = private_agent_facts(entry)
+    reason = _not_restorable_reason(services, entry, members)
     return ArchiveListing(
         entry,
         _label(entry),
@@ -133,6 +137,7 @@ def listing(
         _retention.purge_at(entry, retention_days),
         _purge.may_hold_user_folders(entry),
         _restore.accepts_target_id(entry),
+        tuple(members or ()),
     )
 
 
@@ -143,7 +148,9 @@ def _label(entry: ArchiveEntry) -> str:
     return entry.subject_title or entry.subject_id
 
 
-def _not_restorable_reason(services: ArchiveServices, entry: ArchiveEntry) -> str | None:
+def _not_restorable_reason(
+    services: ArchiveServices, entry: ArchiveEntry, members: list[dict[str, Any]] | None
+) -> str | None:
     """Why a list already knows an entry cannot be restored, from cheap facts only."""
     if entry.kind not in _restore.RESTORABLE_KINDS:
         return "kind_not_restorable"
@@ -152,7 +159,6 @@ def _not_restorable_reason(services: ArchiveServices, entry: ArchiveEntry) -> st
     if entry.kind not in _FORMAT_VERSIONS:
         return None
     version = _FORMAT_VERSIONS[entry.kind]
-    members = private_agent_facts(entry)
     if members is None:
         return "payload_invalid"
     for record in (entry.facts, *members):

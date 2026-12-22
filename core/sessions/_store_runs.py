@@ -804,6 +804,11 @@ def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> 
             },
         ),
     )
+    # Recovery and Auto-Resume selection can be separated by another restart.
+    connection.execute(
+        "UPDATE runs SET pre_recovery_activity_at = ? WHERE run_key = ?",
+        (pre_recovery_activity_at, row["run_key"]),
+    )
     return RecoveredRun(
         address=address,
         run_id=run_id,
@@ -811,7 +816,6 @@ def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> 
         started_at=started_at,
         iteration_count=iterations,
         unanswered_approval=_store_values.approval_wait(row["approval_wait_json"]),
-        pre_recovery_activity_at=pre_recovery_activity_at,
     )
 
 

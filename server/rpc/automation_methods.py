@@ -281,6 +281,7 @@ async def _cron_overview(state: Any, params: JsonObject) -> JsonObject:
             [job.id for job in jobs],
             day_since=now - _OVERVIEW_DAY,
             week_since=now - _OVERVIEW_WEEK,
+            now=now,
         )
     except Exception as error:
         raise _map_expected_error(error) from error
@@ -291,6 +292,8 @@ async def _cron_overview(state: Any, params: JsonObject) -> JsonObject:
             "since": format_canonical_timestamp(now - _OVERVIEW_DAY),
             "until": format_canonical_timestamp(now + _OVERVIEW_DAY),
             "runs": history["runs"],
+            "runs_truncated": history["next_before"] is not None,
+            "next_before": history["next_before"],
             "fires": upcoming["fires"],
         },
         "upcoming": upcoming["upcoming"],

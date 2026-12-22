@@ -42,7 +42,7 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
     if source == "codex":
         data = [
             {"type": "session_meta", "payload": {"id": "s", "cwd": "/old"}},
-            {"type": "event_msg", "payload": {"type": "user_message", "message": "duplicate"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": user["content"]}},
             {"type": "response_item", "payload": {"type": "message", **user}},
             {
                 "type": "response_item",
@@ -133,6 +133,7 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
     session = reader.read(source, "s", path=str(path))
     messages = session.messages()
     assert "Zürich 東京" in str(messages[0].content)
+    assert sum(message.role == "user" for message in messages) == 1
     assert "test-output" in "\n".join(str(m.content) for m in messages)
     assert "old_shell" in "\n".join(str(m.content) for m in messages)
     assert all(
@@ -143,6 +144,23 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
     assert all(m.external_history and m.external_history["raw"] for m in messages)
     assert import_transition_note(messages) is not None
     assert path.read_bytes() == before
+
+
+def test_codex_keeps_unmirrored_messages_in_file_order(tmp_path: Path) -> None:
+    rows = [
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "question"}},
+        {"type": "response_item", "payload": {"type": "reasoning", "summary": "summary"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "message": "reply"}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "question"}},
+        {
+            "type": "response_item",
+            "payload": {"type": "message", "role": "user", "content": "question"},
+        },
+    ]
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    entries = ExternalHistory().read("codex", "s", path=str(path)).entries
+    assert [entry.raw for entry in entries] == [*rows[:3], rows[4]]
 
 
 @pytest.mark.parametrize(

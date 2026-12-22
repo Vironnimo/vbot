@@ -307,6 +307,15 @@ def cron_report(
                 )
             if upcoming.get("incomplete"):
                 lines.append("Note: The schedule projection is incomplete.")
+            timeline = data.get("timeline")
+            if isinstance(timeline, dict) and timeline.get("runs_truncated"):
+                history = format_command(
+                    ("vbot", "automation", "runs", "--failed", *target_options(instance))
+                )
+                warning = f"The timeline omits older Runs. To check failures, run {history}"
+                if all_rows:
+                    return _cron_error(instance, warning, as_json, partial=data)
+                lines.append(warning)
     if not lines:
         return _cron_error(
             instance, f"The server returned no valid Automation {command} report.", as_json
@@ -425,6 +434,8 @@ def cron_runs(
         params["failed_only"] = True
     method = "automation.runs" if job_id is not None else "automation.recent_runs"
     rows: list[dict[str, Any]] = []
+    seen = {before} if before is not None else set()
+    previous: tuple[str, int] | None = None
     while True:
         payload = _rpc_call(instance, method, params)
         if not payload.ok:
@@ -438,7 +449,7 @@ def cron_runs(
             or following < 1
             or not page
             or following != page[-1].get("run_key")
-            or (before is not None and following >= before)
+            or following in seen
         ):
             return _cron_error(
                 instance, "The server returned an invalid Run history continuation.", as_json
@@ -451,14 +462,22 @@ def cron_runs(
                     "Update the server to read all Runs.",
                     as_json,
                 )
-            previous = before
             for row in page:
                 key = row.get("run_key")
-                if type(key) is not int or key < 1 or (previous is not None and key >= previous):
+                # The key breaks equal start times and need not decrease across different times.
+                started = row.get("started_at", "")
+                if (
+                    type(key) is not int
+                    or key < 1
+                    or key in seen
+                    or not isinstance(started, str)
+                    or (previous is not None and (started, key) >= previous)
+                ):
                     return _cron_error(
                         instance, "The server returned Run keys out of order.", as_json
                     )
-                previous = key
+                previous = (started, key)
+                seen.add(key)
         rows.extend(page)
         if not all_pages or following is None:
             break

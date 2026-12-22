@@ -333,7 +333,7 @@ describe('ArchiveEntriesPanel', () => {
   );
 
   it('adopts that automatic deletion is paused while vBot cannot read the period', async () => {
-    // Settings still report the default period; only the list knows vBot cannot read it.
+    // Settings still report the default period.
     archiveRetention.days = 30;
     const kept = entry({ ...CODER, purge_at: null });
     listMock
@@ -359,6 +359,15 @@ describe('ArchiveEntriesPanel', () => {
     await waitForCondition(() => !archiveRetention.unknown);
     expect(archiveDeletionNotice()).toBe(
       t('archive.deleteNotice.days', { days: 30 }),
+    );
+    showMock.mockResolvedValue({
+      ...detailOf(kept),
+      retention_unknown: true,
+      retention_days: null,
+    });
+    row('e-coder').querySelector('.archive-row__main').click();
+    await waitForCondition(() =>
+      document.body.textContent.includes(t('archive.detail.retentionUnknown')),
     );
   });
 

@@ -467,6 +467,7 @@ def import_metadata(session: ExternalSession) -> dict[str, Any]:
         "source": session.source,
         "session_id": session.id,
         "path": session.path,
+        "title": session.title,
         "cwd": session.cwd,
         "digest": digest,
     }

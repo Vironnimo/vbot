@@ -71,6 +71,7 @@ class _RetryOwner:
     on_restart: Callable[[], None] | None
     on_packet: Callable[[], None] | None
     on_payload: PayloadObserver | None
+    active: bool = True
 
 
 _retry_owner: ContextVar[_RetryOwner | None] = ContextVar("retry_owner", default=None)
@@ -135,6 +136,7 @@ def caller_owns_retries(
         try:
             yield
         finally:
+            scope.active = False
             scope.on_payload = None
             scope.on_packet = None
             scope.on_restart = None
@@ -214,7 +216,7 @@ async def retry_async[T](
         The last retryable exception if all retries are exhausted. Every
         ``VBotError`` carries this loop's one-based ``attempts_made`` count.
     """
-    if _retry_owner.get() is not None:
+    if (owner := _retry_owner.get()) is not None and owner.active:
         max_retries = 0
     last_error: Exception | None = None
 

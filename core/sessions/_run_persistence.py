@@ -33,12 +33,6 @@ class SessionRunPersistence:
     ) -> None:
         self._store = store
         self._completion_read = completion_read
-        self._recovered_activity_at: dict[str, str] = {}
-
-    @property
-    def recovered_activity_at(self) -> dict[str, str]:
-        """Pre-recovery activity timestamps captured during ``recover_interrupted_runs``."""
-        return dict(self._recovered_activity_at)
 
     def recover_interrupted_runs(self) -> list[JsonObject]:
         """Settle the Runs a previous process left running, each with its terminal line.
@@ -47,10 +41,7 @@ class SessionRunPersistence:
         Returns the approval requests those Runs waited for, which nobody answered.
         """
         unanswered: list[JsonObject] = []
-        self._recovered_activity_at.clear()
         for run in self._store.execution.recover_interrupted_runs():
-            if run.pre_recovery_activity_at is not None:
-                self._recovered_activity_at[run.run_id] = run.pre_recovery_activity_at
             address = run.address
             project = "" if address.project_id is None else f" project={address.project_id}"
             _LOGGER.warning(

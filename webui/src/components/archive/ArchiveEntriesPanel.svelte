@@ -672,7 +672,9 @@
       error={detailError}
       notFound={detailNotFound}
       {busy}
-      {retentionDays}
+      retentionDays={detail?.retention_unknown
+        ? RETENTION_UNKNOWN
+        : detail?.retention_days}
       agentNames={names.agentNames}
       projectNames={names.projectNames}
       onBack={() => navigation.up([])}

@@ -292,6 +292,17 @@ async def test_group_archive_payload_names_the_private_agents(tmp_path: Path) ->
     shown = await rpc_result(state, "archive.show", entry_id=archived.entry_id)
     assert listed["entries"][0]["private_agents"] == [{"agent_id": "worker", "name": "Worker"}]
     assert shown["entry"]["private_agents"] == listed["entries"][0]["private_agents"]
+    assert (shown["retention_days"], shown["retention_unknown"]) == (30, False)
+    ledger = state.runtime.sessions.archive_ledger
+    original = ledger.entry(archived.entry_id)
+    assert original is not None
+    ledger.update_facts(original.entry_key, {"private_agents": [{"name": "Worker"}]})
+    listed = await rpc_result(state, "archive.list")
+    shown = await rpc_result(state, "archive.show", entry_id=archived.entry_id)
+    for item in (listed["entries"][0], shown["entry"]):
+        assert item["private_agents"] == []
+        assert not item["restorable"] and item["not_restorable_reason"] == "payload_invalid"
+    ledger.update_facts(original.entry_key, original.facts)
     restored = await rpc_result(
         state, "archive.restore", entry_id=archived.entry_id, target_id="renamed"
     )

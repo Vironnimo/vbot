@@ -192,7 +192,7 @@ class ArchiveListing:
     ``restorable`` is decided from the entry's kind, state, recorded payload
     format and whether its payload trees exist; a restore still runs the full
     check (:meth:`ArchiveService.restore_check`). ``purge_at`` is when the
-    retention period ends for the entry, ``None`` when retention never deletes it.
+    retention period ends, ``None`` when unavailable or never due.
     ``may_hold_user_folders`` marks an entry that may hold folders the user owns:
     neither retention nor a purge of every matching entry deletes it.
     ``accepts_target_id`` tells whether a restore may name a new id: an Agent or
@@ -206,6 +206,7 @@ class ArchiveListing:
     purge_at: str | None = None
     may_hold_user_folders: bool = False
     accepts_target_id: bool = False
+    private_agents: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,6 +242,8 @@ class ArchiveEntryDetail:
     user_folders: tuple[ArchiveTree, ...] = ()
     external_workspace: str | None = None
     restores_access: bool | None = None
+    retention_days: int | None = None
+    retention_unknown: bool = False
 
 
 __all__ = [

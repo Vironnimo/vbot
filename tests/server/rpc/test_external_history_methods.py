@@ -44,6 +44,17 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
     assert [saved[0].content, saved[-1].content] == ["hello\ufffd", "prior answer"]
     assert saved[0].external_history["raw"]["content"] == "hello\ud800"
     assert all(m.external_history["source"] == "hermes" for m in saved)
+    source = json.loads(path.read_text(encoding="utf-8"))
+    previous = result["session_id"]
+    for field, value in [("title", "source"), ("cwd", "/new"), ("title", "s")]:
+        source["session"][field] = value
+        path.write_text(json.dumps(source), encoding="utf-8")
+        imported = await rpc_result(state, "external.import_session", **params)
+        assert imported["session_id"] != previous
+        previous = imported["session_id"]
+        metadata = state.runtime.chat_sessions.get_metadata(SessionAddress(None, "coder", previous))
+        assert metadata["title"] == source["session"]["title"]
+        assert metadata["external_import"][field] == value
     error = await rpc_error(
         state, "external.import_session", **{**params, "source_session_id": "missing"}
     )

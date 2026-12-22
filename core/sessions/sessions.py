@@ -888,7 +888,6 @@ class ChatSessionManager:
         return self._store.execution.claim_auto_resume_candidates(
             enabled=enabled,
             max_age_seconds=max_age_seconds,
-            recovered_activity_at=self._runs.recovered_activity_at,
             now_iso=now_iso,
         )
 

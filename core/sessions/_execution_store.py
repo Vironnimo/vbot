@@ -708,7 +708,6 @@ class SessionExecutionStore:
         *,
         enabled: bool,
         max_age_seconds: float,
-        recovered_activity_at: Mapping[str, str] = {},
         now_iso: str | None = None,
     ) -> AutoResumeRecoverySnapshot:
         return self._store._execute_write(
@@ -716,7 +715,6 @@ class SessionExecutionStore:
                 connection,
                 enabled=enabled,
                 max_age_seconds=max_age_seconds,
-                recovered_activity_at=recovered_activity_at,
                 now_iso=now_iso,
             )
         )

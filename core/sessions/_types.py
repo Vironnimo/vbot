@@ -428,8 +428,6 @@ class RecoveredRun:
     iteration_count: int
     #: The approval request the Run waited for when the process stopped.
     unanswered_approval: JsonObject | None = None
-    #: The Session's last durable activity before restart recovery touched it.
-    pre_recovery_activity_at: str | None = None
 
 
 @dataclass(frozen=True)

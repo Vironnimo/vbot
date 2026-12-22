@@ -121,6 +121,7 @@ class SessionNotifications:
         *,
         day_since: datetime,
         week_since: datetime,
+        now: datetime,
         timeline_limit: int = 1000,
     ) -> JsonObject:
         """Run counts of the given Automations since two instants, and the Runs of the day.
@@ -128,17 +129,21 @@ class SessionNotifications:
         ``summary`` counts Runs by start since ``day_since`` and ``week_since``
         (status counts and the mean duration of finished Runs) plus the Runs
         still running. ``runs`` lists all active Runs and up to ``timeline_limit``
-        finished Runs started since ``day_since``, newest start first.
+        finished Runs started from ``day_since`` through ``now``, newest start first.
+        A non-null ``next_before`` continues finished history via recent_schedule_runs.
         """
         from core.sessions import _store_notifications
         from core.utils.timestamps import format_canonical_timestamp
 
+        if timeline_limit < 1:
+            raise ValueError("Invalid schedule timeline limit")
         return self._store._read(
             lambda db: _store_notifications.schedule_overview(
                 db,
                 schedule_ids,
                 day_since=format_canonical_timestamp(day_since),
                 week_since=format_canonical_timestamp(week_since),
+                now=format_canonical_timestamp(now),
                 timeline_limit=timeline_limit,
             )
         )

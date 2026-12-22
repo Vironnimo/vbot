@@ -251,6 +251,18 @@ def test_archive_list_says_when_the_retention_period_cannot_be_read(
         "automatically until the setting can be read; 'vbot doctor settings' shows the "
         "problem in settings.json"
     ) in err
+    rpc.reply(
+        "archive.show",
+        {
+            "entry": AGENT_ENTRY | {"purge_at": None},
+            "sessions": [],
+            "session_count": 0,
+            "retention_days": None,
+            "retention_unknown": True,
+        },
+    )
+    code, _, detail_error = run_cli("archive", "show", str(AGENT_ENTRY["entry_id"]))
+    assert code == 0 and "archive.retention_days" in detail_error
 
 
 def test_archive_list_all_follows_every_page(rpc: FakeRpc, run_cli: RunCli) -> None:

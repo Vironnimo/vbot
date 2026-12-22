@@ -146,6 +146,7 @@ class TemporaryFileManager:
         self._lock = RLock()
         self._path_locks: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
         self._sweeper_task: asyncio.Task[None] | None = None
+        self._restart_requested = False
         # Set by ``stop`` so an in-flight background sweep ends between files.
         self._stopping = Event()
 
@@ -298,7 +299,10 @@ class TemporaryFileManager:
         and no periodic cleanup starts.
         """
         if self._sweeper_task is not None and not self._sweeper_task.done():
+            if self._stopping.is_set():
+                self._restart_requested = True
             return
+        self._restart_requested = False
         self._stopping.clear()
         try:
             asyncio.get_running_loop()
@@ -309,12 +313,18 @@ class TemporaryFileManager:
             self._sweep_loop(),
             name="temporary-files-sweep",
         )
+        self._sweeper_task.add_done_callback(self._sweep_finished)
+
+    def _sweep_finished(self, task: asyncio.Task[None]) -> None:
+        if self._sweeper_task is task and self._restart_requested:
+            self.start()
 
     def stop(self) -> None:
         """Stop periodic cleanup without finishing producer-owned leases.
 
         An in-flight background sweep ends after its current file.
         """
+        self._restart_requested = False
         if self._stopping.is_set():
             return
         self._stopping.set()

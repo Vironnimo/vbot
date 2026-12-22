@@ -21,6 +21,11 @@ from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
 DEFAULT_LIST_LIMIT = 50
+_RETENTION_UNKNOWN = (
+    "vBot cannot read the archive.retention_days setting, so it deletes no archive "
+    "entry automatically until the setting can be read; 'vbot doctor settings' shows "
+    "the problem in settings.json",
+)
 _PURGE_IDS_MAX = 100  # archive.purge's limit for an explicit list
 _NEW_ID_PLACEHOLDERS = {
     "agent": "<new-agent-id>",
@@ -99,20 +104,11 @@ def archive_list(
             *target_options(instance),
         )
         lines.append(f"next page: {format_command(command)}")
-    attention = (
-        (
-            "vBot cannot read the archive.retention_days setting, so it deletes no archive "
-            "entry automatically until the setting can be read; 'vbot doctor settings' shows "
-            "the problem in settings.json",
-        )
-        if retention_unknown
-        else ()
-    )
     return CommandResult(
         ok=True,
         message="\n".join(lines),
         instance=instance,
-        attention=attention,
+        attention=_RETENTION_UNKNOWN if retention_unknown else (),
         data={
             "retention_days": retention_days,
             "retention_unknown": retention_unknown,
@@ -174,7 +170,15 @@ def archive_show(
         if current >= total or not all_pages:
             break
     data = public_fields(
-        payload.data, "entry", "session_count", "files", "details", "restore", "restores_access"
+        payload.data,
+        "entry",
+        "session_count",
+        "files",
+        "details",
+        "restore",
+        "restores_access",
+        "retention_days",
+        "retention_unknown",
     )
     data["sessions"] = members
     data["next_offset"] = current if current < total else None
@@ -191,7 +195,13 @@ def archive_show(
             *target_options(instance),
         )
         message += "\nNext: " + format_command(command)
-    return CommandResult(True, message, instance, data=data)
+    return CommandResult(
+        True,
+        message,
+        instance,
+        data=data,
+        attention=_RETENTION_UNKNOWN if data.get("retention_unknown") is True else (),
+    )
 
 
 def archive_restore(
