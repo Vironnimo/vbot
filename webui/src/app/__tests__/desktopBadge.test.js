@@ -10,14 +10,6 @@ vi.mock('$lib/desktopBridge.js', () => ({ setDesktopTaskbarBadge }));
 
 import { createBadgeHarness } from './desktopBadge.support.svelte.js';
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 const settle = async () => {
   flushSync();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -56,21 +48,25 @@ describe('Desktop taskbar badge', () => {
     expect(setDesktopTaskbarBadge.mock.calls).toEqual([[2], [3], [2]]);
   });
 
-  it('ends at the latest count when counts change during a call', async () => {
-    const first = deferred();
-    setDesktopTaskbarBadge.mockReturnValueOnce(first.promise);
-    harness = createBadgeHarness({ attended: 1 });
-    await settle();
+  it.each([true, false])(
+    'ends at the latest count when an earlier call succeeds: %s',
+    async (success) => {
+      const first = Promise.withResolvers();
+      setDesktopTaskbarBadge.mockReturnValueOnce(first.promise);
+      harness = createBadgeHarness({ attended: 1 });
+      await settle();
 
-    harness.counts.attended = 4;
-    await settle();
-    harness.counts.attended = 5;
-    await settle();
-    first.resolve({});
-    await settle();
+      harness.counts.attended = 4;
+      await settle();
+      harness.counts.attended = 5;
+      await settle();
+      if (success) first.resolve({});
+      else first.reject(new Error('bridge gone'));
+      await settle();
 
-    expect(setDesktopTaskbarBadge.mock.calls).toEqual([[1], [5]]);
-  });
+      expect(setDesktopTaskbarBadge.mock.calls).toEqual([[1], [5]]);
+    },
+  );
 
   it('sends a count again after a failed call and nothing without the capability', async () => {
     setDesktopTaskbarBadge.mockRejectedValueOnce(new Error('bridge gone'));
@@ -94,5 +90,19 @@ describe('Desktop taskbar badge', () => {
     harness.dispose();
     harness = null;
     expect(setDesktopTaskbarBadge).toHaveBeenLastCalledWith(0);
+  });
+
+  it('clears a pending badge after disposal instead of publishing a queued count', async () => {
+    const call = Promise.withResolvers();
+    setDesktopTaskbarBadge.mockReturnValueOnce(call.promise);
+    harness = createBadgeHarness({ attended: 2 });
+    await settle();
+    harness.counts.attended = 4;
+    await settle();
+    harness.dispose();
+    harness = null;
+    call.resolve({});
+    await settle();
+    expect(setDesktopTaskbarBadge.mock.calls).toEqual([[2], [0]]);
   });
 });
