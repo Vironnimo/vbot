@@ -131,18 +131,39 @@ def _lists(numbering: Element, w: str) -> dict[str, _DecimalList]:
     return lists
 
 
+def _style_numbers(styles: Element, w: str) -> dict[str, Element]:
+    """The first numPr in a basedOn chain wins, including an explicit numId 0."""
+    numbers = {}
+    parents = {}
+    for style in styles.findall(w + "style"):
+        if not (key := style.get(w + "styleId")):
+            continue
+        number = style.find(f"{w}pPr/{w}numPr")
+        if number is not None:
+            numbers[key] = number
+        elif parent := _value(style, w, "basedOn"):
+            parents[key] = parent
+
+    # Consume each link once. A cycle ends at an already consumed link.
+    while parents:
+        child, parent = parents.popitem()
+        chain = [child]
+        while parent in parents:
+            chain.append(parent)
+            parent = parents.pop(parent)
+        if parent in numbers:
+            for child in chain:
+                numbers[child] = numbers[parent]
+    return numbers
+
+
 def paragraphs(
     root: Element, numbering: Element | None, styles: Element | None
 ) -> Iterator[tuple[str, bool]]:
     """Yield each paragraph once, flagging omissions for the search result."""
     w = _STRICT if root.tag == _STRICT + "document" else _TRANSITIONAL
     lists = _lists(numbering, w) if numbering is not None else {}
-    style_numbers: dict[str, Element] = {}
-    if styles is not None:
-        for style in styles.findall(w + "style"):
-            number = style.find(f"{w}pPr/{w}numPr")
-            if number is not None:
-                style_numbers[style.get(w + "styleId", "")] = number
+    style_numbers = _style_numbers(styles, w) if styles is not None else {}
     skip = {w + "p", w + "pPr", w + "rPr"}
     controls = {
         w + "tab": "\t",
