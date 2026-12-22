@@ -34,6 +34,7 @@ import {
   normalizeTargets,
   normalizeTaskModelSettings,
   parseJsonFieldValue,
+  parseNumberFieldValue,
   reconcileDependentOptions,
   stringifyJsonFieldValue,
   targetsForBinding,
@@ -142,13 +143,9 @@ export function createTaskModelEditor({
   // True once the target lists have loaded.
   let loaded = $state(false);
   let saving = $state(false);
-  // Per-field JSON parse errors keyed by `${taskType}::${field.name}`. The
-  // binding is never updated with an invalid value; this map only drives the
-  // inline error message under the textarea.
-  let jsonErrors = $state({});
-  // Keep the user's JSON formatting while it still represents the binding.
-  // Invalid text remains a draft until the user can complete it.
-  let jsonDrafts = $state({});
+  // Key drafts by the exact route, then field. A fallback's route starts
+  // with the primary task name but has its own drafts and errors.
+  let optionDrafts = $state({});
   let autoSaveArmed = $state(false);
   // A queued target reload waits here while the user is actively editing,
   // since a reload replaces the available option controls.
@@ -352,7 +349,7 @@ export function createTaskModelEditor({
 
   function loadNewTargetSchema(taskType, target) {
     schemasByType = { ...schemasByType, [taskType]: [] };
-    clearJsonEdits(taskType);
+    delete optionDrafts[taskType];
     return loadSchema(taskType, target);
   }
 
@@ -457,26 +454,32 @@ export function createTaskModelEditor({
     }
   }
 
-  // An emptied JSON field clears its stored value; invalid text is kept only
-  // in the textarea, with its error.
+  // Invalid text stays in the field with its error, outside the binding.
   function handleOptionInput(taskType, field, event) {
-    if (field.type === JSON_OPTION_TYPE) {
+    if (field.type === JSON_OPTION_TYPE || field.type === 'number') {
       const text = event.currentTarget.value;
-      const { value, error } = parseJsonFieldValue(text);
-      jsonDrafts = {
-        ...jsonDrafts,
-        [jsonKey(taskType, field)]: {
-          text,
-          encodedValue: JSON.stringify(value),
-        },
+      const { value, error } =
+        field.type === JSON_OPTION_TYPE
+          ? parseJsonFieldValue(text)
+          : parseNumberFieldValue(text, event.currentTarget.validity?.badInput);
+      optionDrafts[taskType] ??= {};
+      optionDrafts[taskType][field.name] = {
+        text,
+        error,
+        encodedValue: JSON.stringify(value),
       };
-      setJsonError(taskType, field, error);
       if (error === '') {
         setOption(taskType, field, value);
       }
       return;
     }
-    setOption(taskType, field, valueFromOptionField(field, event));
+    setOption(
+      taskType,
+      field,
+      field.type === 'boolean'
+        ? event.currentTarget.checked === true
+        : event.currentTarget.value,
+    );
   }
 
   // `undefined` removes the option, so the target's default applies.
@@ -501,24 +504,9 @@ export function createTaskModelEditor({
 
   function resetOptions(taskType) {
     writeBinding(taskType, { ...binding(taskType), options: {} });
-    clearJsonEdits(taskType);
+    delete optionDrafts[taskType];
     onError('');
     markEdit();
-  }
-
-  function valueFromOptionField(field, event) {
-    if (field.type === 'boolean') {
-      return event.currentTarget.checked === true;
-    }
-    if (field.type === 'number') {
-      const value = event.currentTarget.value;
-      if (value === '') {
-        return '';
-      }
-      const numberValue = Number(value);
-      return Number.isFinite(numberValue) ? numberValue : value;
-    }
-    return event.currentTarget.value;
   }
 
   function binding(taskType) {
@@ -556,7 +544,7 @@ export function createTaskModelEditor({
       finishSchemaRead(key);
       schemaErrors.delete(key);
       delete schemasByType[key];
-      clearJsonEdits(key);
+      delete optionDrafts[key];
     }
   }
 
@@ -689,7 +677,10 @@ export function createTaskModelEditor({
   }
 
   function canReset(taskType) {
-    return Object.keys(binding(taskType).options).length > 0;
+    return (
+      Object.keys(binding(taskType).options).length > 0 ||
+      Object.values(optionDrafts[taskType] ?? {}).some((draft) => draft.error)
+    );
   }
 
   function fieldChoices(taskType, field) {
@@ -702,15 +693,14 @@ export function createTaskModelEditor({
 
   function optionValue(taskType, field) {
     const value = binding(taskType).options[field.name];
+    const draft = optionDrafts[taskType]?.[field.name];
+    if (
+      draft &&
+      (draft.error || draft.encodedValue === JSON.stringify(value))
+    ) {
+      return draft.text;
+    }
     if (field.type === JSON_OPTION_TYPE) {
-      const key = jsonKey(taskType, field);
-      const draft = jsonDrafts[key];
-      if (
-        draft &&
-        (jsonErrors[key] || draft.encodedValue === JSON.stringify(value))
-      ) {
-        return draft.text;
-      }
       return stringifyJsonFieldValue(value ?? field.default);
     }
     return value ?? field.default ?? '';
@@ -731,30 +721,11 @@ export function createTaskModelEditor({
     setOption(taskType, field, choice === '' ? undefined : choice === 'true');
   }
 
-  function jsonKey(taskType, field) {
-    return `${taskType}::${field.name}`;
-  }
-
-  function jsonError(taskType, field) {
-    return jsonErrors[jsonKey(taskType, field)] ?? '';
-  }
-
-  function setJsonError(taskType, field, message) {
-    const key = jsonKey(taskType, field);
-    const nextErrors = { ...jsonErrors };
-    if (message) {
-      nextErrors[key] = message;
-    } else {
-      delete nextErrors[key];
-    }
-    jsonErrors = nextErrors;
-  }
-
-  function clearJsonEdits(taskType) {
-    const prefix = `${taskType}::`;
-    const keep = ([key]) => !key.startsWith(prefix);
-    jsonErrors = Object.fromEntries(Object.entries(jsonErrors).filter(keep));
-    jsonDrafts = Object.fromEntries(Object.entries(jsonDrafts).filter(keep));
+  function optionError(taskType, field) {
+    const error = optionDrafts[taskType]?.[field.name]?.error;
+    return error && field.type === JSON_OPTION_TYPE
+      ? t('settings.specializedModels.jsonInvalid', { error })
+      : (error ?? '');
   }
 
   return {
@@ -791,7 +762,7 @@ export function createTaskModelEditor({
     hasBooleanDefault,
     booleanChoice,
     setBooleanChoice,
-    jsonError,
+    optionError,
     setTarget,
     setOption,
     handleOptionInput,

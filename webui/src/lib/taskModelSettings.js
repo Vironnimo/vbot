@@ -15,6 +15,27 @@ export const JSON_OPTION_TYPE = 'json';
 // server, which the Settings UI completes and browses there.
 const SERVER_PATH_KINDS = new Set(['directory', 'file', 'any']);
 
+// Large integers can round on parse, or serialize as a different integer.
+// Only trust values beyond the safe range when the source token survives.
+function exactOptionNumber(value, source) {
+  return (
+    Number.isFinite(value) &&
+    (Math.abs(value) <= Number.MAX_SAFE_INTEGER ||
+      (/^-?\d+$/.test(source) && String(value) === source))
+  );
+}
+
+export function parseNumberFieldValue(text, badInput) {
+  if (!badInput && text === '') return { value: '', error: '' };
+  const value = Number(text);
+  return !badInput && exactOptionNumber(value, text)
+    ? { value, error: '' }
+    : {
+        value: undefined,
+        error: t('settings.specializedModels.numberInvalid'),
+      };
+}
+
 // Result of parsing a JSON field's text input. The Settings UI keeps the
 // last valid value in the binding and shows the error message inline;
 // when ``error`` is non-empty, ``value`` is ``undefined`` and the binding
@@ -24,7 +45,15 @@ export function parseJsonFieldValue(text) {
     return { value: undefined, error: '' };
   }
   try {
-    return { value: JSON.parse(text), error: '' };
+    const parsed = JSON.parse(text, (_key, value, context) => {
+      if (
+        typeof value === 'number' &&
+        !exactOptionNumber(value, context?.source)
+      )
+        throw new Error(t('settings.specializedModels.numberInvalid'));
+      return value;
+    });
+    return { value: parsed, error: '' };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { value: undefined, error: message };

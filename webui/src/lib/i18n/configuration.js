@@ -842,6 +842,8 @@ export default Object.freeze({
   'settings.specializedModels.booleanOn': 'On',
   'settings.specializedModels.booleanOff': 'Off',
   'settings.specializedModels.jsonInvalid': 'Invalid JSON: {error}',
+  'settings.specializedModels.numberInvalid':
+    'This number cannot be saved exactly. Use a smaller value.',
   'settings.specializedModels.decision': 'Decision model',
   'settings.specializedModels.decisionHelp':
     'Answers the questions of the classify Tool: a probability of yes, one of the given options, or a level on a scale.',
