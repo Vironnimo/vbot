@@ -53,10 +53,9 @@ from ._command_types import (
 )
 from ._interpreter_host import DEFAULT_WORKERS, HostedObject, InterpreterHost
 
-# A log file larger than both windows together is read only at its start and its
-# end at restart recovery: cleaning runs at about 28 MB/s (2026-10-16), and the
-# transcript keeps at most COMMAND_HEAD_CHARS of the start and COMMAND_TAIL_CHARS
-# of the end. Its line count is then the count of line feeds.
+# For ordinary large logs clean only two windows: cleaning runs at about
+# 28 MB/s (2026-10-16). Fall back to streaming the whole file through the live
+# cleaner when the encoding or a line crossing a window needs more context.
 _RECOVERY_HEAD_BYTES = 256 * 1024
 _RECOVERY_TAIL_BYTES = 4 * 1024 * 1024
 _RECOVERY_CHUNK_BYTES = 64 * 1024
@@ -311,30 +310,38 @@ async def read_log(
     """The transcript of the log file *path*, cleaned on *host* as the output was.
 
     The file holds every byte the command wrote while the server that ran it
-    lived. A file larger than the recovery windows is read only at its start
-    and its end, and its line count is the count of its line feeds. None when
-    the file cannot be read or *host* is closed.
+    lived. None when the file cannot be read or *host* is closed.
     """
     try:
         status = await run_blocking(os.stat, path)
         size = status.st_size
-        if size <= _RECOVERY_HEAD_BYTES + _RECOVERY_TAIL_BYTES:
-            transcript = await _clean_range(host, path, 0, size, run_blocking)
+        if size > _RECOVERY_HEAD_BYTES + _RECOVERY_TAIL_BYTES:
+            lines = await run_blocking(_plain_line_count, path)
         else:
+            lines = None
+        if lines is not None:
             head = await _clean_range(host, path, 0, _RECOVERY_HEAD_BYTES, run_blocking)
             tail = await _clean_range(
                 host, path, size - _RECOVERY_TAIL_BYTES, _RECOVERY_TAIL_BYTES, run_blocking
             )
-            lines = await run_blocking(_count_lines, path)
-            transcript = CommandTranscript(
-                head=head.head,
-                tail=tail.tail,
-                # Lines between the windows were left out, also when no line feed counts them.
-                total_lines=max(lines, len(head.head) + len(tail.tail) + 1),
-                head_cut=head.head_cut,
-                tail_cut=tail.tail_cut,
-                inferred_encoding=head.inferred_encoding or tail.inferred_encoding,
-            )
+            # Never publish a boundary fragment. Redraws can leave an entire
+            # window in its local head, including the final status line.
+            if (
+                head.total_lines > len(head.head)
+                and tail.tail
+                and tail.total_lines > len(tail.tail)
+                and lines > len(head.head) + len(tail.tail)
+            ):
+                transcript = CommandTranscript(
+                    head=head.head,
+                    tail=tail.tail,
+                    total_lines=lines,
+                    head_cut=head.head_cut,
+                    tail_cut=tail.tail_cut,
+                    inferred_encoding=head.inferred_encoding or tail.inferred_encoding,
+                )
+                return LogSnapshot(transcript, status.st_mtime)
+        transcript = await _clean_range(host, path, 0, size, run_blocking)
     except OSError, RuntimeError:
         return None
     return LogSnapshot(transcript, status.st_mtime)
@@ -381,15 +388,20 @@ def _read_at(fd: int, offset: int, size: int) -> bytes:
     return os.read(fd, size)
 
 
-def _count_lines(path: Path) -> int:
-    """The lines of *path*: its line feeds, and a last line without one."""
+def _plain_line_count(path: Path) -> int | None:
+    """Count LF only when the byte stream establishes complete decoded lines."""
     lines = 0
     last = b""
     with path.open("rb") as file:
         while chunk := file.read(1024 * 1024):
+            # UTF-16 (even mid-stream) can carry 0x0a inside a non-LF
+            # character. Check both BOM bytes separately across chunk edges.
+            if b"\x00" in chunk or b"\xff" in chunk or b"\xfe" in chunk:
+                return None
             lines += chunk.count(b"\n")
             last = chunk[-1:]
-    return lines + (1 if last and last != b"\n" else 0)
+    # A trailing fragment can vanish after control/escape processing.
+    return lines if last == b"\n" else None
 
 
 class _Uncleaned:

@@ -159,6 +159,33 @@ async def test_invalid_utf8_can_use_windows_ansi_without_changing_utf_or_raw_log
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"\xff\xfe" + ("Status 上\n" * 5000).encode("utf-16-le"),
+        b"\xfe\xff" + ("Status 上\n" * 5000).rstrip().encode("utf-16-be"),
+        b"header\n" * 5000 + (b"x" * 1024 + b"\r\x1b[K") * 70 + b"finished\n",
+    ],
+    ids=["utf16-le", "utf16-be-no-lf", "redrawn"],
+)
+async def test_large_log_recovery_matches_the_streaming_cleaner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: bytes
+) -> None:
+    path = tmp_path / "command.log"
+    path.write_bytes(raw)
+    host = InterpreterHost.in_process()
+    try:
+        whole = await command_output_module.read_log(host, path, run_blocking=run_inline)
+        monkeypatch.setattr(command_output_module, "_RECOVERY_HEAD_BYTES", 4096)
+        monkeypatch.setattr(command_output_module, "_RECOVERY_TAIL_BYTES", 65_536)
+        windowed = await command_output_module.read_log(host, path, run_blocking=run_inline)
+        assert whole is not None and windowed == whole
+        assert path.read_bytes() == raw
+    finally:
+        host.close()
+
+
+@pytest.mark.asyncio
 async def test_cancelling_log_recovery_closes_a_just_opened_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
