@@ -333,6 +333,36 @@ Management-only rows describe the retained CLI interface. Agents see the discove
 | `The subscription request ended because another request unsubscribed this resource.` | A concurrent unsubscribe can end a subscription before or just after its acknowledgement. Its subscribe caller receives `mcp_subscription_ended` without generic retry guidance, so it does not reverse the deliberate unsubscribe. |
 | `The MCP server did not confirm a subscription for this resource.` | A server may acknowledge a stream without accepting its requested URI. `mcp_subscription_ended` distinguishes that outcome from a connection failure and avoids reporting a subscription that cannot deliver the requested updates. |
 
+The MCP guide in `vbot-docs` (`resources/extensions/mcp/docs/usage.md`) is read for setup and diagnosis. Skill routing reasons live in `cli/agent-facing-text.md`.
+
+| Text | Reason |
+|---|---|
+| `For CLI jobs` | CLI jobs have no automatic delivery. Polling advice without the CLI scope invites polling Session calls too. |
+| `If the job lists requests` | A job can wait for user input. Its request list includes other connections too. |
+| `To cancel the job` | Targets one outstanding management job without disconnecting other users of the connection. |
+| `In a Session, once connected` | A 15 s handoff returns a running receipt even while the server can still finish. Connection setup can take longer. The CLI job command cannot read that id. |
+| `The result arrives in this Session automatically.` | The Agent can leave the wait without losing the answer. |
+| `Do not poll or repeat the call.` | Prevents repeated checks and duplicate application effects while the original request runs. |
+| `If the user asks for progress` | Keeps status available on request without inviting a polling loop. |
+| `To request cancellation` | Cancellation is best effort. The stop action is returned only when the Agent has access to the control. |
+| `When the user asks only for a test or diagnosis` | A live diagnostic Run tried to replace a connection after an isolated transport test succeeded (December 2026). A proposed repair lets the user choose. |
+| `Leave the installation` | A test alone does not authorize persistent changes or interruption of unrelated calls. An explicit repair request already authorizes the requested change. |
+| `If the user stops the test` | A late background result can start another Run and tempt the Agent to resume abandoned work. |
+| `A cancellation or timeout` | Local cancellation cannot establish whether a remote change already took effect. |
+| `Inspect application state` | Repeating a timed-out mutation can apply it twice. |
+| `Check status <id>` | The connection can be waiting for input or credentials while the Agent looks for process failures. |
+| `For a failed connection` | Diagnosis and a local process's error tail appear only while the connection is failed. |
+| `Read events <id>` | The event cursor separates new evidence from older startup messages. |
+| `If missed_events is positive` | A bounded event history can omit a transition that current state reveals. |
+| `If test passes but one Tool hangs` | A healthy catalog can coexist with a known server bug. Public search terms keep private call data out of searches. |
+| `If you need to reproduce it` | Limits the effect and duration of any further test. |
+| `A direct app command` | An Agent blamed the client after a direct command succeeded, despite a fault in the server's process launch (December 2026). |
+| `If a test needs a temporary server` | The managed shell command keeps a stop handle. A detached test server left an extra local listener after its Run ended (December 2026). |
+| `When the test ends` | A Run ending or being stopped leaves its background commands running. |
+| `If you cannot stop it` | Missing access to the stop action or failed cleanup must not look like a stopped server. |
+| `Never stop processes by name.` | Killing by executable name risks unsaved work and can stop the shared server, as seen in a live test (December 2026). |
+| `For an authorized repair` | Restarting a failed local server can pick up a repaired installation, but a diagnostic request alone does not authorize the restart. |
+
 ## References
 
 Read these only when your task matches - not by default.
