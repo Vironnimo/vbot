@@ -290,23 +290,18 @@ def test_session_usage_sends_multiple_ids_and_keeps_unknown_costs(
     rpc: FakeRpc, run_cli: RunCli, json_output: bool
 ) -> None:
     unknown = {"input_tokens": 30, "output_tokens": 4, "cost_usd": None, "unpriced_calls": 2}
-    rpc.reply(
-        "statistics.session_usage",
-        {
-            "sessions": [
-                {
-                    "session_id": "one",
-                    "agent_address": "coder",
-                    "session": unknown,
-                    "subagents": {},
-                    "total": unknown,
-                    "subagent_count": 0,
-                }
-            ],
-            "total": unknown,
-            "session_count": 1,
-        },
-    )
+    zero = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}
+    row = {
+        "session_id": "one",
+        "agent_address": "coder",
+        "session": unknown,
+        "subagents": zero,
+        "total": unknown,
+        "subagent_count": 0,
+    }
+    second = {**row, "session_id": "two", "session": zero, "total": zero}
+    report = {"sessions": [row, second], "total": unknown, "session_count": 2}
+    rpc.reply("statistics.session_usage", report)
     code, out, _err = run_cli(
         "session", "usage", "one", "two", *(("--json",) if json_output else ())
     )
@@ -315,6 +310,32 @@ def test_session_usage_sends_multiple_ids_and_keeps_unknown_costs(
         assert json.loads(out)["total"]["cost_usd"] is None
     else:
         assert "input=30 tokens" in out and "cost=unknown" in out and "unpriced calls=2" in out
+
+
+@pytest.mark.parametrize("invalid", [None, {"session": None}, {"subagents": {}}, {"total": None}])
+def test_session_usage_rejects_incomplete_rows_in_both_formats(
+    rpc: FakeRpc, run_cli: RunCli, invalid: dict[str, Any] | None
+) -> None:
+    totals = {"input_tokens": 0, "output_tokens": 0}
+    row = {
+        "session_id": "one",
+        "agent_address": "coder",
+        "subagent_count": 0,
+        "session": totals,
+        "subagents": totals,
+        "total": totals,
+    }
+    rpc.reply(
+        "statistics.session_usage",
+        {
+            "sessions": [None if invalid is None else {**row, **invalid}],
+            "total": totals,
+            "session_count": 1,
+        },
+    )
+    assert run_cli("session", "usage", "one")[0] == 1
+    code, out, _ = run_cli("session", "usage", "one", "--json")
+    assert code == 1 and json.loads(out)["ok"] is False
 
 
 @pytest.mark.parametrize("command", ["show", "usage"])

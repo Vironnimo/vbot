@@ -320,6 +320,10 @@ def _window_health(window: Mapping[str, Any]) -> str:
     metrics = _mapping(window.get("metrics"))
     lag = _mapping(metrics.get("event_loop.lag"))
     gen2 = _mapping(metrics.get("gc.gen2"))
+    stalls = len(_sequence(window.get("stalls")))
+    dropped = window.get("stalls_dropped")
+    if type(dropped) is int and dropped > 0:
+        stalls += dropped
     return (
         f"- {_window_span(window)} "
         f"rss_mb_max={_value_text(gauges_max.get('process.rss_mb'))} "
@@ -327,7 +331,7 @@ def _window_health(window: Mapping[str, Any]) -> str:
         f"runs_active_max={_value_text(gauges_max.get('runs.active'))} "
         f"lag_p99_ms={_value_text(lag.get('p99_ms'))} "
         f"gc_gen2={_value_text(gen2.get('count', 0))}x max_ms={_value_text(gen2.get('max_ms'))} "
-        f"stalls={len(_sequence(window.get('stalls')))}"
+        f"stalls={stalls}"
     )
 
 

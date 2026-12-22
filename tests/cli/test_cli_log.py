@@ -104,6 +104,9 @@ def test_log_read_resumes_at_the_oldest_shown_byte_offset_and_can_read_all(
         assert code == 0 and f"showing {shown} of 3 matching entries; --limit 0 reads all" in out
         assert all(message in out for message in messages[-shown:])
         assert "Next:" not in out
+    code, out, _ = run_cli("log", "read", "test.log", "--limit", "2", "--json")
+    result = json.loads(out)["result"]
+    assert code == 0 and result["entries"] == rows[-2:] and result["next_command"] is None
     rpc.reply("log.read", {"file": "test.log", "entries": rows[:2]})
     rpc.reply("log.read", {"file": "test.log", "entries": rows, "cursor": "first"})
     code, out, _ = run_cli("log", "read", "test.log", "--page-size", "100")
