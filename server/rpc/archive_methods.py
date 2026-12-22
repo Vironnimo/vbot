@@ -286,7 +286,7 @@ def _entry_payload(listing: ArchiveListing) -> JsonObject:
         "accepts_target_id": listing.accepts_target_id,
         "private_agents": [
             {"agent_id": member["agent_id"], "name": member.get("name", member["agent_id"])}
-            for member in entry.facts.get("private_agents") or ()
+            for member in listing.private_agents
         ],
     }
 
@@ -296,6 +296,8 @@ def _detail_payload(detail: ArchiveEntryDetail) -> JsonObject:
     user_folders = {tree.path for tree in detail.user_folders}
     return {
         "entry": _entry_payload(detail.listing),
+        "retention_days": detail.retention_days,
+        "retention_unknown": detail.retention_unknown,
         **(
             {"restores_access": detail.restores_access}
             if detail.restores_access is not None

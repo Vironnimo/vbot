@@ -261,6 +261,12 @@ async def test_an_unreadable_period_deletes_nothing_for_retention_until_it_reads
     caplog.set_level(logging.INFO, logger="vbot.archive")
 
     page = await service.list(ArchiveEntryFilter())
+    detail = await service.show(due)
+    assert (detail.retention_unknown, detail.retention_days, detail.listing.purge_at) == (
+        True,
+        None,
+        None,
+    )
     service.start()
     assert await timer.next_wait() == _retention.FIRST_SWEEP_DELAY_SECONDS
     for _sweep in range(2):
