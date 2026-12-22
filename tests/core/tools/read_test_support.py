@@ -145,18 +145,51 @@ def binary_notice(label: str, *, shell: bool = True) -> str:
     return f"[{label} is a binary file, so it is not shown as text.{inspect}]"
 
 
-def docx_bytes(body_xml: str, *, strict: bool = False) -> bytes:
+def docx_bytes(
+    body_xml: str,
+    *,
+    strict: bool = False,
+    main_part: str = "word/document.xml",
+    target: str | None = None,
+    numbering: str = "",
+    styles: str = "",
+) -> bytes:
     namespace = (
         "http://purl.oclc.org/ooxml/wordprocessingml/main"
         if strict
         else "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     )
     buffer = BytesIO()
+    relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
+    base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr(
-            "word/document.xml",
+            main_part,
             f'<w:document xmlns:w="{namespace}"><w:body>{body_xml}</w:body></w:document>',
         )
+        if target or main_part != "word/document.xml":
+            archive.writestr(
+                "_rels/.rels",
+                f'<Relationships xmlns="{relationships}"><Relationship Id="rId1" '
+                f'Type="{base}/officeDocument" Target="{target or main_part}"/></Relationships>',
+            )
+        if numbering:
+            folder, name = main_part.rsplit("/", 1)
+            archive.writestr(
+                f"{folder}/_rels/{name}.rels",
+                f'<Relationships xmlns="{relationships}"><Relationship Id="rId1" '
+                f'Type="{base}/numbering" Target="positions.xml"/><Relationship Id="rId2" '
+                f'Type="{base}/styles" Target="styles.xml"/></Relationships>',
+            )
+            archive.writestr(
+                f"{folder}/positions.xml",
+                f'<w:numbering xmlns:w="{namespace}">{numbering}</w:numbering>',
+            )
+            if styles:
+                archive.writestr(
+                    f"{folder}/styles.xml",
+                    f'<w:styles xmlns:w="{namespace}">{styles}</w:styles>',
+                )
     return buffer.getvalue()
 
 

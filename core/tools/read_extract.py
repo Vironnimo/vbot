@@ -61,8 +61,10 @@ _MAX_DOCUMENT_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_DOCUMENT_EXTRACTED_SIZE_LABEL = "128 MB"
 _PDF_DECOMPRESSION_LOCK = RLock()
 
-_WORDPROCESSING_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-_STRICT_WORDPROCESSING_NS = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+_OFFICE_RELATIONSHIPS = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+)
 _RELATIONSHIPS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
@@ -194,7 +196,7 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
         budget.consume(len(data))
         return _extract_ipynb(data)
     if kind == "docx":
-        return ExtractedDocument(_extract_docx(data, budget))
+        return _extract_docx(data, budget)
     return _extract_xlsx(data, budget)
 
 
@@ -427,48 +429,61 @@ def _parse_xml(data: bytes) -> ElementTree.Element:
         ) from error
 
 
-def _extract_docx(data: bytes, budget: _ExtractionBudget) -> str:
-    """Collect paragraph text from ``word/document.xml``.
+def _word_targets(data: bytes, owner: str, budget: _ExtractionBudget) -> dict[str, str]:
+    """Resolve only internal package members, relative to their source part."""
+    folder, name = posixpath.split(owner)
+    member = posixpath.join(folder, "_rels", name + ".rels")
+    raw = _read_zip_member(data, member, budget)
+    if raw is None:
+        # Minimal packages may use the conventional paths without a relationships part.
+        return {
+            "officeDocument": "word/document.xml",
+            "numbering": posixpath.join(folder, "numbering.xml"),
+            "styles": posixpath.join(folder, "styles.xml"),
+        }
+    targets = {}
+    for rel in _parse_xml(raw).iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
+        base, _, kind = rel.get("Type", "").rpartition("/")
+        if base not in _OFFICE_RELATIONSHIPS or rel.get("TargetMode", "Internal") != "Internal":
+            continue
+        target = rel.get("Target")
+        if target and ":" not in target and not target.startswith("//"):
+            targets[kind] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
+    return targets
 
-    Paragraphs (``w:p``) become lines; within a paragraph ``w:t`` runs are text,
-    ``w:tab`` is a tab, and ``w:br``/``w:cr`` are newlines. Table cells contain
-    their own paragraphs, so their text is picked up in document order too.
-    """
-    document_xml = _read_zip_member(data, "word/document.xml", budget)
-    if document_xml is None:
-        raise ExtractionError("docx has no word/document.xml", cause="it has no document body")
 
+def _extract_docx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
+    from core.tools._read_word import paragraphs
+
+    body = _word_targets(data, "", budget).get("officeDocument")
+    document_xml = _read_zip_member(data, body, budget) if body else None
+    if not body or document_xml is None:
+        raise ExtractionError("docx has no main document", cause="it has no document body")
     root = _parse_xml(document_xml)
-    paragraphs: list[str] = []
-    namespace = (
-        _STRICT_WORDPROCESSING_NS
-        if root.tag == f"{{{_STRICT_WORDPROCESSING_NS}}}document"
-        else _WORDPROCESSING_NS
-    )
-    paragraph_tag = f"{{{namespace}}}p"
-    skip = {paragraph_tag, f"{{{namespace}}}pPr", f"{{{namespace}}}rPr"}
-    controls = {
-        f"{{{namespace}}}tab": "\t",
-        f"{{{namespace}}}noBreakHyphen": "\u2011",
-        f"{{{namespace}}}br": "\n",
-        f"{{{namespace}}}cr": "\n",
-    }
-    for paragraph in root.iter(paragraph_tag):
-        pieces: list[str] = []
-        # A tab in paragraph properties defines a stop. A paragraph inside a
-        # text box has its own turn. Keep text in other runs such as math.
-        pending = list(reversed(paragraph))
-        while pending:
-            node = pending.pop()
-            if _local_name(node.tag) == "t":
-                pieces.append(node.text or "")
-            elif node.tag in controls:
-                pieces.append(controls[node.tag])
-            elif node.tag not in skip:
-                pending.extend(reversed(node))
-        paragraphs.append("".join(pieces))
+    numbering = styles = None
+    styled = root.find(".//{*}pStyle") is not None
+    numbered = root.find(".//{*}numPr") is not None
+    if styled or numbered:
+        targets = _word_targets(data, body, budget)
 
-    return "\n".join(paragraphs)
+        def part(kind: str) -> ElementTree.Element | None:
+            member = targets.get(kind)
+            raw = _read_zip_member(data, member, budget) if member else None
+            return _parse_xml(raw) if raw is not None else None
+
+        styles = part("styles") if styled else None
+        if numbered or (styles is not None and styles.find(".//{*}numPr") is not None):
+            numbering = part("numbering")
+
+    lines: list[str] = []
+    warning = ""
+    output = _ExtractionBudget()
+    for line, partial in paragraphs(root, numbering, styles):
+        output.consume(len(line.encode("utf-8")) + (1 if lines else 0))
+        lines.append(line)
+        if partial:
+            warning = "Check omitted list markers or formulas in the original Word document."
+    return ExtractedDocument("\n".join(lines), warning)
 
 
 @dataclass

@@ -1283,8 +1283,9 @@ _DOCX_BODY = (
     "<w:r><w:t>Hello</w:t></w:r><w:r><w:t> World</w:t></w:r></w:p>"
     "<w:p><w:r><w:t>Line</w:t><w:tab/><w:t>Two</w:t></w:r></w:p>"
     "<w:p><w:r><w:t>QA</w:t><w:noBreakHyphen/><w:t>42</w:t></w:r></w:p>"
+    '<w:p><w:r><w:t>12</w:t><w:ptab w:alignment="right"/><w:t>34</w:t></w:r></w:p>'
 )
-_WORD = "(Word document)]:\nHello World\nLine\tTwo\nQA\u201142"
+_WORD = "(Word document)]:\nHello World\nLine\tTwo\nQA\u201142\n12\t34"
 _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
 
 
@@ -1296,6 +1297,11 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         # in any case.
         ("report.DOCX", docx_bytes(_DOCX_BODY), _WORD),
         ("strict.docx", docx_bytes(_DOCX_BODY, strict=True), _WORD),
+        (
+            "other.docx",
+            docx_bytes(_DOCX_BODY, main_part="word/main.xml", target="/word/main.xml"),
+            _WORD,
+        ),
         (
             "nb.ipynb",
             ipynb_bytes(),
@@ -1356,6 +1362,7 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
     ids=[
         "docx",
         "strict_docx",
+        "custom_docx_body",
         "ipynb",
         "pdf",
         "pdf_form",
@@ -1374,6 +1381,70 @@ async def test_documents_are_read_as_their_extracted_text(
     result = await read(tmp_path, {"path": name})
 
     assert content(result) == f"[Extracted text from {name} {expected}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_lists_keep_their_own_start_and_restart(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    numbering = (
+        '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="4"/>'
+        '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0">'
+        '<w:startOverride w:val="8"/></w:lvlOverride></w:num>'
+    )
+    styles = (
+        '<w:style w:styleId="Items"><w:pPr><w:numPr><w:numId w:val="2"/>'
+        "</w:numPr></w:pPr></w:style>"
+    )
+    body = (
+        '<w:p><w:pPr><w:pStyle w:val="Items"/></w:pPr><w:r><w:t>North</w:t></w:r></w:p>'
+        + "".join(
+            f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{key}"/>'
+            f"</w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+            for key, text in [(2, "South"), (3, "North"), (3, "South")]
+        )
+    )
+    path = tmp_path / "items.docx"
+    path.write_bytes(
+        docx_bytes(body, main_part="text/main.xml", numbering=numbering, styles=styles)
+    )
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    result = await read(tmp_path, {"path": path.name}, context=ctx)
+    assert content(result).endswith("4. North\n5. South\n8. North\n9. South")
+    matches = await read(tmp_path, {"path": path.name, "pattern": "8. North"}, context=ctx)
+    assert "8. North" in content(matches).splitlines()[-1] and "4. North" not in content(matches)
+    path.write_bytes(
+        docx_bytes(body, numbering=numbering.replace("decimal", "lowerRoman"), styles=styles)
+    )
+    incomplete = await read(tmp_path, {"path": path.name, "pattern": "North"}, context=ctx)
+    assert incomplete["data"]["search_complete"] is False
+    assert "note" in incomplete["data"] and "4. North" not in incomplete["data"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_word_formulas_keep_fraction_bars_and_mark_unsupported_structures(
+    tmp_path: Path,
+) -> None:
+    ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    body = "".join(
+        f'<w:p><w:r><w:t>Scale: </w:t></w:r><m:oMath xmlns:m="{ns}">'
+        f"<m:f><m:num><m:r><m:t>{value}</m:t></m:r></m:num>"
+        "<m:den><m:r><m:t>10</m:t></m:r></m:den></m:f></m:oMath>"
+        "<w:r><w:t> mm</w:t></w:r></w:p>"
+        for value in ("3", "a+b")
+    )
+    path = tmp_path / "scale.docx"
+    path.write_bytes(docx_bytes(body))
+    result = await read(tmp_path, {"path": path.name})
+    assert content(result).endswith("Scale: 3/10 mm\nScale: (a+b)/10 mm")
+    assert "note" not in result["data"]
+    path.write_bytes(docx_bytes(body.replace("m:f>", "m:rad>")))
+    partial = await read(tmp_path, {"path": path.name, "pattern": "310"})
+    assert partial["data"]["search_complete"] is False
+    assert "note" in partial["data"] and "Scale: 310" not in partial["data"]["content"]
 
 
 @pytest.mark.asyncio
@@ -1519,9 +1590,10 @@ async def test_files_without_a_readable_form_get_a_note(
         # Without a NUL byte in its probe, a damaged PDF once streamed as text.
         ("broken.pdf", b"%PDF-1.4 not really a pdf body", "end-of-file marker"),
         ("broken.docx", b"PK\x03\x04 not really a zip \x00 body", "ZIP package"),
+        ("missing.docx", docx_bytes(_DOCX_BODY, target="missing.xml"), "document body"),
         ("locked.pdf", _locked_pdf(), "protected by a password"),
     ],
-    ids=["pdf", "docx", "password_pdf"],
+    ids=["pdf", "docx", "missing_docx_target", "password_pdf"],
 )
 async def test_documents_whose_text_cannot_be_extracted_fail(
     tmp_path: Path, name: str, raw: bytes, problem: str
