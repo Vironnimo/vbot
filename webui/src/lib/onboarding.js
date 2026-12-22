@@ -2,7 +2,6 @@
 import {
   getAddableConnections,
   getProviderItems,
-  getUsableProviderItems,
   isExternalConnection,
   supportsProviderSetup,
 } from './settingsView/providers.js';
@@ -39,9 +38,9 @@ export function pickDefaultOnboardingModel(
   return preferred?.value ?? '';
 }
 
-// Credentials alone do not make a disabled Connection operational.
+// Chat and onboarding offer Model selection at the same point.
 export function isOperational(settings) {
-  return getUsableProviderItems(settings).length > 0;
+  return readySetupProviders(settings).length > 0;
 }
 
 // External enrollment sets usable before the native login succeeds.
