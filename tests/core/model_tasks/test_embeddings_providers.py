@@ -76,12 +76,12 @@ def _encoded_vector(*values: float) -> str:
         pytest.param(["a", "b"], {}, None, {}, id="defaults"),
         # A single text still travels as a one-element array.
         pytest.param(["only"], {"dimensions": None}, None, {}, id="unset-dimensions"),
-        pytest.param(["a"], {"dimensions": 256}, None, {"dimensions": 256}, id="dimensions"),
+        pytest.param(["a"], {"dimensions": 1}, None, {"dimensions": 1}, id="dimensions"),
         pytest.param(
             ["a"],
-            {"dimensions": 256, "extra_options": {"user": "abc", "empty": ""}},
+            {"dimensions": 1, "extra_options": {"user": "abc", "empty": ""}},
             None,
-            {"dimensions": 256, "user": "abc"},
+            {"dimensions": 1, "user": "abc"},
             id="extra-options-merged-without-empty-values",
         ),
         pytest.param(["a"], {}, "search_query", {"input_type": "search_query"}, id="input-type"),
@@ -636,9 +636,9 @@ def _google_vectors(count: int, *, offset: int = 0, tokens: int | None = None) -
         pytest.param({}, None, {}, id="defaults"),
         pytest.param({}, "search_query", {"taskType": "RETRIEVAL_QUERY"}, id="query"),
         pytest.param(
-            {"dimensions": 768, "extra_options": {"title": "Notes"}},
+            {"dimensions": 2, "extra_options": {"title": "Notes"}},
             "search_document",
-            {"taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": 768, "title": "Notes"},
+            {"taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": 2, "title": "Notes"},
             id="document-with-dimensions-and-extra",
         ),
     ],
@@ -672,6 +672,25 @@ async def test_google_embeds_one_native_request_per_text(
     assert response.usage == EmbeddingUsage(
         requests=1, token_reports=1, input_tokens=6, total_tokens=6, input_token_reports=1
     )
+
+
+@pytest.mark.parametrize("wire", ["float", "base64", "google"])
+@respx.mock
+@pytest.mark.asyncio
+async def test_embed_rejects_a_consistent_but_unrequested_dimension(wire: str) -> None:
+    if wire == "google":
+        client = _google_client()
+        route = respx.post(GOOGLE_BATCH_URL).respond(200, json=_google_vectors(2, tokens=6))
+    else:
+        client = _client()
+        vector = _encoded_vector(1, 2) if wire == "base64" else [1.0, 2.0]
+        route = respx.post(OPENROUTER_EMBEDDINGS_URL).respond(
+            200, json={"data": [{"embedding": vector}, {"embedding": vector}]}
+        )
+    with pytest.raises(ProviderError) as raised:
+        await client.embed(["a", "b"], options={"dimensions": 3})
+    assert not raised.value.retryable
+    assert route.call_count == 1
 
 
 @respx.mock
