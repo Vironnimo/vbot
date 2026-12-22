@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from core.database import (
@@ -19,13 +21,13 @@ from core.database import (
     capture_config_backup,
 )
 from core.utils.log_conditions import LoggedConditions
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import OrderedWorker
 
 _LOGGER = logging.getLogger("vbot.database")
 
 CHECK_INTERVAL_SECONDS = 300.0
 
-_WORKERS = BoundedWorkerPool(name="config-backups", max_workers=1)
+_WORKER = OrderedWorker(name="config-backups")
 _FAILURES = LoggedConditions()
 
 
@@ -49,9 +51,12 @@ class ConfigBackupSchedule:
         self._task = asyncio.get_running_loop().create_task(self._run(), name="config-backups")
 
     def stop(self) -> None:
-        """Stop checking; a backup in progress still finishes on its worker."""
-        if self._task is not None:
-            self._task.cancel()
+        """Synchronous shutdown queues a final check behind any running capture."""
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with self._report_errors():
+                _WORKER.call(lambda: self._capture("stop"))
 
     async def aclose(self) -> None:
         """Stop checking, then back up a configuration changed since the last check."""
@@ -70,10 +75,16 @@ class ConfigBackupSchedule:
             await _sleep(CHECK_INTERVAL_SECONDS)
 
     async def _check(self, reason: str) -> None:
+        with self._report_errors():
+            await _WORKER.call_async(lambda: self._capture(reason))
+
+    def _capture(self, reason: str) -> None:
+        capture_config_backup(self._data_dir, reason=reason, barrier=self._barrier)
+
+    @contextmanager
+    def _report_errors(self) -> Iterator[None]:
         try:
-            await _WORKERS.run(
-                capture_config_backup, self._data_dir, reason=reason, barrier=self._barrier
-            )
+            yield
         except OperationLockBusyError:
             # A data snapshot or restore runs; the next check backs the change up.
             _LOGGER.debug("Configuration backup deferred: another data-store operation runs")

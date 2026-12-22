@@ -120,8 +120,9 @@ def _saved_settings(data_dir: Path) -> bytes:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("synchronous", [False, True])
 async def test_schedule_compares_against_the_captured_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synchronous: bool
 ) -> None:
     write_bootstrap_marker(tmp_path)
     _write_settings(tmp_path, "Etc/GMT")
@@ -146,7 +147,10 @@ async def test_schedule_compares_against_the_captured_files(
         await asyncio.wait_for(sleeping.wait(), 10)
         prompt.unlink()
     finally:
-        await schedule.aclose()
+        if synchronous:
+            schedule.stop()
+        else:
+            await schedule.aclose()
     latest, first = list_config_backups(tmp_path)
     assert "prompts/example.md" in first.files
     assert "prompts/example.md" not in latest.files
