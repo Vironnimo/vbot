@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 from collections.abc import Callable
@@ -1300,6 +1301,7 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
             ipynb_bytes(),
             "(Jupyter notebook)]:\n# Cell 1 [markdown]\n# Title\nintro\n\n# Cell 2 [code]\n"
             "print('hi')\n\n# Output of cell 2\nsaved text\n\n# Output of cell 2\nvalue42"
+            '\n\n# Output of cell 2\n**East**\n\n# Output of cell 2\n{"ok":false}'
             "\n\n# Output of cell 2\nline 1\nValueError: ProbeSouth"
             "\n\n# Output of cell 2\nOSError: ProbeFallback",
         ),
@@ -1366,6 +1368,53 @@ async def test_documents_are_read_as_their_extracted_text(
     result = await read(tmp_path, {"path": name})
 
     assert content(result) == f"[Extracted text from {name} {expected}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_notebook_search_identifies_unreadable_outputs(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "mixed.ipynb"
+    notebook = json.loads(ipynb_bytes())
+    notebook["cells"][1]["outputs"].append(
+        {"output_type": "display_data", "data": {"image/png": "ignored"}}
+    )
+    path.write_text(json.dumps(notebook), encoding="utf-8")
+    context = replace(make_context(tmp_path), programmatic=programmatic)
+    result = await read(
+        tmp_path, {"path": path.name, "pattern": "East|false|ignored"}, context=context
+    )
+    data = result["data"]
+    assert data["search_complete"] is False and "2" in data["note"]
+    assert "**East**" in data["content"] and '{"ok":false}' in data["content"]
+    assert not any(line.endswith("ignored") for line in data["content"].splitlines())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_spreadsheet_cell_text_does_not_create_rows_or_columns(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "items.xlsx"
+    extra = (
+        '<row><c t="inlineStr"><is><r><t>North&#10;South</t></r>'
+        '<rPh sb="0" eb="1"><t>NO</t></rPh></is></c>'
+        "<c><v>17</v></c></row>"
+        '<row><c t="str"><v>North&#9;South</v></c><c><v>17</v></c></row>'
+        r'<row><c t="str"><v>North\nSouth</v></c><c><v>17</v></c></row>'
+        '<row><c t="str"><v>North</v></c><c t="str"><v>South</v></c><c><v>17</v></c></row>'
+    )
+    path.write_bytes(xlsx_bytes(extra_rows=extra))
+    context = replace(make_context(tmp_path), programmatic=programmatic)
+    expected = [r"North\nSouth", r"North\tSouth", r"North\\nSouth", "North\tSouth"]
+    result = await read(tmp_path, {"path": path.name, "pattern": "South"}, context=context)
+    assert all(f"{name}\t17" in content(result) for name in expected)
+    for offset, name in enumerate(expected, 4):
+        page = await read(
+            tmp_path, {"path": path.name, "offset": offset, "limit": 1}, context=context
+        )
+        assert f"{name}\t17" in content(page)
 
 
 @pytest.mark.asyncio

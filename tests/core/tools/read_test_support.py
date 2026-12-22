@@ -172,7 +172,8 @@ def xlsx_bytes(
     with ZipFile(buffer, "w") as archive:
         archive.writestr(
             "xl/sharedStrings.xml",
-            f'<sst xmlns="{main}"><si><t>Name</t></si><si><t>Age</t></si></sst>',
+            f'<sst xmlns="{main}"><si><t>Name</t><rPh sb="0" eb="4"><t>ネーム</t></rPh></si>'
+            "<si><t>Age</t></si></sst>",
         )
         archive.writestr(
             "xl/worksheets/sheet1.xml",
@@ -211,8 +212,14 @@ def ipynb_bytes() -> bytes:
                     {"output_type": "stream", "name": "stdout", "text": ["saved", " text"]},
                     {
                         "output_type": "execute_result",
-                        "data": {"text/plain": "value42", "image/png": "ignored"},
+                        "data": {
+                            "text/plain": "value42",
+                            "text/markdown": "**value42**",
+                            "image/png": "ignored",
+                        },
                     },
+                    {"output_type": "display_data", "data": {"text/markdown": ["**East**"]}},
+                    {"output_type": "execute_result", "data": {"application/json": {"ok": False}}},
                     {
                         "output_type": "error",
                         "ename": "ValueError",

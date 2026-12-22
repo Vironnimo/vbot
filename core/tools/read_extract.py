@@ -24,6 +24,8 @@ from string import ascii_letters
 from threading import RLock
 from xml.etree import ElementTree
 
+from core.utils.surrogates import replace_lone_surrogates
+
 # Human label per document kind, used in the extraction header the callers build.
 _DOCUMENT_LABELS = {
     "pdf": "PDF document",
@@ -186,7 +188,7 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
         return ExtractedDocument(_extract_pdf(data, budget))
     if kind == "ipynb":
         budget.consume(len(data))
-        return ExtractedDocument(_extract_ipynb(data))
+        return _extract_ipynb(data)
     if kind == "docx":
         return ExtractedDocument(_extract_docx(data, budget))
     return _extract_xlsx(data, budget)
@@ -278,11 +280,22 @@ def _notebook_error(output: dict[str, object]) -> str:
     return ": ".join(part for part in parts if part)
 
 
-def _extract_ipynb(data: bytes) -> str:
+def _notebook_result(bundle: dict[str, object]) -> str:
+    """Select a single stored representation without decoding binary output."""
+    for mime in ("text/plain", "text/markdown"):
+        text = _notebook_text(bundle.get(mime))
+        if text.strip():
+            return text
+    if "application/json" in bundle:
+        return json.dumps(bundle["application/json"], ensure_ascii=False, separators=(",", ":"))
+    return ""
+
+
+def _extract_ipynb(data: bytes) -> ExtractedDocument:
     """Render a notebook as ``# Cell N [type]`` blocks joined by blank lines."""
     try:
         document = json.loads(data)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise ExtractionError(
             f"cannot parse notebook: {error}", cause="its notebook JSON is invalid"
         ) from error
@@ -295,12 +308,20 @@ def _extract_ipynb(data: bytes) -> str:
         raise ExtractionError("notebook has no cells array")
 
     blocks: list[str] = []
+    missing = _Unreadable()
+    output_budget = _ExtractionBudget()
+
+    def add_block(block: str) -> None:
+        block = replace_lone_surrogates(block)
+        output_budget.consume(len(block.encode("utf-8")) + (2 if blocks else 0))
+        blocks.append(block)
+
     for index, cell in enumerate(cells, start=1):
         if not isinstance(cell, dict):
             continue
         cell_type = cell.get("cell_type", "unknown")
         source = _notebook_text(cell.get("source"))
-        blocks.append(f"# Cell {index} [{cell_type}]\n{source}")
+        add_block(f"# Cell {index} [{cell_type}]\n{source}")
         outputs = cell.get("outputs")
         if not isinstance(outputs, list):
             continue
@@ -312,13 +333,20 @@ def _extract_ipynb(data: bytes) -> str:
             elif output.get("output_type") == "error":
                 text = _notebook_error(output)
             elif isinstance(bundle := output.get("data"), dict):
-                text = _notebook_text(bundle.get("text/plain"))
+                text = _notebook_result(bundle)
+                if not text and bundle.keys() - {"text/plain", "text/markdown"}:
+                    missing.add(f"cell {index}")
             else:
                 continue
             if text:
-                blocks.append(f"# Output of cell {index}\n{text}")
+                add_block(f"# Output of cell {index}\n{text}")
 
-    return "\n\n".join(blocks)
+    warning = ""
+    if missing.count:
+        warning = (
+            f"Skipped notebook outputs without a readable representation ({missing.summary()})."
+        )
+    return ExtractedDocument("\n\n".join(blocks), warning)
 
 
 def _read_zip_member(data: bytes, member: str, budget: _ExtractionBudget) -> bytes | None:
@@ -463,22 +491,24 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     return ExtractedDocument("\n\n".join(rendered_sheets), warning)
 
 
+def _spreadsheet_text(item: ElementTree.Element) -> str:
+    """The cell's text runs exclude pronunciation guides inside rPh."""
+    pieces: list[str] = []
+    for child in item:
+        if _local_name(child.tag) == "t":
+            pieces.append(child.text or "")
+        elif _local_name(child.tag) == "r":
+            pieces.extend(node.text or "" for node in child if _local_name(node.tag) == "t")
+    return "".join(pieces)
+
+
 def _load_shared_strings(data: bytes, budget: _ExtractionBudget) -> list[str]:
     """Read the workbook's shared-string table (cell text is stored once there)."""
     member = _read_zip_member(data, "xl/sharedStrings.xml", budget)
     if member is None:
         return []
 
-    root = _parse_xml(member)
-    strings: list[str] = []
-    for item in root:
-        if _local_name(item.tag) != "si":
-            continue
-        # An <si> is either a single <t> or rich-text runs each holding a <t>.
-        strings.append(
-            "".join(node.text or "" for node in item.iter() if _local_name(node.tag) == "t")
-        )
-    return strings
+    return [_spreadsheet_text(item) for item in _parse_xml(member) if _local_name(item.tag) == "si"]
 
 
 def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[tuple[str, str]]:
@@ -590,6 +620,14 @@ def _render_row_cells(
         if value is None:
             invalid.add(f"{sheet_name}!{address}")
             value = ""
+        # Rows and columns are separated by actual line breaks and tabs.
+        # Escape a literal backslash too, so "A\nB" and two lines stay distinct.
+        value = (
+            value.replace("\\", "\\\\")
+            .replace("\t", "\\t")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+        )
         output.consume(len(value.encode("utf-8")))
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
@@ -610,14 +648,14 @@ def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | No
     value = ""
     inline = ""
     formula = ""
-    for node in cell.iter():
+    for node in cell:
         tag = _local_name(node.tag)
         if tag == "v":
             value = node.text or ""
         elif tag == "f":
             formula = node.text or ""
-        elif tag == "t":
-            inline += node.text or ""
+        elif tag == "is":
+            inline = _spreadsheet_text(node)
 
     if not value and formula:
         return "=" + formula
