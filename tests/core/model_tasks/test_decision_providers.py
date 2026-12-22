@@ -520,36 +520,16 @@ async def test_google_decisions_translates_ids_criteria_answers_and_usage(feedba
 @pytest.mark.asyncio
 @respx.mock
 @pytest.mark.parametrize(
-    "blocked",
+    ("status", "block"),
     [
-        httpx.Response(
-            400,
-            json={
-                "error": {"code": "safety", "message": "Request blocked (harmful content)."},
-                "usage": {
-                    "total_input_tokens": 12,
-                    "total_output_tokens": 0,
-                    "total_cached_tokens": 4,
-                },
-            },
-        ),
-        httpx.Response(
-            200,
-            json={
-                "answers": {},
-                "prompt_feedback": {"block_reason": "prohibited_content"},
-                "usage": {
-                    "total_input_tokens": 12,
-                    "total_output_tokens": 0,
-                    "total_cached_tokens": 4,
-                },
-            },
-        ),
+        (400, {"error": {"code": "safety", "message": "Request blocked (harmful content)."}}),
+        (200, {"answers": {}, "prompt_feedback": {"block_reason": "prohibited_content"}}),
     ],
-    ids=["http-400", "prompt-feedback"],
 )
-async def test_a_google_input_block_declines_every_question_without_retry(blocked):
-    route = respx.post(_GOOGLE_URL).mock(return_value=blocked)
+@pytest.mark.parametrize("cached", [4, None])
+async def test_a_google_input_block_declines_every_question_without_retry(status, block, cached):
+    usage = {"total_input_tokens": 12, "total_output_tokens": 0, "total_cached_tokens": cached}
+    route = respx.post(_GOOGLE_URL).respond(status, json={**block, "usage": usage})
     questions = [
         {"id": "a", "type": "noul", "instructions": "Harmful?"},
         {"id": "b", "type": "score", "instructions": "How bad?", "criteria": ["Low", "High"]},
@@ -560,5 +540,5 @@ async def test_a_google_input_block_declines_every_question_without_retry(blocke
     assert result["answers"] == {"a": {"type": "refusal"}, "b": {"type": "refusal"}}
     assert result["usage"]["input_tokens"] == 12
     assert result["usage"]["output_tokens"] == 0
-    assert result["usage"]["cache_read_tokens"] == 4
+    assert result["usage"].get("cache_read_tokens") == cached
     assert route.call_count == 1
