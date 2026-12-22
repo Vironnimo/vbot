@@ -28,7 +28,7 @@ from core.channels.adapter import (
     RouteFacts,
     bound_whatsapp_target,
 )
-from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
+from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError, ExpiredMediaError
 from core.channels.engine import ChannelConversationEngine
 from core.channels.state import ChannelStateStore
 from core.utils.ids import new_id
@@ -299,6 +299,8 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                     await process.stdin.drain()
                 response = await future
             if not response.get("ok"):
+                if payload["action"] == "download" and response.get("error") == "media_expired":
+                    raise ExpiredMediaError("WhatsApp media expired. Please resend the file.")
                 raise ChannelError(
                     "WhatsApp operation failed; check connection and attachment size",
                     possibly_delivered=response.get("possibly_delivered") is True,
@@ -340,7 +342,18 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
             and event.get("account") == self._account
             and isinstance(event.get("id"), str)
         ):
-            await self.receive(self.self_facts(event["id"]), event, allowed_chat_id="self")
+            quote = event.get("quote")
+            rendered = None
+            if (
+                isinstance(quote, str)
+                and quote.strip()
+                and not self._engine.is_sensitive_input_text(quote)
+            ):
+                original = json.dumps(quote, ensure_ascii=False)
+                rendered = f"{event.get('text') or ''}\n[quoted-message] {original}"
+            await self.receive(
+                self.self_facts(event["id"]), event, allowed_chat_id="self", rendered_text=rendered
+            )
 
     @override
     async def ensure_outbound_session(

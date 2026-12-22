@@ -153,7 +153,12 @@ class NetworkChannelAdapter(ChannelAdapter):
         return await self._engine.ensure_channel_session(replace(facts, thread_id=thread_id))
 
     async def receive(
-        self, facts: ConversationFacts, raw: dict[str, Any], *, allowed_chat_id: str | None = None
+        self,
+        facts: ConversationFacts,
+        raw: dict[str, Any],
+        *,
+        allowed_chat_id: str | None = None,
+        rendered_text: str | None = None,
     ) -> None:
         public_chat = allowed_chat_id or facts.chat_id
         if public_chat not in self._config.allowed_chat_ids:
@@ -177,11 +182,14 @@ class NetworkChannelAdapter(ChannelAdapter):
                     for file in raw["files"]
                 )
                 admitted = await self._engine.handle_inbound_media(
-                    facts, messages, companion_text=raw.get("text") or None
+                    facts,
+                    messages,
+                    companion_text=raw.get("text") or None,
+                    rendered_companion=rendered_text,
                 )
             elif raw.get("text"):
                 admitted = await self._engine.handle_inbound_text(
-                    facts, raw["text"], raw_message=raw
+                    facts, raw["text"], raw_message=raw, rendered_text=rendered_text
                 )
             else:
                 return
