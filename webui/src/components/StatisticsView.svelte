@@ -28,6 +28,7 @@
     STATISTICS_RANGES,
     STATISTICS_TABS,
     formatDateTime,
+    formatSeriesDate,
     isStatisticsRange,
     statisticsReportSelection,
     statisticsTabForPlace,
@@ -432,6 +433,18 @@
             ? t('statistics.period.activeHelp')
             : t('statistics.range.hint', { timezone: timeZone })}
         />
+        {#if range !== 'period' && entry?.report?.window?.since}
+          <span class="stats-toolbar__meta view-toolbar__meta">
+            {t('statistics.range.since', {
+              time: formatSeriesDate(
+                entry.report.window.since,
+                'hour',
+                locale,
+                { long: true },
+              ),
+            })}
+          </span>
+        {/if}
       </div>
       <div class="stats-toolbar__status view-toolbar__actions">
         <span class="stats-toolbar__meta view-toolbar__meta" role="status">

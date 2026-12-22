@@ -358,7 +358,12 @@ describe('statisticsView charts', () => {
         hours.map(({ hour_start }) =>
           formatSeriesDate(hour_start, 'hour', 'en'),
         ),
-      ).toEqual(['2:00 AM', '2:00 AM', '3:00 AM']);
+      ).toEqual(['2:00 AM GMT+2', '2:00 AM GMT+1', '3:00 AM']);
+      expect(
+        formatSeriesDate(hours[0].hour_start, 'hour', 'en', { long: true }),
+      ).not.toBe(
+        formatSeriesDate(hours[1].hour_start, 'hour', 'en', { long: true }),
+      );
     } finally {
       setApplicationTimeZone('UTC');
     }
