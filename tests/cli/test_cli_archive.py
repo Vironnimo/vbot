@@ -251,18 +251,24 @@ def test_archive_list_says_when_the_retention_period_cannot_be_read(
         "automatically until the setting can be read; 'vbot doctor settings' shows the "
         "problem in settings.json"
     ) in err
-    rpc.reply(
-        "archive.show",
-        {
-            "entry": AGENT_ENTRY | {"purge_at": None},
-            "sessions": [],
-            "session_count": 0,
-            "retention_days": None,
-            "retention_unknown": True,
-        },
-    )
-    code, _, detail_error = run_cli("archive", "show", str(AGENT_ENTRY["entry_id"]))
+    detail = {
+        "entry": AGENT_ENTRY | {"purge_at": None},
+        "sessions": [],
+        "session_count": 0,
+        "retention_days": None,
+    }
+    command = ("archive", "show", str(AGENT_ENTRY["entry_id"]))
+    rpc.reply("archive.show", {**detail, "retention_unknown": False})
+    rpc.reply("archive.show", {**detail, "retention_unknown": True})
+    code, unlimited, _ = run_cli(*command, "--output", "plain")
+    assert code == 0 and "purge_at: -" in unlimited
+    code, plain, _ = run_cli(*command, "--output", "plain")
+    assert code == 0 and "purge_at: unknown" in plain
+    code, _, detail_error = run_cli(*command)
     assert code == 0 and "archive.retention_days" in detail_error
+    code, out, _ = run_cli(*command, "--json")
+    document = json.loads(out)
+    assert code == 0 and document["result"]["retention_unknown"] and document["warnings"]
 
 
 def test_archive_list_all_follows_every_page(rpc: FakeRpc, run_cli: RunCli) -> None:
@@ -288,6 +294,16 @@ def test_archive_list_all_follows_every_page(rpc: FakeRpc, run_cli: RunCli) -> N
     ]
 
 
+def test_archive_list_all_refuses_to_mix_unknown_and_unlimited_retention(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    page = {"entries": [AGENT_ENTRY | {"purge_at": None}], "retention_days": None}
+    rpc.reply("archive.list", {**page, "retention_unknown": True, "next_cursor": CURSOR})
+    rpc.reply("archive.list", {**page, "retention_unknown": False, "next_cursor": None})
+    code, out, _ = run_cli("archive", "list", "--all", "--json")
+    assert code == 1 and not json.loads(out)["ok"]
+
+
 def test_archive_list_all_stops_when_the_starting_cursor_repeats(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
@@ -301,11 +317,14 @@ def test_archive_list_all_stops_when_the_starting_cursor_repeats(
 
 def test_an_empty_archive_says_so(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("archive.list", {"entries": [], "next_cursor": None, "retention_days": 30})
+    rpc.reply("archive.list", {"entries": [], "next_cursor": None, "retention_unknown": True})
 
     code, out, _err = run_cli("archive", "list")
 
     assert code == 0
     assert out == "no archive entries\n"
+    code, out, _ = run_cli("archive", "list", "--output", "plain")
+    assert code == 0 and "no archive entries" in out and "paused" in out
 
 
 def test_archive_show_prints_facts_sessions_files_and_the_restore_check(
