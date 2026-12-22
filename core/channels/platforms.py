@@ -170,6 +170,13 @@ class ChannelPlatforms:
             path = ".".join(str(part) for part in error.path)
             # Validation errors can contain secret values; expose the path and
             # failed rule, never the rejected instance.
+            if error.validator == "required" and isinstance(error.instance, dict):
+                missing = [
+                    f"{path}.{name}" if path else name
+                    for name in error.validator_value
+                    if name not in error.instance
+                ]
+                raise ChannelConfigError(f"Missing required Channel settings: {', '.join(missing)}")
             raise ChannelConfigError(
                 f"Channel settings{'.' + path if path else ''}: {error.validator} validation failed"
             )

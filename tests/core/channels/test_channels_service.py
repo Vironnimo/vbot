@@ -690,7 +690,10 @@ async def test_registered_platform_validates_settings_without_claiming_other_own
     owner = object()
     schema = {
         "type": "object",
-        "properties": {"homeserver": {"type": "string"}},
+        "properties": {
+            "homeserver": {"type": "string"},
+            "options": {"type": "object", "required": ["width", "height"]},
+        },
         "required": ["homeserver"],
     }
     try:
@@ -703,8 +706,15 @@ async def test_registered_platform_validates_settings_without_claiming_other_own
         )
         schema["required"] = []
         config = replace(make_config("team", platform="matrix", enabled=False), token_env_var="")
-        with pytest.raises(ChannelConfigError, match="required validation failed"):
+        with pytest.raises(ChannelConfigError, match="homeserver"):
             await service.create_channel(config)
+        with pytest.raises(ChannelConfigError) as missing:
+            await service.create_channel(
+                replace(config, settings={"homeserver": "private", "options": {}})
+            )
+        assert "options.width" in str(missing.value)
+        assert "options.height" in str(missing.value)
+        assert "private" not in str(missing.value)
         config = replace(config, settings={"homeserver": "https://chat.example"})
         await service.create_channel(config)
         with pytest.raises(ChannelConfigError, match="type validation failed"):
