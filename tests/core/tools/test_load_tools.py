@@ -191,6 +191,8 @@ async def test_search_limits_results_to_matching_permitted_live_actions() -> Non
     assert "offset 5" in text
     second = await load(query="web fetch window screenshot", offset=5)
     assert "remote_7" in second and "remote_2" not in second and "offset 6" in second
+    exhausted = await load(query="web fetch window screenshot", offset=50)
+    assert exhausted != await load(query="unrelated") and "remote_" not in exhausted
     mixed = await load(query="web fetch window screenshot", names=["remote_2"], offset=5)
     assert "remote_7" not in mixed and "remote_8" in mixed and "remote_2" in mixed
     assert "remote_2" in text and "takeWindowScreenshot2" in text and '"url"' in text
@@ -271,6 +273,11 @@ async def test_only_named_apps_refresh_and_their_management_handlers_are_never_o
         return result
 
     assert "read_map" in _text(await call(query="read map"))
+    assert not refreshes
+    # A listed Tool's name can also be the action to find.
+    assert "Tool: read_map" in _text(await call(query="read"))
+    gone = await call("mcp_maps_gone")
+    assert not gone["ok"] and "mcp_maps" in _text(gone) and "load_tools" in _text(gone)
     assert not refreshes
     other_checks.clear()
     found = _text(await call(names=["mcp_maps"]))

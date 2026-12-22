@@ -1429,8 +1429,33 @@ class ToolRegistry:
         load; an internal Tool counts only when the Model request listed it. When
         the arguments fit exactly one of them, the message names that Tool alone;
         the call never runs it, because the name alone did not say which Tool was
-        meant.
+        meant. A name that belongs to an app the caller can search is an action
+        the app does not offer now, so the message leads to that app instead.
         """
+        app = next(
+            (
+                tool.name
+                for tool in sorted(
+                    self.list_tools(allowed_tools), key=lambda tool: len(tool.name), reverse=True
+                )
+                if tool.catalog_refresh is not None
+                and context.tool_name.startswith(f"{tool.name}_")
+                and tool.name in context.loadable_tools
+                and context.can_call(tool.name)
+            ),
+            None,
+        )
+        if app is not None:
+            search = json.dumps({"query": app})
+            call = (
+                f'tools.call("load_tools", {search})'
+                if context.programmatic
+                else f"load_tools: {search}"
+            )
+            return (
+                f"Unknown Tool: {context.tool_name}. Nothing was run: {app} does not offer this "
+                f"action now. Find its current actions with {call}."
+            )
         available = [
             tool
             for tool in self.list_tools(allowed_tools, include_internal=True, ready_only=True)

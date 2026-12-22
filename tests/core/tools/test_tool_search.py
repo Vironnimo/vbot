@@ -16,6 +16,13 @@ def test_search_groups_accepts_complete_ids_and_unique_labels_before_loading_cat
     assert search_groups("mcp_work files", groups) == {"mcp_work"}
     assert search_groups("work_files", groups) == {"mcp_work_files"}
     assert not search_groups("files for blender artwork", groups)
+    # Every spelling of one name finds the app. An exact spelling decides between two.
+    home = {"mcp_home_assistant": "", "mcp_time": ""}
+    for name in ("home assistant", "home-assistant", "Home_Assistant", "homeassistant"):
+        assert search_groups(f"{name} lights", home) == {"mcp_home_assistant"}
+    home["mcp_homeassistant"] = ""
+    assert search_groups("home_assistant lights", home) == {"mcp_home_assistant"}
+    assert not search_groups("home-assistant lights", home)
     for name in ("list_files", "list-files", "list.files", "list/files", "list:files"):
         assert not search_groups(name, {"mcp_files": ""})
 
@@ -33,6 +40,20 @@ def test_group_restricts_action_matches_even_when_another_app_has_the_requested_
     assert search_tools("mcp_blender", definitions) == ["b", "e"]
     assert search_tools("mcp_blender get_scene_info", definitions) == ["e"]
     assert search_tools("mcp_blender scene", definitions) == ["e"]
+
+
+def test_an_app_named_like_a_common_word_does_not_hide_other_tools() -> None:
+    definitions = {
+        "save": {"group": "mcp_memory", "name": "create_entities", "description": "Save facts."},
+        "open": {"group": "mcp_memory", "name": "open_nodes"},
+        "other": {"group": "mcp_disk", "name": "save_memory"},
+        "memory": {"name": "memory", "description": "Remember things for later."},
+        "write": {"name": "write", "description": "Save a file."},
+    }
+    assert set(search_tools("save something to memory", definitions)) == {"save", "memory"}
+    assert search_tools("remember in memory", definitions) == ["memory"]
+    assert search_tools("mcp_memory save", definitions) == ["save"]
+    assert search_tools("mcp_memory remember", definitions) == []
 
 
 def test_app_search_prefers_task_tools_and_supports_explicit_catalog_kinds() -> None:
