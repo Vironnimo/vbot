@@ -630,6 +630,31 @@ describe('PathField', () => {
     expect(document.body.querySelector('[aria-label="New folder"]')).toBeNull();
   });
 
+  it('confirms the selected files with Enter after moving only the focus', async () => {
+    const onSelectMany = vi.fn();
+    render({
+      mode: 'file',
+      root: 'C:/repo',
+      listDirectory: fakeServer({ '': { entries: [file('a'), file('b')] } }),
+      onSelectMany,
+    });
+    document.querySelector('.path-field__browse').click();
+    await settle();
+    const list = document.querySelector('.path-browser [role="listbox"]');
+    press(list, 'Home');
+    press(list, 'ArrowDown', { ctrlKey: true });
+    expect(
+      document
+        .getElementById(list.getAttribute('aria-activedescendant'))
+        .textContent.trim(),
+    ).toBe('b');
+    expect(
+      list.querySelector('[aria-selected="true"]').textContent.trim(),
+    ).toBe('a');
+    press(list, 'Enter');
+    expect(onSelectMany).toHaveBeenCalledExactlyOnceWith(['a']);
+  });
+
   it('creates a file inside the chosen root, selects it and reopens the remembered folder', async () => {
     const entries = [file('before.md')];
     const listDirectory = fakeServer({
