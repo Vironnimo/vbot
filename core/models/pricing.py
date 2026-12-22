@@ -223,7 +223,12 @@ def price_usage(usage: Mapping[str, Any] | None, pricing: TokenPricing | None) -
     reasoning = _count(usage.get("reasoning_tokens", 0))
     if reasoning is None or reasoning > output_tokens:
         return {**unknown, "reason": "invalid_reasoning"}
-    if rates.reasoning is not None and "reasoning_tokens" not in usage:
+    if (
+        output_tokens
+        and rates.reasoning is not None
+        and rates.reasoning != rates.output
+        and "reasoning_tokens" not in usage
+    ):
         return {**unknown, "reason": "missing_reasoning_usage"}
     buckets = [
         (input_tokens - read - write, rates.input),

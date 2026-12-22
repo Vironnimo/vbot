@@ -73,10 +73,13 @@ def _text_pricing(raw: Mapping[str, Any], provider_id: str, model_id: str) -> To
                 return None
             tiers.setdefault(threshold, {}).update(_rates(direction, override))
     if tiers:
-        rates["tiers"] = [
-            {**values, "tier": {"type": "context", "size": threshold}}
-            for threshold, values in tiers.items()
-        ]
+        # Each direction changes independently. TokenPricing selects one
+        # complete tier, so carry earlier overrides across later thresholds.
+        active: dict[str, Any] = {}
+        rates["tiers"] = []
+        for threshold, values in sorted(tiers.items()):
+            active.update(values)
+            rates["tiers"].append({**active, "tier": {"type": "context", "size": threshold}})
     return TokenPricing.from_cost(rates, source=f"{provider_id}:{model_id}")
 
 
