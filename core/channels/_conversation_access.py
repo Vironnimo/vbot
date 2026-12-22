@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     import regex
 
     from core.channels.config import ChannelConfig
+    from core.tools.availability import ToolAccess
 
 _LOGGER = get_logger("channels")
 _MENTION_MATCH_SECONDS = 0.05
@@ -145,27 +146,37 @@ class ChannelAccessPolicy:
     def _tool_access_for(
         self,
         conversation: ConversationFacts,
-    ) -> tuple[Sequence[str] | None, Callable[[str], str | None] | None]:
-        """Return the admission ceiling and live pre-dispatch denial resolver."""
+    ) -> Callable[[str], str | None] | None:
+        """Return the live denial resolver, which holds the whole member ceiling.
+
+        A fixed list of Tool names beside it could not cover the actions an
+        allowed app publishes while the Run searches it.
+        """
         if conversation.kind != "group":
-            return None, None
+            return None
         admitted_role = conversation.sender_role or "member"
         access_scope_id = conversation.access_scope_id or conversation.chat_id
         user_id = conversation.user_id
         registry = self._access_registry
 
         admitted_policy = conversation.member_tools or DEFAULT_MEMBER_TOOLS
-        catalog = self._tool_catalog()
-        admitted_names = (
-            member_tool_names(admitted_policy, catalog) if admitted_role == "member" else None
-        )
-        admitted = None if admitted_names is None else frozenset(admitted_names)
         # Discovery checks the same graph once per action and source. Reuse
-        # only the expansion of an unchanged selection on an immutable catalog.
-        cached = (catalog, admitted_policy if admitted_role == "member" else None, admitted)
+        # only the expansions of unchanged selections on an immutable catalog.
+        expansions: dict[ToolAccess, frozenset[str]] = {}
+        expanded: Sequence[Any] | None = None
+
+        def ceiling(role: str, policy: ToolAccess, live: Sequence[Any]) -> frozenset[str] | None:
+            nonlocal expanded
+            if role != "member" or policy.mode == "all":
+                return None
+            if live is not expanded or not isinstance(live, tuple):
+                expansions.clear()
+                expanded = live
+            if policy not in expansions:
+                expansions[policy] = frozenset(member_tool_names(policy, live) or ())
+            return expansions[policy]
 
         def denial_resolver(tool_name: str) -> str | None:
-            nonlocal cached
             current_role = (
                 registry.role_for(self._config.id, access_scope_id, user_id)
                 if registry is not None
@@ -177,12 +188,10 @@ class ChannelAccessPolicy:
                 else admitted_policy
             )
             live = self._tool_catalog()
-            current = None
-            if current_role == "member" and current_policy.mode != "all":
-                source, previous, current = cached
-                if live is not source or not isinstance(live, tuple) or current_policy != previous:
-                    current = frozenset(member_tool_names(current_policy, live) or ())
-                    cached = (live, current_policy, current)
+            # The admitted selection stays frozen. Its apps keep covering their
+            # actions, including those a server reports while the Run searches it.
+            admitted = ceiling(admitted_role, admitted_policy, live)
+            current = ceiling(current_role, current_policy, live)
             if (admitted is None or tool_name in admitted) and (
                 current is None or tool_name in current
             ):
@@ -203,4 +212,4 @@ class ChannelAccessPolicy:
                 else "No Tools are allowed by group access."
             )
 
-        return admitted_names, denial_resolver
+        return denial_resolver

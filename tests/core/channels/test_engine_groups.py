@@ -457,19 +457,16 @@ async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
             assert (deny("mcp_blender") is None) == (mode != "none")
             assert (deny("read_scene") is None) == (mode != "none")
             assert (deny("write") is None) == (mode == "all")
-            if mode == "none":
-                assert kwargs["tool_restriction"] == ()
-            elif mode == "selected":
-                assert set(kwargs["tool_restriction"]) == {"mcp_blender", "read_scene"}
+            # A fixed list of names would refuse the actions an app publishes later.
+            assert "tool_restriction" not in kwargs
+            if mode == "selected":
                 assert deny("write") == (
                     "Tool access denied for this group request. "
                     "Allowed by group access: mcp_blender."
                 )
-            else:
-                assert "tool_restriction" not in kwargs
         if mode == "selected":
-            # Multiple action and source checks share a snapshot. A refresh
-            # can revoke an action, but cannot widen the admitted Run.
+            # Multiple action and source checks share a snapshot. A refresh of an
+            # admitted app reaches the running Run; other Tools stay denied.
             scans.assert_called_once()
             access.member_tools["12345"] = ToolAccess(mode="selected", allowed=("mcp_blender",))
             deny = trigger.await_args_list[-1].kwargs["tool_denial_resolver"]
@@ -477,12 +474,12 @@ async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
             tools.unregister("read_scene")
             register_action("new_action")
             assert deny("read_scene") is not None
-            assert deny("new_action") is not None
+            assert deny("new_action") is None
+            assert deny("write") is not None
             assert deny("mcp_blender") is None
             await engine.handle_inbound_text(make_conversation(kind="group"), "after refresh")
             await drain(engine, 12345)
             refreshed = trigger.await_args_list[-1].kwargs
-            assert "new_action" in refreshed["tool_restriction"]
             assert refreshed["tool_denial_resolver"]("new_action") is None
             assert scans.call_count == 2
         access.member_tools["12345"] = ToolAccess(mode="none")
