@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -563,6 +564,32 @@ def test_project_detect_reports_source_facts(
     assert code == 0
     assert rpc.calls == [("project.detect", {"cwd": cwd})]
     assert out.splitlines() == expected
+
+
+def test_an_incomplete_project_list_keeps_readable_rows_without_a_total(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    listing = {"projects": [_project()], "order_revision": 4}
+    for _ in range(3):
+        rpc.reply("project.list", {**listing, "incomplete": True})
+    rpc.reply("project.list", listing)
+    args = ("project", "list", "--limit", "5")
+    code, out, _ = run_cli(*args, "--output", "plain")
+    assert code == 0 and "id=vbot" in out and "of 1" not in out
+    code, raw, _ = run_cli(*args, "--json")
+    partial = json.loads(raw)
+    assert code == 0 and partial["warnings"][0] in out
+    assert partial["result"]["incomplete"]
+    assert partial["result"]["page"]["total"] is None
+    assert partial["result"]["projects"][0]["project_id"] == "vbot"
+
+    assert run_cli("project", "reorder", "vbot")[0] == 1
+    assert set(rpc.methods) == {"project.list"}
+    code, raw, _ = run_cli(*args, "--json")
+    complete = json.loads(raw)
+    assert code == 0 and "warnings" not in complete
+    assert complete["result"]["page"]["total"] == 1
 
 
 def test_project_reorder_preserves_unlisted_projects_and_checks_the_revision(

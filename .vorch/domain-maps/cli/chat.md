@@ -17,6 +17,7 @@ Supplementary to `cli.md`. Covers `vbot chat`, which sends one message to an Age
 
 ## Output
 
+- Retry progress identifies the Model of the request. If a Run fails, is interrupted or cancelled, or loses its stream after switching Models, `model` still identifies the last output. A different last request is named separately as `request_model` in JSON and in the outcome text.
 - A gap in Run sequences, including after a reconnect, sets `events_truncated` in the Run outcome. Text mode reports the gap on stderr even with plain output. A truncated answer from a historical acceptance also prints a same-target `session show --run` command there.
 
 - stdout carries only the answer (the last `assistant_output` text; when stdout is a terminal and neither `--json` nor plain output is selected, every Model step's `assistant_output_delta` text streams instead and is never printed again) or, with `--json`, one object: `agent_id`, `session_id`, `ephemeral` (the Run response's flag; null for a queued message or a handled command), `attachments` (the upload records), `run_id`, `status`, `model`, `message`, `tool_calls` (`id`, `name`, `arguments`, `is_error`, `error`, `result_preview`), `usage` (summed `model_step_usage`), `duration_ms`, `error`, `agent_overrides` (stored overrides when this call saved some, else null), `queue_item`, `command`. Progress lines (Tool call name plus the Tool display summary or visible arguments, Tool errors, Provider retries, Model fallback, Compaction start) go to stderr when stderr is a terminal or `--output human`.

@@ -91,8 +91,12 @@ class ModelServer(Server):
                         "mandatory": False,
                     }
                 },
-                "usable_connections": ["preferred", "first"],
+                "usable_connections": ["preferred", "first", "subscription"],
                 "wire_profiles": {
+                    "subscription": {
+                        "reasoning_dialect": "none",
+                        "reasoning_ladder": ["low", "max"],
+                    },
                     "preferred": {"reasoning_ladder": ["minimal", "high", "ultra", "none"]},
                     "first": {"reasoning_ladder": ["low", "max"]},
                 },
@@ -167,9 +171,10 @@ async def test_thinking_choices_use_effective_connection_ladder(
 
 
 @pytest.mark.asyncio
-async def test_unusable_pinned_connection_does_not_borrow_another_ladder() -> None:
+@pytest.mark.parametrize("connection", ["missing", "subscription"])
+async def test_connection_without_effort_control_offers_no_levels(connection: str) -> None:
     server = ModelServer()
-    server.effective_model = "openai/gpt-5.2::missing:account-one"
+    server.effective_model = f"openai/gpt-5.2::{connection}:account-one"
     app = ConversationApp(server, agent_id="main")
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
@@ -179,10 +184,9 @@ async def test_unusable_pinned_connection_does_not_borrow_another_ladder() -> No
         await pilot.pause()
 
         assert not isinstance(app.screen, Picker)
-        assert server.model_get_requests == ["openai/gpt-5.2::missing:account-one"]
-        assert app.last_notice == (
-            "The pinned Connection missing is unavailable; choose another Model first."
-        )
+        assert server.model_get_requests == [server.effective_model]
+        assert connection in app.last_notice
+        assert app.conversation is not None and not app.conversation.overrides
 
 
 @pytest.mark.asyncio

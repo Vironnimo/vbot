@@ -242,7 +242,9 @@ def _memory_files(source: str, root: Path, problems: list[str]) -> list[Path]:
     # A selected folder can contain Memory documents directly. No traversal of
     # unrelated Skills, plugins or repository documentation.
     files.extend(
-        p for p in root_entries if p.match("*.md") and stat.S_ISREG(_entry_mode(p, problems))
+        p
+        for p in root_entries
+        if p.suffix.lower() == ".md" and stat.S_ISREG(_entry_mode(p, problems))
     )
     return sorted(set(files))
 

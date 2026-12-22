@@ -1050,6 +1050,40 @@ def test_chat_wait_deadline_detaches_and_continuation_reads_the_exact_run(
     assert rpc.methods == ["chat.stream", "chat.run_result", "chat.run_result"]
 
 
+@pytest.mark.parametrize("success", [True, False])
+def test_session_wait_distinguishes_the_retry_model_from_earlier_output(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    success: bool,
+) -> None:
+    fallback = "local/fallback"
+    events = [
+        *STARTED,
+        answer(3, "Earlier output"),
+        event(4, "model_fallback_activated", {"from_model": MODEL, "to_model": fallback}),
+        event(5, "provider_request_status", {"state": "retrying", "model": fallback}),
+    ]
+    if success:
+        events.extend(
+            [
+                event(6, "assistant_output", {"message": {"model": fallback, "content": "Done"}}),
+                completed(7),
+            ]
+        )
+    else:
+        events.append(event(6, "run_failed", {"error": "unavailable"}))
+    rpc.reply("chat.run_result", {"run_id": RUN_ID, "sse_url": SSE_URL, "events": events})
+    args = ("session", "wait", "s-new", "--run", RUN_ID)
+    code, out, err = run_cli(*args, "--output", "human")
+    assert code == (0 if success else 1)
+    assert fallback in err.splitlines()[1] and MODEL not in err.splitlines()[1]
+    assert fallback in err and out.strip() == ("Done" if success else "Earlier output")
+    code, out, _ = run_cli(*args, "--json")
+    report = json.loads(out)
+    assert report["model"] == (fallback if success else MODEL)
+    assert report.get("request_model") == (None if success else fallback)
+
+
 def test_session_wait_reports_current_state_without_sending_or_cancelling(
     rpc: FakeRpc,
     run_cli: RunCli,

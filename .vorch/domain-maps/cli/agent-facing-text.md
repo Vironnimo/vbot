@@ -72,7 +72,8 @@ Session preferences and message search:
 | `show`, successful writes and the Skill distinguish the default from each phrase's effective destination. Use the model id with `--phrase`. The guide shows both meanings of `--reset`. | Inactive phrases and independent Agent or Session overrides can survive default changes. Report exceptions before promising that commands will reach the Session. |
 | The guide and output limit edits to command destinations, identify Live voice actions, and show Voice state and problems. | Saving a route does not enable listening or change detection. Agents need to distinguish a saved destination from a working listener. |
 | Refusals identify missing Run context, a different server, invalid or ambiguous destinations, unsupported fields and mismatched Agent and fixed Session. The guide requires a persistent Identity Agent Session and explains missing fixed Sessions. | Avoid guessing a Session, redirecting a fixed conversation or pairing another Agent with its id. A phrase may need an explicit Session rule before changing the default. |
-| An empty or disconnected Desktop list directs the user to connect to this server. Unavailable routing on a connected Desktop points to its version. Recovery points to Desktop, Agent or Session lists, or to `wakeword show` for the targeted Desktop after an uncertain change. | Distinguish a missing connection from a Desktop without routing support. Recover the correct id or check what was persisted before any repeat. |
+| An empty or disconnected Desktop list directs the user to connect to this server. When only offline Desktops support routing, `Reconnect a Desktop that supports it (...).` names their ids. Connected Desktops without known routing support point to the version check. | The user needs one Desktop that is both connected and capable. A different connected Desktop cannot route for the offline one. |
+| Recovery points to Desktop, Agent or Session lists, or to `wakeword show` for the targeted Desktop after an uncertain change. | Recover the correct id or check what was persisted before any repeat. |
 
 ## Statistics and diagnostic commands
 
@@ -584,6 +585,7 @@ The bundled `vbot-docs/references/projects-sessions.md` teaches minimal Project 
 | `Summarize its evidence ...; a pending call is not a completed effect.` | Avoids treating proposed or unfinished Tool work as an accomplished change. |
 | Transcript, newest-page, exact Run and continuation sentences | Separates full content from summary and makes partial history coverage visible. |
 | `[seq] identifies an entry ...` / `show --entry ...` / `Follow Next ...` | Gives a direct path to exact Tool Results and long text without guessing a search fragment. |
+| `Exact entry <seq>` | A lookup by sequence has no page cursor even when older entries exist. Its heading describes only the selection. |
 | `Shortened text is marked ...` / `Both views exclude ...` | Prevents quoting a preview as full text or treating the read as private Model context. |
 | Id-only, ambiguity and Parent-disambiguation sentences | Agent is optional; a repeated historical id needs an explicit choice instead of an arbitrary target. |
 | Child-list limit, child-summary and archive sentences | States coverage and names the routes to omitted children, deeper descendants and archived Sessions. |
@@ -661,6 +663,7 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `Update the target server to enable session wait.` and the exact transcript command | A server without the live-read field can accept the original message but cannot resume its Run this way. The Agent can inspect that same transcript without another send. |
 | `The saved Run has no failure details. Inspect its transcript.` | A failed historical Run can lack a retained error. Naming the missing detail and the exact read avoids attributing a cause or resubmitting the message. |
 | `events_truncated: true` and the note about incomplete Tool details | The Run manager retains only its ending after completion. An incomplete list of Tool calls cannot establish which Tools ran during the entire Run. |
+| `request Model ..., output Model ...` and `request_model` | A fallback can fail before answering. Its retries and the last request then belong to a different Model from the one that produced the visible text. |
 | `Note: the saved answer shows its last 6000 characters.` | A later wait can recover a persisted answer excerpt. Agents consuming it need to know when earlier text was omitted. |
 
 ## Chat input and delivery diagnostics
@@ -761,6 +764,7 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | `Set the Project list order` and `Project ids to move to the front in this order. Unlisted Projects keep their order.` | The operator can prioritize one or more Projects with a partial list and know what happens to omitted ones. |
 | `Pipe the Secret input to this command with --value-stdin.` | A JSON invocation with terminal stdin needs a pipe rather than a hidden prompt that would block the script. |
 | `RPC result contains an invalid Agent record.` and its Project counterpart | A malformed roster cannot provide reliable identities and order to a script. |
+| `The Project list is incomplete. Some Projects could not be read. Retry this list from the first page.` | Readable rows remain usable, but a failed Project read hides part of the inventory. A retry from a later cursor could skip recovered rows. |
 | Reorder errors `duplicate ... ids in reorder list`, `unknown ... id`, `did you mean`, `available ...`, and `Nothing was changed.` | A guessed id changes the wrong order. Show the spelling and candidates from the actual roster and preserve its order. |
 | `The server returned no valid ... order. Nothing was changed.` and `... roster reordered (revision ...)` | A partial roster or missing revision cannot establish the complete order safely. A confirmed edit identifies the resulting order and revision. |
 | Memory area and list help name the Identity Agent or Project; history, show and diff refer to Memory. `Omit for both personal scopes, or the Project scope with --project.` and `Omit for agent, or for project with --project.` | The same positional id selects different stores. Applying personal scope defaults to a Project would direct an edit or read to the wrong store. |

@@ -279,15 +279,17 @@ def test_windowed_history_pages_and_reconnect_keep_the_loaded_prefix() -> None:
         }
 
     def run(start: int, end: int) -> dict[str, Any]:
+        items = [child(i) for i in range(start, end)]
+        if start:
+            items.insert(
+                0, {"id": "gap", "type": "history_gap", "position": -1, "before": f"step-{start}"}
+            )
         return {
             "id": "run",
             "run_id": "run",
             "type": "assistant_run",
             "window_start": start,
-            "items": [
-                {"id": "gap", "type": "history_gap", "position": -1, "before": f"step-{start}"},
-                *[child(i) for i in range(start, end)],
-            ],
+            "items": items,
         }
 
     view = Conversation("main", session="one")
@@ -321,6 +323,27 @@ def test_windowed_history_pages_and_reconnect_keep_the_loaded_prefix() -> None:
     assert [item["id"] for item in view.items[0]["items"]][1:3] == ["step-7", "step-6"]
     view.page({"history_generation": "other", "items": [run(10, 12)]})
     assert [item["position"] for item in view.items[0]["items"]] == [-1, 10, 11]
+
+    for initial, end in ((60, 120), (60, 121), (60, 150), (70, 140)):
+        for live in (False, True):
+            view = Conversation("main", session="one")
+            view.page({"items": [run(initial - 60, initial)]})
+            snapshot = {"items": [run(end - 60, end)]}
+            if live:
+                view.event(
+                    {"type": "timeline_snapshot", "run_id": "run", "sequence": 1, **snapshot}
+                )
+            else:
+                view.page(snapshot)
+            if end - initial > 60:
+                assert view.child_page(
+                    {
+                        "run_id": "run",
+                        "before": f"step-{end - 60}",
+                        "items": [child(i) for i in range(end - 60)],
+                    }
+                )
+            assert view.items[0]["items"] == [child(i) for i in range(end)]
 
 
 @pytest.mark.asyncio
@@ -457,6 +480,16 @@ async def test_expanding_a_previewed_tool_row_reads_its_whole_call() -> None:
         ]
         assert app.conversation is not None
         assert app.conversation.items[0]["items"][0]["result"]["data"]["content"] == whole
+        for content in (whole, "replacement\n" * 40):
+            whole = content
+            await app.navigation.refresh(app.conversation)
+            await app._render()
+            for _ in range(10):
+                await pilot.pause()
+                if not app.transcript.rows["tool"].get("rawTruncated"):
+                    break
+            assert "tool" in app.conversation.expanded_rows
+            assert app.transcript.rows["tool"]["result"]["data"]["content"] == whole
 
 
 @pytest.mark.asyncio

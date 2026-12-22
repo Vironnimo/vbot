@@ -72,9 +72,14 @@ def _retain_window_prefix(previous: JsonObject | None, incoming: JsonObject) -> 
         and child["id"] not in incoming_ids
         and child.get("position", start) < start
     ]
-    if not prefix:
+    # A single gap cursor can only page backwards from the first loaded child.
+    # After a long disconnect the old window may end before the new one starts.
+    first = start - len(prefix)
+    if not prefix or any(child.get("position") != first + i for i, child in enumerate(prefix)):
         return incoming
     gap = [child for child in previous["items"] if child.get("type") == "history_gap"]
+    if first and (not gap or gap[0].get("before") != prefix[0]["id"]):
+        return incoming
     tail = [child for child in incoming.get("items", []) if child.get("type") != "history_gap"]
     return {**incoming, "items": gap + prefix + tail}
 
@@ -299,27 +304,27 @@ class Conversation:
             return True
         return False
 
-    def tool_call_request(self, tool_id: str) -> JsonObject | None:
+    def tool_call_request(self, preview: JsonObject) -> JsonObject | None:
         """The `chat.tool_call` parameters for one loaded Tool row, or None."""
         for run in self.items:
             if run.get("type") == "assistant_run" and any(
-                child.get("id") == tool_id for child in run["items"]
+                child is preview for child in run["items"]
             ):
                 return {
                     **self.params(),
                     "run_id": _run_id(run),
-                    "tool_id": tool_id,
+                    "tool_id": preview["id"],
                     "history_generation": self.facts.get("history_generation"),
                 }
         return None
 
-    def tool_call(self, response: JsonObject) -> bool:
+    def tool_call(self, preview: JsonObject, response: JsonObject) -> bool:
         """Show a Tool row's whole call in place of its previews; false once it is gone."""
         for index, run in enumerate(self.items):
             if run.get("type") != "assistant_run" or _run_id(run) != response["run_id"]:
                 continue
             for position, child in enumerate(run["items"]):
-                if child.get("id") != response["tool_id"]:
+                if child is not preview or child.get("id") != response["tool_id"]:
                     continue
                 whole = {
                     **child,

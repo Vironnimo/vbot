@@ -73,7 +73,7 @@ def _target(tmp_path: Path, server: Any) -> ServerInstance:
 
 def test_monitor_follows_the_stream_as_tray_and_resumes_after_a_restart(tmp_path: Path):
     paths: list[str] = []
-    resumed = asyncio.Event()
+    resumed = {**_HELLO, "last_sequence": 5, "replay_status": "resumed"}
 
     async def handler(connection: ServerConnection) -> None:
         assert connection.request is not None
@@ -84,14 +84,7 @@ def test_monitor_follows_the_stream_as_tray_and_resumes_after_a_restart(tmp_path
             await connection.send(json.dumps(_RUN_EVENT))
             await connection.close(1012, "restart")
             return
-        hello = {
-            "epoch": "e1",
-            "last_sequence": 5,
-            "replay_status": "resumed",
-            "server": {"version": "1.2.3", "started_at": _STARTED_AT},
-        }
-        await connection.send(json.dumps({"type": "connection_ready", **hello}))
-        resumed.set()
+        await connection.send(json.dumps(resumed))
         await connection.wait_closed()
 
     async def scenario() -> list[tuple[str, Any]]:
@@ -102,8 +95,7 @@ def test_monitor_follows_the_stream_as_tray_and_resumes_after_a_restart(tmp_path
             monitor = ServerMonitor(lambda: target, recorder, local=True, user_agent="test")
             await asyncio.to_thread(monitor.start)
             try:
-                calls = [await recorder.next() for _ in range(4)]
-                await asyncio.wait_for(resumed.wait(), timeout=5)
+                calls = [await recorder.next() for _ in range(6)]
             finally:
                 await asyncio.to_thread(monitor.close)
             assert monitor.status == MonitorStatus(url, "connected", True, "1.2.3", _STARTED_AT)
@@ -119,6 +111,8 @@ def test_monitor_follows_the_stream_as_tray_and_resumes_after_a_restart(tmp_path
         ("event", _HELLO),
         ("event", _RUN_EVENT),
         ("lost", 1012),
+        ("status", MonitorStatus(url, "connected", True, "1.2.3", _STARTED_AT)),
+        ("event", resumed),
     ]
     first, second = _query(paths[0]), _query(paths[1])
     assert first["accessor"] == "tray"

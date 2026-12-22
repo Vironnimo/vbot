@@ -915,19 +915,23 @@ async def test_list_returns_projects(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert [project["project_id"] for project in result["projects"]] == ["alpha", "beta"]
     assert all("scan" not in project for project in result["projects"])
     assert result["order_revision"] == 0
+    assert not result.get("incomplete")
     unavailable = state.runtime.projects.data_dir / "projects" / "beta" / "project.json"
     read_text = Path.read_text
 
     def read_project(path, *args, **kwargs):
         if path == unavailable:
-            raise PermissionError("Project file offline")
+            raise OSError("Project file offline")
         return read_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", read_project)
     listed = await rpc_result(state, "project.list")
     assert [row["project_id"] for row in listed["projects"]] == ["alpha"]
+    assert listed["incomplete"] is True
     await rpc_error(state, "project.reorder", project_ids=["alpha"], expected_revision=0)
     assert not (state.runtime.projects.data_dir / "projects" / "order.json").exists()
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert await rpc_result(state, "project.list") == result
 
 
 @pytest.mark.asyncio

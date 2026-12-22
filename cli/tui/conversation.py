@@ -850,10 +850,10 @@ class ConversationController:
 
     async def load_tool_call(self, view: Conversation, item: JsonObject) -> None:
         """Read the whole call of an expanded Tool row that only previews it."""
-        request = view.tool_call_request(str(item["id"]))
+        request = view.tool_call_request(item)
         if request is None:
             return
-        key, revision = view.key, view.refresh_revision
+        key = view.key
         try:
             response = await self.app.client.rpc("chat.tool_call", request)
         except ClientError as exc:
@@ -862,8 +862,9 @@ class ConversationController:
         if (
             self.app.conversation is view
             and view.key == key
-            and view.refresh_revision == revision
-            and view.tool_call(response)
+            and view.available
+            and view.facts.get("history_generation") == request["history_generation"]
+            and view.tool_call(item, response)
         ):
             await self.app._render()
 

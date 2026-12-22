@@ -466,7 +466,11 @@ class ProjectStore:
             listing = await self._visible_catalog(snapshot, allow_partial=allow_partial)
             result = await render(listing)
             current = await _CATALOG_READS.run(self._catalog_snapshot, allow_partial=allow_partial)
-            if (snapshot.order, snapshot.documents) == (current.order, current.documents):
+            if (
+                snapshot.order == current.order
+                and snapshot.documents == current.documents
+                and (snapshot.unavailable is None) == (current.unavailable is None)
+            ):
                 return result
             snapshot = current
 
@@ -528,7 +532,7 @@ class ProjectStore:
             )
         except ValueError as error:
             raise InvalidProjectOrderError(str(error)) from error
-        with self._catalog_change() as current:
+        with self._catalog_change(for_reorder=True) as current:
             current_ids = [project.project_id for project in current.projects]
             state = reorder_state(
                 project_ids,
@@ -565,12 +569,13 @@ class ProjectStore:
             )
 
     def _catalog_snapshot(
-        self, *, allow_partial: bool = False, include_order: bool = True
+        self, *, allow_partial: bool = False, include_order: bool = True, for_reorder: bool = False
     ) -> _CatalogSnapshot:
         """Read a consistent catalog without holding the writer lock during file I/O."""
 
         def read() -> _CatalogSnapshot:
-            result = _CatalogSnapshot(self._load_order() if include_order else None, [])
+            order = self._load_order(for_reorder=for_reorder) if include_order else None
+            result = _CatalogSnapshot(order, [])
             projects_dir = self._data_dir / _PROJECTS_DIRNAME
             if not is_dir_strict(projects_dir):
                 return result
@@ -624,6 +629,7 @@ class ProjectStore:
                 item_id=lambda project: project.project_id,
             ),
             order_revision=order.revision if order is not None else 0,
+            incomplete=unavailable is not None,
         )
 
     @contextmanager
@@ -632,10 +638,11 @@ class ProjectStore:
         check: Callable[[ProjectListResult], None] | None = None,
         *,
         moving_project: str | None = None,
+        for_reorder: bool = False,
     ) -> Iterator[ProjectListResult]:
         """Resolve repository-dependent fields before admitting the catalog transaction."""
         while True:
-            snapshot = self._catalog_snapshot()
+            snapshot = self._catalog_snapshot(for_reorder=for_reorder)
             current = self._catalog_projects(snapshot)
             if check is not None:
                 check(current)
@@ -647,7 +654,7 @@ class ProjectStore:
             with owner:
                 # Direct file edits can change an Anchor without a Store publication.
                 # Check the documents after draining the moving Project's active Memory.
-                if self._catalog_snapshot() != snapshot:
+                if self._catalog_snapshot(for_reorder=for_reorder) != snapshot:
                     continue
                 with self._change():
                     if self._catalog_revision == snapshot.revision:
@@ -1139,11 +1146,13 @@ class ProjectStore:
     def _order_path(self) -> Path:
         return self._data_dir / _PROJECTS_DIRNAME / PROJECT_ORDER_FILENAME
 
-    def _load_order(self) -> ProjectOrder | None:
-        """Return the stored order; an invalid or unreadable one counts as none and warns once."""
+    def _load_order(self, *, for_reorder: bool) -> ProjectOrder | None:
+        """An invalid or unreadable order permits display in id order, never a revision reset."""
         try:
             order = load_project_order(self._order_path())
         except JsonConfigValidationError as error:
+            if for_reorder:
+                raise ProjectError(str(error)) from error
             message = str(error)
             with self._write_lock:
                 report = message != self._reported_order_error

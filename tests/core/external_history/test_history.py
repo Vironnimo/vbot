@@ -648,7 +648,10 @@ def test_directory_session_lookup_isolates_malformed_exports_and_rejects_duplica
 def test_directory_memory_lookup_pages_readable_files_and_warns_for_invalid_encoding(
     tmp_path: Path,
 ) -> None:
-    path = tmp_path / "memory.md"
+    path = tmp_path / "memory.MD"
+    unrelated = tmp_path / "plugins"
+    unrelated.mkdir()
+    (unrelated / "skip.Md").write_text("unrelated", encoding="utf-8")
     content = "𐐀\n" * 1600
     path.write_bytes(("\ufeff" + content.replace("\n", "\r\n")).encode("utf-8"))
     unreadable = tmp_path / "unreadable.md"

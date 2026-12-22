@@ -32,17 +32,21 @@ def test_journal_keeps_a_bounded_history_across_trays_and_skips_bad_lines(tmp_pa
     path = tmp_path / "logs" / JOURNAL_NAME
     with path.open("a", encoding="utf-8") as file:
         file.write('{"broken\n["not", "an", "entry"]\n')
+    message = "File\u2028North\u2029South\x85East\r\nWest"
+    journal.record("action_failed", message, level="error")
     journal.record("server_crashed", "Server stopped unexpectedly", level="warning")
 
     # A later tray (the successor after an update) reads the same history.
     successor = _journal(tmp_path)
     assert [(entry.kind, entry.level) for entry in successor.entries()] == [
         ("update_finished", "info"),
+        ("action_failed", "error"),
         ("server_crashed", "warning"),
     ]
+    assert successor.entries()[1].text == message
     # An entry naming what it reports is recorded only once, by any tray.
     successor.record("update_finished", "vBot is already up to date", ref="upd_1")
-    assert len(successor.entries()) == 2
+    assert len(successor.entries()) == 3
 
     for index in range(2 * KEEP_ENTRIES):
         successor.record("tray_started", f"vBot tray started {index}")

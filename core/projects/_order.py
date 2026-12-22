@@ -59,6 +59,7 @@ class ProjectListResult:
     projects: tuple[Project, ...]
     order_revision: int
     order_changed: bool = False
+    incomplete: bool = False
 
 
 @dataclass(frozen=True)

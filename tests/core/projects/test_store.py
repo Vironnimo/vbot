@@ -1158,6 +1158,33 @@ def test_an_invalid_order_document_falls_back_to_id_order(
     assert order_path.read_text(encoding="utf-8") == original
 
 
+def test_reorder_never_writes_over_a_temporarily_unreadable_revision(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ProjectStore(data_dir)
+    _create_projects(store, tmp_path, "alpha", "mid")
+    store.reorder(["mid", "alpha"], expected_revision=0)
+    store.reorder(["alpha", "mid"], expected_revision=1)
+    order_path = data_dir / "projects" / "order.json"
+    original = order_path.read_bytes()
+    read = Path.read_text
+    failures = 2
+
+    def intermittent(path, *args, **kwargs):
+        nonlocal failures
+        if path == order_path and failures:
+            failures -= 1
+            raise OSError("temporarily offline")
+        return read(path, *args, **kwargs)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(Path, "read_text", intermittent)
+        with pytest.raises(ProjectError):
+            store.reorder(["mid", "alpha"], expected_revision=0)
+    assert order_path.read_bytes() == original
+    assert store.reorder(["mid", "alpha"], expected_revision=2).order_revision == 3
+
+
 @pytest.mark.parametrize(
     ("relative_path", "found"),
     [

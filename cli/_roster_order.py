@@ -29,7 +29,8 @@ def reorder_roster(
     key = "id" if area == "agent" else "project_id"
     revision = listing.data.get("order_revision")
     if (
-        type(revision) is not int
+        listing.data.get("incomplete") is True
+        or type(revision) is not int
         or not isinstance(rows, list)
         or not all(isinstance(row, dict) and isinstance(row.get(key), str) for row in rows)
     ):
