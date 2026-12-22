@@ -251,8 +251,20 @@ async def test_show_fills_capabilities_and_the_exact_architecture_window() -> No
         pytest.param(
             "gpt-oss:future",
             ["high", "max"],
-            ReasoningCapabilities(True, REASONING_CONTROL_LEVELS, ("high", "max")),
+            ReasoningCapabilities(True, REASONING_CONTROL_LEVELS, ("high", "max"), mandatory=True),
             id="reported-levels-beat-name-fallback",
+        ),
+        pytest.param(
+            "always-thinking",
+            [True],
+            ReasoningCapabilities(True, REASONING_CONTROL_ON_OFF, mandatory=True),
+            id="reported-mandatory-toggle",
+        ),
+        pytest.param(
+            "mandatory-levels",
+            ["low", "high"],
+            ReasoningCapabilities(True, REASONING_CONTROL_LEVELS, ("low", "high"), mandatory=True),
+            id="reported-mandatory-levels",
         ),
         pytest.param(
             "future-toggle",

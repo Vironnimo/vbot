@@ -340,6 +340,15 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
             for model in models:
                 if isinstance(model, Mapping) and model.get("key") == model_id:
                     return model
+            # A complete listing can confirm removal. An unidentifiable
+            # record might be the requested Model, so keep the last reading.
+            if all(
+                isinstance(entry, Mapping)
+                and isinstance(entry.get("key"), str)
+                and entry["key"].strip()
+                for entry in models
+            ):
+                self._record_loaded_context_window(model_id, None)
             raise ProviderError(
                 f"LM Studio model '{model_id}' is not installed",
                 retryable=False,

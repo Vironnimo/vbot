@@ -102,6 +102,7 @@ def _reported_thinking(metadata: Any) -> ReasoningCapabilities | None:
     if isinstance(values, list) and values:
         if all(value is False for value in values):
             return ReasoningCapabilities(supported=False)
+        mandatory = not any(value is False for value in values)
         levels = tuple(
             value
             for value in values
@@ -109,10 +110,15 @@ def _reported_thinking(metadata: Any) -> ReasoningCapabilities | None:
         )
         if levels:
             return ReasoningCapabilities(
-                supported=True, control=REASONING_CONTROL_LEVELS, levels=levels
+                supported=True,
+                control=REASONING_CONTROL_LEVELS,
+                levels=levels,
+                mandatory=mandatory,
             )
         if any(value is True for value in values):
-            return ReasoningCapabilities(supported=True, control=REASONING_CONTROL_ON_OFF)
+            return ReasoningCapabilities(
+                supported=True, control=REASONING_CONTROL_ON_OFF, mandatory=mandatory
+            )
         if any(isinstance(value, str) and value for value in values):
             return ReasoningCapabilities(supported=True)
     return None

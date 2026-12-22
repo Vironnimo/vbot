@@ -186,6 +186,35 @@ async def test_chat_runs_against_the_window_of_the_loaded_instance(
     assert served_window // 2 < max_tokens < served_window - REQUEST_ESTIMATE_MIN_MARGIN_TOKENS
 
 
+@pytest.mark.parametrize("models", [[], [{"key": "other"}], [NATIVE_MODEL]])
+@respx.mock
+@pytest.mark.asyncio
+async def test_admission_forgets_a_missing_instance_only_after_a_valid_listing(models):
+    reported = []
+    adapter = LMStudioAdapter(
+        LMSTUDIO_CONFIG,
+        "",
+        has_loaded_context=lambda _: True,
+        loaded_context_reporter=lambda model_id, window: reported.append((model_id, window)),
+    )
+    loaded = {**NATIVE_MODEL, "loaded_instances": [{"config": {"context_length": 4096}}]}
+    respx.get("http://localhost:1234/api/v1/models").mock(
+        side_effect=[
+            httpx.Response(200, json={"models": entries})
+            for entries in ([loaded], None, [{}], models)
+        ]
+    )
+    try:
+        for _ in range(3):
+            await adapter.refresh_admission_context(MODEL_ID)
+            assert adapter.admission_context_window(MODEL_ID) == 4096
+        await adapter.refresh_admission_context(MODEL_ID)
+        assert adapter.admission_context_window(MODEL_ID) is None
+        assert reported == [(MODEL_ID, 4096), (MODEL_ID, None)]
+    finally:
+        await adapter.aclose()
+
+
 @pytest.mark.parametrize("source_format", ["WEBP", "GIF"])
 @pytest.mark.asyncio
 async def test_images_the_endpoint_rejects_are_converted_before_the_request(
