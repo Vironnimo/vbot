@@ -52,6 +52,25 @@ def mark_runs_read(
     return changed
 
 
+def confirmed_read_runs(
+    connection: sqlite3.Connection, session_key: int, run_ids: Sequence[str]
+) -> list[str]:
+    """Include previously read results, in request order, in the write transaction."""
+    confirmed = {
+        row[0]
+        for row in connection.execute(
+            "SELECT r.run_id FROM runs AS r "
+            "JOIN entries AS e ON e.entry_key = r.end_entry_key "
+            "JOIN run_notifications AS n ON n.run_key = r.run_key "
+            "AND n.session_key = r.session_key "
+            "WHERE r.session_key = ? AND r.run_id IN (SELECT value FROM json_each(?)) "
+            "AND r.inherited = 0 AND e.superseded_at_seq IS NULL AND n.is_read = 1",
+            (session_key, _store_values._json_list(run_ids)),
+        )
+    }
+    return [run_id for run_id in dict.fromkeys(run_ids) if run_id in confirmed]
+
+
 def mark_runs_read_through(
     connection: sqlite3.Connection, address: SessionAddress, run_id: str
 ) -> list[str]:
