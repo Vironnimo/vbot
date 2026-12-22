@@ -280,6 +280,7 @@ async def test_running_output_is_the_newest_lines_and_its_log_file_has_every_lin
         ("git status; npm test | Measure-Object", "Measure-Object", True),
         ("npm test | Out-String -Stream", None, True),
         ("npm test | Out-String", "Out-String", True),
+        ("Get-Process | ConvertTo-Json -Depth 3", "ConvertTo-Json -Depth 3", True),
         ("Get-Content file | Sort-Object & Start-Sleep 100", None, True),
         ("& git log | Sort-Object", "Sort-Object", True),
         ("$result = & git log | Sort-Object", "Sort-Object", True),

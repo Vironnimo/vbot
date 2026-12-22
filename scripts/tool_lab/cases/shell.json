@@ -60,7 +60,7 @@
    }
   },
   {
-   "name": "shell: commands list runs in order",
+   "name": "shell: a commands list with several items is refused",
    "tool": "bash",
    "arguments": {
     "commands": [
@@ -69,10 +69,9 @@
     ]
    },
    "expect": {
-    "ok": true,
+    "ok": false,
     "contains": [
-     "first step",
-     "second step"
+     "was not run: commands contains multiple items"
     ]
    }
   },
@@ -589,7 +588,7 @@
    "expect": {
     "ok": false,
     "contains": [
-     "nothing to wait for"
+     "Background results and Sub-Agent answers arrive as new messages"
     ]
    }
   },

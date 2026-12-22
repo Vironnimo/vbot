@@ -48,7 +48,12 @@ from core.tools._workdir import (
 )
 from core.tools.arguments import invalid_unicode_arguments, optional_number, optional_string
 from core.tools.availability import bash_allowed_env_keys, normalize_env_keys
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
+from core.tools.call_syntax import (
+    SpellingAliases,
+    is_placeholder,
+    normalize_call_arguments,
+    spelling,
+)
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.model_names import BASH_TOOL_NAME, SHELL_MODEL_NAME
 from core.tools.scratch_areas import ScratchFolder
@@ -131,6 +136,16 @@ _NUL_COMMAND = "command contains a NUL character. Remove it from command."
 # PowerShell reads numeric-looking bare words as numbers (0x10 becomes 16), so
 # only words that start like a name, path, or flag stay unquoted.
 _PWSH_BARE_ARGUMENT = re.compile(r"(?:[^\W\d]|[/\\]|\.{1,2}[/\\]|--?[^\W\d])[\w./\\:=+-]*")
+_DURATION = re.compile(
+    r"\s*(?P<number>\d+(?:\.\d+)?)\s*"
+    r"(?P<unit>ms|s|secs?|seconds?|m|mins?|minutes?)\s*",
+    re.IGNORECASE | re.ASCII,
+)
+# By the first two letters of the unit.
+_UNIT_SECONDS = {"ms": 0.001, "s": 1, "se": 1, "m": 60, "mi": 60}
+# A count, such as MAX_TOKENS=4096: these parts also name quantities.
+_COUNTED_NAME_PARTS = frozenset({"TOKENS", "KEYS"})
+_COUNT = re.compile(r"\d{1,9}", re.ASCII)
 _CREDENTIAL_NAME_PARTS = frozenset(
     {
         "KEY",
@@ -194,6 +209,9 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
             "command": partial(_command_text, windows=windows),
             "commands": _single_command,
             "mode": _mode_value,
+            "timeout": _duration,
+            "timeout_seconds": _duration,
+            "env_keys": _without_placeholders,
         },
         empty_as_omitted=(
             "command",
@@ -202,6 +220,11 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
             "mode",
             "run_in_background",
             "detached",
+            "timeout",
+            "timeout_ms",
+            "timeout_seconds",
+            "env",
+            "env_keys",
         ),
     )
     if not isinstance(normalized, dict):
@@ -231,9 +254,7 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
             normalized[key] = value
     elif wrapped is not None:
         normalized["action"] = wrapped
-    if normalized.get("env_keys") == []:
-        del normalized["env_keys"]
-    elif isinstance(normalized.get("env_keys"), str):
+    if isinstance(normalized.get("env_keys"), str):
         normalized["env_keys"] = [normalized["env_keys"]]
     return normalized
 
@@ -249,6 +270,24 @@ def _single_command(value: Any) -> Any:
             )
         )
     return value[0] if value and isinstance(value[0], str) else value
+
+
+def _duration(value: Any) -> Any:
+    """Seconds from a duration with its unit, such as ``"120s"`` or ``"2 min"``."""
+    match = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return value
+    seconds = float(match["number"]) * _UNIT_SECONDS[match["unit"][:2].lower()]
+    return int(seconds) if seconds.is_integer() else seconds
+
+
+def _without_placeholders(value: Any) -> Any:
+    """An env_keys list of nothing but placeholders asks for no credential.
+
+    A placeholder beside a real name stays, so the call is refused.
+    """
+    items = value if isinstance(value, list) else [value]
+    return [] if all(is_placeholder(item) for item in items) else value
 
 
 def _command_text(value: Any, *, windows: bool | None = None) -> Any:
@@ -575,7 +614,7 @@ def split_env_object(
         if _references(value, name) or (value == "" and granted_name is not None):
             requested_names.append(granted_name or name)
             continue
-        if granted_name is not None or _credential_name(name):
+        if granted_name is not None or _holds_credential(name, value):
             raise ValueError(_literal_credential_message(granted_name or name, granted))
         if environment_name(name) == "PATH" and _PATH_REFERENCE.search(environment_name(value)):
             raise ValueError(
@@ -611,8 +650,10 @@ def _references(value: str, name: str) -> bool:
     return environment_name(value.strip()) in {environment_name(form) for form in forms}
 
 
-def _credential_name(name: str) -> bool:
-    return any(part in _CREDENTIAL_NAME_PARTS for part in re.split(r"[_\-.]+", name.upper()))
+def _holds_credential(name: str, value: str) -> bool:
+    """Whether env names a credential; ``MAX_TOKENS`` with a plain number is a setting."""
+    parts = _CREDENTIAL_NAME_PARTS.intersection(re.split(r"[_\-.]+", name.upper()))
+    return bool(parts) and not (parts <= _COUNTED_NAME_PARTS and _COUNT.fullmatch(value))
 
 
 def _literal_credential_message(name: str, granted: frozenset[str]) -> str:

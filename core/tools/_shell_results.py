@@ -81,7 +81,8 @@ _POWERSHELL_ERROR = (
     "PowerShell emitted an error despite exit code 0. Check which steps completed before retrying."
 )
 # A pipeline stage that passes nothing on before its input ends: the last lines,
-# a sort, a count or a group, or one string of everything. Output piped into it
+# a sort, a count or a group, or one string or JSON text of everything. Format-Table
+# -AutoSize is absent: it holds objects, but passes a program's lines on. Output piped into it
 # appears only once the command before the pipe has finished.
 _HOLDING_STAGE = re.compile(
     r"(?<!\|)\|(?!\|)[ \t]*(?P<stage>"
@@ -89,11 +90,29 @@ _HOLDING_STAGE = re.compile(
     # -Wait keeps the input running. Only -First can pass leading rows.
     r"(?![^|;\n]*[ \t]-f(?:i(?:r(?:st?)?)?)?(?=[ \t:]|$)(?![ \t:]+0+(?=[ \t]|$)))"
     r"[^|;\n]*?[ \t]-l(?:a(?:st?)?)?(?=[ \t:]|$)[^|;\n]*"
-    r"|(?:tail|sort|tac|wc|Sort-Object|Group-Object|group|Measure-Object|measure)"
+    r"|(?:tail|sort|tac|wc|Sort-Object|Group-Object|group|Measure-Object|measure"
+    r"|ConvertTo-Json)"
     r"(?=[ \t);}]|$)[^|;\n]*"
     r"|Out-String(?=[ \t);}]|$)(?![^|;\n]*-Stream)[^|;\n]*)",
     re.IGNORECASE | re.MULTILINE,
 )
+# Nonzero exits that are an answer: no match, a revision that is no ancestor, and
+# robocopy's bit flags below 8 (files copied, extra or mismatched).
+_NORMAL_ANSWER = re.compile(
+    r"(?:rg|grep)(?:\.exe)? exited with code 1"
+    r"|git(?:\.exe)? exited with code 1 \(merge-base --is-ancestor\)"
+    r"|robocopy(?:\.exe)? exited with code [1-7]",
+    re.IGNORECASE,
+)
+# No match and files that differ, unless the program printed that it could not read
+# a file: findstr and ``git diff --no-index`` exit with 1 for both.
+_AMBIGUOUS_ANSWER = re.compile(
+    r"findstr(?:\.exe)? exited with code 1|git(?:\.exe)? exited with code 1 \(diff\)",
+    re.IGNORECASE,
+)
+_UNREADABLE_FILE = re.compile(r"FINDSTR: |error: Could not access ")
+# Errors sent anywhere but the output: the result cannot show why a program failed.
+_ERRORS_ELSEWHERE = re.compile(r"[2*]>(?!&1)")
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 _PIPELINE_BREAK = re.compile(r"&&|\|\||(?<![&<>])&(?![&>])")
 
@@ -470,18 +489,22 @@ def failed_programs(report: CommandReport) -> tuple[str, ...]:
 
 
 def counted_failures(report: CommandReport) -> tuple[str, ...]:
-    """Keep failures apart from normal negative answers and intentional pipe closes."""
-    return tuple(
+    """Keep failures apart from normal answers and intentional pipe closes."""
+    failures = tuple(
         failure
         for failure in without_closed_pipes(report.command, report.failed_programs)
-        if failure.casefold()
-        not in {
-            "rg exited with code 1",
-            "rg.exe exited with code 1",
-            "git exited with code 1 (merge-base --is-ancestor)",
-            "git.exe exited with code 1 (merge-base --is-ancestor)",
-        }
+        if _NORMAL_ANSWER.fullmatch(failure) is None
     )
+    if (
+        not any(_AMBIGUOUS_ANSWER.fullmatch(failure) for failure in failures)
+        or _ERRORS_ELSEWHERE.search(report.command)
+        or any(
+            _UNREADABLE_FILE.match(line)
+            for line in (*report.transcript.head, *report.transcript.tail)
+        )
+    ):
+        return failures
+    return tuple(failure for failure in failures if not _AMBIGUOUS_ANSWER.fullmatch(failure))
 
 
 def output_encoding_note(report: CommandReport) -> str | None:

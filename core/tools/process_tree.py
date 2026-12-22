@@ -840,7 +840,7 @@ def _job_host(pid: int, name: str) -> bool:
 
 
 def _invocation(pid: int, name: str) -> str:
-    """Retain only a known interpreter selector or Git predicate from the child's argv.
+    """Retain only a known interpreter selector or Git command from the child's argv.
 
     The command line can already be unavailable for a short-lived child. Its
     retained process handle still lets the exit code be recorded without it.
@@ -863,10 +863,18 @@ def _invocation(pid: int, name: str) -> str:
 
 
 def _git_selector(arguments: list[str]) -> str:
-    """Identify the ancestry predicate without retaining paths, config or object names."""
+    """Identify a command whose exit code 1 is an answer: the ancestry predicate and
+    ``diff``. Paths, config and object names are not retained."""
     index = 0
-    while index < len(arguments) and arguments[index] in ("-C", "-c"):
-        index += 2
+    while index < len(arguments):
+        if arguments[index] in ("-C", "-c"):
+            index += 2
+        elif arguments[index] in ("--no-pager", "-P"):
+            index += 1
+        else:
+            break
+    if arguments[index : index + 1] == ["diff"]:
+        return "diff"
     if arguments[index : index + 2] != ["merge-base", "--is-ancestor"]:
         return ""
     revisions = arguments[index + 2 :]

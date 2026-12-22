@@ -86,6 +86,17 @@ NOT_RUN = f"{SHELL_MODEL_NAME} was not run: "
             {"command": "ls"},
         ),
         ({"command": "ls", "env_keys": []}, {"command": "ls"}),
+        ({"command": "ls", "env_keys": ["none"]}, {"command": "ls"}),
+        ({"command": "ls", "env_keys": [""]}, {"command": "ls"}),
+        # Beside a real name a placeholder stays, and the call is refused.
+        (
+            {"command": "ls", "env_keys": ["TOKEN_A", "none"]},
+            {"command": "ls", "env_keys": ["TOKEN_A", "none"]},
+        ),
+        ({"command": "ls", "timeout": None, "env_keys": None, "env": None}, {"command": "ls"}),
+        ({"command": "ls", "timeout": "120s"}, {"command": "ls", "timeout": 120}),
+        ({"command": "ls", "timeout": "2 min"}, {"command": "ls", "timeout": 120}),
+        ({"command": "ls", "timeout": "500ms"}, {"command": "ls", "timeout": 0.5}),
         ({"command": "ls", "env_keys": "TOKEN_A"}, {"command": "ls", "env_keys": ["TOKEN_A"]}),
         (
             # OpenAI local_shell wraps the call in an action object.
@@ -283,6 +294,7 @@ def test_disagreeing_timeouts_fail_before_running(timeout: int, timeout_ms: int)
             [],
             {"PGPASSWORD": "{{secret:DB.password}}"},
         ),
+        ({"MAX_TOKENS": 4096}, (), {"MAX_TOKENS": "4096"}, [], {}),
     ],
 )
 def test_env_object_splits_into_variables_credentials_and_secrets(
@@ -294,6 +306,14 @@ def test_env_object_splits_into_variables_credentials_and_secrets(
 @pytest.mark.parametrize(
     ("env", "granted", "message"),
     [
+        (
+            {"SIGNING_KEYS": "abc123secret"},
+            (),
+            "env sets SIGNING_KEYS to a value written in the call,",
+        ),
+        # A number under a password name can be the password, a granted name never a setting.
+        ({"DB_PASSWORD": "123456"}, (), "env sets DB_PASSWORD to a value written in the call,"),
+        ({"MAX_TOKENS": "4096"}, ("MAX_TOKENS",), "env sets MAX_TOKENS to a value written"),
         (
             {"API_TOKEN": "abc123secret"},
             ("API_TOKEN",),

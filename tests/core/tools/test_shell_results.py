@@ -63,6 +63,28 @@ _BUILD = "build --all"
 
 
 @pytest.mark.parametrize(
+    ("exited", "line"),
+    [
+        (ProgramExit("findstr.exe", 1), "FINDSTR: Cannot open missing.txt"),
+        (ProgramExit("git.exe", 1, "diff"), "error: Could not access 'missing.txt'"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_unreadable_file_is_a_failure_despite_the_exit_code_of_a_normal_answer(
+    shell: Shell, exited: ProgramExit, line: str
+) -> None:
+    call = shell.call({"command": "compare missing.txt; build"})
+    process = await shell.started()
+    process.write(f"{line}\r\ndone\r\n")
+    process.tree.exits = [exited]
+    process.exit(0)
+
+    result = data(await shell.returned(call))
+    assert len(result["failed_programs"]) == 1
+    assert "hint" in result
+
+
+@pytest.mark.parametrize(
     ("command", "exits", "exit_code", "failed_programs", "hinted"),
     [
         (_BUILD, (ProgramExit("python.exe", 5),), 1, ["python.exe exited with code 5"], False),
@@ -94,6 +116,33 @@ _BUILD = "build --all"
                 "git.exe exited with code 128 (merge-base --is-ancestor)",
                 "git.exe exited with code 1",
             ],
+            True,
+        ),
+        # Robocopy's codes below 8 are successes, and findstr and git diff answer with 1.
+        (
+            "robocopy a b; findstr x f; git diff --no-index a b; build",
+            (
+                ProgramExit("Robocopy.exe", 3),
+                ProgramExit("findstr.exe", 1),
+                ProgramExit("git.exe", 1, "diff"),
+            ),
+            0,
+            None,
+            False,
+        ),
+        (
+            "robocopy a b; findstr x f; build",
+            (ProgramExit("Robocopy.exe", 8), ProgramExit("findstr.exe", 2)),
+            0,
+            ["Robocopy.exe exited with code 8", "findstr.exe exited with code 2"],
+            True,
+        ),
+        # Without the program's errors in the output, 1 can also be an unreadable file.
+        (
+            "findstr x f 2>$null; build",
+            (ProgramExit("findstr.exe", 1),),
+            0,
+            ["findstr.exe exited with code 1"],
             True,
         ),
         (
