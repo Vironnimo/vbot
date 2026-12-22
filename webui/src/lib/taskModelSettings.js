@@ -1,4 +1,5 @@
 import { activeLocaleTag, t } from './i18n.js';
+import { sameSettingsSections } from './settingsSave.js';
 
 const TASK_SPEECH_TO_TEXT = 'speech_to_text';
 const TASK_TEXT_TO_SPEECH = 'text_to_speech';
@@ -36,10 +37,8 @@ export function parseNumberFieldValue(text, badInput) {
       };
 }
 
-// Result of parsing a JSON field's text input. The Settings UI keeps the
-// last valid value in the binding and shows the error message inline;
-// when ``error`` is non-empty, ``value`` is ``undefined`` and the binding
-// must not be updated with the typed text.
+// Empty input removes an option. An error keeps the typed text out of the
+// binding and withdraws any pending edit to that field.
 export function parseJsonFieldValue(text) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { value: undefined, error: '' };
@@ -376,11 +375,8 @@ export function createTaskModelUpdatePayload(bindings, previous) {
         options: normalizeOptionsForPayload(entry.options),
       }));
     }
-    if (
-      baseline &&
-      JSON.stringify(payload[row.taskType]) ===
-        JSON.stringify(baseline[row.taskType])
-    ) {
+    // Clearing and restoring a JSON option can change key order alone.
+    if (baseline && sameSettingsSections(payload, baseline, [row.taskType])) {
       delete payload[row.taskType];
     }
   }
@@ -389,8 +385,7 @@ export function createTaskModelUpdatePayload(bindings, previous) {
 
 export function taskModelBindingsMatch(left, right) {
   return (
-    JSON.stringify(createTaskModelUpdatePayload(left)) ===
-    JSON.stringify(createTaskModelUpdatePayload(right))
+    Object.keys(createTaskModelUpdatePayload(left, right ?? {})).length === 0
   );
 }
 

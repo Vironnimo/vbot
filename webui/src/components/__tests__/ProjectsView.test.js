@@ -725,6 +725,7 @@ describe('ProjectsView Project settings', () => {
       const props = reactiveProps({ onToast, memoriesRefreshToken: 0 });
       const replacing = Promise.withResolvers();
       const refreshing = Promise.withResolvers();
+      const reverting = Promise.withResolvers();
       let deferMemoryRead = false;
       let record = serveProject();
       listProjectsMock.mockImplementation(async () => ({ projects: [record] }));
@@ -765,8 +766,11 @@ describe('ProjectsView Project settings', () => {
         if (method === 'memory.remove')
           entries = entries.filter((entry) => entry.id !== params.entry_id);
         if (method === 'memory.revert') {
+          if (refreshOutcome === 'late success') await reverting.promise;
           scopeVersion = 'after-revert';
           entries = entries.filter((entry) => entry.id !== 2);
+          if (refreshOutcome === 'early failure')
+            return { project_id: 'demo', refresh_required: true };
         }
         if (method === 'memory.history')
           return {
@@ -818,11 +822,14 @@ describe('ProjectsView Project settings', () => {
         memory_enabled: false,
       });
 
-      document.querySelector(`[aria-label="${t('memory.manage')}"]`).click();
+      const manage = document.querySelector(
+        `[aria-label="${t('memory.manage')}"]`,
+      );
+      manage.click();
       await waitForCondition(() =>
         document.querySelector('.agents-view__memory-entry-content'),
       );
-      const scope = document.querySelector('.agents-view__memory-scope');
+      let scope = document.querySelector('.agents-view__memory-scope');
       expect(
         scope.classList.contains('agents-view__memory-scope--inactive'),
       ).toBe(true);
@@ -919,9 +926,36 @@ describe('ProjectsView Project settings', () => {
       buttonWithTextContent(t('memory.history.revert')).click();
       flushSync();
       confirmDialog(t('memory.history.revert'));
+      if (refreshOutcome === 'late success') {
+        // Closing the row unmounts History, but the write still owns the editor.
+        manage.click();
+        flushSync();
+        expect(document.querySelector('.memory-history')).toBeNull();
+        manage.click();
+        flushSync();
+        const reopened = document.querySelector('.agents-view__memory-scope');
+        expect(buttonWithTextContent(t('common.edit'), reopened).disabled).toBe(
+          true,
+        );
+        reverting.resolve();
+      } else {
+        await waitForCondition(() =>
+          document
+            .querySelector('.memory-editor [role="alert"]')
+            ?.textContent.includes(t('memory.savedReloadRequired')),
+        );
+        expect(document.querySelector('.memory-history')).toBeNull();
+        buttonWithTextContent(t('memory.reload')).click();
+      }
       await waitForCondition(
-        () => scope.querySelectorAll('.agents-view__memory-entry').length === 1,
+        () =>
+          document.querySelectorAll('.agents-view__memory-entry').length === 1,
       );
+      scope = document.querySelector('.agents-view__memory-scope');
+      expect(buttonWithTextContent(t('common.edit'), scope).disabled).toBe(
+        false,
+      );
+      expect(rpcCalls('memory.revert')).toBe(1);
       expect(rpcMock).toHaveBeenCalledWith('memory.revert', {
         project_id: 'demo',
         revisions: [2],

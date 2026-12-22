@@ -463,13 +463,31 @@ export function createTaskModelEditor({
           ? parseJsonFieldValue(text)
           : parseNumberFieldValue(text, event.currentTarget.validity?.badInput);
       optionDrafts[taskType] ??= {};
+      const previous = optionDrafts[taskType][field.name];
+      const current = binding(taskType);
       optionDrafts[taskType][field.name] = {
         text,
         error,
         encodedValue: JSON.stringify(value),
+        // A newly selected target can already have compatible options
+        // carried from its predecessor, before it has any saved binding.
+        initialValue: previous
+          ? previous.initialValue
+          : current.options[field.name],
       };
       if (error === '') {
         setOption(taskType, field, value);
+      } else if (previous && !previous.error) {
+        // Typing a number or clearing a field before pasting can leave a
+        // valid prefix queued for autosave. Withdraw just this field.
+        const saved = binding(taskType, scopedBindings(getSettings()));
+        setOption(
+          taskType,
+          field,
+          saved.target === current.target
+            ? saved.options[field.name]
+            : previous.initialValue,
+        );
       }
       return;
     }
@@ -509,12 +527,12 @@ export function createTaskModelEditor({
     markEdit();
   }
 
-  function binding(taskType) {
+  function binding(taskType, source = bindings) {
     const [task, target] = taskType.split(FALLBACK_KEY);
     return target
-      ? (bindings[task]?.fallbacks?.find((entry) => entry.target === target) ??
+      ? (source[task]?.fallbacks?.find((entry) => entry.target === target) ??
           EMPTY_BINDING)
-      : (bindings[task] ?? EMPTY_BINDING);
+      : (source[task] ?? EMPTY_BINDING);
   }
 
   function writeBinding(key, value) {

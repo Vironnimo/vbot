@@ -22,6 +22,7 @@
     addProjectMemory,
     replaceProjectMemory,
     removeProjectMemory,
+    revertProjectMemory,
   } from '$lib/api.js';
   let {
     agentId = '',
@@ -66,7 +67,6 @@
   );
 
   let historyRefresh = $state(0);
-  let historyBusy = $state(false);
 
   let memoryRequestId = 0;
 
@@ -176,7 +176,6 @@
       editingMemory ||
       deletingMemory ||
       memoryMutation ||
-      historyBusy ||
       memoryDrafts.agent.trim() ||
       memoryDrafts.user.trim() ||
       memoryDrafts.project.trim(),
@@ -219,7 +218,7 @@
   async function addMemoryEntry(scope) {
     const ownerId = projectId || agentId;
     const content = memoryDrafts[scope]?.trim();
-    if (!ownerId || !content || memoryMutation || historyBusy) {
+    if (!ownerId || !content || memoryMutation) {
       return;
     }
     memoryRequestId += 1;
@@ -269,7 +268,7 @@
   }
 
   function startEditingMemory(scope, entry) {
-    if (memoryMutation || historyBusy) {
+    if (memoryMutation) {
       return;
     }
     editingMemory = {
@@ -287,14 +286,7 @@
     const ownerId = projectId || agentId;
     const edit = editingMemory;
     const content = edit?.content?.trim();
-    if (
-      !ownerId ||
-      !edit ||
-      !content ||
-      editChanged ||
-      memoryMutation ||
-      historyBusy
-    ) {
+    if (!ownerId || !edit || !content || editChanged || memoryMutation) {
       return;
     }
     memoryRequestId += 1;
@@ -335,7 +327,7 @@
   }
 
   function requestDeleteMemory(scope, entry) {
-    if (memoryMutation || historyBusy) {
+    if (memoryMutation) {
       return;
     }
     deletingMemory = memoryEntryTarget(scope, entry);
@@ -348,7 +340,7 @@
   async function deleteMemoryEntry() {
     const ownerId = projectId || agentId;
     const target = deletingMemory;
-    if (!ownerId || !target || memoryMutation || historyBusy) {
+    if (!ownerId || !target || memoryMutation) {
       return;
     }
     memoryRequestId += 1;
@@ -387,6 +379,31 @@
       }
     }
   }
+
+  // The history panel can unmount while a revert is in flight or when
+  // the committed result requires a fresh list. Keep the write here.
+  async function revertMemoryRevision(revision) {
+    if (!projectId || memoryEditorBusy()) return;
+    memoryRequestId += 1;
+    memoriesLoading = false;
+    pendingMemoryResponse = null;
+    memoryMutation = 'revert';
+    memoryError = '';
+    try {
+      const result = await revertProjectMemory(projectId, revision);
+      if (destroyed) return;
+      applyMemoryMutation(result);
+      historyRefresh += 1;
+      onToast(t('memory.history.reverted'));
+    } catch (error) {
+      if (!destroyed) {
+        memoryError = viewErrorMessage(error, t('memory.history.revertError'));
+      }
+    } finally {
+      if (!destroyed) memoryMutation = '';
+    }
+  }
+
   let destroyed = false;
   $effect(() => {
     if (lastMemoriesRefreshToken === null) {
@@ -494,13 +511,13 @@
                         onInput={(next) => {
                           editingMemory.content = next;
                         }}
-                        disabled={Boolean(memoryMutation) || historyBusy}
+                        disabled={Boolean(memoryMutation)}
                       />
                       <div class="agents-view__memory-entry-actions">
                         <Button
                           variant="secondary"
                           onClick={cancelEditingMemory}
-                          disabled={Boolean(memoryMutation) || historyBusy}
+                          disabled={Boolean(memoryMutation)}
                         >
                           {t('common.cancel')}
                         </Button>
@@ -509,8 +526,7 @@
                           onClick={saveEditedMemory}
                           loading={memoryMutation.startsWith('replace:')}
                           disabled={editChanged ||
-                            !editingMemory.content.trim() ||
-                            historyBusy}
+                            !editingMemory.content.trim()}
                         >
                           {t('common.save')}
                         </Button>
@@ -524,8 +540,7 @@
                       <Button
                         variant="tertiary"
                         onClick={() => startEditingMemory(scope, entry)}
-                        disabled={Boolean(editingMemory || memoryMutation) ||
-                          historyBusy}
+                        disabled={Boolean(editingMemory || memoryMutation)}
                       >
                         {t('common.edit')}
                       </Button>
@@ -533,8 +548,7 @@
                         variant="tertiary"
                         class="agents-view__memory-delete"
                         onClick={() => requestDeleteMemory(scope, entry)}
-                        disabled={Boolean(editingMemory || memoryMutation) ||
-                          historyBusy}
+                        disabled={Boolean(editingMemory || memoryMutation)}
                       >
                         {t('common.delete')}
                       </Button>
@@ -556,15 +570,13 @@
               onInput={(next) => {
                 memoryDrafts[scope] = next;
               }}
-              disabled={Boolean(memoryMutation) || historyBusy}
+              disabled={Boolean(memoryMutation)}
             />
             <Button
               variant="secondary"
               onClick={() => addMemoryEntry(scope)}
               loading={memoryMutation === `add:${scope}`}
-              disabled={Boolean(editingMemory) ||
-                !memoryDrafts[scope].trim() ||
-                historyBusy}
+              disabled={Boolean(editingMemory) || !memoryDrafts[scope].trim()}
             >
               {t('memory.add')}
             </Button>
@@ -577,16 +589,7 @@
         {projectId}
         refreshToken={`${refreshToken}:${historyRefresh}`}
         disabled={memoryEditorBusy()}
-        {onToast}
-        onBusyChange={(busy) => {
-          historyBusy = busy;
-          if (busy) {
-            memoryRequestId += 1;
-            memoriesLoading = false;
-            pendingMemoryResponse = null;
-          }
-        }}
-        onReverted={applyMemoryMutation}
+        onRevert={revertMemoryRevision}
       />
     {/if}
   {/if}

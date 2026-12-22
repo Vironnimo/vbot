@@ -2,23 +2,15 @@
   import { onDestroy, untrack } from 'svelte';
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
-  import { listProjectMemoryHistory, revertProjectMemory } from '$lib/api.js';
+  import { listProjectMemoryHistory } from '$lib/api.js';
   import Button from '../ui/Button.svelte';
   import Banner from '../ui/Banner.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
 
-  let {
-    projectId,
-    refreshToken,
-    disabled = false,
-    onReverted,
-    onBusyChange = () => {},
-    onToast = () => {},
-  } = $props();
+  let { projectId, refreshToken, disabled = false, onRevert } = $props();
   let open = $state(false);
   let revisions = $state([]);
   let loading = $state(false);
-  let reverting = $state(false);
   let pendingRevision = $state(null);
   let error = $state('');
   let request = 0;
@@ -39,28 +31,12 @@
     }
   }
 
-  async function revert() {
+  function revert() {
     const revision = pendingRevision;
-    if (revision === null || reverting || disabled) return;
+    if (revision === null || disabled) return;
     pendingRevision = null;
-    reverting = true;
-    onBusyChange(true);
     error = '';
-    request += 1;
-    try {
-      const result = await revertProjectMemory(projectId, revision);
-      if (destroyed) return;
-      onReverted(result);
-      onToast(t('memory.history.reverted'));
-      await load();
-    } catch (cause) {
-      if (!destroyed) error = cause?.message || t('memory.history.revertError');
-    } finally {
-      if (!destroyed) {
-        reverting = false;
-        onBusyChange(false);
-      }
-    }
+    onRevert(revision);
   }
 
   function dateLabel(value) {
@@ -117,7 +93,7 @@
               {:else if revision.kind !== 'baseline' && revision.changes?.length}
                 <Button
                   variant="tertiary"
-                  disabled={disabled || reverting}
+                  {disabled}
                   onClick={() => (pendingRevision = revision.id)}
                   >{t('memory.history.revert')}</Button
                 >
