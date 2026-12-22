@@ -613,6 +613,9 @@ def test_conflicting_zone_aliases_do_not_choose_one_for_a_mutation(tool: Calenda
         {"reminder_minutes": [60], "minutes_before": 10},
         {"action": "create_reminder", "kind": "event"},
         {"start": {"date": "2030-01-03", "dateTime": "2030-01-01T09:00"}},
+        {"start": {"dateTime": "2030-01-01T09:00", "datetime": "2030-01-01T10:00"}},
+        {"end": {"datetime": "2030-01-01T11:00", "dateTime": "2030-01-01T10:00"}},
+        {"start": {"dateTime": "2030-01-01T09:00", "timeZone": "UTC", "timezone": "Asia/Tokyo"}},
         {"start": {"date": "2030-01-03", "timeZone": "America/New_York"}},
         {
             "start": {"date": "2030-01-03", "timeZone": "Europe/Berlin"},
@@ -642,7 +645,7 @@ def test_text_payloads_are_preserved_and_equivalent_end_formats_are_accepted(
             "title": "None",
             "description": "TBD",
             "location": "???",
-            "start": "2030-01-01T09:00",
+            "start": {"dateTime": "2030-01-01T09:00", "datetime": "2030-01-01T09:00:00"},
             "end": "2030-01-01T10:00:00",
             "duration": 60,
         }

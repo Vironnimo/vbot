@@ -108,7 +108,11 @@ def convertible_reminder(
         or (job.schedule_type != "once" and job.remaining_runs is not None)
         or (
             job.last_attempt_at
-            and (not job.last_completed_at or job.last_attempt_at > job.last_completed_at)
+            and (
+                not job.last_completed_at
+                or datetime.fromisoformat(job.last_attempt_at)
+                > datetime.fromisoformat(job.last_completed_at)
+            )
         )
     ):
         return None

@@ -24,6 +24,8 @@ An Identity Agent rename rebinds a verified Calendar reminder digest to the new 
 
 The single action `automation.convert_to_reminder` (user decision 2026-12-01) retains the job id, prompt, target, Session rule, delivery and history. It binds the existing job at the start of a new point event. A repeated call on the same binding returns the existing reminder. Eligible triggers have future whole-second times: one-offs, whole-day UTC intervals and fixed local daily, weekday or monthly schedules. Conversion requires a start in Calendar's supported years in the event zone. For a convertible series the job projection includes `reminder_fixed_timezone`, the application zone for a wall-clock series or UTC for fixed intervals. The WebUI and `automation show` expose that choice before conversion. The resulting event keeps that zone across later application-zone changes and can be edited like any other. A watch, a finite recurring Run budget, an executing or owed fire, terminal history or an unrepresentable expression/precision excludes conversion. The eligibility check is repeated before changing the trigger.
 
+An attempt without a completion at or after it blocks conversion. Compare the instants, as the UTC timestamps can differ in precision and offset spelling.
+
 | Agent-facing text | Reason |
 |---|---|
 | Saved job instruction: `Remind the user about the calendar entry in the event details.` | The event context at fire time supplies the current title and time after calendar edits. It asks the Agent to deliver the reminder in the Run's answer. |

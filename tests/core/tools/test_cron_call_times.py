@@ -10,7 +10,7 @@ with the corrected call.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -146,6 +146,45 @@ def test_clock_time_the_clocks_skip_is_refused_with_each_instant(
     )
     assert '"schedule":"2030-03-31T01:30:00+01:00"}' in message
     assert '"schedule":"2030-03-31T03:30:00+02:00"}' in message
+
+
+@pytest.mark.parametrize(
+    ("server", "day", "hour", "first", "second"),
+    [
+        ("Europe/Berlin", "2030-10-27", "02:30", "00:30", "01:30"),
+        ("America/New_York", "2030-11-03", "01:30", "05:30", "06:30"),
+    ],
+)
+def test_only_future_readings_of_a_repeated_clock_time_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    day: str,
+    hour: str,
+    first: str,
+    second: str,
+) -> None:
+    tool = cron_tool(tmp_path, tz=server)
+    call = {"action": "create", "prompt": JOB_PROMPT, "at": hour}
+    a, b = (datetime.fromisoformat(f"{day}T{h}Z") for h in (first, second))
+    zone = ZoneInfo(server)
+
+    def set_now(now: datetime) -> None:
+        monkeypatch.setattr("core.tools.cron.datetime", clock_at(now))
+        monkeypatch.setattr("core.automation._cron_timing._utc_now", lambda: now)
+
+    set_now(a - timedelta(minutes=20))
+    message = tool.refused(call)
+    for moment in (a, b):
+        assert moment.astimezone(zone).isoformat() in message
+    set_now(b - timedelta(minutes=20))
+    message = tool.refused({**call, "at": a.astimezone(zone).isoformat()})
+    assert a.astimezone(zone).isoformat() in message
+    assert (b - timedelta(minutes=20)).astimezone(zone).isoformat() in message
+    assert tool.created(call)[0].run_at == b.isoformat()
+    set_now(b)
+    tomorrow = tool.service.get_job(tool.add_job(schedule=f"at {hour}"))
+    assert tomorrow.run_at == (b + timedelta(days=1)).isoformat()
 
 
 @pytest.mark.parametrize(
@@ -333,7 +372,11 @@ def test_offset_timestamp_in_its_own_zone_passes(tool: CronTool) -> None:
     assert job.run_at == "2030-01-01T14:00:00+00:00"
 
 
-def test_offset_timestamp_in_another_zone_is_refused_with_both_readings(tool: CronTool) -> None:
+@pytest.mark.parametrize("server", ["Europe/Berlin", "America/New_York", "US/Eastern"])
+def test_offset_timestamp_in_another_zone_is_refused_with_both_readings(
+    tmp_path: Path, server: str
+) -> None:
+    tool = cron_tool(tmp_path, tz=server)
     message = tool.refused(
         {
             "action": "create",
@@ -344,7 +387,7 @@ def test_offset_timestamp_in_another_zone_is_refused_with_both_readings(tool: Cr
     )
 
     assert '"schedule":"2030-01-01T09:00:00Z"' in message
-    assert '"schedule":"2030-01-01T15:00:00+01:00"' in message
+    assert datetime(2030, 1, 1, 14, tzinfo=UTC).astimezone(ZoneInfo(server)).isoformat() in message
 
 
 def test_cron_in_a_zone_with_a_constant_offset_converts(tool: CronTool) -> None:
@@ -366,6 +409,9 @@ def test_cron_in_a_zone_with_a_constant_offset_converts(tool: CronTool) -> None:
     [
         ("UTC", "Asia/Tokyo", "30 3,9-17 * * *", "30 18,0-8 * * *"),
         ("UTC", "Asia/Tokyo", "0 22-2 * * *", "0 13-14,15-17 * * *"),
+        ("UTC", "Asia/Tokyo", "0 9-9 * * *", "0 15-23,0-14 * * *"),
+        ("UTC", "Asia/Tokyo", "0 3 * * mon-mon", "0 18 * * *"),
+        ("UTC", "Asia/Tokyo", "0 3 * * 1-1/2", "0 18 * * 1,3,5,6"),
         ("UTC", "Asia/Tokyo", "0 3 * * 1", "0 18 * * 0"),
         ("UTC", "Asia/Tokyo", "0 1-2 * * mon-fri", "0 16-17 * * 0-4"),
         ("UTC", "Pacific/Kiritimati", "0 9 * * 0,3", "0 19 * * 2,6"),
@@ -539,17 +585,18 @@ def test_offset_of_the_repeated_hour_names_its_instant(tool: CronTool) -> None:
     assert job.run_at == "2030-10-27T01:30:00+00:00"
 
 
-def test_unknown_zone_for_a_wall_clock_schedule_is_refused(tool: CronTool) -> None:
+@pytest.mark.parametrize("zone", ["Mars/Olympus", "+05:75", "-03:60", "UTC+12:99", "+14:01"])
+def test_unknown_zone_for_a_wall_clock_schedule_is_refused(tool: CronTool, zone: str) -> None:
     message = tool.refused(
         {
             "action": "create",
             "prompt": JOB_PROMPT,
             "schedule": "0 9 * * *",
-            "timezone": "Mars/Olympus",
+            "timezone": zone,
         },
     )
 
-    assert '"timezone" "Mars/Olympus" is not a known time zone' in message
+    assert zone in message
 
 
 def test_timezone_alone_on_update_is_refused(tool: CronTool) -> None:

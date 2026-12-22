@@ -35,6 +35,8 @@ When an Identity Agent merges a Skill, Automation References asks Cron to rename
 
 ## Calendar preview
 
+During a watch retry wait the first upcoming check is the later of the first uncovered tick and the retry deadline. It appears once, including on an exact tick. Historical windows stay on the original schedule and future budgets count the delayed check only once.
+
 `CronProjection.project_occurrences` returns `CronPreview(occurrences, incomplete)`. Finite Cron and interval budgets count ticks from the captured clock, including ticks before the requested window; changing the viewed window cannot renew the budget. Historical ticks do not consume it. Interval counting is arithmetic; Cron uses the same next-tick and DST rules as the scheduler.
 
 Preview work is bounded to 8,192 recurrence steps overall and 1,024 per job: one existing Cron next-tick call or one Calendar occurrence iterator advance is a step, including pre-window budget counting and the lookahead needed to establish completeness. Once and interval jobs do not spend this work budget. Each job returns at most 500 rows by default. A reached work limit without proof of completion, or an additional row beyond the output cap, sets `incomplete`; a budget exhausted exactly at a limit is complete. Safe rows remain available, but unproven future rows are never added, so an incomplete preview can be empty. Event jobs stream candidates in occurrence-start order, then returned rows sort by due time; a partial preview need not contain the earliest due rows when end overrides change their order.
@@ -90,6 +92,8 @@ The rule follows anacron, systemd `Persistent=` and Quartz fire-once misfire han
 - Five-field wall-clock calculations use equivalent Gregorian years within the platform timestamp range. Cron ticks always advance in UTC: repeated-hour wall times use only their first occurrence. Forward scheduling skips elapsed first occurrences; catch-up still finds them during the second occurrence even when their wall-clock time looks later than now. Spring-gap fires shift forward by the gap and remain eligible when scheduling starts after the clock jump but before their shifted instant; forward scheduling also compares the first valid tick after a gap against a shifted gap tick, since their UTC order can differ from their local order. Projection resumes from the resolved wall time to match live scheduling without duplicate instants. Catch-up compares resolved UTC instants even when a non-hour forward jump reverses the order of local ticks (`test_cron.py`, `test_cron_projection.py`, `test_cron_catch_up.py`).
 
 ## Once claims, failures and edits
+
+An unreadable claim holds the original one-time fire across edits, including pause, restart and re-enable. Its configured status stays intact. The Tool and RPC include the hold in `last_error` without rewriting the Run history. There is no next fire or reminder conversion for it. Calendar omits it and reports an incomplete preview for windows containing it. A different explicit fire time is a new schedule.
 
 Pausing an Automation prevents future starts. An already admitted final Run still completes the Automation on success and marks it failed on failure or cancellation, including when a restart recovers its saved outcome. If the user grants more Runs before it finishes, the pause remains in effect. Program tasks first wait for all accepted requests to settle.
 

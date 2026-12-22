@@ -72,7 +72,6 @@ from core.automation._cron_jobs import (
     _as_utc,
     _derive_cron_job_name,
     _load_cron_jobs_payload,
-    _parse_utc_timestamp,
     _resolve_timezone,
     _target_validation_error,
     _validate_cron_job_data,
@@ -934,13 +933,10 @@ class CronService:
         reference time; None when no occurrence lies ahead or its event is gone.
         """
         reference = reference_time or _timing._utc_now()
+        if job.once_fire_held:
+            return None
         if job.schedule_type != "event":
-            next_fire = _schedule.next_fire_at(self._timezone, reference, job)
-            if next_fire and job.watch_retry_at and job.watch is not None:
-                due_at = _parse_utc_timestamp(next_fire, field_name="next_fire_at")
-                retry_at = _parse_utc_timestamp(job.watch_retry_at, field_name="watch_retry_at")
-                return max(due_at, retry_at).isoformat()
-            return next_fire
+            return _schedule.next_fire_at(self._timezone, reference, job)
         if job.status != "active":
             return None
         event = self._event_binding._bound_event(job)
@@ -954,7 +950,8 @@ class CronService:
         if job.schedule_type == "once" and job.status == "paused":
             job = dataclasses.replace(job, status="active")
         return (
-            job.id not in self._executing_jobs
+            not job.once_fire_held
+            and job.id not in self._executing_jobs
             and _schedule.owed_fire(self._timezone, _timing._utc_now(), job) is None
         )
 
@@ -2289,7 +2286,7 @@ class CronService:
             return
 
         def local(value: datetime) -> str:
-            return value.astimezone(self._timezone).replace(tzinfo=None, microsecond=0).isoformat()
+            return value.astimezone(self._timezone).isoformat(timespec="seconds")
 
         raise CronJobInPastError(
             f"The one-time schedule {local(run_at)} is in the past: it is now {local(now)} "
@@ -2300,6 +2297,7 @@ class CronService:
     def _clone_job(job: CronJob) -> CronJob:
         clone = CronJob.from_dict(job.to_dict())
         clone._delivery_agent = job._delivery_agent
+        clone._held_once_at = job._held_once_at
         return clone
 
 

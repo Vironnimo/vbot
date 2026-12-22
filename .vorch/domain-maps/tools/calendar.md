@@ -90,6 +90,8 @@ Shared reason for every row (user decision 2026-10-08): minimal, trained shapes;
 | Occurrence selector refusals: `original_start ...` / `id and original_start name different occurrences.` | A malformed or contradictory explicit target must never widen update/delete to the whole series. |
 | Zone refusal: `time zones disagree; send one time zone.` | Refuses conflicting aliases rather than picking the first zone silently. |
 | `start "..." and when "..." disagree.` / `Send only the intended start.` | Names both start values so the Agent can choose the requested one before creating or moving an event. A date and midnight on that date select different event kinds. |
+| `"start.dateTime" and "start.datetime" disagree.` / `Pass one value for ...` | Conflicting aliases in a Google time object would let key order choose the time or zone. Equal aliases still work. |
+| `the default ...-day window exceeds year 9999.` / `Pass an explicit time_max.` | The default duration can overflow where an explicitly bounded window still fits. |
 | Reminder recovery: `Use a one-time cron job for this occurrence; an event-bound job would cover the whole series.` | Keeps a one-occurrence request from becoming a series-wide reminder. |
 | timezone: `IANA zone for timed create/update, such as America/New_York.` | Named recurrence clocks must survive different DST dates; fixed-offset conversion lost that meaning in the reviewed Tool. |
 | timezone: `Omit on create for the application zone; on update to keep the stored zone.` | Prevents changing old events when application settings change. |

@@ -251,6 +251,17 @@ class TestList:
             if block["id"] != trip
         )
 
+    @pytest.mark.parametrize(
+        ("action", "field", "count"), [("list", "occurrences", 0), ("find_free_time", "free", 1)]
+    )
+    def test_window_near_year_limit_needs_an_explicit_end(
+        self, tool: CalendarTool, action: str, field: str, count: int
+    ) -> None:
+        call = {"action": action, "time_min": "9999-12-29T09:00"}
+        tool.refused(call)
+        result, _ = tool.call({**call, "time_max": "9999-12-29T10:00"})
+        assert result["ok"] and result["data"][field] == count
+
     def test_window_starts_now_and_spans_30_days_by_default(
         self, tool: CalendarTool, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -1125,45 +1125,51 @@ async def test_start_completes_claimed_once_job_without_refiring(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("claim_bytes", [b"{", b"\xff", b"1" * 5000])
+@pytest.mark.parametrize(
+    ("claim_bytes", "elapsed"), [(b"{", False), (b"\xff", True), (b"1" * 5000, True)]
+)
 async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     claim_bytes: bytes,
+    elapsed: bool,
 ) -> None:
+    now = datetime(2030, 1, 10, 10, 0, tzinfo=UTC)
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: now)
     service, _trigger_service = make_service(tmp_path)
     recurring = await service.create_job(
         agent_id="agent-one",
         prompt="Recurring prompt",
-        schedule_type="cron",
-        cron_expression="* * * * *",
+        schedule_type="interval",
+        interval_seconds=3600,
     )
     once = await service.create_job(
         agent_id="agent-one",
         prompt="Once prompt",
         schedule_type="once",
-        run_at=(datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+        run_at=(now + timedelta(minutes=15)).isoformat(),
     )
-    jobs_path = tmp_path / "cron" / "jobs.json"
-    persisted = json.loads(jobs_path.read_text(encoding="utf-8"))
-    for item in persisted["jobs"]:
-        if item["id"] == once.id:  # Its time passed while vBot was offline.
-            item["run_at"] = (datetime.now(UTC) - timedelta(minutes=15)).isoformat()
-    jobs_path.write_text(json.dumps(persisted), encoding="utf-8")
+    if elapsed:
+        now += timedelta(minutes=30)
     claim_path = cron_claims.path_for(service._once_fire_claims_dir, once.id)
     claim_path.parent.mkdir(parents=True, exist_ok=True)
     claim_path.write_bytes(claim_bytes)
     restarted_service, restarted_trigger_service = make_service(tmp_path)
-    start_job_task = Mock()
-    monkeypatch.setattr(restarted_service._scheduler, "_start_job_task", start_job_task)
 
     with caplog.at_level(logging.WARNING, logger="vbot.automation.cron"):
         await restarted_service.start()
 
     # The possibly fired once job is held, never fired and never marked missed.
-    assert [call.args[0].id for call in start_job_task.call_args_list] == [recurring.id]
-    assert restarted_service.get_job(once.id).status == "active"
+    assert list(restarted_service._job_tasks) == [recurring.id]
+    held = restarted_service.get_job(once.id)
+    assert held.status == "active" and held.reported_error and held.last_error is None
+    assert restarted_service.next_fire_at(held) is None
+    preview = restarted_service.project_occurrences(
+        now - timedelta(minutes=30), now + timedelta(minutes=90)
+    )
+    assert preview.incomplete
+    assert {row.job_id for row in preview.occurrences} == {recurring.id}
     assert any(once.id in record.getMessage() for record in caplog.records)
     assert claim_path.read_bytes() == claim_bytes
     restarted_trigger_service.trigger_run.assert_not_called()
@@ -1171,6 +1177,23 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
     assert (await restarted_service.update_job(recurring.id, prompt="Still editable")).prompt == (
         "Still editable"
     )
+    if not elapsed:
+        assert not restarted_service.project_occurrences(
+            now, now + timedelta(minutes=15)
+        ).incomplete
+        await restarted_service.disable_job(once.id)
+        await restarted_service.aclose()
+        restarted_service, _ = make_service(tmp_path)
+        await restarted_service.start()
+        enabled = await restarted_service.enable_job(once.id)
+        assert restarted_service.next_fire_at(enabled) is None
+        assert once.id not in restarted_service._job_tasks
+        later = (now + timedelta(hours=2)).isoformat()
+        moved = await restarted_service.update_job(once.id, run_at=later)
+        assert restarted_service.next_fire_at(moved) == later
+        assert moved.reported_error is None
+        assert once.id in restarted_service._job_tasks
+    await restarted_service.aclose()
 
 
 @pytest.mark.asyncio
