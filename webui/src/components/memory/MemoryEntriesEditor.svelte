@@ -56,6 +56,15 @@
 
   let pendingMemoryResponse = $state(null);
 
+  // Entry ids are positions. A fresh list can confirm the version we
+  // opened, but it cannot reassign the draft to a newer occupant.
+  let editChanged = $derived(
+    editingMemory &&
+      pendingMemoryResponse &&
+      pendingMemoryResponse.scope_versions?.[editingMemory.scope] !==
+        editingMemory.scopeVersion,
+  );
+
   let historyRefresh = $state(0);
   let historyBusy = $state(false);
 
@@ -69,7 +78,7 @@
     if (!(projectId || agentId)) return;
     untrack(() => {
       memoriesLoaded = false;
-      void loadAgentMemoryEntries({ showLoading: false, deferWhileBusy: true });
+      void loadAgentMemoryEntries({ showLoading: false });
     });
   });
   $effect(() => {
@@ -78,7 +87,6 @@
       if (!memoriesLoading && Boolean(agentId || projectId)) {
         void loadAgentMemoryEntries({
           showLoading: !memoriesLoaded,
-          deferWhileBusy: true,
         });
       }
     });
@@ -101,12 +109,11 @@
       if (destroyed || requestId !== memoryRequestId) {
         return;
       }
-      if (options.deferWhileBusy && memoryEditorBusy()) {
+      if (memoriesLoaded && memoryEditorBusy()) {
         pendingMemoryResponse = result;
       } else {
         applyMemoryResponse(result);
         memoriesLoaded = true;
-        editingMemory = null;
       }
     } catch (error) {
       if (destroyed || requestId !== memoryRequestId) {
@@ -137,6 +144,11 @@
     memoriesLoading = false;
     memoryError = '';
     pendingMemoryResponse = null;
+    if (result?.refresh_required) {
+      memoriesLoaded = false;
+      memoryError = t('memory.savedReloadRequired');
+      return;
+    }
     applyMemoryResponse(result);
     memoriesLoaded = true;
   }
@@ -275,7 +287,14 @@
     const ownerId = projectId || agentId;
     const edit = editingMemory;
     const content = edit?.content?.trim();
-    if (!ownerId || !edit || !content || memoryMutation || historyBusy) {
+    if (
+      !ownerId ||
+      !edit ||
+      !content ||
+      editChanged ||
+      memoryMutation ||
+      historyBusy
+    ) {
       return;
     }
     memoryRequestId += 1;
@@ -379,7 +398,7 @@
     }
     lastMemoriesRefreshToken = refreshToken;
     if (agentId || projectId) {
-      void loadAgentMemoryEntries({ showLoading: false, deferWhileBusy: true });
+      void loadAgentMemoryEntries({ showLoading: false });
     }
   });
   $effect(() => {
@@ -420,9 +439,12 @@
       <Banner variant="error" role="alert">
         <span>{memoryError}</span>
         <Button variant="secondary" onClick={() => loadAgentMemoryEntries()}>
-          {t('common.retry')}
+          {t('memory.reload')}
         </Button>
       </Banner>
+    {/if}
+    {#if editChanged}
+      <Banner variant="warn" role="alert">{t('memory.editChanged')}</Banner>
     {/if}
 
     {#if memoriesLoaded}
@@ -486,7 +508,8 @@
                           variant="primary"
                           onClick={saveEditedMemory}
                           loading={memoryMutation.startsWith('replace:')}
-                          disabled={!editingMemory.content.trim() ||
+                          disabled={editChanged ||
+                            !editingMemory.content.trim() ||
                             historyBusy}
                         >
                           {t('common.save')}
@@ -501,7 +524,8 @@
                       <Button
                         variant="tertiary"
                         onClick={() => startEditingMemory(scope, entry)}
-                        disabled={Boolean(memoryMutation) || historyBusy}
+                        disabled={Boolean(editingMemory || memoryMutation) ||
+                          historyBusy}
                       >
                         {t('common.edit')}
                       </Button>
@@ -509,7 +533,8 @@
                         variant="tertiary"
                         class="agents-view__memory-delete"
                         onClick={() => requestDeleteMemory(scope, entry)}
-                        disabled={Boolean(memoryMutation) || historyBusy}
+                        disabled={Boolean(editingMemory || memoryMutation) ||
+                          historyBusy}
                       >
                         {t('common.delete')}
                       </Button>
@@ -537,7 +562,9 @@
               variant="secondary"
               onClick={() => addMemoryEntry(scope)}
               loading={memoryMutation === `add:${scope}`}
-              disabled={!memoryDrafts[scope].trim() || historyBusy}
+              disabled={Boolean(editingMemory) ||
+                !memoryDrafts[scope].trim() ||
+                historyBusy}
             >
               {t('memory.add')}
             </Button>

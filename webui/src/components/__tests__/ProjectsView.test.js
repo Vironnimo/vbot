@@ -834,6 +834,30 @@ describe('ProjectsView Project settings', () => {
       edit.value = 'Agree on rollout before deployment.';
       edit.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
+      if (refreshOutcome === 'early failure') {
+        rpcMock.mockRejectedValueOnce(new Error('Write interrupted'));
+        buttonWithTextContent(t('common.save'), scope).click();
+        await waitForCondition(() =>
+          document.querySelector('.memory-editor [role="alert"]'),
+        );
+        scopeVersion = 'changed';
+        buttonWithTextContent(t('memory.reload')).click();
+        await waitForCondition(
+          () => buttonWithTextContent(t('common.save'), scope).disabled,
+        );
+        expect(edit.value).toBe('Agree on rollout before deployment.');
+        expect(rpcCalls('memory.replace')).toBe(1);
+        buttonWithTextContent(t('common.cancel'), scope).click();
+        flushSync();
+        buttonWithTextContent(t('common.edit'), scope).click();
+        flushSync();
+        const next = scope.querySelector(
+          'textarea[aria-label="Edit Memory entry"]',
+        );
+        next.value = 'Agree on rollout before deployment.';
+        next.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+      }
       buttonWithTextContent(t('common.save'), scope).click();
       // A refresh admitted while the write is pending must not later replace
       // the mutation's authoritative result with its earlier list snapshot.
@@ -866,7 +890,8 @@ describe('ProjectsView Project settings', () => {
         scope: 'project',
         entry_id: 1,
         content: 'Agree on rollout before deployment.',
-        expected_scope_version: 'initial',
+        expected_scope_version:
+          refreshOutcome === 'early failure' ? 'changed' : 'initial',
       });
 
       const add = scope.querySelector(
