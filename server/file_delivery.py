@@ -936,20 +936,37 @@ class FileDelivery:
         )
         return content, headers
 
-    @staticmethod
-    def preview_html(handle: VerifiedFile, revision_url: str) -> bytes:
+    def preview_html(self, handle: VerifiedFile, token: str) -> bytes:
         content = handle.read(0, 4 * 1024 * 1024 + 1)
         if len(content) > 4 * 1024 * 1024:
             raise ValueError("HTML preview exceeds 4 MiB")
-        return content + FileDelivery._preview_bridge(revision_url)
+        # An editor may have replaced the opened file during delivery. Never
+        # label its older bytes with a newer revision. A missing baseline
+        # reloads once the folder can be read again.
+        revision = None
+        try:
+            observed = self.preview_revision(token)
+            current = stat_or_none(handle.path, follow_symlinks=False)
+            if current is not None and file_revision(current) == file_revision(handle.status):
+                revision = observed
+        except OSError, ValueError:
+            # Keep serving the verified bytes while the revision is unavailable.
+            revision = None
+        return content + self._preview_bridge(
+            f"{PREVIEW_URL_PREFIX}{token}/.revision", revision=revision
+        )
 
     @staticmethod
-    def _preview_bridge(revision_url: str | None, *, unavailable: bool = False) -> bytes:
+    def _preview_bridge(
+        revision_url: str | None, *, revision: str | None = None, unavailable: bool = False
+    ) -> bytes:
         # Both successful and unavailable documents announce their location.
         # Embedded views leave polling to the host's visibility and Live toggle.
         return (
             b"\n<script>\n(() => {\nconst revisionUrl = "
             + json.dumps(revision_url).encode()
+            + b";\nconst revision = "
+            + json.dumps(revision).encode()
             + b";\nconst unavailable = "
             + json.dumps(unavailable).encode()
             + b""";
@@ -961,7 +978,6 @@ class FileDelivery:
   addEventListener('hashchange', notify);
   addEventListener('popstate', notify);
   if (parent === window && revisionUrl) {
-    let revision;
     const check = async () => {
       try {
         if (document.visibilityState !== 'hidden') {
@@ -974,8 +990,7 @@ class FileDelivery:
           if (response.ok) {
             if (unavailable) { location.reload(); return; }
             const next = (await response.json()).revision;
-            if (revision !== undefined && revision !== next) { location.reload(); return; }
-            revision = next;
+            if (typeof next === 'string' && revision !== next) { location.reload(); return; }
           }
         }
       } catch { /* Retry after transient connectivity failures. */ }
