@@ -243,7 +243,13 @@ class TaskRequestObserver(Protocol):
 
     async def update_latest(self, usage: Mapping[str, Any] | None) -> None: ...
 
-    async def related(self, model_id: str, usage: Mapping[str, Any] | None) -> None: ...
+    async def related(
+        self,
+        model_id: str,
+        usage: Mapping[str, Any] | None,
+        *,
+        failure: BaseException | None = None,
+    ) -> None: ...
 
 
 async def prepare_task_client[Client: ProviderTaskClient](

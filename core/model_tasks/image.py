@@ -152,8 +152,11 @@ class ImageOutcomeUnknownError(ImageExecutionError):
 
     code = ProviderOutcomeUnknownError.code
 
-    def __init__(self, message: str, *, operation_key: str) -> None:
+    def __init__(
+        self, message: str, *, operation_key: str, carrier_issue: str | None = None
+    ) -> None:
         self.operation_key = operation_key
+        self.carrier_issue = carrier_issue
         super().__init__(message)
 
 
@@ -419,6 +422,8 @@ class ImageService:
                 )
                 raise ImageRefusedError(exc.reason) from exc
             except ProviderOutcomeUnknownError as exc:
+                from core.model_tasks.image_providers import ImageCarrierError
+
                 safe_error = _safe_error_text(exc, target_ref)
                 _LOGGER.warning(
                     "Image generation failed for target=%s: %s",
@@ -428,6 +433,9 @@ class ImageService:
                 raise ImageOutcomeUnknownError(
                     safe_error,
                     operation_key=exc.operation_key,
+                    carrier_issue=exc.__cause__.reason
+                    if isinstance(exc.__cause__, ImageCarrierError)
+                    else None,
                 ) from exc
             except VBotError as exc:
                 # ProviderError / NetworkError / ProviderAuthError / … are
@@ -749,7 +757,7 @@ class ImageService:
             saved = await persist_artifacts(
                 _write_image_batch, result, directory, resource=directory.absolute()
             )
-            return ImageArtifactBatch(saved, result.failures)
+            return ImageArtifactBatch(saved, result.failures, result.carrier_issue)
         artifacts: list[ImageArtifact] = []
         for image in result.images:
             extension = _extension_for_media_type(image.media_type)
@@ -776,7 +784,7 @@ class ImageService:
                 saved=tuple(item.file_path for item in artifacts),
             )
             artifacts.append(artifact)
-        return ImageArtifactBatch(tuple(artifacts), result.failures)
+        return ImageArtifactBatch(tuple(artifacts), result.failures, result.carrier_issue)
 
 
 def _write_image_batch(result: ImageGenerationResult, directory: Path) -> tuple[ImageArtifact, ...]:

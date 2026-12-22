@@ -135,23 +135,29 @@ def _openai_subscription_image_client(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("valid_image", [True, False])
+@pytest.mark.parametrize(
+    ("valid_image", "terminal"),
+    [(True, "completed"), (False, "completed"), (True, "failed"), (True, "incomplete")],
+)
 @respx.mock
 async def test_subscription_image_records_independent_carrier_even_for_unusable_image(
     recorder: UsageRecorder,
     valid_image: bool,
+    terminal: str,
 ) -> None:
     target = parse_task_model_target_id("openai/chatgpt-images::subscription")
     client = _openai_subscription_image_client(
         "chatgpt-images",
         usage_observer=TaskUsage(recorder, "image_generation", target),
     )
-    body = _openai_codex_image_sse()
+    body = _openai_codex_image_sse().replace("response.completed", f"response.{terminal}")
     if not valid_image:
         body = body.replace(base64.b64encode(b"codex-image").decode("ascii"), "invalid-base64")
     respx.post(OPENAI_CODEX_RESPONSES_URL).respond(200, content=body.encode())
     if valid_image:
-        await client.generate("image", options={})
+        result = await client.generate("image", options={})
+        assert result.images[0].data == b"codex-image"
+        assert result.carrier_issue == (None if terminal == "completed" else terminal)
     else:
         with pytest.raises(ProviderError):
             await client.generate("image", options={})
@@ -163,6 +169,7 @@ async def test_subscription_image_records_independent_carrier_even_for_unusable_
     assert (image_usage.usage["input_tokens"], image_usage.usage["output_tokens"]) == (12, 456)
     assert image_usage.status == ("completed" if valid_image else "failed")
     assert (carrier_usage.usage["input_tokens"], carrier_usage.usage["output_tokens"]) == (3, 1)
+    assert carrier_usage.status == ("completed" if terminal == "completed" else "failed")
     assert all(record.kind == "image_generation" for record in records)
 
 
@@ -424,6 +431,37 @@ _SAFETY = "The image_generation tool reported: Your request was rejected by the 
         ),
         pytest.param(_COMPLETED, "unknown", id="nothing"),
         pytest.param(
+            _carrier_reply("Starting.")
+            + _sse_event(
+                {"type": "response.failed", "response": {"error": {"code": "server_error"}}}
+            ),
+            "server_error",
+            id="failed-after-progress",
+        ),
+        pytest.param(
+            _carrier_reply("Starting.")
+            + _sse_event(
+                {
+                    "type": "response.incomplete",
+                    "response": {"incomplete_details": {"reason": "max_output_tokens"}},
+                }
+            ),
+            "max_output_tokens",
+            id="incomplete-after-progress",
+        ),
+        pytest.param(
+            _sse_event(
+                {
+                    "type": "response.failed",
+                    "response": {
+                        "error": {"code": "content_policy_violation", "message": "Blocked."}
+                    },
+                }
+            ),
+            "Blocked.",
+            id="explicit-refusal",
+        ),
+        pytest.param(
             _sse_event(
                 {
                     "type": "response.image_generation_call.partial_image",
@@ -447,10 +485,13 @@ async def test_subscription_image_without_image_is_never_retried(
     )
     client = _openai_subscription_image_client("chatgpt-images")
 
-    if refusal_reason == "unknown":
+    if refusal_reason in {"unknown", "max_output_tokens", "server_error"}:
         with pytest.raises(ProviderOutcomeUnknownError) as unknown:
             await client.generate("a cat", options={})
         assert unknown.value.retryable is False
+        if refusal_reason != "unknown":
+            assert refusal_reason in str(unknown.value)
+            assert "Starting." not in str(unknown.value)
     else:
         with pytest.raises(ProviderContentRefusedError) as refused:
             await client.generate("a cat", options={})

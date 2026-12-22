@@ -41,6 +41,7 @@ from core.providers.task_client import (
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
     ProviderTaskClient,
     TaskRequestRetryPolicy,
+    content_refusal_in,
     is_omittable_option,
     merge_extra_options,
 )
@@ -62,6 +63,7 @@ _OPENAI_CODEX_IMAGE_INSTRUCTIONS = (
     "sentence that states the reason the tool reported, or that it reported none."
 )
 _MAX_CARRIER_REPLY_CHARS = 500
+_CODEX_TERMINAL_EVENTS = ("response.completed", "response.failed", "response.incomplete", "error")
 _OPENROUTER_IMAGE_RETRY_POLICY = TaskRequestRetryPolicy(
     replay_safe=False,
     verified_safe_retry_status_codes=frozenset({503}),
@@ -318,7 +320,7 @@ class ProviderImageClient(ProviderTaskClient):
         return await self.post_and_parse(
             _OPENAI_IMAGES_EDITS_ENDPOINT,
             timeout=_DEFAULT_IMAGE_TIMEOUT,
-            parse=lambda response: _parse_openai_image_response(
+            parse=lambda response: _parse_unified_image_response(
                 response.json(),
                 model=self._model_id,
                 requested_output_format=requested_output_format,
@@ -347,7 +349,7 @@ class ProviderImageClient(ProviderTaskClient):
         return await self.post_and_parse(
             _OPENAI_IMAGES_GENERATIONS_ENDPOINT,
             timeout=_DEFAULT_IMAGE_TIMEOUT,
-            parse=lambda response: _parse_openai_image_response(
+            parse=lambda response: _parse_unified_image_response(
                 response.json(),
                 model=self._model_id,
                 requested_output_format=requested_output_format,
@@ -401,7 +403,8 @@ class ProviderImageClient(ProviderTaskClient):
             return _image_usage(payload) if isinstance(payload, Mapping) else None
         if self._connection.mode != CODEX_RESPONSES_MODE:
             return await super()._observe_response_usage(response)
-        completed: Mapping[str, Any] | None = None
+        terminal: Mapping[str, Any] | None = None
+        failure: ProviderError | None = None
         for data in _iter_sse_data_from_text(response.text):
             if data.strip() == "[DONE]":
                 continue
@@ -411,14 +414,14 @@ class ProviderImageClient(ProviderTaskClient):
                 # The ordinary parser owns malformed-content errors. Earlier
                 # reported Usage is still valid even when later data is broken.
                 continue
-            if isinstance(event, Mapping) and event.get("type") == "response.completed":
-                candidate = event.get("response")
-                if isinstance(candidate, Mapping):
-                    completed = candidate
-        usage = _openai_codex_usage(completed) or {}
+            if isinstance(event, Mapping) and event.get("type") in _CODEX_TERMINAL_EVENTS:
+                terminal, failure = _codex_terminal(event)
+        usage = _openai_codex_usage(terminal) or {}
         carrier = usage.get("response")
         if self._usage_observer is not None and isinstance(carrier, Mapping):
-            await self._usage_observer.related(_OPENAI_CODEX_IMAGE_CARRIER_MODEL, carrier)
+            await self._usage_observer.related(
+                _OPENAI_CODEX_IMAGE_CARRIER_MODEL, carrier, failure=failure
+            )
         primary = usage.get("image_gen")
         return primary if isinstance(primary, Mapping) else None
 
@@ -792,12 +795,12 @@ def _decode_image_entries(
 
 
 def _parse_unified_image_response(
-    payload: JsonObject,
+    payload: Any,
     *,
     model: str,
     requested_output_format: Any = None,
 ) -> ImageGenerationResult:
-    """Extract images from an OpenRouter unified image API response.
+    """Extract images from OpenRouter, xAI and OpenAI inline image responses.
 
     The response shape is ``{"created": <int>, "data": [<entry>, ...],
     "usage": {...}}`` where each entry carries ``b64_json`` and optionally a
@@ -805,6 +808,8 @@ def _parse_unified_image_response(
     requested ``output_format`` because raster entries do not echo it.
     """
 
+    if not isinstance(payload, dict):
+        raise ProviderError("Image response must be a JSON object", retryable=False)
     data = payload.get("data")
     if not isinstance(data, list) or not data:
         raise ProviderError(
@@ -869,13 +874,51 @@ def _codex_output_items(snapshots: list[tuple[int, Mapping[str, Any]]]) -> list[
     return [output[key] for key in sorted(output, key=lambda key: key[0])]
 
 
+class ImageCarrierError(ProviderError):
+    """A terminal carrier failure with a fixed, safe diagnostic for the caller."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Image response ended early ({reason})", retryable=False)
+
+
+def _codex_terminal(
+    event: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], ProviderError | None]:
+    response = event.get("response")
+    if not isinstance(response, Mapping):
+        response = event
+    status = response.get("status")
+    if event.get("type") == "response.completed" and status not in ("failed", "incomplete"):
+        return response, None
+    error = response.get("error", event.get("error"))
+    if refusal := content_refusal_in(error):
+        return response, refusal
+    details = response.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, Mapping) else None
+    if reason == "content_filter":
+        return response, ProviderContentRefusedError()
+    code = error.get("code") if isinstance(error, Mapping) else event.get("code")
+    # Never echo free-form Provider values into an Agent's result or the log.
+    if reason == "max_output_tokens":
+        issue = "max_output_tokens"
+    elif code == "server_error":
+        issue = "server_error"
+    elif status == "incomplete" or event.get("type") == "response.incomplete":
+        issue = "incomplete"
+    else:
+        issue = "failed"
+    return response, ImageCarrierError(issue)
+
+
 def _parse_openai_codex_image_response(
     sse_body: str,
     *,
     model: str,
     requested_output_format: Any = None,
 ) -> ImageGenerationResult:
-    completed_response: Mapping[str, Any] | None = None
+    terminal: Mapping[str, Any] | None = None
+    failure: ProviderError | None = None
     snapshots: list[tuple[int, Mapping[str, Any]]] = []
 
     for data in _iter_sse_data_from_text(sse_body):
@@ -892,11 +935,9 @@ def _parse_openai_codex_image_response(
                 if type(index) is not int or index < 0:
                     index = len(snapshots)
                 snapshots.append((index, item))
-        elif event_type == "response.completed":
-            response = event.get("response")
-            if isinstance(response, Mapping):
-                completed_response = response
-                snapshots.extend(enumerate(_response_output_items(response.get("output"))))
+        elif event_type in _CODEX_TERMINAL_EVENTS:
+            terminal, failure = _codex_terminal(event)
+            snapshots.extend(enumerate(_response_output_items(terminal.get("output"))))
 
     image_items: list[JsonObject] = []
     carrier_texts: list[str] = []
@@ -912,6 +953,8 @@ def _parse_openai_codex_image_response(
         image_items, field="result", requested_output_format=requested_output_format
     )
     if not images:
+        if failure is not None:
+            raise failure
         # The tool reports a refused render only as an item with status
         # "failed" and no reason; the carrier's reply carries the reason. A
         # reply without any image call is the carrier declining by itself.
@@ -932,15 +975,20 @@ def _parse_openai_codex_image_response(
         )
 
     raw: JsonObject = {"image_generation_calls": image_items}
-    if completed_response is not None:
-        raw["response"] = dict(completed_response)
+    if terminal is not None:
+        raw["response"] = dict(terminal)
 
     return ImageGenerationResult(
         images=images,
         model=model,
-        usage=_openai_codex_usage(completed_response),
+        usage=_openai_codex_usage(terminal),
         raw=raw,
         failures=failures,
+        carrier_issue=failure.reason
+        if isinstance(failure, ImageCarrierError)
+        else "refused"
+        if failure
+        else None,
     )
 
 
@@ -995,51 +1043,3 @@ def _media_type_from_output_format(requested_output_format: Any) -> str:
     if isinstance(requested_output_format, str) and requested_output_format:
         return "image/" + requested_output_format
     return "image/png"
-
-
-def _parse_openai_image_response(
-    payload: JsonObject,
-    *,
-    model: str,
-    requested_output_format: Any = None,
-) -> ImageGenerationResult:
-    """Extract images from an OpenAI ``/v1/images/generations`` response.
-
-    The response shape is ``{"created": <int>, "data": [<entry>, ...]}``
-    where each entry has either ``b64_json`` (the default ``b64_json``
-    ``response_format``) or ``url`` (``response_format="url"``). The wire
-    layer only decodes ``b64_json`` entries because URL responses would
-    require an additional HTTP fetch and the Settings schema defaults to
-    ``b64_json``. ``n > 1`` is honored: every ``b64_json`` entry becomes
-    one element in the returned ``images`` tuple.
-    """
-
-    data = payload.get("data")
-    if not isinstance(data, list) or not data:
-        raise ProviderError(
-            "Image generation response contains no data",
-            retryable=True,
-        )
-
-    images, failures = _decode_image_entries(
-        data, field="b64_json", requested_output_format=requested_output_format
-    )
-    if not images:
-        if any(isinstance(entry, dict) and entry.get("url") for entry in data):
-            raise ProviderError(
-                "Image generation returned URLs instead of inline bytes; set "
-                "response_format='b64_json' in the task-model options.",
-                retryable=False,
-            )
-        raise ProviderError(
-            "Image generation response images could not be decoded",
-            retryable=True,
-        )
-
-    return ImageGenerationResult(
-        images=images,
-        model=model,
-        usage=_image_usage(payload),
-        raw=payload,
-        failures=failures,
-    )
