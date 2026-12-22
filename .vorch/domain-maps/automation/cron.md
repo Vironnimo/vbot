@@ -93,7 +93,7 @@ The rule follows anacron, systemd `Persistent=` and Quartz fire-once misfire han
 
 ## Once claims, failures and edits
 
-An unreadable claim holds the original one-time fire across edits, including pause, restart and re-enable. Its configured status stays intact. The Tool and RPC include the hold in `last_error` without rewriting the Run history. There is no next fire or reminder conversion for it. Calendar omits it and reports an incomplete preview for windows containing it. A different explicit fire time is a new schedule.
+An unreadable claim holds the original one-time fire across edits, including pause, restart and re-enable. Its configured status stays intact. The Tool and RPC include the hold in `last_error` without rewriting the Run history. There is no next fire or reminder conversion for it. Calendar omits it and reports an incomplete preview for windows containing it. Changing the trigger or fire time is refused during the hold because the unreadable claim could also block the replacement after restart.
 
 Pausing an Automation prevents future starts. An already admitted final Run still completes the Automation on success and marks it failed on failure or cancellation, including when a restart recovers its saved outcome. If the user grants more Runs before it finishes, the pause remains in effect. Program tasks first wait for all accepted requests to settle.
 

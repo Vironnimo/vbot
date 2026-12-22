@@ -76,6 +76,7 @@ Jobs store no zone of their own (a per-job zone would change the persisted forma
 | `"timezone" ... is not a known time zone.` / `Use an IANA name ... or a UTC offset ...` / `Omit timezone only for ...` | Offsets require minutes from 00 to 59. Give valid forms and the server zone, as a ready call without the requested zone could schedule the wrong instant. |
 | `The one-time schedule ... is in the past` | Both local times carry offsets so the Agent can tell the two readings of a repeated hour apart. |
 | `This job is on hold because vBot could not read its execution record.` / `Check whether it already ran before scheduling it again.` | An active saved one-time schedule can be held after restart. The Agent must neither promise a fire nor schedule a duplicate. |
+| `vBot cannot reschedule this job because it could not read its execution record. Disable the job and check whether it already ran before creating a new one.` | A held job keeps its own claim. Disable it before replacing it so recovery cannot arm two jobs. |
 
 The definition is 997 estimated tokens (1132 before the wording pass) (`python -m scripts.tool_lab definitions --all`; 891 before the email schedule, 720 before fixed Project and Run-only Model/Reasoning choices, measured with the same estimator). Rows for the event-job text (user decision 2026-10-08; shared reason: minimal, trained shapes; calendar API conventions from Google Calendar v3 / Google Calendar MCP servers):
 

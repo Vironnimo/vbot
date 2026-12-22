@@ -870,12 +870,8 @@ class CronJob:
     # Process-local identity shared by snapshots of the same Agent binding.
     # An Agent rename keeps it, an edit assigning another Agent replaces it.
     _delivery_agent: object = field(default_factory=object, repr=False, compare=False)
-    # Process-local. Only the original normalized UTC fire is uncertain.
-    _held_once_at: str | None = field(default=None, repr=False, compare=False)
-
-    @property
-    def once_fire_held(self) -> bool:
-        return self._held_once_at is not None and self.run_at == self._held_once_at
+    # Process-local. Startup rechecks the claim before arming this job.
+    once_fire_held: bool = field(default=False, repr=False, compare=False)
 
     @property
     def reported_error(self) -> str | None:

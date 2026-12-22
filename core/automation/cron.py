@@ -1746,6 +1746,15 @@ class CronService:
             candidate,
             validate_references=validate_references and changed_fields != ["notification_policy"],
         )
+        # A claim is keyed by job id. With no readable fire time a restart
+        # would hold the replacement too, even after a successful edit.
+        if job.once_fire_held and (
+            candidate.schedule_type != job.schedule_type or candidate.run_at != job.run_at
+        ):
+            raise CronJobValidationError(
+                "vBot cannot reschedule this job because it could not read its execution record. "
+                "Disable the job and check whether it already ran before creating a new one."
+            )
         if not rename and (candidate.agent_id, candidate.project_id) != (
             job.agent_id,
             job.project_id,
@@ -2297,7 +2306,7 @@ class CronService:
     def _clone_job(job: CronJob) -> CronJob:
         clone = CronJob.from_dict(job.to_dict())
         clone._delivery_agent = job._delivery_agent
-        clone._held_once_at = job._held_once_at
+        clone.once_fire_held = job.once_fire_held
         return clone
 
 
