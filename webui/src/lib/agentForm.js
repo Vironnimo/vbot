@@ -1,6 +1,9 @@
 import { agentPlacement } from './agentPlacement.js';
 import { parseModelSelectionValue } from './modelSelection.js';
-import { normalizeCompactionPolicy } from './compactionPolicy.js';
+import {
+  invalidCompactionCap,
+  normalizeCompactionPolicy,
+} from './compactionPolicy.js';
 import {
   AGENT_TARGET_GROUP_PROJECT,
   buildAgentTargetOptions,
@@ -163,6 +166,9 @@ export function normalizeAgentForm(values, options = {}) {
   }
   if (normalized.description.length > AGENT_DESCRIPTION_MAX_LENGTH) {
     errors.description = 'too_long';
+  }
+  if (invalidCompactionCap(normalized.compaction_policy)) {
+    errors.compaction_policy = 'invalid';
   }
   // A rule still being typed has no pattern; the server would refuse it.
   if (!permissionRulesComplete(normalized.permission_rules)) {

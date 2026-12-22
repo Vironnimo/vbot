@@ -971,6 +971,8 @@ export default Object.freeze({
   'compaction.trigger.threshold': 'Context ratio',
   'compaction.trigger.tokens': 'Input tokens',
   'compaction.trigger.maxTokens': 'Maximum input tokens (optional)',
+  'compaction.trigger.invalidCap':
+    'Enter a positive whole number up to 9007199254740991 or clear the limit.',
   'compaction.trigger.noTokenCap': 'No token cap',
   'compaction.strategy.summaryTailDescription':
     'Summarize older messages and keep the most recent messages unchanged.',

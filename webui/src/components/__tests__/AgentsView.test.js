@@ -449,6 +449,48 @@ describe('AgentsView', () => {
     expect(document.querySelector('#agent-model')).toBe(model);
   });
 
+  it('keeps an invalid shared Compaction limit pending until it is cleared', async () => {
+    const handler = createAgentsRpcMock();
+    const settings = {
+      compaction: {
+        enabled: true,
+        trigger: { type: 'context_ratio', threshold: 0.8, tokens: 20000 },
+        strategy: { type: 'continuation' },
+      },
+    };
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'settings.get') return settings;
+      if (method === 'settings.update')
+        return { compaction: params.compaction };
+      return handler(method, params);
+    });
+    mountedComponent = mount(AgentsView, {
+      target: document.body,
+      props: { navigation: createStandaloneNavigation(['~defaults']) },
+    });
+    const selector = '#settings-compaction-max-tokens';
+    await waitForCondition(() => document.querySelector(selector));
+    const input = document.querySelector(selector);
+    expect(input.value).toBe('20000');
+    vi.useFakeTimers();
+    async function edit(value) {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      await vi.advanceTimersByTimeAsync(800);
+      return rpcMock.mock.calls.filter(
+        ([method]) => method === 'settings.update',
+      );
+    }
+    expect(await edit('0')).toEqual([]);
+    const calls = await edit('');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1].compaction.trigger).toEqual({
+      type: 'context_ratio',
+      threshold: 0.8,
+    });
+  });
+
   it('saves the shared approval default only when the switch stays changed', async () => {
     const handler = createAgentsRpcMock();
     const settings = { permissions: { refuse_approvals: true } };

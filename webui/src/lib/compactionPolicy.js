@@ -52,8 +52,12 @@ function normalizeTrigger(trigger, triggerType) {
     type: triggerType,
     threshold: ratio(trigger.threshold, 0.8),
   };
-  const maxTokens = optionalPositiveInteger(trigger.tokens);
-  if (maxTokens !== null) normalized.tokens = maxTokens;
+  // Invalid drafts must remain distinct from explicitly clearing the cap.
+  if (trigger.tokens != null && trigger.tokens !== '') {
+    normalized.tokens = invalidCompactionCap({ trigger })
+      ? trigger.tokens
+      : Number(trigger.tokens);
+  }
   return normalized;
 }
 
@@ -73,10 +77,16 @@ function positiveInteger(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function optionalPositiveInteger(value) {
-  if (value === '' || value === null || value === undefined) return null;
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+export function invalidCompactionCap(policy) {
+  const trigger = policy?.trigger;
+  const value = trigger?.tokens;
+  if (trigger?.type === 'input_tokens' || value == null || value === '')
+    return false;
+  return (
+    !/^\d+$/.test(String(value)) ||
+    !Number.isSafeInteger(Number(value)) ||
+    Number(value) < 1
+  );
 }
 
 function ratio(value, fallback) {

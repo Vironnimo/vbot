@@ -14,6 +14,7 @@
   } from '$lib/autosave.js';
   import {
     compactionPoliciesEqual,
+    invalidCompactionCap,
     normalizeCompactionPolicy,
   } from '$lib/compactionPolicy.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
@@ -76,6 +77,7 @@
   }
 
   async function save() {
+    if (invalidCompactionCap(policy)) return false;
     if (compactionPoliciesEqual(policy, settings?.compaction)) return true;
     return compactionDraft.save({
       onCommit,

@@ -25,6 +25,7 @@
   import {
     DEFAULT_COMPACTION_POLICY,
     buildCompactionPolicyPayload,
+    invalidCompactionCap,
     normalizeCompactionPolicy,
   } from '@vbot/extension-sdk/lib/compactionPolicy.js';
   import DeliverySettings from './DeliverySettings.svelte';
@@ -260,6 +261,11 @@
   // running.
   function validate(value) {
     const issues = [];
+    if (invalidCompactionCap(value.compaction_policy))
+      issues.push({
+        id: 'swarm-compaction-max-tokens',
+        message: t('compaction.trigger.invalidCap'),
+      });
     if (!value.name.trim())
       issues.push({
         id: 'swarm-profile-name',
