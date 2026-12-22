@@ -507,6 +507,23 @@ def test_cron_update_sends_only_the_given_changes(
 
 
 @pytest.mark.parametrize(
+    ("options", "confirmed"),
+    [
+        (("--same-session",), {"session_rule": "same", "session_id": None}),
+        (("--clear-session",), {"session_rule": "new", "session_id": None}),
+        (("--session", "pinned"), {"session_id": "pinned"}),
+    ],
+)
+def test_cron_update_reports_the_confirmed_session_target(
+    rpc: FakeRpc, run_cli: RunCli, options: tuple[str, ...], confirmed: dict[str, Any]
+) -> None:
+    rpc.reply("automation.update", {"id": "job", **confirmed})
+    code, out, _ = run_cli("automation", "update", "job", *options, "--json")
+    assert code == 0
+    assert json.loads(out)["result"] == {"id": "job", **confirmed}
+
+
+@pytest.mark.parametrize(
     ("stored", "options", "watch"),
     [
         pytest.param(

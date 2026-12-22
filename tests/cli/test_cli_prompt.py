@@ -80,6 +80,17 @@ def test_prompt_show_prints_only_the_requested_block_in_the_exact_scope(
     assert json.loads(out) == {"scope": "agent:assistant", **expected}
 
 
+@pytest.mark.parametrize("scope", ["agent:", "global"])
+def test_invalid_prompt_scope_is_refused_without_suggesting_it_again(
+    rpc: FakeRpc, run_cli: RunCli, scope: str
+) -> None:
+    code, out, err = run_cli("prompt", "show", "test", "--scope", scope, "--json")
+    assert code == 2 and rpc.calls == []
+    assert json.loads(out)["error"]["code"] == "refused"
+    assert "vbot prompt show --help" in err
+    assert "--scope" not in err
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-be"])
 def test_prompt_update_sends_the_file_content_to_the_default_scope(
     rpc: FakeRpc, run_cli: RunCli, tmp_path: Path, encoding: str

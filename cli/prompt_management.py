@@ -20,7 +20,7 @@ def prompt_list(instance: ServerInstance, scope: str = "default") -> CommandResu
     try:
         params = _scope_params(scope)
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.list", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -50,7 +50,7 @@ def prompt_show(instance: ServerInstance, block_id: str, scope: str = "default")
     try:
         params = _scope_params(scope)
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.list", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -87,7 +87,7 @@ def prompt_update(
     try:
         params = {"id": block_id, "content": content, **_scope_params(scope)}
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.update", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -105,7 +105,7 @@ def prompt_reset(instance: ServerInstance, block_id: str, scope: str = "default"
     try:
         params = {"id": block_id, **_scope_params(scope)}
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.reset", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -129,7 +129,7 @@ def prompt_create(
     try:
         params: dict[str, Any] = {"slug": slug, **_scope_params(scope)}
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     if content is not None:
         params["content"] = content
     if position is not None:
@@ -151,7 +151,7 @@ def prompt_remove(instance: ServerInstance, block_id: str, scope: str = "default
     try:
         params = {"id": block_id, **_scope_params(scope)}
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.remove_block", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -171,7 +171,7 @@ def prompt_set_layout(
     try:
         params = {"layout": layout, **_scope_params(scope)}
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.set_layout", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -189,7 +189,7 @@ def prompt_reset_layout(instance: ServerInstance, scope: str = "default") -> Com
     try:
         params = _scope_params(scope)
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.reset_layout", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -211,7 +211,7 @@ def prompt_preview(
         if scope is not None:
             params["scope"] = _prompt_scope(scope)
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     payload = _rpc_call(instance, "prompt.preview", params)
     if not payload.ok:
         return payload.to_command_result()

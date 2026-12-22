@@ -76,6 +76,7 @@ def _job_data(job: Mapping[str, Any]) -> dict[str, Any]:
         "remaining_runs",
         "event_id",
         "session_id",
+        "session_rule",
     )
 
 

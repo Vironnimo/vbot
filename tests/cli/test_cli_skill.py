@@ -332,6 +332,13 @@ def test_skill_history_archive_and_pin_commands_send_their_requests(
     assert (
         "- librarian_01  librarian  archived 2026-09-30T08:00:00.000000Z (deleted) by human"
     ) in outputs["archived"][1]
+    for operation in ("restore", "purge"):
+        hint = next(
+            line
+            for line in outputs["archived"][1].splitlines()
+            if f"vbot skill {operation}" in line
+        )
+        assert "--scope global --host 127.0.0.1 --port 8420 --data-dir" in hint
     assert "permanently deleted archived skill librarian (librarian_01)" in outputs["purge"][1]
 
     code, out, _ = run_cli("skill", "history", "librarian", *scope, "--limit", "1", "--all")

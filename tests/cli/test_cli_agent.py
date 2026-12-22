@@ -527,26 +527,7 @@ def test_agent_update_sends_only_the_given_changes(
             ("--owner",),
             id="helper-with-owner",
         ),
-        pytest.param(
-            (),
-            (
-                "--name",
-                "--model",
-                "--fallback-models",
-                "--temperature",
-                "--thinking-effort",
-                "--memory-prompt-mode",
-                "--tool-access-mode",
-                "--tool-allow",
-                "--tool-deny",
-                "--allowed-skills",
-                "--excluded-skills",
-                "--workspace",
-                "--project",
-                "--current-session-id",
-            ),
-            id="no-changes",
-        ),
+        pytest.param((), (), id="no-changes"),
         pytest.param(
             ("--copy-workspace-files",),
             ("--copy-workspace-files", "--workspace", "--default-workspace"),
@@ -582,6 +563,8 @@ def test_agent_update_rejects_incomplete_changes_before_any_request(
     assert code == 2
     assert rpc.calls == []
     assert "Nothing was changed." in err
+    if not options:
+        assert "vbot agent update --help" in err
     for option in named_options:
         assert option in out
 

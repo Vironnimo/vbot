@@ -33,46 +33,6 @@ from core.permissions import (
     normalize_permission_rules,
 )
 
-AGENT_UPDATE_FLAGS = (
-    "--placement",
-    "--owner",
-    "--name",
-    "--model",
-    "--clear-model",
-    "--fallback-models",
-    "--clear-fallback-models",
-    "--temperature",
-    "--clear-temperature",
-    "--top-p",
-    "--clear-top-p",
-    "--thinking-effort",
-    "--clear-thinking-effort",
-    "--memory-prompt-mode",
-    "--project-memory",
-    "--custom-system-prompt",
-    "--librarian",
-    "--tool-access-mode",
-    "--tool-allow",
-    "--tool-deny",
-    "--allowed-skills",
-    "--excluded-skills",
-    "--context-commands",
-    "--subagent-allow",
-    "--permission-profile",
-    "--permissions",
-    "--allow-rule",
-    "--deny-rule",
-    "--clear-permissions",
-    "--compaction-policy",
-    "--clear-compaction-policy",
-    "--workspace",
-    "--default-workspace",
-    "--copy-workspace-files",
-    "--project",
-    "--clear-project",
-    "--current-session-id",
-)
-
 
 @dataclass(frozen=True)
 class PermissionEdit:
@@ -319,7 +279,7 @@ def agent_update(
     if not changes:
         return CommandResult(
             ok=False,
-            message=f"no agent fields provided; use one of: {', '.join(AGENT_UPDATE_FLAGS)}",
+            message="Choose at least one Agent field to update.",
             instance=instance,
             refused=True,
         )
