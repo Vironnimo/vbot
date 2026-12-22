@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
+from core.extensions._callback_tasks import extension_task_context
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.tools._background_tasks_arguments import (
@@ -81,12 +82,15 @@ from core.tools.tools import (
     tool_failure,
     tool_success,
 )
+from core.utils.logging import get_logger
 from core.utils.paths import model_path
 
 if TYPE_CHECKING:
     # Imported for annotations only: ``core.subagents`` imports the Tool package.
     from core.subagents import SubAgentState, SubAgentTree
     from core.tools._tool_definitions import Tool
+
+_LOGGER = get_logger("tools.background_tasks")
 
 BACKGROUND_TASKS_TOOL_DESCRIPTION = (
     "Manage background commands, Sub-Agents and Tool calls, and read saved results."
@@ -296,6 +300,22 @@ class BackgroundTasksTool:
         ]
         return await self._registry.list_ready_tools(groups) if groups else []
 
+    async def _ask_group(
+        self, group: Tool, context: ToolContext, request: JsonObject
+    ) -> tuple[JsonObject | None, bool]:
+        """Return a group's answer, or ``None`` and whether it failed.
+
+        Groups come from Extensions. A broken one must not hide the commands,
+        Sub-Agents and results of the others.
+        """
+        assert group.background_tasks is not None
+        try:
+            with extension_task_context(group.extension):
+                return await group.background_tasks(context, request), False
+        except Exception:
+            _LOGGER.exception("background work of %s could not be read", group.name)
+            return None, True
+
     async def _saved_task(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         request: JsonObject = {
             key: arguments[key]
@@ -308,15 +328,30 @@ class BackgroundTasksTool:
             contract = self._registry.get(BACKGROUND_TASKS_TOOL_NAME).contract
             request = contract.normalize_arguments(request)
             contract.validate_arguments(request)
+        failed: list[str] = []
         for group in await self._task_groups(context):
-            if group.background_tasks is None or not context.can_call(group.name):
+            if not context.can_call(group.name):
                 continue
-            result = await group.background_tasks(context, request)
+            result, broken = await self._ask_group(group, context, request)
+            if broken:
+                failed.append(group.name)
             if result is not None:
                 if result["ok"] and (ignored := arguments.get(NO_EFFECT_FIELDS)):
                     notes = _no_effect_notes(ignored, shown="output")
                     result["data"]["notes"] = [*notes, *result["data"].get("notes", [])]
                 return result
+        if failed:
+            stopping = arguments["action"] == "stop"
+            return tool_failure(
+                "task_unavailable",
+                f"{', '.join(failed)} could not look up {arguments['id']} because of an internal "
+                "error. "
+                + (
+                    "The call may still be running. Use status with this id to check it."
+                    if stopping
+                    else "Try again once. If it fails again, tell the user."
+                ),
+            )
         stopped = "Nothing was stopped. " if arguments["action"] == "stop" else ""
         return tool_failure(
             "task_not_found",
@@ -472,9 +507,12 @@ class BackgroundTasksTool:
 
     async def _list(self, caller: SessionAddress, tree: _Tree, context: ToolContext) -> JsonObject:
         candidates: list[tuple[str, JsonObject]] = []
+        failed: list[str] = []
         for group in await self._task_groups(context):
-            if group.background_tasks is not None and context.can_call(group.name):
-                result = await group.background_tasks(context, {"action": "list"})
+            if context.can_call(group.name):
+                result, broken = await self._ask_group(group, context, {"action": "list"})
+                if broken:
+                    failed.append(group.name)
                 if result is not None and result["ok"]:
                     candidates.extend((group.name, row) for row in result["data"]["tasks"])
         # A later group's lookup may outlive the grant for an earlier row.
@@ -490,6 +528,10 @@ class BackgroundTasksTool:
                 rows.append({key: value for key, value in row.items() if key != "_source_tool"})
         data: JsonObject = {"tasks": rows}
         notes: list[str] = []
+        if failed:
+            notes.append(
+                f"The calls of {', '.join(failed)} are missing here because of an internal error."
+            )
         if not rows and not tree.sessions:
             notes.append("No Tool calls are running in this Session.")
         elif not rows:

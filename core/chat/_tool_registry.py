@@ -32,6 +32,7 @@ from core.tools import (
     tool_failure,
     tool_failure_for_exception,
 )
+from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
 from core.tools._programmatic_results import fits_response, result_too_large
 from core.tools._tool_display import small_projection_inputs
 from core.tools.availability import MEMORY_TOOL_NAME
@@ -240,12 +241,13 @@ class _EmittingToolRegistry(ToolRegistry):
         denial = self._denial_resolver
         # Code Mode can discover and call a new action in the same program.
         # Use the same request and Run gates as the next ordinary Tool round.
+        # background_tasks checks the Tool that started each call it manages.
         try:
             tool = dispatch.registry.get(context.tool_name)
         except ToolNotFoundError:
             pass  # Normal dispatch reports an unknown or removed Tool.
         else:
-            if tool.deferred:
+            if tool.deferred or tool.name == BACKGROUND_TASKS_TOOL_NAME:
                 allowed_tools = dispatch.dispatch_allowed_tools()
                 denial = dispatch.dispatch_denial(allowed_tools)
         context = replace(
