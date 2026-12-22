@@ -16,7 +16,7 @@ Read when changing what the shell Tool accepts, how it launches or refuses a cal
 
 ## Wait
 
-`timeout` over 600 is read as 600 and `0` as omitted, both with a note. A lone `timeout` of at least 10,000 that is a whole thousand is read as milliseconds, with a note. `timeout_seconds` and `timeout_ms` always use their named unit; several fields must describe one duration, and a negative one fails. With `run_in_background` or `detached` a valid timeout has no effect and no note. The schema states no maximum, because some Provider adapters reject extra keywords.
+A text with a unit (`"120s"`, `"2 min"`, `"500ms"`) is that duration. `timeout` over 600 is read as 600 and `0` as omitted, both with a note. A lone `timeout` of at least 10,000 that is a whole thousand is read as milliseconds, with a note. `timeout_seconds` and `timeout_ms` always use their named unit; several fields must describe one duration, and a negative one fails. With `run_in_background` or `detached` a valid timeout has no effect and no note. The schema states no maximum, because some Provider adapters reject extra keywords.
 
 ## Workdir
 
@@ -26,7 +26,8 @@ Read when changing what the shell Tool accepts, how it launches or refuses a cal
 
 ## Environment arguments
 
-- `env` (unadvertised) sets plain values. Literals are refused for granted names (case-insensitive on Windows) and for names with a credential segment such as `KEY`, which includes `SSH_KEY_PATH`; such a path can be set inside the command.
+- `null` and empty values of the optional fields count as omitted, and so does an `env_keys` list of nothing but placeholders (`["none"]`). A placeholder beside a real name stays and is refused.
+- `env` (unadvertised) sets plain values. Literals are refused for granted names (case-insensitive on Windows) and for names with a credential segment such as `KEY`, which includes `SSH_KEY_PATH`; such a path can be set inside the command. A name whose only credential segment is `TOKENS` or `KEYS` may hold a plain whole number (`MAX_TOKENS`), unless it is granted.
 - Credentials come only through granted `env_keys` names, resolved server-side. An ungranted name the command inherits passes with a note; an unknown one fails naming the granted keys, and so does, in a restricted Session, a credential that the confined environment withholds.
 - An exact self-reference in `env` requests the granted credential or keeps the inherited variable with a note; an absent one fails before launch. A `PATH` that embeds itself fails with directions to extend it in the command. Two sources for one name fail, including case variants on Windows.
 - Agent Secrets reach a command only through its environment: `env_keys` takes Secret names and field variables (a whole Secret skips source-confirmed absent optional fields, an explicit field never does), and an `env` value may be exactly one reference. A reference in `command` or inside other `env` text refuses the call (`secrets/agent-secrets.md` -> References and sinks).
@@ -52,6 +53,7 @@ Nothing ran, and the update token is released. 64 unfinished commands fail `comm
 
 - `exit_code` only for `exited`; a stopped command has none, because its code is vBot's kill. `exit_code_hex` accompanies a high-bit 32-bit Windows value.
 - `failed_programs` (Windows): direct child programs of the shell that exited non-zero before any stop, with a safe selector for Python and Node. Omitted when exactly one failed with the `exit_code` of a command that exited by itself. Never exit 141 of a program directly before `Select-Object -First` without `-Wait`, whose reader stopped on purpose (`counted_failures`), and never a PowerShell job host.
+- Normal answers are no failed programs: exit 1 of `rg`, `grep` and `git merge-base --is-ancestor`, exits 1-7 of `robocopy`. `findstr` and `git diff` also exit 1 when they cannot read a file, so theirs counts as an answer only when the output shows no such error and the command sends errors nowhere else.
 - `hint`: `tools/shell/failure-hints.md`. After a stop by vBot only the held-output hint.
 - Processes left running add `command_id`, `still_running` and `next` with the stop call. Such a command is listed without delivery and names its log file.
 
@@ -59,7 +61,7 @@ Nothing ran, and the update token is released. 64 unfinished commands fail `comm
 
 `output` holds the newest 20 lines within 4,000 characters. `next` says why the call returned, names the log file, says the result arrives as a message, forbids a restart and polling, and names the stop call. It adds at most one explanation of silence:
 
-- Holding pipe stage (`holding_stage`): a stage of the final top-level pipeline that passes nothing on before its input ends (`Select-Object -Last`, including `-Wait` when no leading rows pass; `tail`, `Sort-Object`, `Group-Object`, `Measure-Object`, `wc`, `Out-String` without `-Stream`). Quoted text, nested expressions and earlier statements or chain elements do not count. The log is then neither complete nor live, and after a stop the held lines are lost.
+- Holding pipe stage (`holding_stage`): a stage of the final top-level pipeline that passes nothing on before its input ends (`Select-Object -Last`, including `-Wait` when no leading rows pass; `tail`, `Sort-Object`, `Group-Object`, `Measure-Object`, `wc`, `Out-String` without `-Stream`, `ConvertTo-Json`). `Format-Table -AutoSize` is absent: it holds objects but passes a native program's lines on. Quoted text, nested expressions and earlier statements or chain elements do not count. The log is then neither complete nor live, and after a stop the held lines are lost.
 - Possible console input: Windows only, when the wait timed out, nothing was printed, not even a partial line, and the processes were idle over the wait's last 10 seconds. Only that call's result says so.
 - Silence for `COMMAND_SILENCE_NOTED_SECONDS` (5 minutes, `CommandReport.silent_seconds`), also in `background_tasks` status.
 

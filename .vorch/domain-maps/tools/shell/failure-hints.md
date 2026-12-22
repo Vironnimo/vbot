@@ -43,4 +43,4 @@ Beside these: `rg_replace_hint` (top-level `rg -rn` at exit code 0 with a standa
 - Python interpolation: a direct Python `-c` call at exit code 0 whose double-quoted source holds unescaped, unscoped variables. Variables assigned before at top level, scoped ones, whole-variable arguments, literal and here-strings, subexpressions and uncertain boundaries are excluded. At most three names of 40 characters.
 - Module not found reads `workdir`: script run by path (same call with `-m`, or with `PYTHONPATH` when its directory is no module name), missing submodule, module only in direct subdirectories, unknown package. A process that ran elsewhere (`-m`, `<string>`, `<stdin>`) had the start directory on its path. Suggested calls keep the interpreter, its options and the arguments up to 400 characters. No text asks to create the module.
 - Permission denied never suggests elevation on Windows, since reading a directory as a file causes it too.
-- Failed `rg` without a match and `git merge-base --is-ancestor` with exit code 1 are answers and get no hint.
+- Exits that are normal answers (`counted_failures`; `tools/shell/calls-and-results.md` -> Ended results) get no hint.
