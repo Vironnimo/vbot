@@ -114,12 +114,18 @@ async def test_chunk_retry_never_replays_delivered_text(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("start", [1, 5])
+@pytest.mark.parametrize(
+    ("start", "continuation"),
+    [(1, ""), (5, ""), (1, "\ncontinued line"), (1, "\n   continued line")],
+)
 async def test_mattermost_keeps_ordered_list_numbers_across_posts(
-    tmp_path: Path, start: int
+    tmp_path: Path, start: int, continuation: str
 ) -> None:
     h = make_adapter(tmp_path, "mattermost")
-    items = [f"P{index} " + "x" * 53 for index in range(180)]
+    items = [
+        f"P{index} " + ("label" + continuation if continuation else "x" * 53)
+        for index in range(1, 260)
+    ]
     message = "\n".join(f"{1 if i else start}. {text}" for i, text in enumerate(items))
     try:
         await h.adapter.send_text("C1", message)
@@ -129,7 +135,13 @@ async def test_mattermost_keeps_ordered_list_numbers_across_posts(
         for chunk in delivered:
             assert len(chunk) <= 3500
             assert chunk.startswith(f"{len(seen) + start}. ")
-            seen.extend(line.partition(". ")[2] for line in chunk.splitlines())
+            if continuation:
+                assert chunk.endswith(continuation)
+                assert chunk.count(continuation) == chunk.count(". P")
+            seen.extend(
+                line.partition(". ")[2] + continuation
+                for line in chunk.replace(continuation, "").splitlines()
+            )
         assert seen == items
     finally:
         await h.adapter.stop()
