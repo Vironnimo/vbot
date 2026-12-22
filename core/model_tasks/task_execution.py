@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -322,13 +323,27 @@ def task_usage(usage: Any) -> JsonObject:
     return normalize_request_usage(result)
 
 
+@dataclass(frozen=True)
+class _RouteFailure:
+    probe_at: float = 0
+    pause: float = 0
+    retry_at: float = 0
+
+
 class TaskBindingResolver:
     """Resolve one task type to its (binding, options, target) triple."""
 
-    def __init__(self, model_tasks: Any, *, configuration_error: type[TaskError]) -> None:
+    def __init__(
+        self,
+        model_tasks: Any,
+        *,
+        configuration_error: type[TaskError],
+        throttled_error: Callable[[str], TaskError] | None = None,
+    ) -> None:
         self._model_tasks = model_tasks
         self._configuration_error = configuration_error
-        self._failures: dict[str, tuple[float, float]] = {}
+        self._throttled_error = throttled_error
+        self._failures: dict[str, _RouteFailure] = {}
 
     async def execute[T](
         self,
@@ -348,6 +363,8 @@ class TaskBindingResolver:
             bindings = (primary, *getattr(primary, "fallbacks", ()))
         if len(bindings) == 1:
             resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, bindings[0])
+            if self._failures:
+                self._check_wait(self._route_key(bindings[0]))
             try:
                 result = await operation(TaskAttempt(*resolved))
             except TaskCandidateMismatchError as exc:
@@ -373,13 +390,23 @@ class TaskBindingResolver:
             follows = index + 1 < len(candidates)
             speech = task_type in {"speech_to_text", "text_to_speech", "live_voice"}
             attempts = (2 if follows else 3) if speech else (3 if follows else 4)
-            if key in self._failures:
+            if self._failures.get(key, _RouteFailure()).pause:
                 attempts = min(attempts, 2)
             deadline = _clock() + (15 if speech else 60)
             for number in range(attempts):
                 attempt = None
                 try:
                     resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, binding)
+                    # Both the timer and worker may complete late. Another call
+                    # can also have learned of a longer wait while we yielded.
+                    if number and _clock() >= deadline:
+                        break
+                    try:
+                        self._check_wait(key)
+                    except (ProviderRateLimitError, TaskError) as exc:
+                        last_skipped = exc
+                        incompatible = True
+                        break
                     attempt = TaskAttempt(*resolved)
                     with caller_owns_retries():
                         result = await operation(attempt)
@@ -404,15 +431,22 @@ class TaskBindingResolver:
                     else:
                         last_failure = exc
                     retryable = bool(getattr(cause, "retryable", False))
+                    wait = getattr(cause, "retry_after", None)
+                    if wait is not None and wait > 0 and math.isfinite(wait):
+                        state = self._failures.get(key, _RouteFailure())
+                        self._remember(
+                            key,
+                            _RouteFailure(
+                                state.probe_at, state.pause, max(state.retry_at, _clock() + wait)
+                            ),
+                        )
                     if (
                         not retryable
                         or (follows and isinstance(cause, ProviderRateLimitError))
                         or number + 1 == attempts
                     ):
                         break
-                    delay, _ = compute_retry_delay(
-                        number, retry_after=getattr(cause, "retry_after", None)
-                    )
+                    delay, _ = compute_retry_delay(number, retry_after=wait)
                     if _clock() + delay >= deadline:
                         break
                     _LOGGER.debug(
@@ -424,23 +458,49 @@ class TaskBindingResolver:
                     await _sleep(delay)
             if incompatible:
                 continue
-            pause = min(self._failures.get(key, (0, 450))[1] * 2, 3600)
-            if key not in self._failures:
+            state = self._failures.get(key, _RouteFailure())
+            pause = min(state.pause * 2, 3600) if state.pause else 900
+            if not state.pause:
                 _LOGGER.warning(
                     "Task Model route unavailable (task=%s candidate=%s)", task_type, index
                 )
-            self._failures[key] = (_clock() + pause, pause)
-            # Bound process-local history across configuration edits.
-            while len(self._failures) > 128:
-                self._failures.pop(next(iter(self._failures)))
+            self._remember(key, _RouteFailure(_clock() + pause, pause, state.retry_at))
         # A skipped fallback says nothing about a request already attempted.
         if last_failure is not None:
             raise last_failure
         assert last_skipped is not None
         raise last_skipped
 
+    def _remember(self, key: str, state: _RouteFailure) -> None:
+        self._failures[key] = state
+        # Bound process-local history across configuration edits.
+        while len(self._failures) > 128:
+            self._failures.pop(next(iter(self._failures)))
+
+    def _check_wait(self, key: str) -> None:
+        state = self._failures.get(key)
+        if state is None or (wait := state.retry_at - _clock()) <= 0:
+            return
+        seconds = math.ceil(wait)
+        unit = "second" if seconds == 1 else "seconds"
+        error = ProviderRateLimitError(
+            f"Nothing was sent. All routes are busy. Try again in {seconds} {unit}."
+        )
+        error.retry_after = wait
+        error.attempts_made = 0
+        if self._throttled_error is None:
+            raise error
+        failure = self._throttled_error(str(error))
+        failure.retryable = True
+        failure.attempts_made = 0
+        raise failure from error
+
     def _mark_recovered(self, key: str, task_type: str, index: int) -> None:
-        if self._failures.pop(key, None) is not None:
+        state = self._failures.get(key)
+        if state is None or state.retry_at > _clock():
+            return
+        del self._failures[key]
+        if state.pause:
             _LOGGER.info("Task Model route recovered (task=%s candidate=%s)", task_type, index)
 
     def resolve_binding(
@@ -468,8 +528,20 @@ class TaskBindingResolver:
         candidates = [(binding, self._route_key(binding)) for binding in bindings]
         failures = self._failures.copy()
         now = _clock()
-        ready = [item for item in candidates if failures.get(item[1], (0, 0))[0] <= now]
-        return ready or [min(candidates, key=lambda item: failures[item[1]][0])]
+        ready = [
+            item
+            for item in candidates
+            if (state := failures.get(item[1])) is None
+            or max(state.probe_at, state.retry_at) <= now
+        ]
+        # A probe can bypass our own cooldown, never a Provider's wait.
+        # Preflight still needs a binding even if execution must wait.
+        return ready or [
+            min(
+                candidates,
+                key=lambda item: (max(now, failures[item[1]].retry_at), failures[item[1]].probe_at),
+            )
+        ]
 
     def resolve(
         self, task_type: str, *, validate: Callable[[TaskAttempt], object] | None = None

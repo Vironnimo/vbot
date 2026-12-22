@@ -156,7 +156,9 @@ class SpeechService:
         self.playbacks = SpeechPlaybackStore()
         self._usage_recorder = usage_recorder
         self._resolver = TaskBindingResolver(
-            model_tasks, configuration_error=SpeechConfigurationError
+            model_tasks,
+            configuration_error=SpeechConfigurationError,
+            throttled_error=SpeechExecutionError,
         )
         self._artifact_dir = DataDirectoryLayout(data_dir).speech
         self._artifacts = TaskArtifactStore(

@@ -114,6 +114,7 @@ class MusicService:
         self._resolver = TaskBindingResolver(
             model_tasks,
             configuration_error=MusicConfigurationError,
+            throttled_error=MusicExecutionError,
         )
 
     def generation_supports_source_images(self) -> bool:

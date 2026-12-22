@@ -422,7 +422,11 @@ class LiveVoiceService:
         self._hosts = hosts
         self._usage_recorder = usage_recorder
         self._clock = clock
-        self._resolver = TaskBindingResolver(model_tasks, configuration_error=LiveVoiceError)
+        self._resolver = TaskBindingResolver(
+            model_tasks,
+            configuration_error=LiveVoiceError,
+            throttled_error=lambda message: LiveStartRejected("rate_limited", message),
+        )
 
     def status(self) -> JsonObject:
         """Return ``{"configured", "usable", "target", "media"}``.

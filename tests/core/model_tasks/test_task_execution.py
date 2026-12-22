@@ -280,6 +280,78 @@ async def test_fallbacks_use_their_options_and_remember_failed_routes(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("task", ["decision", "image_generation"])
+async def test_route_probes_respect_the_earliest_provider_wait(monkeypatch, task):
+    from core.model_tasks import task_execution
+    from core.providers.errors import ProviderRateLimitError
+
+    now = 0
+    monkeypatch.setattr(task_execution, "_clock", lambda: now)
+    bindings = tuple(TaskModelBinding(task, f"local/{name}") for name in ("first", "second"))
+    resolver = TaskBindingResolver(
+        _StubModelTasks(None), configuration_error=_StubConfigurationError
+    )
+    calls = []
+
+    async def execute(attempt):
+        name = attempt.target.local_id
+        calls.append(name)
+        if now < 60:
+            error = ProviderRateLimitError()
+            error.retry_after = 90 if name == "first" else 60
+            raise error
+        return name
+
+    with pytest.raises(ProviderRateLimitError) as first:
+        await resolver.execute(task, execute, bindings=bindings)
+    assert first.value.attempts_made == 2
+    for now in (1, 59):
+        with pytest.raises(ProviderRateLimitError) as blocked:
+            await resolver.execute(task, execute, bindings=bindings)
+        assert blocked.value.retry_after == 60 - now
+        assert blocked.value.attempts_made == 0
+    now = 60
+    assert await resolver.execute(task, execute, bindings=bindings) == "second"
+    assert calls == ["first", "second", "second"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [59, 60, 61])
+async def test_retry_checks_actual_deadline_after_resolving(monkeypatch, elapsed):
+    from core.model_tasks import task_execution
+    from core.providers.errors import NetworkError
+
+    now = 0
+    calls = []
+    task = "decision"
+    service = _StubModelTasks(None)
+    bindings = tuple(TaskModelBinding(task, f"local/{name}") for name in ("first", "second"))
+    resolver = TaskBindingResolver(service, configuration_error=_StubConfigurationError)
+
+    async def sleep(_delay):
+        nonlocal now
+        now = elapsed - 1
+
+    def validate(binding):
+        nonlocal now
+        if calls and binding == bindings[0]:
+            now += 1
+        return configured_task_target(binding)
+
+    monkeypatch.setattr(service, "validate_execution_target", validate)
+    monkeypatch.setattr(task_execution, "_clock", lambda: now)
+    monkeypatch.setattr(task_execution, "_sleep", sleep)
+
+    async def execute(attempt):
+        calls.append(attempt.target.local_id)
+        if len(calls) == 1:
+            raise NetworkError("temporary")
+
+    await resolver.execute(task, execute, bindings=bindings)
+    assert calls == ["first", "first" if elapsed < 60 else "second"]
+
+
+@pytest.mark.asyncio
 async def test_success_without_fallbacks_clears_only_the_recovered_route():
     from core.providers.errors import ProviderRateLimitError
 
