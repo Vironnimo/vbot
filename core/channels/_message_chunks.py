@@ -11,6 +11,9 @@ from dataclasses import dataclass
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 _ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
+_BLOCK_START = re.compile(
+    r"^ {0,3}(?:>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$|=+\s*$)"
+)
 
 
 @dataclass(frozen=True)
@@ -26,37 +29,55 @@ class _Fence:
         return run >= len(self.marker) and not stripped[run:].strip()
 
 
-def _list_starts(message: str) -> dict[int, str]:
-    """Correct the first marker only when a new post starts mid-list.
+@dataclass(frozen=True)
+class _ListItem:
+    remaining: int
+    marker: str
+
+
+def _list_lines(message: str) -> dict[int, _ListItem]:
+    """Associate each list line, including lazy continuations, with its item.
 
     Key by the length of the remaining source. Earlier replacements can
     change the number of digits but leave the next suffix unchanged.
     """
-    starts: dict[int, str] = {}
+    lines: dict[int, _ListItem] = {}
     remaining = len(message)
     fence: _Fence | None = None
     marker = ""
     ordinal = 0
+    current: _ListItem | None = None
+    blank = False
+    content_indent = 0
     for line in message.split("\n"):
         if fence:
             if fence.closes(line):
                 fence = None
         elif opener := _FENCE_OPEN.match(line):
             fence = _Fence(line, opener.group(1))
-            marker = ""
+            current = None
         elif item := _ORDERED_ITEM.match(line):
             indent, number, delimiter = item.groups()
-            if marker == indent + delimiter:
+            if current and marker == indent + delimiter:
                 ordinal += 1
-                if ordinal != int(number):
-                    starts[remaining] = f"{indent}{ordinal}{delimiter}"
             else:
                 marker = indent + delimiter
                 ordinal = int(number)
-        elif line.strip() and not line.startswith((" ", "\t")):
-            marker = ""
+            content_indent = item.end() + 1
+            label = number if int(number) == ordinal else str(ordinal)
+            current = _ListItem(remaining, f"{indent}{label}{delimiter}")
+            lines[remaining] = current
+        elif current and line.strip():
+            # CommonMark lets ordinary paragraph text continue without
+            # indentation. A new block after a blank line must be indented.
+            indented = line.startswith((" " * content_indent, "\t"))
+            if not indented and (blank or _BLOCK_START.match(line)):
+                current = None
+            else:
+                lines[remaining] = current
+        blank = not line.strip()
         remaining -= len(line) + 1
-    return starts
+    return lines
 
 
 def split_message(
@@ -79,7 +100,7 @@ def split_message(
     if limit <= 0:
         raise ValueError("max_chars must be positive")
     chunks: list[str] = []
-    starts = _list_starts(message) if ordered_lists and measure(message) > limit else {}
+    lines = _list_lines(message) if ordered_lists and measure(message) > limit else {}
     rest = message
     fence: _Fence | None = None
     while rest:
@@ -87,9 +108,16 @@ def split_message(
         if measure(prefix) + measure(rest) <= limit:
             _append(chunks, prefix + rest)
             break
-        chunk, rest, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
-        if fence is None and (marker := starts.pop(len(rest), None)) and measure(marker) < limit:
-            rest = _ORDERED_ITEM.sub(marker, rest, count=1)
+        chunk, tail, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
+        if fence is None and (item := lines.get(len(tail))):
+            # A multiline item fits better at the start of the next post.
+            # If it already starts this post, retain the ordinary hard split.
+            start = len(rest) - item.remaining
+            if len(tail) < item.remaining and start > 1 and rest[start - 1] == "\n":
+                chunk, tail = prefix + rest[: start - 1], rest[start:]
+            if len(tail) == item.remaining and measure(item.marker) < limit:
+                tail = _ORDERED_ITEM.sub(item.marker, tail, count=1)
+        rest = tail
         _append(chunks, chunk)
     return chunks
 
