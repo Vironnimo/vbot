@@ -436,6 +436,9 @@ async def test_periodic_sweep_and_async_close(
 
     monkeypatch.setattr(temp_files_module._SWEEP_WORKERS, "run", fail_first_sweep)
     manager.start()
+    manager.stop()
+    manager.start()
+    manager.start()
     try:
         await asyncio.wait_for(completed.wait(), timeout=5)
     finally:
