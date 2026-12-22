@@ -421,7 +421,11 @@ export function createListingCache(listDirectory) {
       // Callers handle the failure; the cached copy must not report it again.
       pending.then(
         (listing) => {
-          if (!listing?.truncated) folder.complete.push({ needle, listing });
+          if (listing?.truncated) return;
+          // Overlapping reads can return different snapshots. Prefer the
+          // closest prefix regardless of which request finished first.
+          folder.complete.push({ needle, listing });
+          folder.complete.sort((a, b) => b.needle.length - a.needle.length);
         },
         () => {
           folder.failed ??= pending;
