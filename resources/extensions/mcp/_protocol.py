@@ -605,7 +605,11 @@ class ConnectionProtocol:
                 call.server_task = run
                 if self._runner._recovery is not None:
                     await self._runner._recovery.remember(
-                        self._runner, call.canonical_context or call.context, call.arguments, run
+                        self._runner,
+                        call.canonical_context or call.context,
+                        call.arguments,
+                        run,
+                        retained=call.retained,
                     )
                     run.checkpoint = lambda: self._runner._recovery.checkpoint(run)
             driving = True

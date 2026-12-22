@@ -33,7 +33,7 @@ from ._calls import TaskAccessChangedError as TaskAccessChangedError
 from ._calls import ToolChangedError as ToolChangedError
 from ._calls import UnsupportedOperationError as UnsupportedOperationError
 from ._events import ConnectionEvents
-from ._invocation import CANONICAL_CONTEXT, RETAIN_CALL
+from ._invocation import CANONICAL_CONTEXT, RETAINED_CALL
 from ._protocol import TASK_OPERATIONS as TASK_OPERATIONS
 from ._protocol import ConnectionProtocol
 from ._protocol import operation_schema as operation_schema
@@ -471,7 +471,7 @@ class ConnectionRunner:
             owner=owner,
             input_schema=schema,
             canonical_context=CANONICAL_CONTEXT.get() or context,
-            retained=RETAIN_CALL.get(),
+            retained=RETAINED_CALL.get(),
             server_task=resumed,
             resuming=resumed is not None,
         )

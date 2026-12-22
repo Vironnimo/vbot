@@ -14,7 +14,7 @@ from core.secrets.store import SecretStoreError
 from core.tools.tools import ToolContext, tool_failure, tool_success
 
 from ._discovery import remote_tool_name
-from ._invocation import CANONICAL_CONTEXT, RETAIN_CALL
+from ._invocation import CANONICAL_CONTEXT, RETAINED_CALL, RetainedCall
 from ._recovery import (
     TaskRecovery,
     configuration_hash,
@@ -83,13 +83,14 @@ class BackgroundCalls:
             or canonical.result_persisted_hook is None
         ):
             defer = None
-        token = RETAIN_CALL.set(context.programmatic or defer is not None)
+        retained = RetainedCall() if context.programmatic or defer is not None else None
+        token = RETAINED_CALL.set(retained)
         try:
             invocation = asyncio.create_task(
                 runner.invoke("tools/call", arguments, context), name=f"mcp-wait:{runner.id}"
             )
         finally:
-            RETAIN_CALL.reset(token)
+            RETAINED_CALL.reset(token)
         persisted = asyncio.Event()
 
         def cancel_unpublished() -> None:
@@ -113,6 +114,8 @@ class BackgroundCalls:
             if receipt is None:
                 # A caller without a durable Session must keep ownership of its wait.
                 return await self.finish(runner, context, arguments, invocation)
+            assert retained is not None
+            retained.receipt_id = receipt
             literals = await self.recovery.seal_literals(receipt, "protected_calls", context)
             # Delivery retries must reproduce the very same Note across restarts.
             controls = canonical.can_call("background_tasks")
