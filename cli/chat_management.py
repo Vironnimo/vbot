@@ -773,6 +773,8 @@ def _run_outcome(
     terminal = timeline.terminal or {}
     status = timeline.status if lost is None else "unknown"
     error = _run_error(timeline) if status in {"failed", "interrupted"} else lost
+    request_model = timeline.request_model
+    distinct_request = request_model and request_model != timeline.model and status != "completed"
     next_command = (
         _wait_command(instance, request, session_id, run_id) if lost is not None else None
     )
@@ -783,6 +785,7 @@ def _run_outcome(
                 run_id=run_id,
                 status=status,
                 model=timeline.model,
+                **({"request_model": request_model} if distinct_request else {}),
                 message=timeline.message,
                 tool_calls=list(timeline.tool_calls.values()),
                 **({"events_truncated": True} if timeline.events_truncated else {}),
@@ -800,9 +803,14 @@ def _run_outcome(
             file=sys.stderr,
             flush=True,
         )
-    model = timeline.model or "unknown"
+    model = inline_text(timeline.model or "unknown")
+    attribution = (
+        f"request Model {inline_text(request_model)}, output Model {model}"
+        if distinct_request
+        else f"Model {model}"
+    )
     kind = "Ephemeral Session" if report.ephemeral else "Session"
-    where = f"in {kind} {session_id} (Agent {request.agent}, Model {model})"
+    where = f"in {kind} {session_id} (Agent {request.agent}, {attribution})"
     if lost is not None:
         return CommandResult(
             ok=False,
@@ -1015,7 +1023,7 @@ class _RunTimeline:
         self.usage: dict[str, int] = {}
         self.error_text: str | None = None
         self._answer_model: str | None = None
-        self._request_model: str | None = None
+        self.request_model: str | None = None
         # Whether the current Model step's text reached stdout through deltas.
         self._step_streamed = False
         self._pending_text = ""
@@ -1027,7 +1035,7 @@ class _RunTimeline:
 
     @property
     def model(self) -> str | None:
-        return self._answer_model or self._request_model
+        return self._answer_model or self.request_model
 
     def apply(self, event: JsonObject) -> bool:
         """Apply one event once; return whether the Run has ended."""
@@ -1070,7 +1078,7 @@ class _RunTimeline:
         elif kind == MODEL_FALLBACK_ACTIVATED_EVENT:
             to_model = payload.get("to_model")
             if isinstance(to_model, str) and to_model:
-                self._request_model = to_model
+                self.request_model = to_model
             self._progress(
                 "warning",
                 f"Model {payload.get('from_model')} unavailable; continuing with {to_model}",
@@ -1182,7 +1190,7 @@ class _RunTimeline:
     def _request_status(self, payload: JsonObject) -> None:
         model = payload.get("model")
         if isinstance(model, str) and model:
-            self._request_model = model
+            self.request_model = model
         if payload.get("state") != "retrying":
             return
         details = []
@@ -1196,7 +1204,8 @@ class _RunTimeline:
         if isinstance(delay, (int, float)) and not isinstance(delay, bool):
             details.append(f"in {delay:g}s")
         suffix = f" ({', '.join(details)})" if details else ""
-        self._progress("warning", f"Model request of {self.model or 'the Model'} retrying{suffix}")
+        current = self.request_model or self._answer_model or "the Model"
+        self._progress("warning", f"Model request of {current} retrying{suffix}")
 
     def _write(self, text: str) -> None:
         sys.stdout.write(text)
