@@ -23,7 +23,7 @@ import json
 import re
 from collections.abc import Mapping
 from contextlib import suppress
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from core.tools._durations import duration_minutes
@@ -35,6 +35,7 @@ from core.tools.call_syntax import (
     spelling,
 )
 from core.tools.contracts import ToolContract, ToolContractError
+from core.utils.timestamps import parse_schedule_datetime
 
 REFUSAL_PREFIX = "calendar was not run: "
 WHEN_FIELD = "when"
@@ -489,7 +490,7 @@ def _in_zone(text: str, zone_name: Any, problems: _Problems) -> str:
     if not isinstance(zone_name, str) or not zone_name.strip() or _DATE.match(text):
         return text
     try:
-        moment = datetime.fromisoformat(text)
+        moment = parse_schedule_datetime(text)
     except ValueError:
         return text
     if moment.tzinfo is not None:
@@ -537,7 +538,7 @@ def _take_original_start(arguments: dict[str, Any], problems: _Problems) -> str 
                 problems.add("original_start is not a valid date; use the occurrence id from list.")
             continue
         try:
-            moment = datetime.fromisoformat(text)
+            moment = parse_schedule_datetime(text)
             if moment.microsecond:
                 problems.add("original_start needs whole seconds; use the occurrence id from list.")
             keys.append(moment.isoformat(timespec="seconds"))
@@ -894,15 +895,19 @@ def _end_after(start: str, minutes: int) -> str | None:
         except ValueError:
             return None
     try:
-        begin = datetime.fromisoformat(start)
+        begin = parse_schedule_datetime(start)
     except ValueError:
         return None
     return (begin + timedelta(minutes=minutes)).isoformat(timespec="seconds")
 
 
 def _is_time(text: str) -> bool:
+    # Keep timestamp-shaped input for validation even if its offset is
+    # malformed. Dropping it could silently accept a conflicting start.
+    if re.match(r"^\d{4}-?\d{2}-?\d{2}[Tt ]\d", text.strip()):
+        return True
     try:
-        datetime.fromisoformat(text.strip())
+        parse_schedule_datetime(text.strip())
     except ValueError:
         return False
     return True
@@ -947,6 +952,6 @@ def _same_time(left: object, right: str) -> bool:
     if bool(_DATE.match(left)) != bool(_DATE.match(right)):
         return False
     try:
-        return datetime.fromisoformat(left) == datetime.fromisoformat(right)
+        return parse_schedule_datetime(left) == parse_schedule_datetime(right)
     except ValueError:
         return left == right

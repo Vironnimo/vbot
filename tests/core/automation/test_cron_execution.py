@@ -24,6 +24,7 @@ from core.automation.cron import (
     CronDelivery,
     CronFailureAlert,
     CronJobInPastError,
+    CronJobValidationError,
     CronStorageError,
 )
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
@@ -1189,10 +1190,16 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
         assert restarted_service.next_fire_at(enabled) is None
         assert once.id not in restarted_service._job_tasks
         later = (now + timedelta(hours=2)).isoformat()
-        moved = await restarted_service.update_job(once.id, run_at=later)
-        assert restarted_service.next_fire_at(moved) == later
-        assert moved.reported_error is None
-        assert once.id in restarted_service._job_tasks
+        with pytest.raises(CronJobValidationError, match="check whether it already ran"):
+            await restarted_service.update_job(once.id, run_at=later)
+        await restarted_service.aclose()
+        restarted_service, _ = make_service(tmp_path)
+        await restarted_service.start()
+        unchanged = restarted_service.get_job(once.id)
+        assert unchanged.run_at == once.run_at and unchanged.reported_error
+        assert restarted_service.next_fire_at(unchanged) is None
+        assert once.id not in restarted_service._job_tasks
+        assert claim_path.read_bytes() == claim_bytes
     await restarted_service.aclose()
 
 

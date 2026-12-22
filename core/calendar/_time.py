@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from core.calendar.errors import CalendarStorageError, CalendarValidationError
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_schedule_datetime
 
 _LOGGER = get_logger("calendar.service")
 _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -100,7 +100,7 @@ def span_in_new_zone(
 
 def _parse_iso_datetime(value: str, *, field_name: str) -> datetime:
     try:
-        return datetime.fromisoformat(value)
+        return parse_schedule_datetime(value)
     except ValueError as error:
         raise CalendarValidationError(f"{field_name} must be a valid ISO 8601 datetime") from error
 

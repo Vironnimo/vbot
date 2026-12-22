@@ -157,7 +157,7 @@ class CronScheduler:
                         job.id,
                         error,
                     )
-                    job._held_once_at = job.run_at
+                    job.once_fire_held = True
                     continue
                 if claimed_at is not None:
                     once_claims_to_remove.append(job.id)

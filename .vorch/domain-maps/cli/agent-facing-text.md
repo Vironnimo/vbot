@@ -183,7 +183,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Agent `--project-memory`: `Use shared Memory from enabled Projects; independent of workspace Memory` | The Agent switch controls a separate scope, so selecting it with personal Memory off must remain understandable. |
 | Project `--memory`: `Allow Agents to use this Project's shared Memory.` and its omit rule | The Project switch gates Agent access while preserving entries and user editing; omission keeps defaults on create or the current switch on update. |
 | `Memory was saved. Reload the list before making another change.` and a same-target list command | A failed refresh after a saved edit must not lead to repeating a deletion at a shifted position. |
-| `Merged memory entry ... into entry ...` | The existing fact survives under the resulting position, which can differ from the addressed one. |
+| `Merged memory entry ... with an existing entry` | The following line shows the surviving entry's new position. It may have taken the removed entry's number. |
 | Memory target: `Identity Agent id, or Project id with --project` / `Select shared Project Memory for this id; the scope is project` | The same positional grammar supports all revision commands without confusing Project ids with Identity Agent ids. |
 | `Project Memory needs --project and scope project; personal Memory uses scope agent or user without --project. Nothing was changed.` | A conflicting owner/scope must be repaired before any RPC mutation rather than silently writing to another owner's Memory. |
 | `project_memory_enabled override must be true or false` | Team overrides have untyped positional input; other strings must not become truthy settings. |

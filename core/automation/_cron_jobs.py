@@ -58,7 +58,7 @@ from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.settings import is_valid_agent_id, is_valid_project_id
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_schedule_datetime
 
 ScheduleType = Literal["cron", "interval", "once", "event", "webhook", "email", "task", "startup"]
 
@@ -870,12 +870,8 @@ class CronJob:
     # Process-local identity shared by snapshots of the same Agent binding.
     # An Agent rename keeps it, an edit assigning another Agent replaces it.
     _delivery_agent: object = field(default_factory=object, repr=False, compare=False)
-    # Process-local. Only the original normalized UTC fire is uncertain.
-    _held_once_at: str | None = field(default=None, repr=False, compare=False)
-
-    @property
-    def once_fire_held(self) -> bool:
-        return self._held_once_at is not None and self.run_at == self._held_once_at
+    # Process-local. Startup rechecks the claim before arming this job.
+    once_fire_held: bool = field(default=False, repr=False, compare=False)
 
     @property
     def reported_error(self) -> str | None:
@@ -1607,7 +1603,7 @@ def _parse_iso_datetime(value: str, *, field_name: str, allow_naive: bool) -> da
         raise CronJobValidationError(f"{field_name} must be a non-empty ISO 8601 timestamp")
 
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = parse_schedule_datetime(value)
     except ValueError as error:
         raise CronJobValidationError(f"{field_name} must be a valid ISO 8601 timestamp") from error
 

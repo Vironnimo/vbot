@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from core.calendar.errors import CalendarValidationError
+from core.utils.timestamps import parse_schedule_datetime
 
 WHEN_GRAMMAR = (
     "today, tomorrow, this week, next week, this month, next month, "
@@ -83,7 +84,7 @@ def _parse_range_bound(text: str, *, tz: tzinfo, is_end: bool) -> datetime:
         local_midnight = datetime.combine(_parse_date(text), time.min).replace(tzinfo=tz)
         return local_midnight + timedelta(days=1) if is_end else local_midnight
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = parse_schedule_datetime(text)
     except ValueError as error:
         raise CalendarValidationError(
             f"cannot parse when bound {text!r}; use one of: {WHEN_GRAMMAR}"

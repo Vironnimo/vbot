@@ -53,6 +53,8 @@ New event ids use `evt_` plus 12 lowercase base32 characters, with collision che
 
 ## Conventions
 
+- Event times and window bounds reject invalid offset fields such as `+05:75`. The same rule applies to a timestamp sent as `when`, even alongside an explicit start.
+
 - Repeating timed events anchor wall-clock in their zone (09:00 stays 09:00 across DST). A start inside a DST gap shifts forward by that gap and keeps its wall-clock length; ambiguous starts use the first occurrence unless the anchor or override selects an exact endpoint. A changed start re-normalizes the rule, whose meaning depends on the start (weekday, UNTIL, BYHOUR). UNTIL, COUNT, ordering and lookahead rules: `calendar/time-and-recurrence.md` -> DST and recurrence.
 - The application zone is injected at construction (`CalendarService(data_root, tz=...)`) from `server.timezone`, defaults to the host zone when the setting is absent, and changes live through `set_timezone`; tests pass `tz="Europe/Berlin"` explicitly for determinism. Never call `tzlocal` per operation. A time with an offset names its instant and is converted into the event's zone. Core/RPC naive inputs default to the application zone unless `timezone` is supplied; the Tool supplies the stored zone on updates. The WebUI edits in the event zone and sends exact instants.
 - Window bounds are inclusive days: a date bound selects its whole local day (`to` includes that day). Overlap, free-slot and range rules: `calendar/time-and-recurrence.md` -> Windows and free slots.

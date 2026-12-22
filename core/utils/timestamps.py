@@ -12,15 +12,31 @@ which accepts the canonical form only: anything else there is bad data.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, tzinfo
 from zoneinfo import ZoneInfo
 
 _CANONICAL_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+_OFFSET_FIELDS = re.compile(r"[+-]\d{2}:?(\d{2})(?::?(\d{2}))?(?:[.,]\d+)?\Z")
 
 
 def named_timezone(name: str) -> tzinfo:
     """Resolve an application timezone, including UTC on hosts without IANA data."""
     return UTC if name == "UTC" else ZoneInfo(name)
+
+
+def parse_schedule_datetime(text: str) -> datetime:
+    """Read a local or offset date-time without carrying invalid offset fields."""
+    parsed = datetime.fromisoformat(text)
+    # fromisoformat accepts +05:75 as +06:15. Keep the user's wall time
+    # and offset intact until the scheduling service resolves the instant.
+    if (
+        parsed.tzinfo is not None
+        and (match := _OFFSET_FIELDS.search(text))
+        and any(int(part) >= 60 for part in match.groups(default="0"))
+    ):
+        raise ValueError("invalid UTC offset")
+    return parsed
 
 
 def format_canonical_timestamp(value: datetime) -> str:
