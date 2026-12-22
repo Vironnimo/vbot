@@ -88,7 +88,7 @@ def split_message(
             _append(chunks, prefix + rest)
             break
         chunk, rest, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
-        if fence is None and (marker := starts.get(len(rest))):
+        if fence is None and (marker := starts.pop(len(rest), None)) and measure(marker) < limit:
             rest = _ORDERED_ITEM.sub(marker, rest, count=1)
         _append(chunks, chunk)
     return chunks
