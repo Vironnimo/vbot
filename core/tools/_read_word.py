@@ -20,16 +20,46 @@ def _operand(text: str) -> str:
     return text if re.fullmatch(r"\w+(?:[.,]\d+)?", text) else f"({text})"
 
 
-def _math(node: Element, depth: int = 0) -> str | None:
+@dataclass(frozen=True, slots=True)
+class _Fraction:
+    text: str
+
+
+def _render(pieces: list[str | _Fraction]) -> str:
+    """Keep a fraction distinct from adjacent operands without splitting text runs."""
+    result = []
+    for index, piece in enumerate(pieces):
+        if isinstance(piece, str):
+            result.append(piece)
+            continue
+        before = pieces[index - 1] if index else ""
+        after = pieces[index + 1] if index + 1 < len(pieces) else ""
+        left = (
+            isinstance(before, _Fraction)
+            or before[-1:].isalnum()
+            or before.endswith((")", "]", "}"))
+        )
+        right = (
+            isinstance(after, _Fraction) or after[:1].isalnum() or after.startswith(("(", "[", "{"))
+        )
+        if left:
+            result.append(" ")
+        result.append(f"({piece.text})" if left or right else piece.text)
+        if right and isinstance(after, str):
+            result.append(" ")
+    return "".join(result)
+
+
+def _math(node: Element, depth: int = 0) -> list[str | _Fraction] | None:
     """Never read an unknown math structure as its concatenated operands."""
     if depth >= 64:
         return None
     ns, _, name = node.tag.rpartition("}")
     ns += "}"
     if name in {"rPr", "ctrlPr", "oMathParaPr"}:
-        return ""
+        return []
     if name == "t":
-        return node.text or ""
+        return [node.text] if node.text else []
     if ns in _MATH and name == "f":
         kind = node.find(f"{ns}fPr/{ns}type")
         if kind is not None and kind.get(ns + "val") not in ("bar", "skw", "lin"):
@@ -37,19 +67,22 @@ def _math(node: Element, depth: int = 0) -> str | None:
         parts = []
         for part in ("num", "den"):
             child = node.find(ns + part)
-            if child is None or not (value := _math(child, depth + 1)) or not value.strip():
+            if child is None or not (value := _math(child, depth + 1)):
                 return None
-            parts.append(_operand(value.strip()))
-        return "/".join(parts)
+            text = _render(value).strip()
+            if not text:
+                return None
+            parts.append(_operand(text))
+        return [_Fraction("/".join(parts))]
     if name not in {"oMath", "oMathPara", "r", "num", "den"}:
         return None
-    pieces = []
+    pieces: list[str | _Fraction] = []
     for child in node:
         piece = _math(child, depth + 1)
         if piece is None:
             return None
-        pieces.append(piece)
-    return "".join(pieces)
+        pieces.extend(piece)
+    return pieces
 
 
 @dataclass
@@ -98,18 +131,39 @@ def _lists(numbering: Element, w: str) -> dict[str, _DecimalList]:
     return lists
 
 
+def _style_numbers(styles: Element, w: str) -> dict[str, Element]:
+    """The first numPr in a basedOn chain wins, including an explicit numId 0."""
+    numbers = {}
+    parents = {}
+    for style in styles.findall(w + "style"):
+        if not (key := style.get(w + "styleId")):
+            continue
+        number = style.find(f"{w}pPr/{w}numPr")
+        if number is not None:
+            numbers[key] = number
+        elif parent := _value(style, w, "basedOn"):
+            parents[key] = parent
+
+    # Consume each link once. A cycle ends at an already consumed link.
+    while parents:
+        child, parent = parents.popitem()
+        chain = [child]
+        while parent in parents:
+            chain.append(parent)
+            parent = parents.pop(parent)
+        if parent in numbers:
+            for child in chain:
+                numbers[child] = numbers[parent]
+    return numbers
+
+
 def paragraphs(
     root: Element, numbering: Element | None, styles: Element | None
 ) -> Iterator[tuple[str, bool]]:
     """Yield each paragraph once, flagging omissions for the search result."""
     w = _STRICT if root.tag == _STRICT + "document" else _TRANSITIONAL
     lists = _lists(numbering, w) if numbering is not None else {}
-    style_numbers: dict[str, Element] = {}
-    if styles is not None:
-        for style in styles.findall(w + "style"):
-            number = style.find(f"{w}pPr/{w}numPr")
-            if number is not None:
-                style_numbers[style.get(w + "styleId", "")] = number
+    style_numbers = _style_numbers(styles, w) if styles is not None else {}
     skip = {w + "p", w + "pPr", w + "rPr"}
     controls = {
         w + "tab": "\t",
@@ -119,7 +173,7 @@ def paragraphs(
         w + "cr": "\n",
     }
     for paragraph in root.iter(w + "p"):
-        pieces = []
+        pieces: list[str | _Fraction] = []
         partial = False
         props = paragraph.find(w + "pPr")
         if props is not None:
@@ -143,11 +197,12 @@ def paragraphs(
                     partial = True
                     pieces.append("[formula omitted]")
                 else:
-                    pieces.append(formula)
+                    pieces.extend(formula)
             elif node.tag.rsplit("}", 1)[-1] == "t":
-                pieces.append(node.text or "")
+                if node.text:
+                    pieces.append(node.text)
             elif node.tag in controls:
                 pieces.append(controls[node.tag])
             elif node.tag not in skip:
                 pending.extend(reversed(node))
-        yield "".join(pieces), partial
+        yield _render(pieces), partial

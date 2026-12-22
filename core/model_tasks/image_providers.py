@@ -939,6 +939,11 @@ def _parse_openai_codex_image_response(
             terminal, failure = _codex_terminal(event)
             snapshots.extend(enumerate(_response_output_items(terminal.get("output"))))
 
+    if terminal is None:
+        # A closed HTTP body or [DONE] alone confirms no carrier outcome.
+        # Finished image calls remain usable, but progress text is not a refusal.
+        failure = ImageCarrierError("incomplete")
+
     image_items: list[JsonObject] = []
     carrier_texts: list[str] = []
     for item in _codex_output_items(snapshots):

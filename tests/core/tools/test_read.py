@@ -1398,14 +1398,25 @@ async def test_word_lists_keep_their_own_start_and_restart(
     styles = (
         '<w:style w:styleId="Items"><w:pPr><w:numPr><w:numId w:val="2"/>'
         "</w:numPr></w:pPr></w:style>"
+        '<w:style w:styleId="Derived"><w:basedOn w:val="Items"/></w:style>'
+        '<w:style w:styleId="Detail"><w:basedOn w:val="Derived"/></w:style>'
+        '<w:style w:styleId="Plain"><w:basedOn w:val="Detail"/><w:pPr>'
+        '<w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>'
+        '<w:style w:styleId="Cycle"><w:basedOn w:val="Cycle"/></w:style>'
     )
-    body = (
-        '<w:p><w:pPr><w:pStyle w:val="Items"/></w:pPr><w:r><w:t>North</w:t></w:r></w:p>'
-        + "".join(
-            f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{key}"/>'
-            f"</w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
-            for key, text in [(2, "South"), (3, "North"), (3, "South")]
-        )
+    body = "".join(
+        f'<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>'
+        for style, text in [
+            ("Items", "North"),
+            ("Detail", "South"),
+            ("Plain", "Break"),
+            ("Cycle", "Other"),
+            ("Items", "East"),
+        ]
+    ) + "".join(
+        f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{key}"/>'
+        f"</w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+        for key, text in [(2, "West"), (3, "North"), (3, "South")]
     )
     path = tmp_path / "items.docx"
     path.write_bytes(
@@ -1413,7 +1424,10 @@ async def test_word_lists_keep_their_own_start_and_restart(
     )
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
     result = await read(tmp_path, {"path": path.name}, context=ctx)
-    assert content(result).endswith("4. North\n5. South\n8. North\n9. South")
+    assert content(result).endswith(
+        "4. North\n5. South\nBreak\nOther\n6. East\n7. West\n8. North\n9. South"
+    )
+    assert "note" not in result["data"]
     matches = await read(tmp_path, {"path": path.name, "pattern": "8. North"}, context=ctx)
     assert "8. North" in content(matches).splitlines()[-1] and "4. North" not in content(matches)
     path.write_bytes(
@@ -1429,17 +1443,32 @@ async def test_word_formulas_keep_fraction_bars_and_mark_unsupported_structures(
     tmp_path: Path,
 ) -> None:
     ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+    def run(text: str) -> str:
+        return f"<m:r><m:t>{text}</m:t></m:r>"
+
+    def fraction(numerator: str) -> str:
+        return f"<m:f><m:num>{numerator}</m:num><m:den>{run('10')}</m:den></m:f>"
+
+    part = fraction(run("3"))
+    cases = [
+        (part, "3/10"),
+        (fraction(run("a+b")), "(a+b)/10"),
+        (run("2") + part, "2 (3/10)"),
+        (part + run("x"), "(3/10) x"),
+        (part + part, "(3/10) (3/10)"),
+        (fraction(run("2") + part), "(2 (3/10))/10"),
+        (run("1") + run("2+") + part, "12+3/10"),
+    ]
     body = "".join(
         f'<w:p><w:r><w:t>Scale: </w:t></w:r><m:oMath xmlns:m="{ns}">'
-        f"<m:f><m:num><m:r><m:t>{value}</m:t></m:r></m:num>"
-        "<m:den><m:r><m:t>10</m:t></m:r></m:den></m:f></m:oMath>"
-        "<w:r><w:t> mm</w:t></w:r></w:p>"
-        for value in ("3", "a+b")
+        f"{formula}</m:oMath><w:r><w:t> mm</w:t></w:r></w:p>"
+        for formula, _ in cases
     )
     path = tmp_path / "scale.docx"
     path.write_bytes(docx_bytes(body))
     result = await read(tmp_path, {"path": path.name})
-    assert content(result).endswith("Scale: 3/10 mm\nScale: (a+b)/10 mm")
+    assert content(result).endswith("\n".join(f"Scale: {text} mm" for _, text in cases))
     assert "note" not in result["data"]
     path.write_bytes(docx_bytes(body.replace("m:f>", "m:rad>")))
     partial = await read(tmp_path, {"path": path.name, "pattern": "310"})
