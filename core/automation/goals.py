@@ -103,7 +103,7 @@ _PAUSE_STATUS_REASONS: dict[str, str] = {
     "takeover": "the session moved to another agent",
     "agent": "the agent paused it",
 }
-_MAX_ARGUMENT = re.compile(r"(?:^|\s)--max(?:\s+|=)(\S+)\s*$")
+_MAX_ARGUMENT = re.compile(r"(?:^|\s)--max(?:\s+|=|$)(\S*)$")
 _USAGE = "Use /goal <objective> [--max N], or /goal pause, /goal resume, /goal clear."
 
 
