@@ -910,8 +910,14 @@ class TelegramChannelAdapter(ChannelAdapter):
             with contextlib.suppress(ChannelError):
                 await responder.answer(answer_text, alert=answer_alert)
             if close_keyboard:
-                if key in self._recent_checklists:
-                    self._recent_checklists[key] = None
+                # Done can be the first tap. Block an already queued item tap
+                # even when no previous edit created a cache entry.
+                if key in self._recent_checklists or any(
+                    button.data.startswith(f"{CHECKLIST_PREFIX}:")
+                    for row in snapshot
+                    for button in row
+                ):
+                    self._remember_checklist(key, None)
                 with contextlib.suppress(ChannelError):
                     await responder.edit(buttons=[])
             return
@@ -932,10 +938,7 @@ class TelegramChannelAdapter(ChannelAdapter):
                         "Could not confirm the change. Check the list.", alert=True
                     )
                 return
-            self._recent_checklists[key] = tuple(tuple(row) for row in buttons)
-            self._recent_checklists.move_to_end(key)
-            if len(self._recent_checklists) > 256:
-                self._recent_checklists.popitem(last=False)
+            self._remember_checklist(key, tuple(tuple(row) for row in buttons))
             with contextlib.suppress(ChannelError):
                 await responder.answer()
             return
@@ -950,6 +953,16 @@ class TelegramChannelAdapter(ChannelAdapter):
         if not responder.answered:
             with contextlib.suppress(ChannelError):
                 await responder.answer()
+
+    def _remember_checklist(
+        self,
+        key: tuple[str, str],
+        buttons: tuple[tuple[InteractionButton, ...], ...] | None,
+    ) -> None:
+        self._recent_checklists[key] = buttons
+        self._recent_checklists.move_to_end(key)
+        if len(self._recent_checklists) > 256:
+            self._recent_checklists.popitem(last=False)
 
     async def _best_effort_ack(self, callback: Any) -> None:
         """Silently acknowledge a tap; a Bot API failure here is logged, never fatal."""

@@ -194,6 +194,19 @@ async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
         "⬜ Eggs",
         "Fertig",
     ]
+    # A list submitted unchanged also stays closed for overlapping taps.
+    bot.edit_message_reply_markup.reset_mock()
+    for data in (keyboard[2][0].data, milk):
+        await adapter._handle_callback_query(
+            make_callback_update(
+                data=data, inline_keyboard=snapshot, callback_id=f"late-{data}", message_id=779
+            ),
+            None,
+        )
+    bot.edit_message_reply_markup.assert_awaited_once_with(
+        chat_id=12345, message_id=779, reply_markup=None
+    )
+    assert bot.answer_callback_query.await_args.kwargs["show_alert"]
     await adapter.stop()
 
 
