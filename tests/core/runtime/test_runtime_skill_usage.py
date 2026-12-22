@@ -36,6 +36,10 @@ async def test_skill_overview_separates_recent_use_from_learning(
     )
     other = runtime.chat_sessions.create("main")
     previous = runtime.chat_sessions.create("main")
+    repo = runtime.storage.data_dir / "repo"
+    repo.mkdir()
+    runtime.projects.create("studio", "Studio", repo)
+    project = runtime.chat_sessions.create("main", project_id="studio", session_id="creator")
     now = "2026-08-01T00:00:00.000000Z"
     monkeypatch.setattr(history, "utc_now_timestamp", lambda: now)
     monkeypatch.setattr(skill_methods, "utc_now_timestamp", lambda: now)
@@ -63,7 +67,14 @@ async def test_skill_overview_separates_recent_use_from_learning(
     now = "2026-09-10T00:00:00.000000Z"
     authoring.delete(home, "older", writer=HUMAN_WRITER)
     authoring.restore(home, str(archive.archive_id), writer=HUMAN_WRITER)
-    create("recent", SkillWriter(actor="agent", session_id="creator"))
+    writer = SkillWriter(
+        actor="agent", session_id="creator", session_generation_id=creator.generation_id
+    )
+    create("recent", writer)
+    create("project", writer)
+    use(project, "project", "09-12")
+    create("uncertain", SkillWriter(actor="agent", session_id="creator"))
+    use(creator, "uncertain", "09-12")
     use(previous, "recent", "09-09")  # Earlier package in the same folder.
     use(creator, "recent", "09-11")
     use(creator, "recent", "09-12")
@@ -85,4 +96,15 @@ async def test_skill_overview_separates_recent_use_from_learning(
     }
     assert rows["older"] == (False, 0, True)
     assert rows["recent"] == (True, 2, False)
+    assert rows["project"] == (True, 1, True)
+    assert rows["uncertain"] == (True, 1, None)
+    full = await call_rpc(handlers, "skill.inventory", state, {})
+    assert "_creations" not in full
+    totals = await call_rpc(handlers, "skill.usage", state, {})
+    for records in (overview["usage"], full["skills"], totals["usage"]):
+        by_name = {names[row["id"]]: row for row in records}
+        assert by_name["older"]["uses"] == 1
+        assert by_name["older"]["last_used_at"] == "2026-08-20T00:00:00.000000Z"
+        assert by_name["recent"]["uses"] == 2
+        assert by_name["baseline"]["uses"] == 2
     assert rows["baseline"] == (False, 1, None)

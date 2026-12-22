@@ -127,6 +127,7 @@ class SkillWriter:
     # Identity of the Agent whose learning this write belongs to, independent
     # of the package owner and later Session moves or Agent renames.
     subject_created_at: str | None = None
+    session_generation_id: str | None = None
 
     @property
     def background(self) -> bool:

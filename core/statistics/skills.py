@@ -168,11 +168,12 @@ class SkillActivationUse:
     last_activated: str
     package: SkillPackageRef | None = None
     session_id: str | None = None
+    session_generation_id: str | None = None
 
 
 def load_skill_package_use(
     connection: sqlite3.Connection,
-    owners: Mapping[int, tuple[str, str]],
+    owners: Mapping[int, tuple[str, str, str]],
     *,
     restored_names: frozenset[str] = frozenset(),
 ) -> tuple[SkillActivationUse, ...]:
@@ -208,12 +209,14 @@ def load_skill_package_use(
     ):
         owner = owners.get(session_key)
         if owner is not None:
-            agent_id, session_id = owner
+            agent_id, session_id, generation_id = owner
             package = (
                 SkillPackageRef(source, package_name, location) if source is not None else None
             )
             uses.append(
-                SkillActivationUse(session_key, agent_id, name, timestamp, package, session_id)
+                SkillActivationUse(
+                    session_key, agent_id, name, timestamp, package, session_id, generation_id
+                )
             )
     return tuple(uses)
 

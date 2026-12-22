@@ -411,9 +411,11 @@ class SkillInventory:
                 if editable_scope
                 else None
             )
-            if record is not None and record.recorded_creation:
+            if record is not None and (record.recorded_creation or record.archived_periods):
                 creations[entry_id] = {
+                    "created_at": record.created_at if record.recorded_creation else None,
                     "session_id": record.creation_session_id,
+                    "session_generation_id": record.creation_session_generation_id,
                     "archived_periods": record.archived_periods,
                 }
             # Policy entries use the visible name; usage must distinguish the

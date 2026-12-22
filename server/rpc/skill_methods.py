@@ -621,13 +621,15 @@ async def _skill_inventory(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("skill.inventory"), "skill.inventory")
     include_usage = _required_bool(params, "include_usage") if "include_usage" in params else True
     inventory = dict(await _inventory_read(state))
-    inventory.pop("_creations", None)
     if not include_usage:
+        inventory.pop("_creations", None)
         return inventory
     # The scan is shared by concurrent readers, but usage annotations belong to
     # this response and must not leak into a reader that omitted Statistics.
     try:
-        usage = await statistics_service(state).skill_package_usage_async()
+        usage = await statistics_service(state).skill_package_usage_async(
+            restored_names=_restored_names(inventory)
+        )
     except Exception as exc:  # Skill use only annotates the inventory.
         _LOGGER.warning("Skill use is unavailable for the Skill inventory: %s", exc)
     else:
@@ -635,6 +637,7 @@ async def _skill_inventory(state: Any, params: JsonObject) -> JsonObject:
         inventory["skills"] = [
             {**entry, **row} for entry, row in zip(inventory["skills"], rows, strict=True)
         ]
+    inventory.pop("_creations", None)
     return inventory
 
 
@@ -664,16 +667,21 @@ async def _skill_usage(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("skill.usage"), "skill.usage")
     overview = _optional_bool(params, "include_overview", default=False)
     inventory = await _inventory_read(state)
-    creations = inventory.get("_creations", {}) if overview else {}
-    restored_names = frozenset(
+    usage = await statistics_service(state).skill_package_usage_async(
+        restored_names=_restored_names(inventory)
+    )
+    rows = await _SKILL_READ_WORKERS.run(_usage_rows, inventory, usage, overview=overview)
+    return {"usage": rows}
+
+
+def _restored_names(inventory: JsonObject) -> frozenset[str]:
+    creations = inventory.get("_creations", {})
+    return frozenset(
         name
         for entry in inventory["skills"]
         if creations.get(entry["id"], {}).get("archived_periods")
         for name in (entry["name"], entry["package"]["name"])
     )
-    usage = await statistics_service(state).skill_package_usage_async(restored_names=restored_names)
-    rows = await _SKILL_READ_WORKERS.run(_usage_rows, inventory, usage, overview=overview)
-    return {"usage": rows}
 
 
 def _usage_rows(
@@ -718,6 +726,16 @@ def _usage_rows(
         if entry.get("package") is not None:
             package = SkillPackageRef.from_dict(entry["package"])
             uses.extend(by_package.get(package, ()))
+        creation = creations.get(entry["id"], {})
+        created_at = creation.get("created_at")
+        periods = creation.get("archived_periods", ())
+        if created_at or periods:
+            uses = [
+                use
+                for use in uses
+                if (not created_at or created_at <= use.last_activated)
+                and not any(left <= use.last_activated < right for left, right in periods)
+            ]
         row: JsonObject = {
             "id": entry["id"],
             "uses": len({use.session_key for use in uses}),
@@ -726,35 +744,44 @@ def _usage_rows(
         rows.append(row)
         if not overview:
             continue
-        # A recorded create marks a new package even if a predecessor used
-        # that directory. A baseline's file modification time proves neither
-        # creation nor the absence of earlier use.
-        creation = creations.get(entry["id"], {})
-        created_at = entry["created_at"] if creation else None
-        if periods := creation.get("archived_periods"):
-            uses = [
-                use
-                for use in uses
-                if not any(left <= use.last_activated < right for left, right in periods)
-            ]
-        start = max(since, created_at) if created_at else since
         row["created_30d"] = bool(created_at and since <= created_at < now)
         row["uses_30d"] = len(
-            {use.session_key for use in uses if start <= use.last_activated < now}
+            {use.session_key for use in uses if since <= use.last_activated < now}
         )
-        # Reuse needs positive evidence. A legacy name alone cannot show
-        # which same-name Skill another Session activated.
-        creator = creation.get("session_id")
         row["reused"] = None
-        if creator and created_at and entry["created_by"] in ("agent", "reflection"):
-            row["reused"] = any(
-                use.package is not None
-                and use.session_id is not None
-                and use.session_id != creator
-                and created_at < use.last_activated < now
-                for use in uses
+        if (
+            created_at
+            and creation.get("session_id")
+            and entry["created_by"] in ("agent", "reflection")
+        ):
+            row["reused"] = _reused_by_another_session(
+                creation,
+                [
+                    use
+                    for use in uses
+                    if use.package is not None and created_at < use.last_activated < now
+                ],
             )
     return rows
+
+
+def _reused_by_another_session(
+    creation: JsonObject, uses: Sequence[SkillActivationUse]
+) -> bool | None:
+    """A shared short id alone cannot establish that a Session was the creator."""
+    if len({use.session_key for use in uses}) > 1:
+        return True
+    generation = creation.get("session_generation_id")
+    ambiguous = False
+    for use in uses:
+        if generation and use.session_generation_id:
+            if generation != use.session_generation_id:
+                return True
+        elif use.session_id and use.session_id != creation["session_id"]:
+            return True
+        else:
+            ambiguous = True
+    return None if ambiguous else False
 
 
 def _required_bool(params: JsonObject, key: str) -> bool:

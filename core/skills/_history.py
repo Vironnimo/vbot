@@ -152,6 +152,7 @@ class SkillRevision:
     run_id: str | None = None
     run_kind: str | None = None
     subject_created_at: str | None = None
+    session_generation_id: str | None = None
     origin: str | None = None
     created_at: str | None = None
     pinned: bool | None = None
@@ -235,6 +236,7 @@ class SkillRecord:
     # origin and a timestamp, but it does not prove when a Skill was created.
     recorded_creation: bool = False
     creation_session_id: str | None = None
+    creation_session_generation_id: str | None = None
     archived_periods: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -486,6 +488,7 @@ class SkillHistory:
         run_id: str | None = None,
         run_kind: str | None = None,
         subject_created_at: str | None = None,
+        session_generation_id: str | None = None,
         origin: str | None = None,
         created_at: str | None = None,
         pinned: bool | None = None,
@@ -529,6 +532,7 @@ class SkillHistory:
                 run_id=run_id,
                 run_kind=run_kind,
                 subject_created_at=subject_created_at,
+                session_generation_id=session_generation_id,
                 origin=origin,
                 created_at=created_at,
                 pinned=pinned,
@@ -614,6 +618,7 @@ class SkillHistory:
         run_id: str | None = None,
         run_kind: str | None = None,
         subject_created_at: str | None = None,
+        session_generation_id: str | None = None,
         origin: str | None = None,
         created_at: str | None = None,
         pinned: bool | None = None,
@@ -649,6 +654,7 @@ class SkillHistory:
             run_id=run_id,
             run_kind=run_kind,
             subject_created_at=subject_created_at,
+            session_generation_id=session_generation_id,
             origin=origin,
             created_at=created_at,
             pinned=pinned,
@@ -820,6 +826,9 @@ def _record(log: _Log, name: str, lineage: _Lineage) -> SkillRecord:
         changed_at=lineage.changed_at,
         changed_by=lineage.changed_by,
         recorded_creation=start.kind == "create",
+        creation_session_generation_id=start.session_generation_id
+        if start.kind == "create"
+        else None,
         creation_session_id=start.session_id if start.kind == "create" else None,
         archived_periods=tuple(log.archived_periods.get(lineage.id, ())),
     )
@@ -921,6 +930,7 @@ def _line(revision: SkillRevision, texts: Mapping[str, str]) -> dict[str, Any]:
         "run_id",
         "run_kind",
         "subject_created_at",
+        "session_generation_id",
         "restore_transaction",
         "revert_transaction",
         "origin",
@@ -963,6 +973,7 @@ def _parse_revision(line: bytes) -> SkillRevision | None:
             session_id=_optional_text(data.get("session_id")),
             run_id=_optional_text(data.get("run_id")),
             run_kind=_optional_text(data.get("run_kind")),
+            session_generation_id=_optional_text(data.get("session_generation_id")),
             subject_created_at=_optional_text(data.get("subject_created_at")),
             restore_transaction=_optional_text(data.get("restore_transaction")),
             revert_transaction=_optional_text(data.get("revert_transaction")),

@@ -129,6 +129,7 @@ def skill_writer(context: ToolContext) -> SkillWriter:
     return SkillWriter(
         actor=actor,
         session_id=context.session_id or None,
+        session_generation_id=context.session_generation_id,
         run_id=context.run_id or None,
         run_kind=None if kind is None else kind.value,
     )

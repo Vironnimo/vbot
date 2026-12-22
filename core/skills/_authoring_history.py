@@ -354,6 +354,7 @@ class SkillRevisions:
                 files=files,
                 texts=texts,
                 session_id=writer.session_id,
+                session_generation_id=writer.session_generation_id if kind == "create" else None,
                 run_id=writer.run_id,
                 run_kind=writer.run_kind,
                 subject_created_at=writer.subject_created_at,

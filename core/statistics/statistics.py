@@ -310,7 +310,7 @@ class StatisticsService:
 
         def consume(view: IndexView) -> tuple[SkillActivationUse, ...]:
             owners = {
-                indexed.session_key: (scope.agent_id, session_id)
+                indexed.session_key: (scope.agent_id, session_id, indexed.generation_id)
                 for scope in view.scopes
                 if scope.owner_name is None
                 for indexed, session_id in _surviving(view, scope)
