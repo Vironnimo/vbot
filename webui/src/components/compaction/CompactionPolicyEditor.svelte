@@ -29,6 +29,10 @@
 
   let policy = $derived(normalizeCompactionPolicy(value));
   let invalidCap = $derived(invalidCompactionCap(policy));
+  let capId = $derived(`${idPrefix}-max-tokens`);
+  let capError = $derived(
+    invalidCap && !disabled ? t('compaction.trigger.invalidCap') : '',
+  );
   const picker = $derived(
     summaryModelPicker ??
       (Array.isArray(summaryModelOptions)
@@ -251,6 +255,11 @@
         <div class="s-row-desc">
           {t('compaction.trigger.maxTokensDescription')}
         </div>
+        {#if capError}
+          <p class="s-row-error" id={`${capId}-error`} role="alert">
+            {capError}
+          </p>
+        {/if}
       </div>
       <div class="s-row-control s-row-control--number">
         {@render capControl()}
@@ -354,7 +363,11 @@
             onInput={(next) => changeTriggerField('threshold', next)}
           />
         </FormField>
-        <FormField label={t('compaction.trigger.maxTokens')}>
+        <FormField
+          controlId={capId}
+          error={capError}
+          label={t('compaction.trigger.maxTokens')}
+        >
           {@render capControl()}
         </FormField>
       {/if}
@@ -363,26 +376,17 @@
 {/if}
 
 {#snippet capControl()}
-  <div>
-    <TextField
-      id={`${idPrefix}-max-tokens`}
-      inputmode="decimal"
-      value={value?.trigger?.tokens ?? ''}
-      {disabled}
-      invalid={invalidCap}
-      aria-describedby={invalidCap ? `${idPrefix}-max-tokens-error` : undefined}
-      placeholder={t('compaction.trigger.noTokenCap')}
-      ariaLabel={t('compaction.trigger.maxTokens')}
-      onInput={(next) => changeTriggerField('tokens', next)}
-    />
-    {#if invalidCap}
-      <small
-        id={`${idPrefix}-max-tokens-error`}
-        class="form-field__error"
-        role="alert">{t('compaction.trigger.invalidCap')}</small
-      >
-    {/if}
-  </div>
+  <TextField
+    id={capId}
+    inputmode="decimal"
+    value={value?.trigger?.tokens ?? ''}
+    {disabled}
+    invalid={Boolean(capError)}
+    aria-describedby={capError ? `${capId}-error` : undefined}
+    placeholder={t('compaction.trigger.noTokenCap')}
+    ariaLabel={t('compaction.trigger.maxTokens')}
+    onInput={(next) => changeTriggerField('tokens', next)}
+  />
 {/snippet}
 
 {#snippet summaryModelControl()}
