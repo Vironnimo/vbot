@@ -9,16 +9,20 @@ import sqlite3
 from dataclasses import replace
 from types import SimpleNamespace
 
+import mcp.types as types
 import pytest
 import pytest_asyncio
 
 from core.database import DatabaseUnavailableError
 from core.tools.background_tasks import register_background_tasks_tool
 from core.tools.command_manager import CommandManager
-from resources.extensions.mcp import _background, _tasks
+from resources.extensions.mcp import _background, _recovery, _tasks
 from resources.extensions.mcp._background import BackgroundCalls
+from resources.extensions.mcp._calls import TaskInterruptedError
 from resources.extensions.mcp._discovery import remote_tool_name
 from resources.extensions.mcp._recovery import TaskRecovery
+from resources.extensions.mcp._transport import ConnectionTransport
+from resources.extensions.mcp.config import validate_connection
 from tests.resources.extensions.mcp.mcp_test_support import (
     allowed_tools,
     context,
@@ -70,7 +74,10 @@ async def deferred(context_service, host, monkeypatch):
         return "etr_background"
 
     async def restore(receipt):
-        return receipts.get(receipt)
+        # As the host does: no Tool Result is left to attach a payload to.
+        if (ctx := receipts.get(receipt)) is None:
+            return None
+        return replace(ctx, result_payload_hook=None, result_persisted_hook=None)
 
     async def deliver(receipt, text):
         delivered.append((receipt, text))
@@ -84,7 +91,9 @@ async def deferred(context_service, host, monkeypatch):
         restore_tool_call=restore,
         deliver_tool_outcome=deliver,
     )
-    recovery = TaskRecovery(durable_host, logging.getLogger("test"))
+    recovery = TaskRecovery(
+        durable_host, logging.getLogger("test"), finish=service._finish_background
+    )
     await recovery.open()
     service.recovery = recovery
     background = service.background = BackgroundCalls(recovery, service._finish_background)
@@ -412,8 +421,8 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
         await asyncio.sleep(0)
 
     monkeypatch.setattr(_tasks, "_sleep", proceed)
-    monkeypatch.setattr(_background, "_sleep", proceed)
-    recovery = TaskRecovery(d.host, logging.getLogger("test"))
+    monkeypatch.setattr(_recovery, "_sleep", proceed)
+    recovery = TaskRecovery(d.host, logging.getLogger("test"), finish=d.service._finish_background)
     await recovery.open()
     if handle == "unreadable":
         d.database.execute("UPDATE protected_tasks SET sealed_task=?", ("invalid handle",))
@@ -424,6 +433,7 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
     restarted = d.service.background = BackgroundCalls(recovery, d.service._finish_background)
     replacement = runner_for(d.host, server.server, monkeypatch)
     replacement._recovery = recovery
+    replacement.start()
     d.service.runners["example"] = replacement
     # The first resume fails transiently; the same handle must survive.
     original_resume = replacement.recover_task
@@ -433,7 +443,7 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise ValueError("test-owned-transient-loss")
+            raise TaskInterruptedError("test-owned-transient-loss")
         return await original_resume(*args)
 
     monkeypatch.setattr(replacement, "recover_task", resume)
@@ -606,3 +616,262 @@ async def test_cancel_before_recovery_admission_is_not_reported_as_finished(defe
     release.set()
     await asyncio.gather(*tuple(restarted._workers.values()))
     assert len(d.calls) == 1 and len(d.delivered) == 1
+
+
+def _native_server(*, text="native-result", image=None, number=1):
+    """A server whose Tool ``long`` runs as a task; its schema wants an integer ``n``."""
+    content = [{"type": "text", "text": text}]
+    if image is not None:
+        content.append({"type": "image", "mimeType": "image/png", "data": image})
+    tasks = _TaskServer(
+        [
+            {
+                "status": "completed",
+                "result": {"content": content, "structuredContent": {"n": number}},
+            }
+        ]
+    )
+
+    async def tools(server_context, params):
+        schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+        return types.ListToolsResult(
+            tools=[types.Tool(name="long", input_schema={"type": "object"}, output_schema=schema)]
+        )
+
+    tasks.server.add_request_handler("tools/list", types.PaginatedRequestParams, tools)
+    return tasks
+
+
+@pytest_asyncio.fixture
+async def interrupted(deferred, monkeypatch):
+    """Stop vBot while a server task runs; ``boot`` starts its MCP service again."""
+    d = deferred
+    service = d.service
+    config = validate_connection({"id": "example", "transport": "stdio", "command": "unused"})
+    reachable = SimpleNamespace(server=None)
+
+    async def open_transport(_transport, _stack):
+        if reachable.server is None:
+            raise OSError("test-owned-unreachable")
+        return reachable.server
+
+    async def polling(_seconds):
+        d.entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(ConnectionTransport, "open", open_transport)
+    # Pauses end only when a connection comes up, never by time.
+    monkeypatch.setattr(_recovery, "_sleep", polling)
+    service.connections["example"] = config
+
+    async def stop_vbot():
+        await service.background.close()
+        await service.recovery.close()
+        await service.runners.pop("example").close()
+
+    async def boot(tasks, owner, *, up=True, authorize=None):
+        service.runners.pop("example")
+        reachable.server = tasks.server
+        monkeypatch.setattr(_tasks, "_sleep", polling)
+        runner = service._runner(config)
+        await runner.ensure_catalog()
+        d.entered.clear()
+        result = await d.dispatch({"action": "call", "target": "long"})
+        assert result["data"]["state"] == "running"
+        await d.entered.wait()
+        await d.persist()
+        await stop_vbot()
+        if owner == "recovery":
+            # The vBot process ended before the call was handed to the background.
+            d.database.execute("DELETE FROM protected_calls")
+            d.database.commit()
+        monkeypatch.setattr(_tasks, "_sleep", lambda _seconds: asyncio.sleep(0))
+        reachable.server = tasks.server if up else None
+        service.recovery = TaskRecovery(
+            d.host,
+            logging.getLogger("test"),
+            content=service.content,
+            finish=service._finish_background,
+        )
+        await service.recovery.open()
+        service.background = BackgroundCalls(service.recovery, service._finish_background)
+        runner = service._runner(service.connections["example"])
+        if authorize is not None:
+            monkeypatch.setattr(runner, "_authorize", authorize)
+        runner.start()
+        await service.background.resume(service.runners)
+        await service.recovery.resume(service.runners)
+
+    async def settle():
+        """Wait for every delivery and return the saved outcome."""
+        async with asyncio.timeout(5):
+            while workers := (
+                *service.background._workers.values(),
+                *service.recovery._workers.values(),
+            ):
+                await asyncio.gather(*workers)
+        assert len(d.delivered) == 1
+        document = await service.background.load_result("etr_background", d.current, "example")
+        if document is None:
+            document = await service.recovery.load_result("etr_background", d.current, "example")
+        return document["payload"]
+
+    return SimpleNamespace(d=d, service=service, reachable=reachable, boot=boot, settle=settle)
+
+
+OWNERS = pytest.mark.parametrize("owner", ["background", "recovery"])
+
+
+@pytest.mark.asyncio
+@OWNERS
+@pytest.mark.parametrize("ending", ["schema", "denied", "forgotten", "media", "tool_error"])
+async def test_restart_reports_how_a_native_task_ended_once(
+    interrupted, monkeypatch, owner, ending
+):
+    d = interrupted.d
+    tasks = _native_server(
+        image="not base64" if ending == "media" else None,
+        number="wrong" if ending == "schema" else 1,
+    )
+    if ending == "tool_error":
+        tasks.script[0]["result"]["isError"] = True
+
+    async def deny(_context):
+        raise ValueError("test-owned-denial")
+
+    tasks.forgotten = ending == "forgotten"
+    replies = []
+    finish = TaskRecovery.finish
+
+    async def save_reply(recovery, run, payload):
+        replies.append(payload)
+        await finish(recovery, run, payload)
+
+    monkeypatch.setattr(TaskRecovery, "finish", save_reply)
+    await interrupted.boot(tasks, owner, authorize=deny if ending == "denied" else None)
+    outcome = await interrupted.settle()
+
+    note = d.delivered[0][1]
+    assert tasks.calls == 1
+    # A saved reply counts as valid after the next restart, so an invalid one is not saved.
+    assert len(replies) == (ending in {"media", "tool_error"})
+    if ending == "media":
+        # Only the unreadable item is lost.
+        assert outcome["ok"]
+        text, image = outcome["data"]["value"]["content"]
+        assert text["text"] == "native-result"
+        assert image["content_omitted"] and image["media_delivery_error"]
+        assert "data" not in image
+        return
+    assert (
+        outcome["error"]["code"]
+        == {
+            "schema": "mcp_invalid_result",
+            "denied": "mcp_access_denied",
+            "forgotten": "mcp_call_unconfirmed",
+            "tool_error": "mcp_tool_error",
+        }[ending]
+    )
+    assert "nothing was run" not in note
+    assert ("native-result" in note) == (ending in {"schema", "tool_error"})
+
+
+@pytest.mark.asyncio
+@OWNERS
+@pytest.mark.parametrize(
+    "changes", [["reconnect"], ["disconnect", "connect"], ["disable", "enable"]]
+)
+async def test_a_waiting_recovery_continues_on_the_connection_the_user_restores(
+    interrupted, owner, changes
+):
+    d, service = interrupted.d, interrupted.service
+    tasks = _native_server()
+    await interrupted.boot(tasks, owner, up=False)
+    waiting = service.background if owner == "background" else service.recovery
+    [worker] = waiting._workers.values()
+    async with asyncio.timeout(5):
+        while not service.recovery._wakes:
+            await asyncio.sleep(0)
+    interrupted.reachable.server = tasks.server
+    for change in changes:
+        await service.management.manage(change, {"id": "example"})
+        if change == "disconnect":
+            # The wait does not undo what the user asked for.
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert service.runners["example"].state == "disconnected"
+        if change != "disable" or owner == "recovery":
+            assert list(waiting._workers.values()) in ([worker], [])
+    outcome = await interrupted.settle()
+
+    assert tasks.calls == 1 and not tasks.cancels
+    if owner == "background" and "disable" in changes:
+        # The Session was promised a result: disabling the connection settles it.
+        assert outcome["error"]["code"] == "mcp_call_unconfirmed"
+    else:
+        assert outcome["ok"] and "native-result" in d.delivered[0][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("up", [True, False])
+async def test_stopping_a_resumed_native_task_cancels_it_or_says_it_could_not(
+    interrupted, monkeypatch, up
+):
+    d, service = interrupted.d, interrupted.service
+    tasks = _native_server()
+    tasks.script[:] = [{"status": "working"}]
+    await interrupted.boot(tasks, "background", up=False)
+    async with asyncio.timeout(5):
+        while not service.recovery._wakes:
+            await asyncio.sleep(0)
+    if up:
+        interrupted.reachable.server = tasks.server
+        d.entered.clear()
+
+        async def polling(_seconds):
+            d.entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(_tasks, "_sleep", polling)
+        await service.management.manage("connect", {"id": "example"})
+        await asyncio.wait_for(d.entered.wait(), 5)
+    stopped = await service.background.cancel("etr_background")
+    assert stopped["data"]["state"] == "cancellation_requested"
+    outcome = await interrupted.settle()
+
+    assert outcome["error"]["code"] == "mcp_call_unconfirmed"
+    assert tasks.calls == 1
+    assert len(tasks.cancels) == (1 if up else 0)
+    unsent = _background._CANCEL_UNSENT["error"]["message"]
+    assert (outcome["error"]["message"] == unsent) == (not up)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_the_handoff_keeps_a_received_reply(deferred, monkeypatch):
+    d = deferred
+    writing, written = asyncio.Event(), asyncio.Event()
+    write = d.recovery.database.write_async
+
+    async def slow_write(callback):
+        writing.set()
+        await written.wait()
+        return await write(callback)
+
+    monkeypatch.setattr(d.recovery.database, "write_async", slow_write)
+    call = asyncio.create_task(d.dispatch(CALL))
+    await writing.wait()
+    d.release.set()
+    [pending] = d.background._pending.values()
+    await pending.invocation
+    closing = asyncio.create_task(d.background.close())
+    await asyncio.sleep(0)
+    written.set()
+    await closing
+    assert (await call)["data"]["state"] == "running"
+    assert not d.background._workers and not d.delivered
+
+    restarted = d.service.background = BackgroundCalls(d.recovery, d.service._finish_background)
+    await restarted.resume(d.service.runners)
+    await asyncio.gather(*tuple(restarted._workers.values()))
+    assert len(d.calls) == 1 and len(d.delivered) == 1
+    assert "test-owned-result" in d.delivered[0][1]
