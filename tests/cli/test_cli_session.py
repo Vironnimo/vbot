@@ -45,6 +45,7 @@ def test_session_list_without_agent_preserves_global_paging(rpc: FakeRpc, run_cl
     code, out, _err = run_cli("session", "list", "--limit", "5")
     assert code == 0 and "agent=coder" in out and "type=cron" in out and "last_run=cancelled" in out
     assert "agent_id" not in rpc.calls[0][1]
+    assert "working_project_id" not in rpc.calls[0][1]
     next_command = shlex.split(
         next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
     )[1:]
@@ -53,8 +54,9 @@ def test_session_list_without_agent_preserves_global_paging(rpc: FakeRpc, run_cl
     assert rpc.calls[-1][1]["cursor"] == cursor
 
 
+@pytest.mark.parametrize("project", ["workspace", None])
 def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
-    rpc: FakeRpc, run_cli: RunCli
+    rpc: FakeRpc, run_cli: RunCli, project: str | None
 ) -> None:
     cursor = {"id": "older"}
     rpc.reply(
@@ -68,8 +70,7 @@ def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
     code, out, _err = run_cli(
         "session",
         "list",
-        "--project",
-        "my-repo",
+        *(("--no-project",) if project is None else ("--project", project)),
         "--no-subagents",
         "--no-cron",
         "--no-reflections",
@@ -78,12 +79,13 @@ def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
         "5",
     )
     assert code == 0
-    assert "in Project my-repo (excluding subagents, cron, reflections, channels)" in out
+    scope = "without a registered Working Project" if project is None else "in Project workspace"
+    assert f"{scope} (excluding subagents, cron, reflections, channels)" in out
     assert rpc.calls[0] == (
         "session.list",
         {
             "limit": 5,
-            "working_project_id": "my-repo",
+            "working_project_id": project,
             "include_subagents": False,
             "include_memory_reflections": False,
             "include_skill_reflections": False,
@@ -95,15 +97,37 @@ def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
         next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
     )[1:]
     parsed = parse_args(next_command)
-    assert parsed.project == "my-repo"
+    assert parsed.project == project and parsed.no_project is (project is None)
     assert parsed.no_subagents and parsed.no_cron and parsed.no_reflections and parsed.no_channels
     run_cli(*next_command)
     assert rpc.calls[-1][1] == rpc.calls[0][1] | {"cursor": cursor}
 
 
+def test_session_list_without_project_keeps_null_scope_on_every_page(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    cursor = {"id": "older"}
+    rpc.reply("session.list", {"sessions": [{"id": "in-workspace"}], "next_cursor": cursor})
+    rpc.reply("session.list", {"sessions": [{"id": "orphan", "working_project_id": "gone"}]})
+    code, out, _err = run_cli("session", "list", "--no-project", "--all", "--json")
+
+    assert code == 0
+    assert [params["working_project_id"] for _, params in rpc.calls] == [None, None]
+    report = json.loads(out)
+    assert report["project_id"] is None
+    assert [session["id"] for session in report["sessions"]] == ["in-workspace", "orphan"]
+
+
 @pytest.mark.parametrize(
     ("flags", "conflicts"),
     [
+        (("--no-project", "--project", "workspace"), {"--no-project", "--project"}),
+        (("--no-project", "--agent", "coder"), {"--no-project", "--agent"}),
+        (("coder", "--no-project"), {"--no-project", "--agent"}),
+        (
+            ("--no-project", "--parent", "parent-1", "--parent-agent", "coder"),
+            {"--no-project", "--parent", "--parent-agent"},
+        ),
         (("--project", "my-repo", "--agent", "coder"), {"--project", "--agent"}),
         (("--project", "my-repo", "--parent", "parent-1"), {"--project", "--parent"}),
         (("--project", "my-repo", "--parent-agent", "coder"), {"--project", "--parent-agent"}),

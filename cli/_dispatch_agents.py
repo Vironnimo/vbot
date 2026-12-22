@@ -451,34 +451,29 @@ def dispatch_session_command(
                 args.json,
             )
         agent = args.agent_filter if args.agent_filter is not None else args.agent
-        if args.project is not None and agent is not None:
-            return _session_list_failure(
-                CommandResult(
-                    ok=False,
-                    message="--project cannot be combined with --agent; choose one scope.",
-                    instance=instance,
-                    refused=True,
-                ),
-                args.json,
-            )
-        if args.project is not None and (args.parent is not None or args.parent_agent is not None):
-            parent_flags = " and ".join(
+        project_filtered = args.project is not None or args.no_project
+        if project_filtered:
+            scope = "--no-project" if args.no_project else "--project"
+            conflicts = " and ".join(
                 flag
-                for flag, value in (
-                    ("--parent", args.parent),
-                    ("--parent-agent", args.parent_agent),
+                for flag, present in (
+                    ("--project", args.no_project and args.project is not None),
+                    ("--agent", agent is not None),
+                    ("--parent", args.parent is not None),
+                    ("--parent-agent", args.parent_agent is not None),
                 )
-                if value is not None
+                if present
             )
-            return _session_list_failure(
-                CommandResult(
-                    ok=False,
-                    message=f"--project cannot be combined with {parent_flags}. Choose one scope.",
-                    instance=instance,
-                    refused=True,
-                ),
-                args.json,
-            )
+            if conflicts:
+                return _session_list_failure(
+                    CommandResult(
+                        ok=False,
+                        message=f"{scope} cannot be combined with {conflicts}. Choose one scope.",
+                        instance=instance,
+                        refused=True,
+                    ),
+                    args.json,
+                )
         if args.parent is not None and args.no_subagents:
             return _session_list_failure(
                 CommandResult(
@@ -497,7 +492,7 @@ def dispatch_session_command(
             or args.cursor is not None
             or args.all
             or args.json
-            or args.project is not None
+            or project_filtered
             or args.parent
             or args.parent_agent
             or args.no_subagents
@@ -509,6 +504,7 @@ def dispatch_session_command(
                 instance,
                 agent,
                 project=args.project,
+                no_project=args.no_project,
                 limit=args.limit,
                 cursor=args.cursor,
                 all_pages=args.all,
