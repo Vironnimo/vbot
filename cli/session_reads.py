@@ -373,12 +373,15 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
                     + (" ... [shortened]" if item.get("truncated") else "")
                 )
     entries = data["entries"]
-    lines.append(
-        f"Entry previews: {len(entries)}, oldest first."
-        if data.get("entry_format") == "preview"
-        else f"Entries: {len(entries)}, chronological within this page;"
-        + (" older entries available below" if data.get("next_cursor") else " no older entries")
-    )
+    if "entry" in params:
+        lines.append(f"Exact entry {params['entry']}")
+    elif data.get("entry_format") == "preview":
+        lines.append(f"Entry previews: {len(entries)}, oldest first.")
+    else:
+        lines.append(
+            f"Entries: {len(entries)}, chronological within this page;"
+            + (" older entries available below" if data.get("next_cursor") else " no older entries")
+        )
     shortened = False
     last_run = None
     context_sequences = {

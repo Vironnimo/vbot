@@ -579,6 +579,7 @@ The bundled `vbot-docs/references/projects-sessions.md` teaches minimal Project 
 | `Summarize its evidence ...; a pending call is not a completed effect.` | Avoids treating proposed or unfinished Tool work as an accomplished change. |
 | Transcript, newest-page, exact Run and continuation sentences | Separates full content from summary and makes partial history coverage visible. |
 | `[seq] identifies an entry ...` / `show --entry ...` / `Follow Next ...` | Gives a direct path to exact Tool Results and long text without guessing a search fragment. |
+| `Exact entry <seq>` | A lookup by sequence has no page cursor even when older entries exist. Its heading describes only the selection. |
 | `Shortened text is marked ...` / `Both views exclude ...` | Prevents quoting a preview as full text or treating the read as private Model context. |
 | Id-only, ambiguity and Parent-disambiguation sentences | Agent is optional; a repeated historical id needs an explicit choice instead of an arbitrary target. |
 | Child-list limit, child-summary and archive sentences | States coverage and names the routes to omitted children, deeper descendants and archived Sessions. |

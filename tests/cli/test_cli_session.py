@@ -232,6 +232,27 @@ def test_session_show_keeps_summary_details_and_continuation(
         }
 
 
+@pytest.mark.parametrize("entry", [0, 2])
+def test_session_show_exact_entry_continues_within_the_same_entry(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    entry: int,
+) -> None:
+    rpc.reply(
+        "session.show",
+        {
+            "session": {"id": "one", "agent_address": "coder"},
+            "entries": [{"seq": entry, "role": "user", "text": "prefix"}],
+            "next_offset": 6,
+        },
+    )
+    code, out, _ = run_cli("session", "show", "one", "--entry", str(entry))
+    assert code == 0 and out.splitlines()[2].endswith(str(entry))
+    next_line = next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
+    args = parse_args(shlex.split(next_line)[1:])
+    assert (args.session, args.entry, args.offset) == ("one", entry, 6)
+
+
 def test_session_show_reduces_page_without_skipping_unseen_entries(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
