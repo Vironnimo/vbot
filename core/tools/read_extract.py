@@ -22,7 +22,13 @@ from io import BytesIO
 from pathlib import Path
 from string import ascii_letters
 from threading import RLock
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree
+
+from core.utils.surrogates import replace_lone_surrogates
+
+if TYPE_CHECKING:
+    from pypdf import PageObject
 
 # Human label per document kind, used in the extraction header the callers build.
 _DOCUMENT_LABELS = {
@@ -55,8 +61,10 @@ _MAX_DOCUMENT_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_DOCUMENT_EXTRACTED_SIZE_LABEL = "128 MB"
 _PDF_DECOMPRESSION_LOCK = RLock()
 
-_WORDPROCESSING_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-_STRICT_WORDPROCESSING_NS = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+_OFFICE_RELATIONSHIPS = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+)
 _RELATIONSHIPS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
@@ -186,9 +194,9 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
         return ExtractedDocument(_extract_pdf(data, budget))
     if kind == "ipynb":
         budget.consume(len(data))
-        return ExtractedDocument(_extract_ipynb(data))
+        return _extract_ipynb(data)
     if kind == "docx":
-        return ExtractedDocument(_extract_docx(data, budget))
+        return _extract_docx(data, budget)
     return _extract_xlsx(data, budget)
 
 
@@ -219,7 +227,9 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
             # permissions; that still opens for reading. A real password fails.
             if reader.is_encrypted and not reader.decrypt(""):
                 raise DocumentPasswordError("the PDF requires a password")
-            page_texts = [(page.extract_text() or "").strip() for page in reader.pages]
+            # Many widgets can reference the same inherited field value.
+            output = _ExtractionBudget()
+            page_texts = [_pdf_page_text(page, output) for page in reader.pages]
         except ExtractionError:
             raise
         except Exception as error:
@@ -230,6 +240,43 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
     if not any(page_texts):
         return ""
     return "\n\n".join(f"# Page {index}\n{text}" for index, text in enumerate(page_texts, start=1))
+
+
+def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> str:
+    """Visible AcroForm text widgets live outside the page's content stream."""
+    from pypdf.constants import AnnotationFlag, FieldDictionaryAttributes
+    from pypdf.generic import DictionaryObject
+
+    hidden = AnnotationFlag.INVISIBLE | AnnotationFlag.HIDDEN | AnnotationFlag.NO_VIEW
+    parts = []
+    text = (page.extract_text() or "").strip()
+    if text:
+        output.consume(len(text.encode("utf-8")))
+        parts.append(text)
+    for reference in page.annotations or ():
+        widget = reference.get_object()
+        if not isinstance(widget, DictionaryObject) or widget.get("/Subtype") != "/Widget":
+            continue
+        if "/F" in widget:
+            flags = widget["/F"]  # __getitem__ resolves indirect values.
+            if not isinstance(flags, int) or flags & hidden:
+                continue
+        if widget.get_inherited("/FT") != "/Tx":
+            continue
+        field_flags = widget.get_inherited("/Ff", 0)
+        if (
+            not isinstance(field_flags, int)
+            or field_flags & FieldDictionaryAttributes.FfBits.Password
+        ):
+            continue
+        value = widget.get_inherited("/V")
+        if not isinstance(value, str) or not value.strip():
+            continue
+        name = widget.get_inherited("/T")
+        field_text = f"{name}: {value}" if isinstance(name, str) and name else value
+        output.consume(len(field_text.encode("utf-8")) + 1)
+        parts.append(field_text)
+    return "\n".join(parts)
 
 
 def _bounded_pdf_decompress(data: bytes, budget: _ExtractionBudget) -> bytes:
@@ -278,11 +325,22 @@ def _notebook_error(output: dict[str, object]) -> str:
     return ": ".join(part for part in parts if part)
 
 
-def _extract_ipynb(data: bytes) -> str:
+def _notebook_result(bundle: dict[str, object]) -> str:
+    """Select a single stored representation without decoding binary output."""
+    for mime in ("text/plain", "text/markdown"):
+        text = _notebook_text(bundle.get(mime))
+        if text.strip():
+            return text
+    if "application/json" in bundle:
+        return json.dumps(bundle["application/json"], ensure_ascii=False, separators=(",", ":"))
+    return ""
+
+
+def _extract_ipynb(data: bytes) -> ExtractedDocument:
     """Render a notebook as ``# Cell N [type]`` blocks joined by blank lines."""
     try:
         document = json.loads(data)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise ExtractionError(
             f"cannot parse notebook: {error}", cause="its notebook JSON is invalid"
         ) from error
@@ -295,12 +353,20 @@ def _extract_ipynb(data: bytes) -> str:
         raise ExtractionError("notebook has no cells array")
 
     blocks: list[str] = []
+    missing = _Unreadable()
+    output_budget = _ExtractionBudget()
+
+    def add_block(block: str) -> None:
+        block = replace_lone_surrogates(block)
+        output_budget.consume(len(block.encode("utf-8")) + (2 if blocks else 0))
+        blocks.append(block)
+
     for index, cell in enumerate(cells, start=1):
         if not isinstance(cell, dict):
             continue
         cell_type = cell.get("cell_type", "unknown")
         source = _notebook_text(cell.get("source"))
-        blocks.append(f"# Cell {index} [{cell_type}]\n{source}")
+        add_block(f"# Cell {index} [{cell_type}]\n{source}")
         outputs = cell.get("outputs")
         if not isinstance(outputs, list):
             continue
@@ -312,13 +378,20 @@ def _extract_ipynb(data: bytes) -> str:
             elif output.get("output_type") == "error":
                 text = _notebook_error(output)
             elif isinstance(bundle := output.get("data"), dict):
-                text = _notebook_text(bundle.get("text/plain"))
+                text = _notebook_result(bundle)
+                if not text and bundle.keys() - {"text/plain", "text/markdown"}:
+                    missing.add(f"cell {index}")
             else:
                 continue
             if text:
-                blocks.append(f"# Output of cell {index}\n{text}")
+                add_block(f"# Output of cell {index}\n{text}")
 
-    return "\n\n".join(blocks)
+    warning = ""
+    if missing.count:
+        warning = (
+            f"Skipped notebook outputs without a readable representation ({missing.summary()})."
+        )
+    return ExtractedDocument("\n\n".join(blocks), warning)
 
 
 def _read_zip_member(data: bytes, member: str, budget: _ExtractionBudget) -> bytes | None:
@@ -356,48 +429,61 @@ def _parse_xml(data: bytes) -> ElementTree.Element:
         ) from error
 
 
-def _extract_docx(data: bytes, budget: _ExtractionBudget) -> str:
-    """Collect paragraph text from ``word/document.xml``.
+def _word_targets(data: bytes, owner: str, budget: _ExtractionBudget) -> dict[str, str]:
+    """Resolve only internal package members, relative to their source part."""
+    folder, name = posixpath.split(owner)
+    member = posixpath.join(folder, "_rels", name + ".rels")
+    raw = _read_zip_member(data, member, budget)
+    if raw is None:
+        # Minimal packages may use the conventional paths without a relationships part.
+        return {
+            "officeDocument": "word/document.xml",
+            "numbering": posixpath.join(folder, "numbering.xml"),
+            "styles": posixpath.join(folder, "styles.xml"),
+        }
+    targets = {}
+    for rel in _parse_xml(raw).iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
+        base, _, kind = rel.get("Type", "").rpartition("/")
+        if base not in _OFFICE_RELATIONSHIPS or rel.get("TargetMode", "Internal") != "Internal":
+            continue
+        target = rel.get("Target")
+        if target and ":" not in target and not target.startswith("//"):
+            targets[kind] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
+    return targets
 
-    Paragraphs (``w:p``) become lines; within a paragraph ``w:t`` runs are text,
-    ``w:tab`` is a tab, and ``w:br``/``w:cr`` are newlines. Table cells contain
-    their own paragraphs, so their text is picked up in document order too.
-    """
-    document_xml = _read_zip_member(data, "word/document.xml", budget)
-    if document_xml is None:
-        raise ExtractionError("docx has no word/document.xml", cause="it has no document body")
 
+def _extract_docx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
+    from core.tools._read_word import paragraphs
+
+    body = _word_targets(data, "", budget).get("officeDocument")
+    document_xml = _read_zip_member(data, body, budget) if body else None
+    if not body or document_xml is None:
+        raise ExtractionError("docx has no main document", cause="it has no document body")
     root = _parse_xml(document_xml)
-    paragraphs: list[str] = []
-    namespace = (
-        _STRICT_WORDPROCESSING_NS
-        if root.tag == f"{{{_STRICT_WORDPROCESSING_NS}}}document"
-        else _WORDPROCESSING_NS
-    )
-    paragraph_tag = f"{{{namespace}}}p"
-    skip = {paragraph_tag, f"{{{namespace}}}pPr", f"{{{namespace}}}rPr"}
-    controls = {
-        f"{{{namespace}}}tab": "\t",
-        f"{{{namespace}}}noBreakHyphen": "\u2011",
-        f"{{{namespace}}}br": "\n",
-        f"{{{namespace}}}cr": "\n",
-    }
-    for paragraph in root.iter(paragraph_tag):
-        pieces: list[str] = []
-        # A tab in paragraph properties defines a stop. A paragraph inside a
-        # text box has its own turn. Keep text in other runs such as math.
-        pending = list(reversed(paragraph))
-        while pending:
-            node = pending.pop()
-            if _local_name(node.tag) == "t":
-                pieces.append(node.text or "")
-            elif node.tag in controls:
-                pieces.append(controls[node.tag])
-            elif node.tag not in skip:
-                pending.extend(reversed(node))
-        paragraphs.append("".join(pieces))
+    numbering = styles = None
+    styled = root.find(".//{*}pStyle") is not None
+    numbered = root.find(".//{*}numPr") is not None
+    if styled or numbered:
+        targets = _word_targets(data, body, budget)
 
-    return "\n".join(paragraphs)
+        def part(kind: str) -> ElementTree.Element | None:
+            member = targets.get(kind)
+            raw = _read_zip_member(data, member, budget) if member else None
+            return _parse_xml(raw) if raw is not None else None
+
+        styles = part("styles") if styled else None
+        if numbered or (styles is not None and styles.find(".//{*}numPr") is not None):
+            numbering = part("numbering")
+
+    lines: list[str] = []
+    warning = ""
+    output = _ExtractionBudget()
+    for line, partial in paragraphs(root, numbering, styles):
+        output.consume(len(line.encode("utf-8")) + (1 if lines else 0))
+        lines.append(line)
+        if partial:
+            warning = "Check omitted list markers or formulas in the original Word document."
+    return ExtractedDocument("\n".join(lines), warning)
 
 
 @dataclass
@@ -463,22 +549,24 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     return ExtractedDocument("\n\n".join(rendered_sheets), warning)
 
 
+def _spreadsheet_text(item: ElementTree.Element) -> str:
+    """The cell's text runs exclude pronunciation guides inside rPh."""
+    pieces: list[str] = []
+    for child in item:
+        if _local_name(child.tag) == "t":
+            pieces.append(child.text or "")
+        elif _local_name(child.tag) == "r":
+            pieces.extend(node.text or "" for node in child if _local_name(node.tag) == "t")
+    return "".join(pieces)
+
+
 def _load_shared_strings(data: bytes, budget: _ExtractionBudget) -> list[str]:
     """Read the workbook's shared-string table (cell text is stored once there)."""
     member = _read_zip_member(data, "xl/sharedStrings.xml", budget)
     if member is None:
         return []
 
-    root = _parse_xml(member)
-    strings: list[str] = []
-    for item in root:
-        if _local_name(item.tag) != "si":
-            continue
-        # An <si> is either a single <t> or rich-text runs each holding a <t>.
-        strings.append(
-            "".join(node.text or "" for node in item.iter() if _local_name(node.tag) == "t")
-        )
-    return strings
+    return [_spreadsheet_text(item) for item in _parse_xml(member) if _local_name(item.tag) == "si"]
 
 
 def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[tuple[str, str]]:
@@ -590,6 +678,14 @@ def _render_row_cells(
         if value is None:
             invalid.add(f"{sheet_name}!{address}")
             value = ""
+        # Rows and columns are separated by actual line breaks and tabs.
+        # Escape a literal backslash too, so "A\nB" and two lines stay distinct.
+        value = (
+            value.replace("\\", "\\\\")
+            .replace("\t", "\\t")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+        )
         output.consume(len(value.encode("utf-8")))
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
@@ -610,14 +706,14 @@ def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | No
     value = ""
     inline = ""
     formula = ""
-    for node in cell.iter():
+    for node in cell:
         tag = _local_name(node.tag)
         if tag == "v":
             value = node.text or ""
         elif tag == "f":
             formula = node.text or ""
-        elif tag == "t":
-            inline += node.text or ""
+        elif tag == "is":
+            inline = _spreadsheet_text(node)
 
     if not value and formula:
         return "=" + formula

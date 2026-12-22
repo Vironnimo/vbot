@@ -145,18 +145,51 @@ def binary_notice(label: str, *, shell: bool = True) -> str:
     return f"[{label} is a binary file, so it is not shown as text.{inspect}]"
 
 
-def docx_bytes(body_xml: str, *, strict: bool = False) -> bytes:
+def docx_bytes(
+    body_xml: str,
+    *,
+    strict: bool = False,
+    main_part: str = "word/document.xml",
+    target: str | None = None,
+    numbering: str = "",
+    styles: str = "",
+) -> bytes:
     namespace = (
         "http://purl.oclc.org/ooxml/wordprocessingml/main"
         if strict
         else "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     )
     buffer = BytesIO()
+    relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
+    base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr(
-            "word/document.xml",
+            main_part,
             f'<w:document xmlns:w="{namespace}"><w:body>{body_xml}</w:body></w:document>',
         )
+        if target or main_part != "word/document.xml":
+            archive.writestr(
+                "_rels/.rels",
+                f'<Relationships xmlns="{relationships}"><Relationship Id="rId1" '
+                f'Type="{base}/officeDocument" Target="{target or main_part}"/></Relationships>',
+            )
+        if numbering:
+            folder, name = main_part.rsplit("/", 1)
+            archive.writestr(
+                f"{folder}/_rels/{name}.rels",
+                f'<Relationships xmlns="{relationships}"><Relationship Id="rId1" '
+                f'Type="{base}/numbering" Target="positions.xml"/><Relationship Id="rId2" '
+                f'Type="{base}/styles" Target="styles.xml"/></Relationships>',
+            )
+            archive.writestr(
+                f"{folder}/positions.xml",
+                f'<w:numbering xmlns:w="{namespace}">{numbering}</w:numbering>',
+            )
+            if styles:
+                archive.writestr(
+                    f"{folder}/styles.xml",
+                    f'<w:styles xmlns:w="{namespace}">{styles}</w:styles>',
+                )
     return buffer.getvalue()
 
 
@@ -172,7 +205,8 @@ def xlsx_bytes(
     with ZipFile(buffer, "w") as archive:
         archive.writestr(
             "xl/sharedStrings.xml",
-            f'<sst xmlns="{main}"><si><t>Name</t></si><si><t>Age</t></si></sst>',
+            f'<sst xmlns="{main}"><si><t>Name</t><rPh sb="0" eb="4"><t>ネーム</t></rPh></si>'
+            "<si><t>Age</t></si></sst>",
         )
         archive.writestr(
             "xl/worksheets/sheet1.xml",
@@ -211,8 +245,14 @@ def ipynb_bytes() -> bytes:
                     {"output_type": "stream", "name": "stdout", "text": ["saved", " text"]},
                     {
                         "output_type": "execute_result",
-                        "data": {"text/plain": "value42", "image/png": "ignored"},
+                        "data": {
+                            "text/plain": "value42",
+                            "text/markdown": "**value42**",
+                            "image/png": "ignored",
+                        },
                     },
+                    {"output_type": "display_data", "data": {"text/markdown": ["**East**"]}},
+                    {"output_type": "execute_result", "data": {"application/json": {"ok": False}}},
                     {
                         "output_type": "error",
                         "ename": "ValueError",
@@ -232,7 +272,7 @@ def ipynb_bytes() -> bytes:
     return json.dumps(notebook).encode("utf-8")
 
 
-def pdf_bytes(lines: list[str], *, compressed: bool = False) -> bytes:
+def pdf_bytes(lines: list[str], *, compressed: bool = False, form: bool = False) -> bytes:
     """A minimal single-page PDF drawing ``lines``; no lines means no text layer.
 
     Cross-reference offsets come from the real byte layout so pypdf reads the file
@@ -257,6 +297,19 @@ def pdf_bytes(lines: list[str], *, compressed: bool = False) -> bytes:
         stream,
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
+    if form:
+        objects[0] = objects[0][:-2] + b"/AcroForm << /Fields [6 0 R 8 0 R 9 0 R 10 0 R] >> >>"
+        objects[2] = objects[2][:-2] + b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>"
+        widget = b"<< /Subtype /Widget /Rect [72 600 172 620] "
+        objects.extend(
+            [
+                b"<< /FT /Tx /T (Amount) /V (27 EURO) /Kids [7 0 R] >>",
+                widget + b"/Parent 6 0 R /F 4 >>",
+                widget + b"/FT /Tx /T (Hidden) /V (28 EURO) /F 2 >>",
+                widget + b"/FT /Tx /T (Password) /V (secret) /Ff 8192 >>",
+                widget + b"/FT /Tx /T (Blank) /V () >>",
+            ]
+        )
     pdf = bytearray(b"%PDF-1.4\n")
     offsets: list[int] = []
     for index, body in enumerate(objects, start=1):
