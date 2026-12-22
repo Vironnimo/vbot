@@ -1325,7 +1325,11 @@ vbot channel whatsapp status wa-main
 vbot channel whatsapp pair wa-main
 ```
 
-Setup is asynchronous: inspect status until `installed: True`, then pair. No token flag is accepted. `self` is also the only supported `channel_send` target. An empty allowlist disables inbound messages. The connection restores saved pairing after server restarts. After logging out the linked device, use **Link again with a new QR code** or `vbot channel whatsapp pair wa-main --reset`. Re-pairing keeps the old auth files in a `revoked_*` directory; remove old linked devices in WhatsApp itself. Protect `<data-dir>/channels/<id>/whatsapp/` like account credentials. If a vBot update requires newer bridge files, disable the Channel and run setup again.
+Setup runs in the background. Check status until `installed: True`, then pair. No token flag is accepted. `self` is also the only supported `channel_send` target. An empty allowlist disables inbound messages. The connection restores saved pairing after server restarts.
+
+**Updating WhatsApp support.** When a vBot update changes the bridge files, disable each affected Channel in **Settings > Channels**. Select **Install WhatsApp support**, wait for installation to finish, then enable the Channel again. This keeps the saved pairing. You can also run `vbot channel whatsapp setup wa-main` while the Channel is disabled and check its status as above.
+
+After logging out the linked device, use **Link again with a new QR code** or `vbot channel whatsapp pair wa-main --reset`. Re-pairing keeps the old auth files in a `revoked_*` directory. Remove old linked devices in WhatsApp itself. Protect `<data-dir>/channels/<id>/whatsapp/` like account credentials.
 
 Link the same account again to resume its conversation and pending replies. When vBot asks how to use a newly linked account, **Start a separate conversation** leaves the previous history and replies in place. **Transfer history and pending replies** lets the linked account continue the held Session and receive its pending replies. Existing Channel history from before account binding also requires this choice. In the CLI, read `vbot channel whatsapp status wa-main`, then use `vbot channel whatsapp account wa-main separate --confirmation <confirmation>` or replace `separate` with `transfer`. Copy the confirmation from the current status.
 
