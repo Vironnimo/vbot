@@ -169,10 +169,19 @@ async def test_script_calls_stop_when_the_deferred_tools_source_is_revoked(
         lambda _c, _a: tool_success({}),
         catalog_refresh=discover,
     )
+    runtime.tools.register(
+        "background_tasks",
+        "Test background work.",
+        {"type": "object"},
+        lambda context, _a: tool_success({"remote": context.can_call("remote")}),
+    )
     results: list[dict[str, Any]] = []
+
+    managed: list[dict[str, Any]] = []
 
     async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
         results.append(await kwargs["invoke"]("load_tools", {"query": "app remote"}))
+        managed.append(await kwargs["invoke"]("background_tasks", {}))
         results.append(await kwargs["invoke"]("remote", {}))
         results.append(await kwargs["invoke"]("remote", {}))
         return CodeExecutionResult("completed", 0, "", "", 3, 1, [])
@@ -192,6 +201,9 @@ async def test_script_calls_stop_when_the_deferred_tools_source_is_revoked(
     assert found["ok"] and ("test remote" in found["data"]["content"]) == permitted
     if permitted:
         assert first == tool_success({"shown": False})
+        if restriction is None:
+            # Managing a call started by an action found in this same program.
+            assert managed == [tool_success({"remote": True})]
         assert second["error"]["code"] == "tool_not_allowed"
     else:
         assert not first["ok"] and not second["ok"]

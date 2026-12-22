@@ -34,6 +34,7 @@ from core.tools.availability import resolve_tool_access
 from core.tools.contracts import declared_parameters
 from core.tools.tools import (
     ToolContext,
+    ToolNotFoundError,
     run_tool_worker,
     tool_failure,
     tool_success,
@@ -160,7 +161,7 @@ class MCPService:
         self._lock = asyncio.Lock()
         # Per connection while in use: runner changes and the calls that select a runner.
         self._runner_locks: dict[str, _ConnectionLock] = {}
-        # Per connection, the server title and Tool names its description shows.
+        # Per connection, the last catalog and what its description shows of it.
         self.catalogs = CatalogSummaries(api.logger)
         self._closed = False
         self._closing = False
@@ -187,7 +188,9 @@ class MCPService:
                 "MCP configuration issue: %s", json.dumps(issue, ensure_ascii=True)
             )
         # Saved summaries first, so each connection Tool starts with its known names.
-        self.recovery = TaskRecovery(host, self.api.logger, content=self.content)
+        self.recovery = TaskRecovery(
+            host, self.api.logger, content=self.content, finish=self._finish_background
+        )
         async with asyncio.TaskGroup() as opening:
             opening.create_task(self.catalogs.open(host))
             opening.create_task(self.recovery.open())
@@ -237,6 +240,12 @@ class MCPService:
     def _connection_changed(self, *identifiers: str) -> None:
         """Tell accessors that what ``status`` reports for *identifiers* changed."""
         self._changed(CONNECTIONS_RESOURCE, list(identifiers))
+
+    def _state_changed(self, identifier: str) -> None:
+        runner = self.runners.get(identifier)
+        if self.recovery is not None and runner is not None and runner.state == "connected":
+            self.recovery.wake(identifier)
+        self._connection_changed(identifier)
 
     def _job_finished(self, job_id: str) -> None:
         self._changed(JOBS_RESOURCE, [job_id])
@@ -304,10 +313,30 @@ class MCPService:
                 ),
                 recovery=self.recovery,
                 preferred_transport=self.catalogs.prepare(config),
-                on_change=lambda: self._connection_changed(identifier),
+                on_change=lambda: self._state_changed(identifier),
             )
-            self._publish(self.runners[identifier], None)
+            self._publish_known(self.runners[identifier])
         return self.runners[identifier]
+
+    def _publish_known(self, runner: ConnectionRunner) -> None:
+        """Publish a new runner with the last catalog of its server.
+
+        An Agent can keep using the actions and saved results it knows. A call
+        connects first and must pass the live schema check before it is sent.
+        """
+        catalog = self.catalogs.catalog(runner.id)
+        if catalog is not None:
+            try:
+                runner.catalog = catalog
+                self._publish(runner, catalog, remembered=True)
+                return
+            except (ValueError, TypeError, KeyError) as error:
+                # Saved by a version with other Tool rules; the server reports it again.
+                self.api.logger.warning(
+                    "MCP saved catalog ignored (connection=%s): %s", runner.id, error
+                )
+                runner.catalog = {}
+        self._publish(runner, None)
 
     def _connection(self, identifier: str) -> dict[str, Any]:
         config = self.connections.get(identifier)
@@ -320,8 +349,8 @@ class MCPService:
     ) -> None:
         """Publish the connection Tool and the remote Tools of *catalog*.
 
-        ``None`` means no catalog has arrived yet on this runner: ``target`` keeps
-        listing the last known Tool names and no remote Tool is registered.
+        ``None`` means no catalog is known: ``target`` keeps listing the last known
+        Tool names and no remote Tool is registered.
         """
         if self._closing or self._closed or self.runners.get(runner.id) is not runner:
             return
@@ -336,6 +365,7 @@ class MCPService:
                     runner.active_transport,
                     runner.redact(instructions) if isinstance(instructions, str) else "",
                 ),
+                catalog,
             )
             self._connection_changed(runner.id)
         parent = f"mcp_{runner.id}"
@@ -370,7 +400,7 @@ class MCPService:
 
             callbacks = _PublishedCallbacks(
                 runner,
-                self._handler(runner.id),
+                self._handler(runner),
                 browse_normalizer(parent, target_fields, lambda: float(runner.config["timeout"])),
                 ready,
                 refresh,
@@ -410,7 +440,7 @@ class MCPService:
             target = target_for("tool", name, tool)
             handler = callbacks.remote_handlers.get(target)
             if handler is None:
-                handler = self._handler(runner.id, name, copy.deepcopy(parameters))
+                handler = self._handler(runner, name, copy.deepcopy(parameters))
             remote_handlers[target] = handler
             declarations.append(
                 {
@@ -476,9 +506,29 @@ class MCPService:
             if reference is None
             else await self._catalog_access(context)
         )
-        if context.tool_name not in allowed or (reference is not None and reference not in allowed):
+        for name in filter(None, (context.tool_name, reference)):
+            if name not in allowed:
+                if self._registered(name) is None:
+                    raise ValueError(MCP_MESSAGES["tool_changed"].format(tool=name))
+                raise ValueError(MCP_MESSAGES["access_denied"])
+        if reference == "":
             raise ValueError(MCP_MESSAGES["access_denied"])
         return allowed
+
+    def _registered(self, name: str) -> Any:
+        """The Tool registered as *name*, or ``None`` once a refresh removed it."""
+        registry = self.api.operations.tool_registry
+        assert registry is not None
+        try:
+            return registry.get(name)
+        except ToolNotFoundError:
+            return None
+
+    def _refused(self, name: str) -> dict[str, Any]:
+        """Why *name* is not among the allowed Tools: the server dropped it, or no access."""
+        if self._registered(name) is None:
+            return tool_failure("mcp_tool_changed", MCP_MESSAGES["tool_changed"].format(tool=name))
+        return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
 
     async def _admit(
         self,
@@ -503,15 +553,13 @@ class MCPService:
                     retryable=False,
                 )
             if name not in await self._allowed(context):
-                return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+                return self._refused(name)
             if management_action != "search":
                 await context.revalidate_permissions()
             runner = self._runner(config)
         if management_action is None and (runner.state != "connected" or not runner.catalog):
             # A handshake can wait for sign-in. Do not block management while it runs.
-            registry = self.api.operations.tool_registry
-            assert registry is not None
-            prepared = registry.get(name)
+            prepared = self._registered(name)
             try:
                 await runner.ensure_catalog()
             except ValueError as error:
@@ -525,8 +573,9 @@ class MCPService:
                     "mcp_access_denied", MCP_MESSAGES["disabled"].format(connection=connection)
                 )
             if name not in await self._allowed(context):
-                return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
-            if registry.get(name).handler is not prepared.handler:
+                return self._refused(name)
+            registered = self._registered(name)
+            if prepared is None or registered is None or registered.handler is not prepared.handler:
                 return tool_failure(
                     "mcp_tool_changed", MCP_MESSAGES["tool_changed"].format(tool=name)
                 )
@@ -534,13 +583,16 @@ class MCPService:
         return runner
 
     def _handler(
-        self, connection: str, remote: str | None = None, schema: dict[str, Any] | None = None
+        self,
+        owner: ConnectionRunner,
+        remote: str | None = None,
+        schema: dict[str, Any] | None = None,
     ) -> Any:
         async def invoke(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
             # A management search can follow a settings change. A prepared
             # invocation must keep its endpoint and input contract.
             runner = await self._admit(
-                connection,
+                owner.id,
                 context,
                 management_action=arguments["action"] if remote is None else None,
             )
@@ -555,8 +607,12 @@ class MCPService:
                 (tool for tool in runner.catalog.get("tools", []) if tool["name"] == remote),
                 None,
             )
+            registered = self._registered(context.tool_name)
             if (
-                current is None
+                runner is not owner
+                or registered is None
+                or registered.handler is not invoke
+                or current is None
                 or current["inputSchema"] != schema
                 or (
                     context.input_contract is not None
@@ -955,9 +1011,12 @@ class MCPService:
         invocation: Awaitable[dict[str, Any]],
     ) -> dict[str, Any]:
         if isinstance(runner, str):
-            return await self._present(
-                runner, context, await invocation, source=arguments.get("name")
-            )
+            # A saved reply needs no connection. Its caller retries an ``OSError``.
+            payload = await invocation
+            try:
+                return await self._present(runner, context, payload, source=arguments.get("name"))
+            except ValueError as error:
+                return self._result_unavailable(runner, error)
         return await self._complete_call(
             runner, context, "tools/call", arguments, invocation, source=arguments.get("name")
         )
@@ -1034,13 +1093,23 @@ class MCPService:
                 payload = permitted_catalog(runner.id, payload, allowed)
             return await self._present(runner, context, payload, source=source)
         except (ValueError, OSError) as error:
-            detail = runner.safe_error(error)
-            self.api.logger.warning(
-                "MCP result preparation failed (connection=%s): %s", runner.id, detail
-            )
-            return tool_failure(
-                "mcp_result_unavailable", MCP_MESSAGES["result_unavailable"].format(detail=detail)
-            )
+            return self._result_unavailable(runner, error)
+
+    def _result_unavailable(
+        self, connection: ConnectionRunner | str, error: Exception
+    ) -> dict[str, Any]:
+        """The failure for an answer vBot received but could not save or prepare."""
+        runner = self.runners.get(connection) if isinstance(connection, str) else connection
+        # A removed connection leaves nothing to redact its credentials with.
+        detail = runner.safe_error(error) if runner is not None else type(error).__name__
+        self.api.logger.warning(
+            "MCP result preparation failed (connection=%s): %s",
+            connection if isinstance(connection, str) else connection.id,
+            detail,
+        )
+        return tool_failure(
+            "mcp_result_unavailable", MCP_MESSAGES["result_unavailable"].format(detail=detail)
+        )
 
     async def _invalid_result(
         self,
@@ -1057,13 +1126,7 @@ class MCPService:
                 error.payload, context, runner.id, source=source
             )
         except (ValueError, OSError) as failure:
-            detail = runner.safe_error(failure)
-            self.api.logger.warning(
-                "MCP result preparation failed (connection=%s): %s", runner.id, detail
-            )
-            return tool_failure(
-                "mcp_result_unavailable", MCP_MESSAGES["result_unavailable"].format(detail=detail)
-            )
+            return self._result_unavailable(runner, failure)
         return tool_failure(
             "mcp_invalid_result",
             MCP_MESSAGES["invalid_result"].format(
@@ -1253,6 +1316,8 @@ class MCPService:
             await self._replace_runner(identifier, config)
         else:
             runner = self._runner(config)
+            # Disabling created this runner with the disabled configuration.
+            runner.config = config
             # Republished, its Tools no longer say the connection is disabled.
             self._publish(runner, runner.catalog or None, remembered=True)
             runner.start()
@@ -1300,9 +1365,10 @@ class MCPService:
     async def _stop(self, identifier: str) -> None:
         runner = self.runners.pop(identifier, None)
         self._published_callbacks.pop(identifier, None)
+        removed = identifier not in self.connections
         try:
             async with AsyncExitStack() as cleanup:
-                if self.recovery is not None and identifier not in self.connections:
+                if self.recovery is not None and removed:
                     cleanup.push_async_callback(
                         self.recovery.stop_connection, identifier, remove=True
                     )
@@ -1310,10 +1376,15 @@ class MCPService:
                     cleanup.push_async_callback(runner.close)
                 if self.recovery is not None:
                     cleanup.push_async_callback(
-                        self.recovery.stop_connection, identifier, runner=runner
+                        self.recovery.stop_connection,
+                        identifier,
+                        runner=runner,
+                        remove=removed,
                     )
                 if self.background is not None:
-                    await self.background.stop_connection(identifier)
+                    await self.background.stop_connection(
+                        identifier, self.connections.get(identifier)
+                    )
         finally:
             if not self._closing:
                 self.api.operations.replace_tools(identifier, [])

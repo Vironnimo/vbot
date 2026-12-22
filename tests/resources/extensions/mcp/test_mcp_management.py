@@ -609,13 +609,24 @@ async def test_catalog_summary_survives_restarts_and_leaves_with_the_connection(
         assert registry.get("mcp_example").summary == (
             'External server description: "Work with Blender scenes."'
         )
-        assert _tool_names(registry) == ["mcp_example"]
-        assert service.runners["example"].active_transport == "sse"
+        # The known actions stay callable before the server has answered.
+        runner = service.runners["example"]
+        action = remote_tool_name("example", "get_scene_info")
+        assert action in _tool_names(registry)
+        assert runner.catalog["tools"] == _CATALOG["tools"]
+        assert runner.active_transport == "sse"
+        rows = await service.catalogs._database.read_async(
+            lambda connection: connection.execute(
+                "SELECT sealed_catalog FROM connection_catalogs"
+            ).fetchall()
+        )
+        assert rows[0][0] and "Details for individual tools" not in rows[0][0]
         await service.management.manage(
             "save", {"connection": {**remote, "url": "https://other.test/mcp"}}
         )
         assert service.runners["example"].active_transport == "http"
         assert _tools(registry) == _NO_TOOLS
+        assert _tool_names(registry) == ["mcp_example"]
         assert registry.get("mcp_example").summary == "mcp_example"
         service._publish(service.runners["example"], _CATALOG)
         await service.management.manage("remove", {"id": "example"})

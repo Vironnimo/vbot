@@ -1392,12 +1392,12 @@ async def test_calls_run_concurrently_and_server_requests_belong_to_their_call(
 async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
     host, monkeypatch, caplog
 ):
-    tools = ["add", "pair", "odd"]
+    tools = ["add", "pair", "odd", "add"]
     published: list[list[str]] = []
     refresh_waiting = asyncio.Event()
     release_refresh = asyncio.Event()
     listings = 0
-    # A schema vBot's Tool contract refuses costs only that Tool; one written for
+    # A repeated name or a schema the Tool contract refuses costs only that Tool; one for
     # an older draft is listed in the contract's dialect.
     schemas = {
         "odd": {"type": "object", "properties": {}, "required": ["missing"]},
@@ -1460,10 +1460,10 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
         # The left-out Tool is reported once, when it starts being left out.
         events = runner.events()["events"]
         skipped = [event["payload"] for event in events if event["kind"] == "tool_skipped"]
-        assert [payload["tool"] for payload in skipped] == ["odd"]
+        assert [payload["tool"] for payload in skipped] == ["odd", "add"]
         assert "requires unknown properties: missing" in skipped[0]["problem"]
         logged = [record.getMessage() for record in caplog.records if "skipped" in record.msg]
-        assert len(logged) == 1
+        assert len(logged) == 2
         assert "missing" not in logged[0]
     finally:
         await runner.close()

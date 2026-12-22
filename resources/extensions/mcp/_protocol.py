@@ -264,7 +264,7 @@ class ConnectionProtocol:
             return catalog
 
     def _skip_unusable_tools(self, catalog: dict[str, Any]) -> None:
-        """Leave out the Tools whose input schema vBot's Tool contract refuses.
+        """Leave out repeated names and input schemas vBot's Tool contract refuses.
 
         The catalog keeps the other Tools with their schemas in the contract's
         dialect (``usable_tool``). One refused schema must not cost the connection
@@ -274,9 +274,13 @@ class ConnectionProtocol:
         """
         usable: list[dict[str, Any]] = []
         skipped: set[str] = set()
+        names: set[str] = set()
         for listed in catalog["tools"]:
             tool, problem = usable_tool(self._runner.id, listed)
+            if problem is None and tool["name"] in names:
+                problem = "The server lists another tool with this name."
             if problem is None:
+                names.add(tool["name"])
                 usable.append(tool)
                 continue
             skipped.add(tool["name"])
@@ -284,8 +288,8 @@ class ConnectionProtocol:
                 continue
             self._runner._events.record("tool_skipped", {"tool": tool["name"], "problem": problem})
             _LOGGER.warning(
-                "MCP tool skipped: its input schema does not fit the Tool contract "
-                "(connection=%s tool=%s)",
+                "MCP tool skipped: its name repeats or its input schema does not fit the "
+                "Tool contract (connection=%s tool=%s)",
                 self._runner.id,
                 remote_tool_name(self._runner.id, tool["name"]),
             )
@@ -533,11 +537,7 @@ class ConnectionProtocol:
         task = types.CreateTaskResult.model_validate(started).task
         session = self._client().session
         run = TaskRun(legacy_state(task), legacy=True)
-        result = await self._drive_task(LegacyWire(session), run)
-        if not result.is_error:
-            # As ``call_tool`` does for a direct result.
-            await session.validate_tool_result(arguments["name"], result)
-        return dump(result)
+        return dump(await self._drive_task(LegacyWire(session), run))
 
     async def _resolve_task(
         self, handle: TaskHandle, context: ClaimContext
@@ -557,11 +557,7 @@ class ConnectionProtocol:
             await self._notify_roots_changed()
         session = client.session
         wire: TaskWire = LegacyWire(session) if run.legacy else ExtensionWire(session)
-        result = await self._drive_task(wire, run, resumed=True)
-        if not result.is_error:
-            # As ``call_tool`` does for a direct result.
-            await session.validate_tool_result(call.arguments["name"], result)
-        return dump(result)
+        return dump(await self._drive_task(wire, run, resumed=True))
 
     async def _drive_task(
         self, wire: TaskWire, run: TaskRun, *, resumed: bool = False
@@ -614,6 +610,10 @@ class ConnectionProtocol:
                     run.checkpoint = lambda: self._runner._recovery.checkpoint(run)
             driving = True
             result = await drive(wire, run, observe=observe, abandon=abandon, resumed=resumed)
+            if call is not None and not result.is_error:
+                # As ``call_tool`` does for a direct result, and before the result is
+                # saved: a restart presents a saved result as valid.
+                await wire.session.validate_tool_result(call.arguments["name"], result)
             if self._runner._recovery is not None:
                 await self._runner._recovery.finish(run, dump(result))
             return result

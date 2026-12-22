@@ -1181,6 +1181,19 @@ async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_pr
     status = await tasks.call({"action": "status", "id": command}, tools=(SUBAGENT,))
     assert data(status)["command_id"] == command
 
+    async def broken(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        raise OSError("private detail")
+
+    tasks.registry.register(
+        "broken", "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=broken
+    )
+    listing = data(await tasks.call({"action": "list"}, tools=("broken", *group)))
+    assert [item["id"] for item in listing["tasks"]] == ["etr_active"]
+    assert any("broken" in note for note in listing["notes"])
+    unknown = await tasks.call({"action": "read", "id": "etr_other"}, tools=("broken", *group))
+    assert error(unknown)["code"] == "task_unavailable"
+    assert "private detail" not in error(unknown)["message"]
+
     revoked: set[str] = set()
 
     async def later(context: ToolContext, arguments: JsonObject) -> JsonObject:

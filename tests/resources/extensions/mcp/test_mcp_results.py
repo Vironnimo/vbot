@@ -664,3 +664,16 @@ async def test_media_attachment_delivery_refuses_is_omitted_with_a_marker(host):
     }
     assert set(host.data_dir.rglob("*")) == before
     assert artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_undecodable_media_costs_only_that_item(host):
+    text = {"type": "text", "text": "kept-sentinel"}
+    result, artifacts = await ContentStore(host).preserve(
+        {"content": [{"type": "image", "mimeType": "image/png", "data": "not base64"}, text]}
+    )
+    marker, kept = result["content"]
+    assert kept == text
+    assert marker["content_omitted"] and marker["media_delivery_error"]
+    assert "data" not in marker
+    assert artifacts == []

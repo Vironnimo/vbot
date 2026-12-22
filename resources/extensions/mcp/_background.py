@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Collection, Coroutine
-from contextlib import suppress
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Coroutine
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from core.database import DatabaseUnavailableError
@@ -16,6 +15,7 @@ from core.tools.tools import ToolContext, tool_failure, tool_success
 from ._discovery import remote_tool_name
 from ._invocation import CANONICAL_CONTEXT, RETAINED_CALL, RetainedCall
 from ._recovery import (
+    Finish,
     TaskRecovery,
     configuration_hash,
     recovery_arguments,
@@ -25,14 +25,15 @@ from ._recovery import (
 from .content import outcome_preview
 
 if TYPE_CHECKING:
+    from ._tasks import TaskRun
     from .client import ConnectionRunner
 
 FOREGROUND_WAIT_SECONDS = 15
 
-Finish = Callable[
-    ["ConnectionRunner | str", ToolContext, dict[str, Any], Awaitable[dict[str, Any]]],
-    Awaitable[dict[str, Any]],
-]
+_CANCELLED = unknown_outcome("cancellation was requested; remote effects may already exist")
+_CANCEL_UNSENT = unknown_outcome(
+    "the cancellation could not be sent to the MCP server, so the call can still be running"
+)
 _wait = asyncio.wait
 _sleep = asyncio.sleep
 
@@ -44,6 +45,10 @@ class _Pending:
     invocation: asyncio.Task[dict[str, Any]]
     persisted: asyncio.Event
     read_tool: str | None
+    # The saved server task a wait resumed after a restart reads.
+    run: TaskRun | None = None
+    # The outcome if the wait is cancelled.
+    cancelled: dict[str, Any] = field(default_factory=lambda: _CANCELLED)
 
 
 class BackgroundCalls:
@@ -61,6 +66,8 @@ class BackgroundCalls:
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._connections: dict[str, str] = {}
         self._cancellations: set[str] = set()
+        # The connection configuration of each call taken over after a restart.
+        self._resumed: dict[str, str] = {}
         self._closed = False
 
     async def invoke(
@@ -100,6 +107,7 @@ class BackgroundCalls:
                 # pending result. Its receipt still owns a Note without a wakeup.
                 persisted.set()
 
+        receipt = None
         detached = False
         try:
             canonical.on_cancel(cancel_unpublished)
@@ -116,11 +124,17 @@ class BackgroundCalls:
                 return await self.finish(runner, context, arguments, invocation)
             assert retained is not None
             retained.receipt_id = receipt
+            self.recovery.deferred_receipts.add(receipt)
+            # From here on the outcome belongs to the receipt: a shutdown or connection
+            # change during the writes below must find the call.
+            controls = canonical.can_call("background_tasks")
+            pending = _Pending(
+                runner, context, invocation, persisted, "background_tasks" if controls else None
+            )
+            self._pending[receipt] = pending
             literals = await self.recovery.seal_literals(receipt, "protected_calls", context)
             # Delivery retries must reproduce the very same Note across restarts.
-            controls = canonical.can_call("background_tasks")
             saved = json.dumps({"name": arguments["name"], "background_tasks": controls})
-            self.recovery.deferred_receipts.add(receipt)
             await database.write_async(
                 lambda connection: connection.execute(
                     "INSERT INTO protected_calls(receipt_id,connection_id,configuration_hash,"
@@ -136,12 +150,13 @@ class BackgroundCalls:
                 )
             )
             canonical.after_result_persisted(persisted.set)
-            pending = _Pending(
-                runner, context, invocation, persisted, "background_tasks" if controls else None
-            )
-            self._pending[receipt] = pending
-            self._start(receipt, runner.id, self._complete(receipt, pending, arguments))
             detached = True
+            if self._closed:
+                # Shutdown came first: the saved receipt delivers after the restart.
+                await self._preserve(receipt, pending)
+                self._pending.pop(receipt, None)
+            else:
+                self._start(receipt, runner.id, self._complete(receipt, pending, arguments))
             return tool_success(
                 {
                     "state": "running",
@@ -170,6 +185,8 @@ class BackgroundCalls:
                 )
             raise
         finally:
+            if not detached and receipt is not None:
+                self._pending.pop(receipt, None)
             if not detached and not invocation.done():
                 invocation.cancel()
                 await asyncio.gather(invocation, return_exceptions=True)
@@ -185,6 +202,7 @@ class BackgroundCalls:
                 self._pending.pop(receipt, None)
                 self._connections.pop(receipt, None)
                 self._cancellations.discard(receipt)
+                self._resumed.pop(receipt, None)
             if not task.cancelled() and (error := task.exception()) is not None:
                 self.recovery.logger.error(
                     "MCP background outcome failed (error_type=%s)", type(error).__name__
@@ -200,9 +218,7 @@ class BackgroundCalls:
         except asyncio.CancelledError:
             if self._closed:
                 raise
-            outcome = unknown_outcome(
-                "cancellation was requested; remote effects may already exist"
-            )
+            outcome = pending.cancelled
         outcome = await self._save(receipt, outcome, context)
         await pending.persisted.wait()
         await self._deliver(receipt, outcome, pending.read_tool)
@@ -306,11 +322,19 @@ class BackgroundCalls:
             if row["delivered"]:
                 await self.recovery.prune_delivered(receipt, self._forget)
                 continue
+            self._resumed[receipt] = row["configuration_hash"]
             self._start(
-                receipt, row["connection_id"], self._recover(row, runners.get(row["connection_id"]))
+                receipt,
+                row["connection_id"],
+                self._recover(row, runners.get(row["connection_id"]), runners),
             )
 
-    async def _recover(self, row: dict[str, Any], runner: ConnectionRunner | None) -> None:
+    async def _recover(
+        self,
+        row: dict[str, Any],
+        runner: ConnectionRunner | None,
+        runners: dict[str, ConnectionRunner],
+    ) -> None:
         assert self.recovery.database is not None
         assert self.host.restore_tool_call is not None
         receipt = row["receipt_id"]
@@ -376,32 +400,31 @@ class BackgroundCalls:
             ):
 
                 async def recover() -> dict[str, Any]:
-                    if receipt in self._cancellations:
-                        with suppress(ValueError, OSError):
-                            await runner.invoke(
-                                "tasks/cancel", {"taskId": run.state.task_id}, context
+                    result = None
+                    try:
+                        while result is None:
+                            if receipt in self._cancellations:
+                                raise asyncio.CancelledError
+                            result = await self.recovery.read_task(
+                                runners, row, run, context, arguments
                             )
-                        raise asyncio.CancelledError
-                    while True:
-                        try:
-                            return await runner.recover_task(run, context, arguments)
-                        except ValueError, OSError:
-                            # Retry the same native Task handle, never tools/call.
-                            await _sleep(30)
+                    except asyncio.CancelledError:
+                        if receipt in self._cancellations and not self._closed:
+                            current = self.recovery.usable(runners, row)
+                            if current is None or not await current.cancel_task(run):
+                                pending.cancelled = _CANCEL_UNSENT
+                        raise
+                    return result
 
                 invocation = asyncio.create_task(recover(), name=f"mcp-resumed:{runner.id}")
                 persisted = asyncio.Event()
                 persisted.set()
-                pending = _Pending(runner, context, invocation, persisted, read_tool)
+                pending = _Pending(runner, context, invocation, persisted, read_tool, run)
                 self._pending[receipt] = pending
                 await self._complete(receipt, pending, arguments)
                 return
             else:
-                outcome = (
-                    unknown_outcome("cancellation was requested; remote effects may already exist")
-                    if receipt in self._cancellations
-                    else unknown_outcome()
-                )
+                outcome = unknown_outcome()
             outcome = await self._save(receipt, outcome, context)
         await self._deliver(receipt, outcome, read_tool)
 
@@ -413,13 +436,14 @@ class BackgroundCalls:
         field: str,
         sealed: str,
     ) -> dict[str, Any]:
+        async def reply() -> dict[str, Any]:
+            payload = await self.recovery.unseal(row["receipt_id"], field, sealed)
+            # A native reply is saved in its own envelope.
+            return payload.get("received", payload) if native else payload
+
+        native = field == "protected_tasks.outcome"
         # A known reply can be rendered without knowing its original Tool name.
-        return await self.finish(
-            row["connection_id"],
-            context,
-            arguments or {},
-            self.recovery.unseal(row["receipt_id"], field, sealed),
-        )
+        return await self.finish(row["connection_id"], context, arguments or {}, reply())
 
     async def list_tasks(
         self, context: ToolContext, connection: str, allowed: Collection[str]
@@ -494,9 +518,13 @@ class BackgroundCalls:
         if (pending is not None and not pending.invocation.done()) or (
             pending is None and receipt in self._workers
         ):
-            self._cancellations.add(receipt)
-            if pending is not None:
-                pending.invocation.cancel()
+            if receipt not in self._cancellations:
+                self._cancellations.add(receipt)
+                if pending is not None:
+                    if pending.run is not None:
+                        # The resumed wait sends the cancellation and reports whether it could.
+                        pending.run.kept = True
+                    pending.invocation.cancel()
             return tool_success(
                 {
                     "state": "cancellation_requested",
@@ -523,14 +551,29 @@ class BackgroundCalls:
         self.recovery.deferred_receipts.discard(receipt)
         await self.recovery.forget(receipt)
 
-    async def stop_connection(self, connection: str) -> None:
-        for pending in tuple(self._pending.values()):
-            if pending.runner.id == connection:
-                pending.invocation.cancel()
+    async def stop_connection(self, connection: str, config: dict[str, Any] | None = None) -> None:
+        """End the waits of a connection that stops; *config* is what it is configured as now.
+
+        A wait resumed after a restart holds a server task handle that stays valid while
+        the connection stays enabled and unchanged: it continues on the next runner.
+        """
+        current = configuration_hash(config) if config is not None and config["enabled"] else None
+        for receipt, pending in tuple(self._pending.items()):
+            if pending.runner.id != connection:
+                continue
+            if pending.run is not None:
+                if self._resumed.get(receipt) == current:
+                    continue
+                pending.cancelled = unknown_outcome()
+            pending.invocation.cancel()
         # Local result preparation/delivery is independent of the connection. A
         # recovery not yet admitted to a runner observes this flag before resuming.
         for receipt in tuple(self._workers):
-            if self._connections.get(receipt) == connection and receipt not in self._pending:
+            if (
+                self._connections.get(receipt) == connection
+                and receipt not in self._pending
+                and self._resumed.get(receipt) != current
+            ):
                 self._cancellations.add(receipt)
 
     async def _save_received(self, receipt: str, payload: dict[str, Any]) -> None:
@@ -544,27 +587,32 @@ class BackgroundCalls:
             )
         )
 
+    async def _preserve(self, receipt: str, pending: _Pending) -> None:
+        """Stop a wait at shutdown, keeping its reply or server task for the next start."""
+        # A received reply is already known even if local attachment/result
+        # preparation is still awaiting I/O. Preserve it before cancelling that work.
+        if (
+            pending.invocation.done()
+            and not pending.invocation.cancelled()
+            and pending.invocation.exception() is None
+        ):
+            try:
+                await self._save_received(receipt, pending.invocation.result())
+            except Exception as error:
+                # Storage failure must not prevent stopping the live request.
+                self.recovery.logger.warning(
+                    "MCP received reply could not be saved during shutdown (error_type=%s)",
+                    type(error).__name__,
+                )
+        if pending.run is not None:
+            pending.run.kept = True
+        pending.runner.preserve_task(pending.context)
+        pending.invocation.cancel()
+
     async def close(self) -> None:
         self._closed = True
         for receipt, pending in tuple(self._pending.items()):
-            # A received reply is already known even if local attachment/result
-            # preparation is still awaiting I/O. Preserve it before cancelling that work.
-            if (
-                pending.invocation.done()
-                and not pending.invocation.cancelled()
-                and pending.invocation.exception() is None
-            ):
-                assert self.recovery.database is not None
-                try:
-                    await self._save_received(receipt, pending.invocation.result())
-                except Exception as error:
-                    # Storage failure must not prevent stopping the live request.
-                    self.recovery.logger.warning(
-                        "MCP received reply could not be saved during shutdown (error_type=%s)",
-                        type(error).__name__,
-                    )
-            pending.runner.preserve_task(pending.context)
-            pending.invocation.cancel()
+            await self._preserve(receipt, pending)
         invocations = tuple(pending.invocation for pending in self._pending.values())
         tasks = tuple(self._workers.values())
         for task in tasks:

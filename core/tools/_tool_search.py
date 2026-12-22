@@ -41,32 +41,38 @@ def search_groups(query: str, groups: Mapping[str, str]) -> set[str]:
     return _scope(query, groups)[0]
 
 
-def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str]]:
-    """Separate explicitly named groups from the action to rank within them."""
+def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str], list[set[str]]]:
+    """Separate named groups from the action to rank within them.
 
-    ids: dict[tuple[str, ...], set[str]] = defaultdict(set)
-    aliases: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    Also return the words of each group named without its registry name. They
+    can equally mean something else, such as "memory" in "save to memory".
+    """
+
+    ids: dict[str, set[str]] = defaultdict(set)
+    aliases: dict[str, set[str]] = defaultdict(set)
     exact = {name.casefold(): name for name in groups}
+    longest = 1
     for group, summary in groups.items():
-        identifier = tuple(_WORD.findall(group.casefold()))
-        ids[identifier].add(group)
-        if identifier[:1] == ("mcp",):
-            ids[identifier[1:]].add(group)
-            ids[(group.casefold().removeprefix("mcp_"),)].add(group)
+        identifier = _WORD.findall(group.casefold())
+        longest = max(longest, len(identifier))
+        ids["".join(identifier)].add(group)
+        if identifier[:1] == ["mcp"]:
+            ids["".join(identifier[1:])].add(group)
         # A short application label can identify a connection with an arbitrary ID.
         # Never infer a group from individual words in server guidance.
         if _WORD.fullmatch(label := summary.strip()):
-            aliases[(label.casefold(),)].add(group)
+            aliases[label.casefold()].add(group)
     aliases.update(ids)  # An ID takes precedence over another connection's label.
+    aliases.pop("", None)
 
-    # Consume the longest complete ID first, e.g. "work files" before "work".
-    widths = sorted({len(alias) for alias in aliases if alias}, reverse=True)
     # Preserve app and action identifiers. Splitting get_scene_info would
     # select an unrelated app named "scene" and could even start its server.
     words = _IDENTIFIER.findall(query)
-    folded = tuple(word.casefold() for word in words)
+    folded = [word.casefold() for word in words]
+    joined = ["".join(_WORD.findall(word)) for word in folded]
     selected = {exact[word] for word in folded if word in exact}
     action: list[str] = []
+    names: list[set[str]] = []
     i = 0
     while i < len(words):
         if folded[i] in exact:
@@ -76,18 +82,23 @@ def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str]]:
             action.append(words[i])
             i += 1
             continue
-        for width in widths:
-            if i + width > len(words):
-                continue
-            found = aliases.get(folded[i : i + width])
-            if found and len(found) == 1:
+        # Consume the longest complete ID first, e.g. "work files" before "work".
+        # Joining the words accepts every spelling of one name: "home assistant",
+        # "home-assistant", "home_assistant" and "homeassistant".
+        for width in range(min(longest + 1, len(words) - i), 0, -1):
+            found = aliases.get("".join(joined[i : i + width]), set())
+            if len(found) > 1:
+                written = "_".join(folded[i : i + width])
+                found = {g for g in found if g.casefold().removeprefix("mcp_") == written}
+            if len(found) == 1:
                 selected.update(found)
+                names.append(_words(" ".join(words[i : i + width])))
                 i += width
                 break
         else:
             action.append(words[i])
             i += 1
-    return selected, _words(" ".join(action))
+    return selected, _words(" ".join(action)), names
 
 
 def _matches(terms: set[str], definition: Mapping[str, Any]) -> dict[str, float]:
@@ -117,22 +128,44 @@ def _matches(terms: set[str], definition: Mapping[str, Any]) -> dict[str, float]
     return weights
 
 
-def search_tools(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    """Return matching registry names, ranked by field and inverse document frequency."""
+def search_tools(
+    query: str,
+    definitions: Mapping[str, Mapping[str, Any]],
+    groups: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Return matching registry names, ranked by field and inverse document frequency.
+
+    ``groups`` maps further known groups to their summaries, for those without a
+    definition here.
+    """
 
     lookup = query.strip().casefold()
     if exact := sorted(key for key in definitions if key.casefold() == lookup):
         return exact
-    groups, terms = _scope(
-        query,
-        {d["group"]: d.get("group_summary") or "" for d in definitions.values() if d.get("group")},
-    )
-    if groups:
-        definitions = {key: d for key, d in definitions.items() if d.get("group") in groups}
+    known = {
+        d["group"]: d.get("group_summary") or "" for d in definitions.values() if d.get("group")
+    }
+    selected, terms, names = _scope(query, {**known, **(groups or {})})
+    named: set[str] = set().union(*names)
+    if selected:
+        # A Tool outside the apps competes when it answers to the same name.
+        definitions = {
+            key: d
+            for key, d in definitions.items()
+            if d.get("group") in selected
+            or (
+                not d.get("group")
+                and any(name and name <= _matches(name, d).keys() for name in names)
+            )
+        }
         if not terms:
             return sorted(
                 definitions,
-                key=lambda key: (definitions[key].get("search_kind", "tool") != "tool", key),
+                key=lambda key: (
+                    not definitions[key].get("group"),
+                    definitions[key].get("search_kind", "tool") != "tool",
+                    key,
+                ),
             )
     exact = sorted(key for key, d in definitions.items() if d["name"].casefold() == lookup)
     if exact:
@@ -142,7 +175,13 @@ def search_tools(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> li
     matches: dict[str, dict[str, float]] = {}
     counts: Counter[str] = Counter()
     for key, definition in definitions.items():
-        if hits := _matches(terms, definition):
+        if definition.get("group") in selected:
+            # The app's name is not enough: its action must match as well.
+            if hits := _matches(terms, definition):
+                hits.update(dict.fromkeys(named, 1.5))
+        else:
+            hits = _matches(terms | named, definition)
+        if hits:
             matches[key] = hits
             counts.update(hits.keys())
     idf = {
@@ -151,9 +190,14 @@ def search_tools(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> li
 
     # A query like "get HTTP" should not also load every Tool that says "get".
     # Measure coverage independently of the field bonus, so a description
-    # remains discoverable alongside a name matching the same words.
+    # remains discoverable alongside a name matching the same words. An action
+    # does not earn coverage from its app's name, which all its actions share.
     coverage = {
-        key: math.fsum(idf[word] * min(weight, 1.0) for word, weight in hits.items())
+        key: math.fsum(
+            idf[word] * min(weight, 1.0)
+            for word, weight in hits.items()
+            if word not in named or definitions[key].get("group") not in selected
+        )
         for key, hits in matches.items()
     }
     cutoff = max(coverage.values(), default=0) / 2
@@ -164,7 +208,7 @@ def search_tools(query: str, definitions: Mapping[str, Mapping[str, Any]]) -> li
     }
     # Within a named app, put relevant task Tools before supporting entries.
     # An explicit kind (e.g. "prompts") opts into ranking all kinds together.
-    prefer_tools = bool(groups) and not any(
+    prefer_tools = bool(selected) and not any(
         d.get("search_kind") in terms for d in definitions.values()
     )
 

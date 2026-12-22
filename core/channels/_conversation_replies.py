@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -98,7 +98,6 @@ class ChannelRetry:
     conversation: ConversationFacts
     plan: ReplyPlanFacts
     surface: ReplySurface
-    tool_restriction: Sequence[str] | None
     tool_denial_resolver: Callable[[str], str | None] | None
     transport_epoch: object
 
@@ -185,10 +184,8 @@ class ChannelReplies:
         start_guard: Callable[[], None] | None = None,
         after_admitted: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
-        tool_restriction, tool_denial_resolver = self._access._tool_access_for(conversation)
+        tool_denial_resolver = self._access._tool_access_for(conversation)
         tool_access_kwargs: dict[str, Any] = {}
-        if tool_restriction is not None:
-            tool_access_kwargs["tool_restriction"] = tool_restriction
         if tool_denial_resolver is not None:
             tool_access_kwargs["tool_denial_resolver"] = tool_denial_resolver
         if route.generation_id is not None:
@@ -259,7 +256,6 @@ class ChannelReplies:
                     conversation,
                     reply_plan,
                     reply_surface,
-                    tool_restriction,
                     tool_denial_resolver,
                     transport_epoch,
                 ),
@@ -323,7 +319,6 @@ class ChannelReplies:
             retry_of=run_id,
             reply_surface=retry.surface,
             expected_session_generation_id=retry.generation_id,
-            tool_restriction=retry.tool_restriction,
             tool_denial_resolver=retry.tool_denial_resolver,
             start_guard=start_guard,
             prepare_guard=partial(self._verify_telegram_origin_agent, route)

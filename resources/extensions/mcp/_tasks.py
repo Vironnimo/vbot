@@ -101,6 +101,9 @@ class TaskRun:
     # Set by the caller when the connection was lost: the call resumes the task on
     # the next connection, so stopping this wait does not cancel it.
     kept: bool = False
+    # Set for a saved handle read after a restart. Its reader decides whether a
+    # failure ends the wait, so ``drive`` leaves the task running on a failure.
+    recovering: bool = False
 
 
 @dataclass(eq=False)
@@ -377,7 +380,7 @@ async def drive(
     except TaskUnknownError:
         raise
     except Exception:
-        if run.state.status not in TERMINAL_STATUSES and not run.kept:
+        if run.state.status not in TERMINAL_STATUSES and not run.kept and not run.recovering:
             await cancel_quietly(wire, run.state.task_id)
         raise
 

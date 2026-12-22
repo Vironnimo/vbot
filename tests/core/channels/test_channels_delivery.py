@@ -259,8 +259,7 @@ async def test_channel_retry_keeps_the_original_topic_and_member_limits(
             assert current["expected_session_generation_id"] == generation
             assert current["reply_surface"] is first["reply_surface"]
             assert current["reply_surface"].message_id == "11"
-            assert current["tool_restriction"] == first["tool_restriction"] is not None
-            assert current["tool_denial_resolver"] is first["tool_denial_resolver"]
+            assert current["tool_denial_resolver"] is first["tool_denial_resolver"] is not None
         assert adapter.replies[-1] == ("12345", "7", "Done.")
         assert not service.can_retry_run(address, final.id, surface)
     finally:

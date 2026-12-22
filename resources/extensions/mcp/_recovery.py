@@ -10,7 +10,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from core.database import DatabaseUnavailableError
 from core.extensions.databases import Database
@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from ._tasks import TaskRun
     from .client import ConnectionRunner
 
+# Renders one MCP outcome as the Tool Result an uninterrupted call returns. A
+# connection id instead of its runner stands for an already received payload.
+Finish = Callable[
+    ["ConnectionRunner | str", ToolContext, dict[str, Any], Awaitable[dict[str, Any]]],
+    Awaitable[dict[str, Any]],
+]
 _sleep = asyncio.sleep
 _RETRY_SECONDS = 30.0
 _TRANSIENT_STORAGE = (DatabaseUnavailableError, SecretStoreUnavailableError, OSError)
@@ -77,9 +83,17 @@ def configuration_hash(config: dict[str, Any]) -> str:
 
 class TaskRecovery:
     def __init__(
-        self, host: ExtensionHost, logger: Any, *, content: ContentStore | None = None
+        self,
+        host: ExtensionHost,
+        logger: Any,
+        *,
+        content: ContentStore | None = None,
+        finish: Finish | None = None,
     ) -> None:
         self.host = host
+        self._finish = finish
+        # Per connection, what ends the pause of its waits before the next attempt.
+        self._wakes: dict[str, asyncio.Event] = {}
         self.logger = logger
         self.database: Database | None = None
         self.content = content if content is not None else ContentStore(host)
@@ -198,16 +212,26 @@ class TaskRecovery:
                 context.after_result_persisted(lambda: self._acknowledge(receipt))
 
     async def checkpoint(self, run: TaskRun) -> None:
-        if self.database is not None and run.receipt_id is not None:
-            payload = await self.seal(run.receipt_id, "protected_tasks.task", _encode(run))
+        if run.receipt_id is None:
+            return
+        if run.recovering:
+            await retry_storage(self._save_task, run.receipt_id, run)
+        else:
+            await self._save_task(run.receipt_id, run)
+
+    async def _save_task(self, receipt: str, run: TaskRun) -> None:
+        if self.database is not None:
+            payload = await self.seal(receipt, "protected_tasks.task", _encode(run))
             await self.database.write_async(
                 lambda connection: connection.execute(
                     "UPDATE protected_tasks SET sealed_task=? WHERE receipt_id=?",
-                    (payload, run.receipt_id),
+                    (payload, receipt),
                 )
             )
 
-    async def finish(self, run: TaskRun, outcome: dict[str, Any]) -> None:
+    async def finish(self, run: TaskRun, payload: dict[str, Any]) -> None:
+        """Save the server's reply before anything local can lose it."""
+        outcome = {"received": payload}
         if self.database is not None and run.receipt_id is not None:
             if run.receipt_id in self._workers or run.receipt_id in self.deferred_receipts:
                 await retry_storage(self._save_outcome, run.receipt_id, outcome)
@@ -295,7 +319,7 @@ class TaskRecovery:
             ):
                 continue
             task = asyncio.create_task(
-                self._recover(runner, row), name=f"mcp-task-recovery:{runner.id}"
+                self._recover(runner, row, runners), name=f"mcp-task-recovery:{runner.id}"
             )
             self._workers[receipt] = task
             self._connections[receipt] = runner.id
@@ -307,24 +331,91 @@ class TaskRecovery:
             self._workers.pop(receipt)
             self._connections.pop(receipt, None)
 
-    async def _recover(self, runner: ConnectionRunner, row: dict[str, Any]) -> None:
+    def usable(
+        self, runners: dict[str, ConnectionRunner], row: dict[str, Any]
+    ) -> ConnectionRunner | None:
+        """The current runner of *row*'s connection, if it may serve that saved call.
+
+        A connection the user disconnected stays down until something else connects it.
+        """
+        runner = runners.get(row["connection_id"])
+        if (
+            runner is None
+            or runner in self._retired
+            or not runner.config["enabled"]
+            or configuration_hash(runner.config) != row["configuration_hash"]
+            or runner.state == "disconnected"
+        ):
+            return None
+        return runner
+
+    async def read_task(
+        self,
+        runners: dict[str, ConnectionRunner],
+        row: dict[str, Any],
+        run: TaskRun,
+        context: ToolContext,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Try once to read the saved server task of *row*, never sending its Tool call again.
+
+        ``None`` means it could not be read yet; the pause before the next attempt
+        is over then. Each attempt uses the connection's current runner, so the wait
+        outlives a reconnect. An error is final.
+        """
+        from ._calls import TaskInterruptedError
+
+        runner = self.usable(runners, row)
+        if runner is not None:
+            try:
+                return await runner.recover_task(run, context, {"name": arguments["name"]})
+            except TaskInterruptedError:
+                pass
+        wake = self._wakes.setdefault(row["connection_id"], asyncio.Event())
+        pause = {
+            asyncio.ensure_future(_sleep(_RETRY_SECONDS)),
+            asyncio.ensure_future(wake.wait()),
+        }
+        try:
+            await asyncio.wait(pause, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiting in pause:
+                waiting.cancel()
+        return None
+
+    def wake(self, connection_id: str) -> None:
+        """Let the waits of a connection that came up try again at once."""
+        wake = self._wakes.pop(connection_id, None)
+        if wake is not None:
+            wake.set()
+
+    async def _recover(
+        self,
+        runner: ConnectionRunner,
+        row: dict[str, Any],
+        runners: dict[str, ConnectionRunner],
+    ) -> None:
         assert self.host.restore_tool_call is not None
         assert self.host.deliver_tool_outcome is not None
+        assert self._finish is not None
         receipt = row["receipt_id"]
         run: TaskRun | None = None
-        result = None
+        saved = None
+        received = None
         outcome = None
+        prepared = False
         arguments = recovery_arguments(row["arguments_json"])
         if row["sealed_outcome"] is not None:
-            result = await retry_storage(
+            saved = await retry_storage(
                 self.unseal, receipt, "protected_tasks.outcome", row["sealed_outcome"]
             )
+            received = saved.get("received")
         elif arguments is None:
-            result = unknown_outcome()
+            outcome = unknown_outcome()
         else:
             run = await retry_storage(self.restore_task, receipt, row["sealed_task"])
             if run is None:
-                result = unknown_outcome()
+                outcome = unknown_outcome()
             else:
                 self._runs[receipt] = run
         try:
@@ -340,22 +431,43 @@ class TaskRecovery:
                     context,
                     row["sealed_literals"],
                 )
-                if result is None:
-                    assert run is not None and arguments is not None
-                    try:
-                        result = await runner.recover_task(
-                            run, context, {"name": arguments["name"]}
+                if not prepared:
+                    if outcome is None and saved is None and received is None:
+                        assert run is not None and arguments is not None
+                        reading = asyncio.ensure_future(
+                            self.read_task(runners, row, run, context, arguments)
                         )
-                    except ValueError, OSError:
-                        # Only transport failures retry the same server task.
-                        await _sleep(_RETRY_SECONDS)
-                        continue
-                if outcome is None:
-                    prepared, _artifacts = await retry_storage(
-                        self.content.preserve, result, context=context
-                    )
-                    await retry_storage(self._save_outcome, receipt, prepared)
-                    outcome = prepared
+                        try:
+                            received = await reading
+                        except ValueError:
+                            outcome = await retry_storage(
+                                self._finish,
+                                runner,
+                                context,
+                                arguments,
+                                # Failed: it only carries the error.
+                                cast("asyncio.Future[dict[str, Any]]", reading),
+                            )
+                        else:
+                            if received is None:
+                                continue
+                    if received is not None:
+                        outcome = await retry_storage(
+                            self._present_received, runner.id, context, arguments, received
+                        )
+                    if outcome is not None:
+                        outcome = await retry_storage(self.content.protect, outcome, context)
+                    else:
+                        # An earlier version saved this as its outcome. The Note can already
+                        # be in the history, so its form must not change.
+                        assert saved is not None
+                        earlier, _artifacts = await retry_storage(
+                            self.content.preserve, saved, context=context
+                        )
+                        outcome = earlier
+                    await retry_storage(self._save_outcome, receipt, outcome)
+                    prepared = True
+                assert outcome is not None
                 text = _outcome_note(
                     context.tool_name,
                     runner.id,
@@ -380,6 +492,19 @@ class TaskRecovery:
                 await _sleep(_RETRY_SECONDS)
         finally:
             self._runs.pop(receipt, None)
+
+    async def _present_received(
+        self,
+        connection_id: str,
+        context: ToolContext,
+        arguments: dict[str, Any] | None,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        async def reply() -> dict[str, Any]:
+            return payload
+
+        assert self._finish is not None
+        return await self._finish(connection_id, context, arguments or {}, reply())
 
     async def load_result(
         self, receipt: str, context: ToolContext, connection_id: str
@@ -426,10 +551,11 @@ class TaskRecovery:
         async with self._capturing:
             if runner is not None:
                 self._retired.add(runner)
+        # The waits of a connection that stays configured continue on its next runner.
         workers = [
             task
             for receipt, task in self._workers.items()
-            if self._connections.get(receipt) == connection_id
+            if remove and self._connections.get(receipt) == connection_id
         ]
         for task in workers:
             task.cancel()

@@ -91,10 +91,12 @@ _CONTRACT = compile_tool_contract(
 # Tool names never contain commas or whitespace, so both separate names.
 _NAME_SEPARATORS = re.compile(r"[,\s]+")
 _SELECT_PREFIX = "select:"
+_SELECTOR = re.compile(r"select:|\[|[^,]+,", re.IGNORECASE)
 _QUOTES = "\"'`"
 _MAX_MATCHES = 5
 _SEARCH_CHARS = 12_000
 _NO_MATCH = "No matching Tools found. Try different words or search by app name alone."
+_NO_MORE_MATCHES = "No more results for this search."
 _MORE_MATCHES = "More results available. Repeat the search with offset {offset}."
 _OVERSIZED = "- {name}: large definition. Load it with {example}."
 
@@ -216,6 +218,7 @@ async def _load_tools(
 
     # Accept old exact selectors. Naming an app browses its actions, including
     # when an older Session sends it in the names array.
+    named_by_query = False
     named_apps = [name for name in requested if name in apps]
     if named_apps:
         requested = [name for name in requested if name not in apps]
@@ -225,11 +228,17 @@ async def _load_tools(
         # The action in "mcp_docs read" can also name a built-in Tool.
         if names and all(name in listed and name not in apps for name in names):
             requested = [*requested, *names]
-            query = ""
+            # Plain words such as "read" or "memory" are just as likely the
+            # action to find. Only text that can be nothing else is a selector.
+            if _SELECTOR.match(query) or all("_" in name for name in names):
+                query = ""
+            else:
+                named_by_query = True
     if offset and not query:
         raise ToolContractError("Use offset with the same search query or app name.")
 
-    scope = search_groups(query, {name: app.summary or "" for name, app in apps.items()})
+    app_names = {name: app.summary or "" for name, app in apps.items()}
+    scope = search_groups(query, app_names)
     failures = await _refresh_catalogs(context, apps, scope)
     deferred: dict[str, JsonObject] = {}
     if query or any(name not in listed for name in requested):
@@ -242,11 +251,9 @@ async def _load_tools(
         )
     matches: list[str] = []
     if query:
-        if scope:
-            scoped = {k: d for k, d in deferred.items() if d["group"] in scope}
-            matches = await run_tool_worker(search_tools, query, scoped)
-        else:
-            matches = await _search(registry, query, loadable, deferred, shell_name)
+        matches = await _search(registry, query, loadable, deferred, app_names, shell_name)
+    # An empty page past the last match is no miss.
+    nothing_found = _NO_MORE_MATCHES if offset and matches else _NO_MATCH
 
     candidates = shown.union(loadable, unavailable, deferred)
     resolved = [
@@ -314,7 +321,7 @@ async def _load_tools(
         lines.extend(_LOADED.format(name=display_name(name)) for name in results)
         lines.extend(hints_for_page)
     if not requested and not usable:
-        return tool_success({"content": _NO_MATCH})
+        return tool_success({"content": nothing_found})
     if unknown and len(unknown) == len(lines):
         names_text = _joined(json.dumps(name, ensure_ascii=False) for name in unknown)
         raise ToolContractError(
@@ -333,8 +340,14 @@ async def _load_tools(
         lines.append(_loadable_sentence(remaining))
     if not usable:
         return tool_failure(_UNAVAILABLE_CODE, "\n".join([_NOTHING_LOADED, *lines]))
-    if query and not page and seen.isdisjoint(matches) and not failures:
-        lines.append(_NO_MATCH)
+    if (
+        query
+        and not page
+        and seen.isdisjoint(matches)
+        and not failures
+        and (offset or not named_by_query)
+    ):
+        lines.append(nothing_found)
     parts = ["\n".join(lines), *sections]
     if loaded:
         if any(name in deferred for name in loaded):
@@ -415,6 +428,7 @@ async def _search(
     query: str,
     loadable: Mapping[str, JsonObject],
     deferred: Mapping[str, JsonObject],
+    app_names: Mapping[str, str],
     shell_name: str | None,
 ) -> list[str]:
     """Rank the request's definitions, replacing connected catalogs with their actions."""
@@ -427,7 +441,7 @@ async def _search(
     for tool in registry.list_tools(list(searchable)):
         searchable[tool.name]["summary"] = tool.summary
     searchable.update(deferred)
-    return await run_tool_worker(search_tools, query, searchable)
+    return await run_tool_worker(search_tools, query, searchable, app_names)
 
 
 async def _deferred_definitions(
