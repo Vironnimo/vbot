@@ -7,7 +7,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, suppress
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from copy import deepcopy
 from http import HTTPStatus
 from typing import Any
@@ -19,6 +19,7 @@ from mcp import Client
 from mcp.client.auth import OAuthFlowError
 from mcp.shared.exceptions import MCPError
 
+from core.database import DatabaseUnavailableError
 from core.extensions.operations import ExtensionHost
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.tools.tools import ToolContext
@@ -30,6 +31,7 @@ from ._calls import InvalidToolResultError as InvalidToolResultError
 from ._calls import InvocationNotSentError as InvocationNotSentError
 from ._calls import SubscriptionEndedError as SubscriptionEndedError
 from ._calls import TaskAccessChangedError as TaskAccessChangedError
+from ._calls import TaskInterruptedError as TaskInterruptedError
 from ._calls import ToolChangedError as ToolChangedError
 from ._calls import UnsupportedOperationError as UnsupportedOperationError
 from ._events import ConnectionEvents
@@ -39,6 +41,7 @@ from ._protocol import ConnectionProtocol
 from ._protocol import operation_schema as operation_schema
 from ._protocol import unsupported_operations as unsupported_operations
 from ._tasks import (
+    TERMINAL_STATUSES,
     TaskEndedError,
     TaskRun,
     TasksExtension,
@@ -285,6 +288,9 @@ class ConnectionRunner:
         if call.result.done():
             return
         if self._closing:
+            if call.server_task is not None and call.server_task.recovering:
+                # A saved handle outlives this runner: the next one reads it.
+                call.server_task.kept = True
             call.result.set_exception(
                 ValueError("The MCP connection was closed or reconfigured while the call ran")
                 if call.delivered
@@ -368,12 +374,53 @@ class ConnectionRunner:
     async def recover_task(
         self, run: TaskRun, context: ToolContext, arguments: dict[str, Any]
     ) -> dict[str, Any]:
-        """Read a persisted server task. This path never sends the original Tool call."""
-        call = await self._submit("tools/call", arguments, context, run)
+        """Read a persisted server task. This path never sends the original Tool call.
+
+        Raises ``TaskInterruptedError`` while the task cannot be read: the server
+        is unreachable or answers temporarily with an error, a sign-in is pending,
+        or the connection ended. Any other error ends the wait and, like in
+        ``_resume``, cancels a task that still runs. Withdrawn Tool access is
+        such an end; the call itself ran, so it is not reported as unsent.
+        """
+        run.recovering = True
+        run.kept = False
+        try:
+            call = await self._submit("tools/call", arguments, context, run)
+        except InvocationNotSentError as error:
+            raise TaskInterruptedError(str(error)) from error
         try:
             return await call.result
-        except (TaskEndedError, TaskUnknownError) as error:
-            return {"isError": True, "content": [{"type": "text", "text": str(error)}]}
+        except ValueError as error:
+            unsent = error if isinstance(error, InvocationNotSentError) else None
+            if (
+                call.retry
+                or run.kept
+                or (unsent is not None and not unsent.denied and unsent.refused is None)
+            ):
+                raise TaskInterruptedError(str(error)) from error
+            if isinstance(error, TaskUnknownError):
+                raise ValueError(
+                    "After vBot restarted, the MCP server no longer knew this call's "
+                    f"background work: {self.redact(str(error))}"
+                ) from None
+            if run.state.status not in TERMINAL_STATUSES:
+                self._forget_kept(run)
+            if unsent is None:
+                raise
+            if unsent.denied:
+                raise TaskAccessChangedError from error
+            raise ValueError(str(error)) from error
+
+    async def cancel_task(self, run: TaskRun) -> bool:
+        """Ask the server to cancel a persisted task; return whether the request was sent."""
+        try:
+            await self.invoke("tasks/cancel", {"taskId": run.state.task_id})
+        except InvocationNotSentError:
+            return False
+        except ValueError:
+            # Best effort, like ``cancel_quietly``: the server may already have ended it.
+            pass
+        return True
 
     async def _resume(self, lost: _Call, error: ValueError) -> dict[str, Any]:
         """Wait on the next connection for the server task of *lost*, whose connection ended.
@@ -424,9 +471,7 @@ class ConnectionRunner:
         """Cancel the kept server task of a call that stopped waiting, once a connection is up."""
 
         async def cancel() -> None:
-            # Best effort, like ``cancel_quietly``: the call's outcome is already settled.
-            with suppress(ValueError):
-                await self.invoke("tasks/cancel", {"taskId": run.state.task_id})
+            await self.cancel_task(run)
 
         task = asyncio.create_task(cancel(), name=f"mcp-task-cancel:{self.id}")
         self._kept_cancels.add(task)
@@ -787,6 +832,8 @@ class ConnectionRunner:
                 try:
                     call.allowed_tools = await self._authorized_tools(call.context)
                 except (ValueError, VBotError) as error:
+                    # Unreadable settings are no decision about the access.
+                    call.retry = isinstance(error, DatabaseUnavailableError)
                     if not call.result.done():
                         call.result.set_exception(InvocationNotSentError(str(error), denied=True))
                     slots.release()
@@ -920,6 +967,9 @@ class ConnectionRunner:
         ):
             # The server's own account of the call, or vBot's refusal to send it,
             # whatever happens to the connection.
+            if isinstance(error, TaskUnknownError):
+                # An overloaded or restarting server says nothing about the task.
+                call.retry = call.http_status in RETRYABLE_READ_STATUSES
             call.result.set_exception(error)
             return
         owner = call.owner
@@ -953,6 +1003,14 @@ class ConnectionRunner:
                 )
             )
         )
+        if (
+            call.server_task is not None
+            and call.server_task.recovering
+            and isinstance(error, MCPError)
+            and error.code in {types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT}
+        ):
+            # No answer came back about a task that can be read again.
+            call.retry = True
         if status is not None and status < 500 and not call.delivered:
             # Every request of the call was redirected or refused, none processed.
             call.result.set_exception(

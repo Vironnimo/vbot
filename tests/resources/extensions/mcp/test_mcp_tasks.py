@@ -16,6 +16,7 @@ from core.tools.availability import ToolAccess
 from resources.extensions.mcp import _protocol as mcp_protocol
 from resources.extensions.mcp import _tasks
 from resources.extensions.mcp import client as mcp_client
+from resources.extensions.mcp._calls import TaskInterruptedError
 from resources.extensions.mcp._tasks import TASKS_EXTENSION, TaskEndedError
 from resources.extensions.mcp._transport import ConnectionTransport
 from resources.extensions.mcp.client import InvocationNotSentError, UnsupportedOperationError
@@ -442,7 +443,7 @@ async def test_a_cancelled_call_cancels_its_task_at_the_server(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("saved_result", [False, True])
+@pytest.mark.parametrize("saved_result", [None, "received", "earlier_version"])
 async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
     host, monkeypatch, saved_result
 ):
@@ -491,7 +492,7 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
                 raise DatabaseUnavailableError("temporary failure checking an older receipt")
             return None
         assert receipt == "etr_test"
-        return replace(original, prepared_secret_literals={})
+        return replace(original, prepared_secret_literals={}, result_payload_hook=None)
 
     async def deliver(receipt, content):
         attempts.append(content)
@@ -557,7 +558,11 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
         if saved_result:
             # A durable reply can be delivered independently of an unreadable
             # native task handle, including after a temporarily rejected delivery.
-            await first.finish(active.server_task, tasks.script[0]["result"])
+            reply = tasks.script[0]["result"]
+            if saved_result == "received":
+                await first.finish(active.server_task, reply)
+            else:
+                await first._save_outcome("etr_test", reply)
             connection.execute(
                 "UPDATE protected_tasks SET sealed_task=NULL, arguments_json='[]' "
                 "WHERE receipt_id='etr_test'"
@@ -570,7 +575,13 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
         await first.close()
         assert tasks.calls == 1
         assert tasks.cancels == []
-        second = TaskRecovery(host, logging.getLogger("test"))
+        service, _registry = await start_service(replace(host, open_database=None))
+        second = TaskRecovery(
+            host,
+            logging.getLogger("test"),
+            content=service.content,
+            finish=service._finish_background,
+        )
         await second.open()
         from resources.extensions.mcp import _recovery
 
@@ -580,6 +591,7 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
         monkeypatch.setattr(_recovery, "_sleep", retry_now)
         resumed = runner_for(host, tasks.server, monkeypatch)
         resumed._recovery = second
+        resumed.start()
         recover_task = AsyncMock(wraps=resumed.recover_task)
         monkeypatch.setattr(resumed, "recover_task", recover_task)
         preserve = AsyncMock(wraps=second.content.preserve)
@@ -623,9 +635,11 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
         reused = replace(original, session_generation_id="different")
         assert await second.load_result("etr_test", reused, "example") is None
         assert document["source"] == (None if saved_result else "long")
-        assert document["payload"]["content"][0]["text"].endswith(
-            "external-sentinel {{secret:OTP.totp}}"
-        )
+        payload = document["payload"]
+        if saved_result != "earlier_version":
+            assert payload["ok"]
+            payload = payload["data"]["value"]
+        assert payload["content"][0]["text"].endswith("external-sentinel {{secret:OTP.totp}}")
         await second.resume({"example": resumed})
         assert all(task.done() for task in second._workers.values())
         assert prune_attempts == 2
@@ -641,6 +655,60 @@ async def test_restart_reads_the_persisted_task_without_repeating_its_mutation(
         if resumed is not None:
             await resumed.close()
         connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "temporary"),
+    [("timeout", True), ("storage", True), ("closed", True), ("error", False), ("denied", False)],
+)
+async def test_a_saved_task_outlives_only_temporary_failures(
+    host, monkeypatch, clock, failure, temporary
+):
+    from core.database import DatabaseUnavailableError
+
+    tasks = _TaskServer([{"status": "working"}])
+    runner = runner_for(host, tasks.server, monkeypatch)
+    codes = {"timeout": types.REQUEST_TIMEOUT, "error": types.INTERNAL_ERROR}
+    polls = 0
+
+    async def poll(_seconds):
+        nonlocal polls
+        polls += 1
+        if polls == 1 and failure == "closed":
+            closing.append(asyncio.create_task(runner.close()))
+            await asyncio.Event().wait()
+
+    closing = []
+    if failure in codes:
+
+        async def fail(server_context, params):
+            if polls:
+                raise MCPError(codes[failure], "test-owned-failure")
+            return tasks._task("working")
+
+        tasks.server.add_request_handler("tasks/get", _TaskParams, fail)
+
+    async def authorize(_context):
+        if failure == "storage":
+            raise DatabaseUnavailableError("test-owned-busy")
+        if failure == "denied":
+            raise ValueError("test-owned-denial")
+        return ("*",)
+
+    monkeypatch.setattr(_tasks, "_sleep", poll)
+    runner._authorize = authorize
+    run = _tasks.TaskRun(_tasks.TaskState(_TASK, "working"), legacy=False)
+    try:
+        with pytest.raises(ValueError) as raised:
+            await asyncio.wait_for(runner.recover_task(run, context(host), {"name": "long"}), 5)
+        assert isinstance(raised.value, TaskInterruptedError) == temporary
+        await asyncio.gather(*runner._kept_cancels, *closing)
+    finally:
+        await runner.close()
+    # Nobody reads the task again after a final failure, so it does not go on.
+    assert tasks.cancels == ([] if temporary else [_TASK])
+    assert tasks.calls == 0
 
 
 @pytest.mark.asyncio
@@ -737,7 +805,7 @@ async def test_removed_connection_cannot_persist_a_delayed_old_task(host, monkey
         )
         recovered = []
 
-        async def recover(runner, row):
+        async def recover(runner, row, runners):
             recovered.append((runner, row["receipt_id"]))
 
         monkeypatch.setattr(restarted, "_recover", recover)

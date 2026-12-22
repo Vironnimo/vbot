@@ -50,6 +50,10 @@ class TaskAccessChangedError(ValueError):
     """The task request was sent, but access to the reply was withdrawn."""
 
 
+class TaskInterruptedError(ValueError):
+    """A saved server task could not be read yet; the same handle can be read again."""
+
+
 class SubscriptionEndedError(ValueError):
     """A subscription was removed or the server did not include its requested URI."""
 
