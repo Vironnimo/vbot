@@ -43,7 +43,11 @@ MAX_FIND_CHARS = 200
 _FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _HORIZONTAL_RULE = re.compile(r"[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*")
 _TABLE_RULE = re.compile(r"[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?")
-_LINE_PREFIX = re.compile(r"[ \t]*(?:>[ \t]?)*(?:#{1,6}(?=[ \t]|$)[ \t]*|[-+*][ \t]+)?")
+_LINE_PREFIX = re.compile(
+    r"[ \t]*(?P<quotes>(?:>[ \t]?)*)"
+    r"(?:(?P<heading>#{1,6})(?=[ \t]|$)[ \t]*|(?P<bullet>[-+*])[ \t]+)?"
+)
+_NUMBERED_ITEM = re.compile(r"[0-9]{1,9}[.)][ \t]+")
 _INLINE = re.compile(
     r"(?P<escape>\\[*_|`])"
     r"|(?P<target>\]\((?P<address>(?:[^()\s]|\([^()\s]*\))+)(?:[ \t]+\"[^\"\n]*\")?\))"
@@ -203,16 +207,12 @@ def _code_closers(text: str, start: int, end: int) -> dict[int, int]:
 
 def _line_presentation(
     text: str,
-    start: int,
+    body: int,
     end: int,
     replacements: list[_Replacement],
     addresses: list[str],
     openings: dict[str, list[int]],
 ) -> None:
-    prefix = _LINE_PREFIX.match(text, start, end)
-    if prefix and prefix.end() > start:
-        replacements.append((start, prefix.end(), " "))
-    body = prefix.end() if prefix else start
     closers = _code_closers(text, body, end)
     code_end = body
     for found in _INLINE.finditer(text, body, end):
@@ -255,9 +255,10 @@ def _line_presentation(
             elif not after.isspace() and not before.isalnum():
                 openings.setdefault(marker, []).append(found.start())
         elif found["pipe"]:
-            before = text[found.start() - 1] if found.start() > start else " "
+            before = text[found.start() - 1] if found.start() > body else " "
             after = text[found.end()] if found.end() < end else " "
             if before.isspace() and after.isspace():
+                openings.clear()
                 replacements.append((found.start(), found.end(), " "))
 
 
@@ -266,13 +267,14 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
     replacements: list[_Replacement] = []
     addresses: list[str] = []
     openings: dict[str, list[int]] = {}
+    quote_depth = 0
     fence: str | None = None
     start = 0
     while start <= len(text):
         end = text.find("\n", start)
         end = len(text) if end == -1 else end
         opened = _FENCE.match(text, start, end)
-        if opened or start == end:
+        if opened:
             openings.clear()
         if fence is not None:
             if opened and opened[1][0] == fence[0] and len(opened[1]) >= len(fence):
@@ -287,7 +289,27 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
             openings.clear()
             replacements.append((start, end, " "))
         else:
-            _line_presentation(text, start, end, replacements, addresses, openings)
+            prefix = _LINE_PREFIX.match(text, start, end)
+            assert prefix is not None  # An ordinary line has an empty prefix.
+            body = prefix.end()
+            if body > start:
+                replacements.append((start, body, " "))
+            # Emphasis can span soft breaks, but not separate blocks. A
+            # heading ends on this line; a list item can continue below it.
+            depth = prefix["quotes"].count(">")
+            if (
+                body == end
+                or text[body] == "\r"
+                or depth > quote_depth
+                or prefix["heading"]
+                or prefix["bullet"]
+                or _NUMBERED_ITEM.match(text, body, end)
+            ):
+                openings.clear()
+            quote_depth = depth
+            _line_presentation(text, body, end, replacements, addresses, openings)
+            if prefix["heading"]:
+                openings.clear()
         start = end + 1
     replacements.sort()
     kept: list[_Replacement] = []
