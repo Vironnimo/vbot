@@ -212,11 +212,20 @@ async def test_retry_honors_a_server_retry_after_hint_and_logs_it(
 async def test_caller_retry_ownership_is_nested_task_local_and_restored():
     async def externally_owned():
         operation = AsyncMock(side_effect=ProviderTimeoutError())
+        released = asyncio.Event()
+
+        async def detached():
+            await released.wait()
+            await standalone()
+
         with caller_owns_retries():
             with caller_owns_retries(), pytest.raises(ProviderTimeoutError):
                 await retry_async(operation, initial_delay=0)
             with pytest.raises(ProviderTimeoutError):
-                await retry_async(operation, initial_delay=0)
+                await asyncio.create_task(retry_async(operation, initial_delay=0))
+            child = asyncio.create_task(detached())
+        released.set()
+        await child
         assert operation.await_count == 2
         restored = AsyncMock(side_effect=[ProviderTimeoutError(), "restored"])
         assert await retry_async(restored, initial_delay=0) == "restored"
