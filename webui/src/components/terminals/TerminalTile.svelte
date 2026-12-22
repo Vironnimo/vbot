@@ -110,6 +110,7 @@
     ondblclick={() => onMaximize(item.terminal_id)}
     oncontextmenu={(event) => onMenu(event, item)}
     onkeydown={(event) => {
+      if (event.target !== event.currentTarget) return;
       if (isContextMenuKey(event)) {
         onMenu(event, item);
       } else if (event.key === 'Enter' || event.key === ' ') {

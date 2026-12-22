@@ -67,7 +67,7 @@ function fireResize() {
 }
 
 function keydown(target, key) {
-  target.dispatchEvent(
+  return target.dispatchEvent(
     new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
   );
 }
@@ -947,7 +947,14 @@ describe('TerminalsView rendering and input', () => {
     terminalInstances[0].buffer.active = { viewportY: 3, baseY: 12 };
     terminalInstances[0].onScrollCallback();
     flushSync();
-    findButton('Jump to latest').click();
+    const latest = findButton('Jump to latest');
+    for (const key of ['Enter', ' ']) {
+      expect(keydown(latest, key)).toBe(true);
+      expect(keydown(latest.closest('.terminals-view__tile-bar'), key)).toBe(
+        false,
+      );
+    }
+    latest.click();
     expect(terminalInstances[0].scrollToBottom).toHaveBeenCalledTimes(1);
   });
 
