@@ -1425,8 +1425,8 @@ def _job_fields(cron_service: CronService, job: CronJob, zone: tzinfo) -> JsonOb
     if job.last_outcome:
         silent = job.last_outcome == "success" and job.last_run_silent
         data["last_outcome"] = "success (answered [SILENT])" if silent else job.last_outcome
-    if job.last_error:
-        data["last_error"] = job.last_error
+    if error := job.reported_error:
+        data["last_error"] = error
     if job.watch is not None and job.last_checked_at:
         data["last_check"] = _local_time(job.last_checked_at, zone)
     if job.watch is not None and job.last_check_error:

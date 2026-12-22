@@ -72,6 +72,11 @@ class CronProjection:
         for job in self.jobs:
             if job.status != "active" or job.remaining_runs == 0:
                 continue
+            if job.once_fire_held:
+                instant = schedule._parse_run_at_utc(self.timezone, job)
+                if window_start <= instant < window_end:
+                    incomplete = True
+                continue
             work.job_remaining = MAX_PREVIEW_STEPS_PER_JOB
             if job.schedule_type != "event":
                 candidates = schedule._project_job_occurrences(

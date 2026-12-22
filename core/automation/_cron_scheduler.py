@@ -87,7 +87,7 @@ class CronScheduler:
     async def _load_catalog(self) -> bool:
         async with self._owner._edits:
             try:
-                jobs, invalid, held, reconciled = await self._owner._writer.call_async(
+                jobs, invalid, reconciled = await self._owner._writer.call_async(
                     self._read_reconciled_jobs
                 )
             except CronStorageError as error:
@@ -120,24 +120,26 @@ class CronScheduler:
             self._owner._started = True
             self._owner._notifications.start()
             for job in jobs.values():
-                if job.status == "active" and job.id not in held:
+                if job.status == "active":
                     self._start_job_task(job)
             if reconciled:
                 self._owner._notify_changed()
             return True
 
-    def _read_reconciled_jobs(self) -> tuple[dict[str, CronJob], list[Any], set[str], bool]:
+    def _read_reconciled_jobs(self) -> tuple[dict[str, CronJob], list[Any], bool]:
         # Detached state: the loop publishes it under the edit lock after the worker settles.
         jobs, invalid = self._owner._load_jobs()
         needs_save = False
         once_claims_to_remove: list[str] = []
-        held_job_ids: set[str] = set()
 
         for job in jobs.values():
             # A pause can land between the last admission and the terminal
             # checkpoint. Recover that outcome without scheduling new work.
+            # A paused once job can be enabled again after this restart, so
+            # recheck its claim before that can re-arm an uncertain fire.
             if job.status != "active" and not (
-                job.status == "paused" and job.remaining_runs == 0 and job.last_fired_at
+                job.status == "paused"
+                and (job.schedule_type == "once" or (job.remaining_runs == 0 and job.last_fired_at))
             ):
                 continue
             claimed_at = None
@@ -155,7 +157,7 @@ class CronScheduler:
                         job.id,
                         error,
                     )
-                    held_job_ids.add(job.id)
+                    job._held_once_at = job.run_at
                     continue
                 if claimed_at is not None:
                     once_claims_to_remove.append(job.id)
@@ -216,7 +218,7 @@ class CronScheduler:
             else:
                 for job_id in once_claims_to_remove:
                     _claims.remove(self._owner._once_fire_claims_dir, job_id)
-        return jobs, invalid, held_job_ids, needs_save
+        return jobs, invalid, needs_save
 
     def stop(self) -> None:
         """Cancel all running cron tasks. Idempotent."""
@@ -248,7 +250,7 @@ class CronScheduler:
 
     def _start_job_task(self, job: CronJob) -> None:
         """Create and track one asyncio task for an active cron job."""
-        if job.status != "active" or job.remaining_runs == 0:
+        if job.status != "active" or job.remaining_runs == 0 or job.once_fire_held:
             return
 
         if job.id in self._resume_holds:

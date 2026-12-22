@@ -767,7 +767,7 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
         "delivery_progress": {**job.delivery_progress(), "dropped": job.dropped_notifications},
         # The latest alert no Run reports, {message, at, kind} until acknowledged; null for none.
         "unread_alert": None if job.unread_alert is None else job.unread_alert.to_dict(),
-        "last_error": job.last_error,
+        "last_error": job.reported_error,
         # What the job checks before each run, {"command": ...} or {"url": ...}; null for none.
         "watch": None if job.watch is None else job.watch.to_dict(),
         # The latest check, the latest change whose Run succeeded, and why the latest check failed.

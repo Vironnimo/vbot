@@ -933,6 +933,8 @@ class CronService:
         reference time; None when no occurrence lies ahead or its event is gone.
         """
         reference = reference_time or _timing._utc_now()
+        if job.once_fire_held:
+            return None
         if job.schedule_type != "event":
             return _schedule.next_fire_at(self._timezone, reference, job)
         if job.status != "active":
@@ -948,7 +950,8 @@ class CronService:
         if job.schedule_type == "once" and job.status == "paused":
             job = dataclasses.replace(job, status="active")
         return (
-            job.id not in self._executing_jobs
+            not job.once_fire_held
+            and job.id not in self._executing_jobs
             and _schedule.owed_fire(self._timezone, _timing._utc_now(), job) is None
         )
 
@@ -2294,6 +2297,7 @@ class CronService:
     def _clone_job(job: CronJob) -> CronJob:
         clone = CronJob.from_dict(job.to_dict())
         clone._delivery_agent = job._delivery_agent
+        clone._held_once_at = job._held_once_at
         return clone
 
 
