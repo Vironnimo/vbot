@@ -330,6 +330,9 @@
           {onSelect}
           {onOpenSession}
         />
+        {#if overview.timeline.runs_truncated}
+          <p class="note">{t('cron.dashboard.runsTruncated')}</p>
+        {/if}
       {:else if !overviewError}
         <p>{t('cron.dashboard.loading')}</p>
       {/if}

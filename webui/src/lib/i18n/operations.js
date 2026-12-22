@@ -56,6 +56,8 @@ export default Object.freeze({
   'cron.dashboard.attention': 'Needs attention',
   'cron.dashboard.loading': 'Loading…',
   'cron.dashboard.timeline': 'Last 24 hours and next 24 hours',
+  'cron.dashboard.runsTruncated':
+    'The timeline omits older Runs. See Finished Runs below for the full history or select Failed to check failures.',
   'cron.dashboard.timelineEmpty':
     'No Automation ran in the last 24 hours or will run in the next 24.',
   'cron.dashboard.now': 'Now',

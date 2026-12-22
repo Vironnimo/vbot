@@ -775,6 +775,7 @@ describe('CronView', () => {
             running: 2,
           },
           timeline: {
+            runs_truncated: true,
             since: '2026-10-23T12:00:00.000000Z',
             until: '2026-10-25T12:00:00.000000Z',
             runs: [
@@ -866,6 +867,9 @@ describe('CronView', () => {
 
     // One lane per Automation with Runs or fires; a dot opens its Session.
     const lanes = document.querySelectorAll('.cron-timeline .lane');
+    expect(
+      document.querySelector('.cron-dashboard .timeline').textContent,
+    ).toContain(t('cron.dashboard.runsTruncated'));
     expect(
       [...lanes].map((lane) => lane.querySelector('.lane-name').textContent),
     ).toEqual(['Morning digest']);

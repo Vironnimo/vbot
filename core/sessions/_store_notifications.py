@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Sequence
 
+from core.chat.errors import ChatSessionError
 from core.sessions import _store_values
 from core.sessions._types import JsonObject, SessionAddress
 from core.sessions.notifications import NotificationPolicy
@@ -162,6 +163,22 @@ def schedule_activity(
     return activity
 
 
+def _before_start(connection: sqlite3.Connection, before: int | None) -> str | None:
+    """Use the existing Run key cursor to recover the full ordering key."""
+    if before is None:
+        return None
+    row = connection.execute("SELECT started_at FROM runs WHERE run_key = ?", (before,)).fetchone()
+    if row is None:
+        raise ChatSessionError("The Run history cursor expired. Read the first page again.")
+    return str(row["started_at"])
+
+
+_RUN_PAGE = (
+    "AND (? IS NULL OR (r.started_at, r.run_key) < (?, ?)) "
+    "ORDER BY r.started_at DESC, r.run_key DESC LIMIT ?"
+)
+
+
 def schedule_runs(
     connection: sqlite3.Connection, schedule_id: str, *, before: int | None, limit: int
 ) -> JsonObject:
@@ -174,9 +191,8 @@ def schedule_runs(
         "JOIN sessions AS s ON s.session_key = n.session_key "
         "WHERE n.schedule_id = ? AND s.state = 'live' "
         "AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.entry_key = r.end_entry_key "
-        "AND e.superseded_at_seq IS NOT NULL) "
-        "AND (? IS NULL OR n.run_key < ?) ORDER BY n.run_key DESC LIMIT ?",
-        (schedule_id, before, before, limit + 1),
+        "AND e.superseded_at_seq IS NOT NULL) " + _RUN_PAGE,
+        (schedule_id, before, _before_start(connection, before), before, limit + 1),
     ).fetchall()
     return {
         "runs": [dict(row) | {"unread": bool(row["unread"])} for row in rows[:limit]],
@@ -208,10 +224,15 @@ def recent_schedule_runs(
 ) -> JsonObject:
     rows = connection.execute(
         _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND r.completed_at IS NOT NULL "
-        "AND (? IS NULL OR n.run_key < ?) "
-        "AND (? = 0 OR r.status IN ('failed', 'interrupted')) "
-        "ORDER BY n.run_key DESC LIMIT ?",
-        (_store_values._json_list(schedule_ids), before, before, int(failed_only), limit + 1),
+        "AND (? = 0 OR r.status IN ('failed', 'interrupted')) " + _RUN_PAGE,
+        (
+            _store_values._json_list(schedule_ids),
+            int(failed_only),
+            before,
+            _before_start(connection, before),
+            before,
+            limit + 1,
+        ),
     ).fetchall()
     return {
         "runs": [dict(row) for row in rows[:limit]],
@@ -225,6 +246,7 @@ def schedule_overview(
     *,
     day_since: str,
     week_since: str,
+    now: str,
     timeline_limit: int,
 ) -> JsonObject:
     ids = _store_values._json_list(schedule_ids)
@@ -245,10 +267,10 @@ def schedule_overview(
         "WITH measured AS (SELECT r.started_at >= ? AS day, r.started_at >= ? AS week, "
         "r.status, r.completed_at, r.duration_ms "
         + _SCHEDULE_RUNS
-        + "AND r.started_at >= ?) SELECT "
+        + "AND r.started_at BETWEEN ? AND ?) SELECT "
         + ", ".join(fields)
         + " FROM measured",
-        (day_since, week_since, ids, min(day_since, week_since)),
+        (day_since, week_since, ids, min(day_since, week_since), now),
     ).fetchone()
     summary: JsonObject = {}
     for window in ("day", "week"):
@@ -261,13 +283,17 @@ def schedule_overview(
     ).fetchall()
     summary["running"] = len(running)
     rows = connection.execute(
-        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND r.started_at >= ? AND r.status != 'running' "
-        "ORDER BY n.run_key DESC LIMIT ?",
-        (ids, day_since, timeline_limit),
+        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND r.started_at BETWEEN ? AND ? "
+        "AND r.completed_at IS NOT NULL ORDER BY r.started_at DESC, r.run_key DESC LIMIT ?",
+        (ids, day_since, now, timeline_limit + 1),
     ).fetchall()
+    truncated = len(rows) > timeline_limit
+    if truncated:
+        rows.pop()
+    next_before = rows[-1]["run_key"] if truncated else None
     rows.extend(running)
-    rows.sort(key=lambda row: row["run_key"], reverse=True)
-    return {"summary": summary, "runs": [dict(row) for row in rows]}
+    rows.sort(key=lambda row: (row["started_at"], row["run_key"]), reverse=True)
+    return {"summary": summary, "runs": [dict(row) for row in rows], "next_before": next_before}
 
 
 def mark_schedule_read(

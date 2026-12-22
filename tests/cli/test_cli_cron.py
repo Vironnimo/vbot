@@ -746,6 +746,7 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
     row = {
         "run_id": "run_a",
         "run_key": 8,
+        "started_at": "2026-12-02T10:00:00.000000Z",
         "agent_id": "a",
         "project_id": "p",
         "session_id": "s",
@@ -762,7 +763,12 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
         "before": 9,
         **({"id": job} if job else {"failed_only": True}),
     }
-    next_row = {**row, "run_id": "run_b", "run_key": 6}
+    next_row = {
+        **row,
+        "run_id": "run_b",
+        "run_key": 10,
+        "started_at": "2026-12-02T09:57:00.000000Z",
+    }
     rpc.reply(method, {"runs": [next_row], "next_before": None})
     code, out, _ = run_cli("automation", "runs", *options, "--limit", "1", "--all", "--json")
     assert code == 0 and json.loads(out) == {"runs": [row, next_row], "next_before": None}
@@ -930,6 +936,15 @@ def test_automation_text_pages_resume_after_every_visible_row(
         code, out, _ = run_cli(*args, "--all", "--json")
         answer = json.loads(out)
         assert code == 1 and answer["ok"] is False and answer["result"] == report
+        if view == "overview":
+            report["upcoming"]["incomplete"] = False
+            report["timeline"] = {"runs_truncated": True, "next_before": 7}
+            rpc.reply(method, report)
+            run_cli(*args)
+            code, out, _ = run_cli(*args, "--all", "--json")
+            answer = json.loads(out)
+            assert code == 1 and answer["result"] == report
+            assert "automation runs --failed" in answer["error"]["message"]
 
 
 def test_long_run_history_resumes_after_the_last_run_actually_shown(

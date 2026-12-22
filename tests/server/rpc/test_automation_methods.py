@@ -1046,7 +1046,7 @@ async def test_overview_projects_the_next_week_and_reads_the_run_history() -> No
         (every_six_hours, minutely, paused), zone, now, CalendarProjection([], zone)
     )
     state.runtime.calendar_service = SimpleNamespace(load=AsyncMock())
-    history = {"summary": {"running": 0}, "runs": [{"run_id": "r1"}]}
+    history = {"summary": {"running": 0}, "runs": [{"run_id": "r1"}], "next_before": 14}
     overview = Mock(return_value=history)
 
     async def run_async(function, *args, **kwargs):
@@ -1062,10 +1062,12 @@ async def test_overview_projects_the_next_week_and_reads_the_run_history() -> No
         ["six", "minutely", "paused"],
         day_since=now - timedelta(days=1),
         week_since=now - timedelta(days=7),
+        now=now,
     )
     assert result["now"] == "2026-12-02T07:14:00.000000Z"
     assert result["summary"] == {"running": 0}
     assert result["timeline"]["runs"] == [{"run_id": "r1"}]
+    assert result["timeline"]["runs_truncated"] and result["timeline"]["next_before"] == 14
     assert result["timeline"]["since"] == "2026-12-01T07:14:00.000000Z"
     fires = result["timeline"]["fires"]
     # Fires at local 18:00 and 00:00, 06:00, 12:00.
