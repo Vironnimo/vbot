@@ -341,6 +341,32 @@ def test_librarian_status_without_an_agent_lists_the_recent_passes_of_all_agents
     assert code == 0 and "main" in out and f"vbot librarian status {target}" in out
 
 
+@pytest.mark.parametrize("total", [20, 21])
+def test_librarian_preview_offers_all_only_for_more_retained_passes(
+    rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance, total: int
+) -> None:
+    rpc.reply(
+        "librarian.overview",
+        {
+            "passes": [{**_LAST_PASS, "agent_id": str(i)} for i in range(20)],
+            "total_passes": total,
+        },
+    )
+    code, out, _ = run_cli("librarian", "status")
+    assert code == 0
+    more = total > 20
+    assert ("--all" in out) is more
+    code, out, _ = run_cli("librarian", "status", "--json")
+    result = json.loads(out)["result"]
+    assert code == 0 and len(result["passes"]) == 20 and result["total_passes"] == total
+    if more:
+        assert result["next_command"] == format_command(
+            ("vbot", "librarian", "status", "--all", "--json", *target_options(instance))
+        )
+    else:
+        assert not result.get("next_command")
+
+
 def test_librarian_run_starts_a_pass(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("librarian.run", {**_STATUS, "running": True})
 

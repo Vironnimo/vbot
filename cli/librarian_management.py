@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from cli._output import json_requested
 from cli._pagination import list_result, paging_requested
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
@@ -92,9 +93,27 @@ def librarian_overview(instance: ServerInstance) -> CommandResult:
         lambda page: "\n".join(_format_overview(instance, {**payload.data, "passes": page})),
         project=lambda page: {**payload.data, "passes": page},
     )
-    if result.ok and payload.data.get("unreadable_agents"):
-        return replace(result, attention=("Incomplete Librarian history",))
-    return result
+    if not result.ok:
+        return result
+    unreadable = payload.data.get("unreadable_agents")
+    if unreadable:
+        result = replace(result, attention=("Incomplete Librarian history",))
+    total = payload.data.get("total_passes")
+    if paging_requested() or type(total) is not int or total <= len(passes):
+        return result
+    message = f"{result.message}\nShowing {len(passes)} of {total} readable passes."
+    if unreadable:
+        # --all requires readable histories for every Agent.
+        return replace(result, message=message)
+    mode = ("--json",) if json_requested() else ()
+    command = format_command(
+        ("vbot", "librarian", "status", "--all", *mode, *target_options(instance))
+    )
+    return replace(
+        result,
+        message=f"{message}\nNext: {command}",
+        data={**payload.data, "next_command": command},
+    )
 
 
 def librarian_status(instance: ServerInstance, agent_id: str) -> CommandResult:

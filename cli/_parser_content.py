@@ -633,6 +633,15 @@ def _add_librarian_parsers(
         metavar="<agent-id>",
         help="Identity Agent id; without it, the recent passes over all agents",
     )
+    status_parser.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        help=(
+            "Show up to N retained passes per page. Omit paging flags for the latest 20 "
+            "across Agents or all retained passes of the selected Agent."
+        ),
+    )
     run_parser = _add_command_parser(
         commands, "run", LIBRARIAN_HELP["run"], example="librarian run assistant"
     )

@@ -344,13 +344,14 @@ class LibrarianService:
         consolidation Run started.
         ``passes`` are the recent passes of every Identity Agent, newest first
         (at most ``LIBRARIAN_OVERVIEW_PASSES`` unless all retained passes were
-        requested), each with its ``agent_id`` and ``agent_name``. An Agent
+        requested), each with its ``agent_id`` and ``agent_name``. ``total_passes`` counts all
+        readable retained passes, including those outside the preview. An Agent
         whose state cannot be read is listed in ``unreadable_agents`` in the
         recent overview. An all-retained read fails instead. Either read fails
         when a Skill history needed to reconstruct counts is unavailable.
         """
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
-        problem, passes, unreadable = await _LIBRARIAN_WORKERS.run(
+        problem, passes, total_passes, unreadable = await _LIBRARIAN_WORKERS.run(
             self._overview_passes, set(self._active), all_retained
         )
         running = next(iter(self._active.items()), None)
@@ -362,6 +363,7 @@ class LibrarianService:
             "running": None if running is None else running[0],
             "running_session_id": None if running is None else running[1].session_id,
             "passes": passes,
+            "total_passes": total_passes,
             "unreadable_agents": unreadable,
         }
 
@@ -696,7 +698,7 @@ class LibrarianService:
 
     def _overview_passes(
         self, running: set[str], all_retained: bool = False
-    ) -> tuple[LibrarianProblem | None, list[dict[str, Any]], list[str]]:
+    ) -> tuple[LibrarianProblem | None, list[dict[str, Any]], int, list[str]]:
         """The Librarian's problem and the recent passes over all Agents. Blocking."""
         problem = self._runtime.agents.librarian_problem()
         passes: list[tuple[str, str, LibrarianPass]] = []
@@ -726,7 +728,7 @@ class LibrarianService:
                 recent, self._reported_passes(records, history, incomplete), strict=True
             )
         ]
-        return problem, reported, unreadable
+        return problem, reported, len(passes), unreadable
 
     def _begin(
         self, agent_id: str, trigger: PassTrigger, agent: Any, *, agent_created_at: str
