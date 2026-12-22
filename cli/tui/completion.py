@@ -120,6 +120,16 @@ def matching(suggestions: list[Suggestion], query: str) -> list[Suggestion]:
         # or a longer Model name that happens to contain it.
         typed = query.strip()
         matches.sort(key=lambda item: item.value != typed)
+    elif matches and matches[0].kind in {"command", "skill"}:
+        # Enter can submit the top row immediately. Prefer the typed name
+        # over longer names and descriptions mentioning the same word.
+        needle = query.strip().casefold()
+        matches.sort(
+            key=lambda item: (
+                item.value.casefold() != needle,
+                not item.value.casefold().startswith(needle),
+            )
+        )
     return matches
 
 

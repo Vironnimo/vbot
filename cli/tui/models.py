@@ -98,8 +98,7 @@ def _reasoning_choices(
     """Expose the selected Model's effective Connection ladder within accepted values.
 
     Returns the choices, or none and the notice that explains why: the Model has
-    no thinking effort levels, or its pinned Connection is unusable. Every level
-    is a choice when the Connection reports no ladder.
+    no thinking effort levels, or its Connection cannot accept an effort.
     """
     reasoning = (model.get("capabilities") or {}).get("reasoning") or {}
     if reasoning.get("supported") is False:
@@ -124,6 +123,8 @@ def _reasoning_choices(
     else:
         connection = next(iter(usable), None)
     profile = profiles.get(connection) if isinstance(connection, str) else None
+    if isinstance(profile, dict) and profile.get("reasoning_dialect") == "none":
+        return [], f"Connection {connection} cannot send a thinking effort for this Model."
     ladder = profile.get("reasoning_ladder") if isinstance(profile, dict) else None
     if not isinstance(ladder, list) or not ladder:
         ladder = list(THINKING_EFFORT_ORDER)

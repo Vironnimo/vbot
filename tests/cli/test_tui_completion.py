@@ -73,6 +73,13 @@ def test_matching_keeps_the_rows_that_carry_every_word() -> None:
     assert [item.value for item in matching(rows, "HELP")] == ["help"]
     assert [item.value for item in matching(rows, "model Set")] == ["model"]
     assert matching(rows, "model missing") == []
+    commands = [
+        Suggestion("/handoff · Start a new Session", "handoff", "command"),
+        Suggestion("/news", "news", "skill"),
+        Suggestion("/new · Start over", "new", "command"),
+    ]
+    assert [item.value for item in matching(commands, "NEW")] == ["new", "news", "handoff"]
+    assert matching(commands, "andoff") == [commands[0]]
 
 
 def test_a_command_without_an_argument_is_submitted_when_it_is_chosen() -> None:
