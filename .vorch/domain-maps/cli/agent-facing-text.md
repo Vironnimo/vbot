@@ -812,6 +812,10 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | `No usage report for` and `Usage unavailable for ... Connections` | Operators can see which requested probes lack data and which siblings succeeded, also when no probe produced a usable result. |
 | `provider custom show`, `--revision`, `--models-file`, `--defaults-file` and the manual Model omission rule | A full edit needs the saved Model facts, request defaults and revision. A missing list clears the manual Models while omitted defaults keep their saved value. |
 | `The Custom Provider definitions are unavailable. Nothing was changed.` and `Missing saved Custom Provider revision.` | A missing list or revision cannot prove the record to replace. A concurrent creator keeps the first saved definition and credential. |
+| `Ignored ... invalid catalog entries.` and `See the server log for details.` | Loading can omit invalid records even after a successful refresh. The log names the individual issues. |
+| `Inspect: vbot provider status ...` and `After correcting the errors, retry: vbot model refresh ...` | Status needs a Connection or Provider id. Retry preserves the requested Provider and server so discovery cannot silently reach other Providers. |
+| `After correcting the errors, repeat the same system catalog refresh.` | The maintainer script updates the shipped catalogs. A regular CLI refresh would target the instance's runtime copy. |
+| `Saved credentials need not be written again.` | A failed refresh after setting a key can leave the key saved. |
 | `model favorite` commands, saved order and `across all Connections` | A favorite selects a Model across Connections. Editing one id preserves other favorites and listing includes ids outside the loaded catalog. |
 | `<task-type>` help shows `One of ...` using the parser choices. | Configured bindings cannot tell a first-time user which task types exist. |
 | `fallback[1].target` and `fallback[1].options` for each alternative | A binding can be usable through a fallback alone. Positions preserve the execution order and associate each target with its own options. |

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from cli._pagination import list_result
+from cli._recovery import format_command, target_options
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import public_fields
@@ -164,17 +165,27 @@ def model_refresh(
     if not payload.ok:
         return payload.to_command_result()
     errors = payload.data.get("errors")
+    invalid_count = payload.data.get("invalid_entry_count")
+    warnings: tuple[str, ...] = ()
+    if type(invalid_count) is int and invalid_count > 0:
+        noun = "entry" if invalid_count == 1 else "entries"
+        warnings = (
+            f"Ignored {invalid_count} invalid catalog {noun}. See the server log for details.",
+        )
     return CommandResult(
         data={
-            **public_fields(payload.data, "provider_id", "model_count", "refreshed_count"),
+            **public_fields(
+                payload.data, "provider_id", "model_count", "refreshed_count", "invalid_entry_count"
+            ),
             "errors": [
                 public_fields(entry, "provider_id", "connection_id", "message", "error")
                 for entry in (errors if isinstance(errors, list) else [])
                 if isinstance(entry, Mapping)
             ],
         },
-        ok=not bool(payload.data.get("errors")),
-        message=_format_refresh_result(payload.data, provider_id),
+        ok=not errors,
+        attention=warnings,
+        message=_format_refresh_result(instance, payload.data, provider_id, warnings, target),
         instance=instance,
     )
 
@@ -309,35 +320,42 @@ def _string_items(value: object, key: str) -> list[str]:
     return [item for item in items if isinstance(item, str) and item]
 
 
-def _format_refresh_result(data: Mapping[str, Any], provider_id: str | None) -> str:
-    failures = _format_refresh_failures(data.get("errors"))
+def _format_refresh_result(
+    instance: ServerInstance,
+    data: Mapping[str, Any],
+    provider_id: str | None,
+    warnings: tuple[str, ...],
+    target: str | None,
+) -> str:
     if provider_id is not None:
-        resolved_provider_id = _string_or_default(data.get("provider_id"), provider_id)
-        model_count = data.get("model_count", "?")
-        return f"refreshed {resolved_provider_id} ({model_count} models){failures}"
+        subject = _string_or_default(data.get("provider_id"), provider_id)
+    else:
+        subject = f"{data.get('refreshed_count', '?')} providers"
+    lines = [
+        f"refreshed {inline_text(subject)} ({inline_text(data.get('model_count', '?'))} models)"
+    ]
+    lines.extend(f"Note: {warning}" for warning in warnings)
+    errors = data.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return "\n".join(lines)
 
-    refreshed_count = data.get("refreshed_count", "?")
-    model_count = data.get("model_count", "?")
-    return f"refreshed {refreshed_count} providers ({model_count} models){failures}"
-
-
-def _format_refresh_failures(errors: object) -> str:
-    """Preserve each failed discovery result and the next valid action."""
-    if not isinstance(errors, Sequence) or isinstance(errors, str | bytes) or not errors:
-        return ""
-    lines = [f"\nrefresh incomplete: {len(errors)} failed"]
+    lines.append(f"refresh incomplete: {len(errors)} failed")
+    options = target_options(instance)
     for entry in errors:
-        if isinstance(entry, Mapping):
-            label = entry.get("connection_id") or entry.get("provider_id") or "unknown"
-            detail = entry.get("error") or entry.get("message") or "discovery failed"
-        else:
-            label, detail = "unknown", "discovery failed"
-        lines.append(f"  {label}: {detail}")
-    lines.append(
-        "Inspect the failed connection with vbot provider status; retry vbot "
-        "model refresh after correcting it. Keep the same target options. "
-        "Saved credentials need not be written again."
-    )
+        failure = entry if isinstance(entry, Mapping) else {}
+        label = failure.get("connection_id") or failure.get("provider_id") or provider_id
+        detail = failure.get("error") or failure.get("message") or "discovery failed"
+        lines.append(f"  {inline_text(label or 'unknown')}: {inline_text(detail)}")
+        if isinstance(label, str) and label and inline_text(label) == label:
+            command = format_command(("vbot", "provider", "status", label, *options))
+            lines.append(f"  Inspect: {command}")
+    lines.append("Saved credentials need not be written again.")
+    if target == "system":
+        lines.append("After correcting the errors, repeat the same system catalog refresh.")
+    else:
+        selection = (provider_id,) if provider_id is not None else ()
+        retry = format_command(("vbot", "model", "refresh", *selection, *options))
+        lines.append(f"After correcting the errors, retry: {retry}")
     return "\n".join(lines)
 
 

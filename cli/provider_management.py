@@ -493,6 +493,7 @@ def provider_set_key(
             message=f"{message}\n{refresh.message}",
             instance=instance,
             failure=refresh.failure,
+            attention=refresh.attention,
         )
 
     return CommandResult(
