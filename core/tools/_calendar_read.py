@@ -244,8 +244,16 @@ class _CalendarRead:
                 )
             return parse_when(when, now_utc=now, tz=zone)
         start = _bound(arguments, "time_min", zone) or now
-        local_end = start.astimezone(zone).replace(tzinfo=None) + timedelta(days=days)
-        end = _bound(arguments, "time_max", zone) or local_end.replace(tzinfo=zone).astimezone(UTC)
+        end = _bound(arguments, "time_max", zone)
+        if end is None:
+            try:
+                local_end = start.astimezone(zone) + timedelta(days=days)
+                end = local_end.astimezone(UTC)
+            except OverflowError as error:
+                raise CalendarCallRefusedError(
+                    f"calendar was not run: the default {days}-day window exceeds year 9999. "
+                    "Pass an explicit time_max."
+                ) from error
         if end <= start:
             raise CalendarCallRefusedError(
                 refusal(

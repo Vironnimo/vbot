@@ -417,6 +417,32 @@ def _lift_wrappers(arguments: dict[str, Any], problems: _Problems) -> dict[str, 
     return result
 
 
+def _time_fields(key: str, item: dict[str, Any]) -> dict[str, Any]:
+    """Check aliases before flattening a Google time object."""
+    fields: dict[str, Any] = {}
+    originals: dict[str, str] = {}
+    for name, value in item.items():
+        field = spelling(name)
+        if field not in {"date", "datetime", "timezone"}:
+            continue
+        if isinstance(value, str):
+            value = value.strip()
+        if field not in fields:
+            fields[field] = value
+            originals[field] = name
+            continue
+        if fields[field] == value or (
+            field == "datetime" and isinstance(value, str) and _same_time(fields[field], value)
+        ):
+            continue
+        previous = originals[field]
+        raise ToolContractError(
+            f'{REFUSAL_PREFIX}"{key}.{previous}" and "{key}.{name}" disagree. '
+            f'Pass one value for "{key}.{previous}".'
+        )
+    return fields
+
+
 def _read_time_objects(
     arguments: dict[str, Any], problems: _Problems
 ) -> tuple[dict[str, Any], list[Any]]:
@@ -426,7 +452,7 @@ def _read_time_objects(
     for key, item in arguments.items():
         if spelling(key) not in _TIME_OBJECT_KEYS or not isinstance(item, dict):
             continue
-        fields = {spelling(name): value for name, value in item.items()}
+        fields = _time_fields(key, item)
         moment, day, zone = fields.get("datetime"), fields.get("date"), fields.get("timezone")
         if moment and day:
             raise ToolContractError(
