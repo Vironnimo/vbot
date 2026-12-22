@@ -134,7 +134,11 @@ describe('SettingsSpecializedModelsPanel', () => {
       ],
     });
     echoSavedModelTasks();
-    const fallback = { target: backup, options: { extra: { version: 2 } } };
+    const coordinator = createAutosaveCoordinator();
+    const fallback = {
+      target: backup,
+      options: { extra: { version: 2 }, seed: 17 },
+    };
     mountPanel(
       committingProps({
         taskTypes: ['image_generation'],
@@ -148,6 +152,7 @@ describe('SettingsSpecializedModelsPanel', () => {
           },
         },
       }),
+      coordinator,
     );
     const seed = () =>
       document.getElementById('task-model-image_generation-seed');
@@ -162,14 +167,21 @@ describe('SettingsSpecializedModelsPanel', () => {
       flushSync();
       expect(field.value).toBe(text);
     }
+    edit(seed(), '900719925474099');
+    expect(coordinator.hasPending()).toBe(true);
     edit(seed(), '9007199254740993');
     expect(seed().getAttribute('aria-invalid')).toBe('true');
+    expect(coordinator.hasPending()).toBe(false);
+    edit(extra, '');
+    expect(coordinator.hasPending()).toBe(true);
     edit(extra, '{"seed":-9007199254740993}');
     expect(extra.getAttribute('aria-invalid')).toBe('true');
+    await expect(coordinator.flushPending()).resolves.toBe(true);
+    expect(api.updateTaskModelSettings).not.toHaveBeenCalled();
     expect(button('Save')).toBeUndefined();
     edit(seed(), '9007199254740994');
-    button('Save').click();
-    await settle();
+    await expect(coordinator.flushPending()).resolves.toBe(true);
+    flushSync();
     expect(
       api.updateTaskModelSettings.mock.calls[0][0].image_generation,
     ).toEqual({
@@ -1209,6 +1221,19 @@ describe('SettingsSpecializedModelsPanel', () => {
               .getElementById('task-model-image_generation-quality')
               ?.textContent.includes('high'),
         );
+        if (scenario === 'direct') {
+          // With no saved binding for the new target, withdrawing a prefix
+          // must not restore the previous target's incompatible count.
+          const count = document.getElementById(
+            'task-model-image_generation-n',
+          );
+          for (const value of ['2', '20000000000000001']) {
+            count.value = value;
+            count.dispatchEvent(new Event('input', { bubbles: true }));
+            flushSync();
+          }
+          expect(count.getAttribute('aria-invalid')).toBe('true');
+        }
         if (!delayed && scenario !== 'overlap') button('Save').click();
         await waitForCondition(
           () => api.updateTaskModelSettings.mock.calls.length === 1,
