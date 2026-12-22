@@ -138,6 +138,7 @@ def _require_linear_openclaw(records: list[dict[str, Any]]) -> None:
 
 def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
     declared_id: str | None = None
+    pending_message: ExternalEntry | None = None
 
     def select_session(identity: Any) -> None:
         nonlocal declared_id
@@ -156,9 +157,15 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
         if result.source == "codex":
             payload = row.get("payload")
             if not isinstance(payload, dict):
+                pending_message = None
                 if kind in {"session_meta", "response_item", "compacted"}:
                     raise ExternalHistoryError("The transcript contains a non-object message.")
                 continue
+            # Turn markers and intervening activity separate even identical
+            # messages. Only usage updates are transparent to mirror matching.
+            if kind == "event_msg" and payload.get("type") == "token_count":
+                continue
+            previous, pending_message = pending_message, None
             if kind == "session_meta":
                 select_session(payload.get("id"))
                 result.cwd = str(payload.get("cwd", ""))
@@ -169,8 +176,8 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 when = timestamp(row.get("timestamp"), result.updated_at)
                 if item_kind == "message":
                     entry = conversation_entry({**payload, "timestamp": when}, when)
-                    result.entries.append(
-                        ExternalEntry(entry.role, entry.content, when, row, entry.kind, entry.parts)
+                    pending_message = ExternalEntry(
+                        entry.role, entry.content, when, row, entry.kind, entry.parts
                     )
                 elif item_kind in {
                     "function_call",
@@ -206,14 +213,19 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 )
             elif kind == "event_msg" and payload.get("type") in {"user_message", "agent_message"}:
                 role = "user" if payload["type"] == "user_message" else "assistant"
-                result.entries.append(
-                    ExternalEntry(
-                        role,
-                        text(payload.get("message")),
-                        timestamp(row.get("timestamp"), result.updated_at),
-                        row,
-                    )
+                pending_message = ExternalEntry(
+                    role,
+                    text(payload.get("message")),
+                    timestamp(row.get("timestamp"), result.updated_at),
+                    row,
                 )
+            if pending_message is not None:
+                if previous is not None and _codex_mirror(previous, pending_message):
+                    if kind == "response_item":
+                        result.entries[-1] = pending_message
+                    pending_message = None
+                else:
+                    result.entries.append(pending_message)
             continue
         if result.source == "claude-code":
             if row.get("sessionId"):
@@ -247,29 +259,41 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if "role" in row or isinstance(row.get("message"), dict):
             result.entries.append(conversation_entry(row, result.updated_at))
-    if result.source == "codex":
-        result.entries = _codex_conversation(result.entries)
 
 
-def _codex_conversation(entries: list[ExternalEntry]) -> list[ExternalEntry]:
-    """Prefer response items when a matching message event mirrors the same turn."""
-    previous: int | None = None
-    mirrored: set[int] = set()
-    for index, entry in enumerate(entries):
-        if entry.kind != "message":
-            continue
-        if previous is not None:
-            other = entries[previous]
-            if (
-                entry.role == other.role
-                and entry.content == other.content
-                and entry.raw["type"] != other.raw["type"]
-            ):
-                mirrored.add(index if entry.raw["type"] == "event_msg" else previous)
-                previous = None
-                continue
-        previous = index
-    return [entry for index, entry in enumerate(entries) if index not in mirrored]
+def _codex_mirror(first: ExternalEntry, second: ExternalEntry) -> bool:
+    """A response item and message event can describe the same utterance in either order."""
+    if (
+        first.raw["type"] == second.raw["type"]
+        or first.kind != "message"
+        or second.kind != "message"
+        or first.role != second.role
+    ):
+        return False
+    for key in ("turn_id", "phase"):
+        values = [
+            row[key]
+            for entry in (first, second)
+            for row in (entry.raw, entry.raw["payload"])
+            if row.get(key) is not None
+        ]
+        if any(value != values[0] for value in values[1:]):
+            return False
+    event, response = (first, second) if first.raw["type"] == "event_msg" else (second, first)
+    # The event keeps its text and images separate. The response item retains
+    # both in source order, with any image serialized in the preview.
+    if images := event.raw["payload"].get("images"):
+        blocks = response.raw["payload"].get("content")
+        if not isinstance(blocks, list) or images != [
+            block.get("image_url")
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "input_image"
+        ]:
+            return False
+    authored = response.content
+    if response.parts:
+        authored = "\n\n".join(value for _, kind, value in response.parts if kind == "message")
+    return authored == event.content
 
 
 def _opencode(result: ExternalSession, data: Any) -> None:
