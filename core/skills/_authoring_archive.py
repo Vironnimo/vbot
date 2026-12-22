@@ -5,7 +5,6 @@ from __future__ import annotations
 import shutil
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -35,7 +34,6 @@ from core.skills._history import (
     declared_origin,
     document_fields,
 )
-from core.skills._packages import is_redirect
 from core.skills._restore_journal import (
     RestoreIntent,
     intent_path,
@@ -46,10 +44,9 @@ from core.skills._restore_journal import (
 from core.skills._revert_journal import read_journal, require_revert_idle
 from core.skills.skills import SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import sync_directory
-from core.utils.file_status import exists_strict
+from core.utils.file_status import exists_strict, is_dir_strict
 from core.utils.ids import has_id_entry, is_reserved_name, new_id, reserved_name_message
 from core.utils.logging import get_logger
-from core.utils.timestamps import format_canonical_timestamp
 
 if TYPE_CHECKING:
     from core.skills.authoring import SkillAuthoringService
@@ -430,21 +427,23 @@ class SkillArchives:
             if entry.archive_id != archive_id:
                 entry = replace(entry, archive_id=archive_id)
             entries.append(entry)
-        return sorted(entries, key=lambda entry: entry.archived_at, reverse=True)
+        return sorted(entries, key=lambda entry: entry.archived_at or "", reverse=True)
 
     def _archive_paths(self, history: SkillHistory) -> dict[str, Path]:
         """Include a pending Restore already moved to its destination under the original id."""
         archive_root = history.archive_root
         try:
-            if is_redirect(archive_root) or not archive_root.is_dir():
+            if not is_dir_strict(archive_root, follow_symlinks=False):
                 return {}
             packages = {
                 package.name: package
                 for package in archive_root.iterdir()
-                if not is_redirect(package) and package.is_dir()
+                if is_dir_strict(package, follow_symlinks=False)
             }
-        except OSError:
-            return {}
+        except OSError as error:
+            raise SkillAuthoringError(
+                "Could not list the Skill Archive. Retry the read."
+            ) from error
         intent = read_intent(history.home)
         if intent is not None and intent.archive_id not in packages:
             destination = self._restore_destination(history, intent.package_name)
@@ -512,14 +511,10 @@ def _archived_entry(package: Path, info: SkillArchiveInfo | None) -> ArchivedSki
     if info is not None:
         return replace(_archived_from_info(info, available=True), description=description)
     name = fields.get("name")
-    try:
-        modified = package.stat().st_mtime
-    except OSError:
-        modified = 0.0
     return ArchivedSkill(
         archive_id=package.name,
         name=name.strip() if isinstance(name, str) and name.strip() else package.name,
-        archived_at=format_canonical_timestamp(datetime.fromtimestamp(modified, tz=UTC)),
+        archived_at=None,
         reason=None,
         absorbed_into=None,
         archived_by=None,
@@ -533,7 +528,7 @@ def _newest_archives(entries: Iterable[ArchivedSkill]) -> dict[str, ArchivedSkil
     newest: dict[str, ArchivedSkill] = {}
     for entry in entries:
         known = newest.get(entry.name)
-        if known is None or entry.archived_at > known.archived_at:
+        if known is None or (entry.archived_at or "") > (known.archived_at or ""):
             newest[entry.name] = entry
     return newest
 

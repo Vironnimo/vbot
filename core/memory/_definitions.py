@@ -393,6 +393,7 @@ class MemoryEntry:
     revision: int | None = None
     unchanged: bool = False
     usage: tuple[int, int] | None = None
+    merged_from: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {

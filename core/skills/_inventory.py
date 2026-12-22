@@ -15,7 +15,7 @@ from core.projects import Project, effective_project_allowed_skills
 from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
 from core.skills._global_scanning import _origin_layers
-from core.skills.authoring import SkillRecord
+from core.skills.authoring import SkillAuthoringError, SkillRecord
 from core.skills.policy import SkillPackageRef, SkillPolicy
 from core.skills.skills import (
     SKILL_ORIGIN_AGENT,
@@ -411,9 +411,11 @@ class SkillInventory:
                 if editable_scope
                 else None
             )
-            if record is not None and record.recorded_creation:
+            if record is not None and (record.recorded_creation or record.archived_periods):
                 creations[entry_id] = {
+                    "created_at": record.created_at if record.recorded_creation else None,
                     "session_id": record.creation_session_id,
+                    "session_generation_id": record.creation_session_generation_id,
                     "archived_periods": record.archived_periods,
                 }
             # Policy entries use the visible name; usage must distinguish the
@@ -475,11 +477,13 @@ class SkillInventory:
                         ],
                     }
                 )
+        archived, unavailable = self._archived_entries(agents)
         return {
             "skills": skills,
             # Only the usage projection needs this. The inventory RPC drops it.
             "_creations": creations,
-            "archived": self._archived_entries(agents),
+            "archived": archived,
+            **({"unavailable_archives": unavailable} if unavailable else {}),
             "agents": [
                 {
                     **self._agent_skill_access(
@@ -510,16 +514,19 @@ class SkillInventory:
             if home.is_dir()
         }
 
-    def _archived_entries(self, agents: list[Agent]) -> list[dict[str, Any]]:
+    def _archived_entries(self, agents: list[Agent]) -> tuple[list[dict[str, Any]], list[str]]:
         if self._owner._authoring is None:
-            return []
+            return [], []
         entries: list[dict[str, Any]] = []
+        unavailable: list[str] = []
         for scope, home in self._writable_homes(agents):
-            entries.extend(
-                {"scope": scope, **archived.to_dict()}
-                for archived in self._owner._authoring.archived(home)
-            )
-        return entries
+            try:
+                packages = self._owner._authoring.archived(home)
+            except SkillAuthoringError, OSError:
+                unavailable.append(scope)
+                continue
+            entries.extend({"scope": scope, **item.to_dict()} for item in packages)
+        return entries, unavailable
 
     def _agent_skill_access(
         self,

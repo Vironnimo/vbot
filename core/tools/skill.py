@@ -129,6 +129,7 @@ def skill_writer(context: ToolContext) -> SkillWriter:
     return SkillWriter(
         actor=actor,
         session_id=context.session_id or None,
+        session_generation_id=context.session_generation_id,
         run_id=context.run_id or None,
         run_kind=None if kind is None else kind.value,
     )
@@ -442,10 +443,25 @@ def make_skill_handler(
                 return _missing_project_failure(context.skill_project_id)
             located = _locate_skill(skill_registry, requested, context.allowed_skills)
         if located is None and name is not None and resolve_archived is not None:
-            archived = await run_tool_worker(
-                resolve_archived, identity_agent_id, requested.strip().lstrip(_SKILL_NAME_MARKS)
-            )
+            from core.skills.authoring import SkillAuthoringError
+
+            try:
+                archived = await run_tool_worker(
+                    resolve_archived, identity_agent_id, requested.strip().lstrip(_SKILL_NAME_MARKS)
+                )
+            except SkillAuthoringError, OSError:
+                return tool_failure(
+                    "skill_archive_unavailable",
+                    f"Skill '{requested}' was not loaded. Could not check the Skill Archive. "
+                    "Retry the read.",
+                )
             if archived is not None:
+                if archived.archived_at is None or archived.reason is None:
+                    return tool_failure(
+                        "skill_not_found",
+                        f"Skill '{archived.name}' is archived. Its history is unavailable. "
+                        "Call skill without arguments to list the available Skills.",
+                    )
                 # The Skill that holds the instructions now, after any later merges.
                 target = archived.holder
                 merged = (archived.holder_since or archived.archived_at)[:10]
@@ -789,7 +805,7 @@ def _is_loadable(
 def _archive_reason(archived: ArchivedSkill) -> str:
     if archived.reason == "absorbed" and archived.absorbed_into:
         return f"merged into Skill '{archived.absorbed_into}'"
-    return _ARCHIVE_REASONS.get(archived.reason or "", "deleted")
+    return _ARCHIVE_REASONS.get(archived.reason or "", "archived")
 
 
 def _not_found_message(

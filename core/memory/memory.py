@@ -177,10 +177,15 @@ class MemoryService:
         return self._scope_backend(scope).remove_matching(workspace, scope, old_text, writer=writer)
 
     def history(
-        self, workspace: Path, agent_id: str | None = None, *, project_id: str | None = None
+        self,
+        workspace: Path,
+        agent_id: str | None = None,
+        *,
+        project_id: str | None = None,
+        sync_scope: MemoryScope | None = None,
     ) -> list[MemoryRevision]:
         backend, owner_id = self._history_owner(agent_id, project_id)
-        return backend.history(workspace, owner_id)
+        return backend.history(workspace, owner_id, sync_scope=sync_scope)
 
     def entries_at(
         self,

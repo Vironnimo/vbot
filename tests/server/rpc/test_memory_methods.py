@@ -76,6 +76,68 @@ async def test_memory_crud_works_independently_of_prompt_mode(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+async def test_memory_replacement_merges_before_budget_and_keeps_the_survivor(
+    tmp_path: Path,
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    workspace = tmp_path / "agents" / "coder" / "workspace"
+    workspace.mkdir(parents=True)
+    state.runtime.agents.update("coder", workspace=str(workspace))
+    owner = {"agent_id": "coder", "scope": "agent"}
+    for text in ("A", "B" * 1600, "C" * 1600):
+        await rpc_result(state, "memory.add", **owner, content=text)
+    opened = await rpc_result(state, "memory.list", agent_id="coder")
+    saved = await rpc_result(
+        state,
+        "memory.replace",
+        **owner,
+        entry_id=1,
+        content="C" * 1600,
+        expected_scope_version=opened["scope_versions"]["agent"],
+    )
+    assert saved["merged_from"] == 1
+    assert saved["entry"]["id"] == 2 and saved["entry"] == saved["scopes"]["agent"][1]
+    assert saved["scopes"]["agent"][0]["content"] == "B" * 1600
+    restored = await rpc_result(
+        state, "memory.revert", agent_id="coder", revisions=[saved["revision"]]
+    )
+    assert restored["scopes"] == opened["scopes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("versioned", [True, False])
+async def test_memory_removal_is_confirmed_when_profile_refresh_fails(
+    tmp_path: Path, versioned: bool
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    workspace = tmp_path / "agents" / "coder" / "workspace"
+    workspace.mkdir(parents=True)
+    state.runtime.agents.update("coder", workspace=str(workspace))
+    owner = {"agent_id": "coder", "scope": "agent"}
+    for text in ("A", "B", "C"):
+        await rpc_result(state, "memory.add", **owner, content=text)
+    opened = await rpc_result(state, "memory.list", agent_id="coder")
+    profile = workspace / "USER.md"
+    profile.mkdir()
+    await rpc_error(state, "memory.remove", agent_id="coder", scope="user", entry_id=1)
+    params = {"expected_scope_version": opened["scope_versions"]["agent"]} if versioned else {}
+    removed = await rpc_result(state, "memory.remove", **owner, entry_id=1, **params)
+    assert removed["entry"]["content"] == "A" and removed["revision"] == 4
+    assert removed["refresh_required"] and "scopes" not in removed
+    assert resource_changes(state) == [_CODER_MEMORIES] * 4
+    await rpc_error(state, "memory.history", agent_id="coder")
+    await rpc_error(state, "memory.diff", agent_id="coder", **{"from": 1})
+    assert (await rpc_result(state, "memory.history", **owner))["total"] == 4
+    show = await rpc_result(state, "memory.show", agent_id="coder", revision=1)
+    delta = await rpc_result(state, "memory.diff", agent_id="coder", **{"from": 1, "to": 2})
+    assert show["scopes"]["agent"] == ["A"]
+    assert delta["changes"]["agent"] == [{"op": "added", "index": 1, "text": "B"}]
+    profile.rmdir()
+    current = await rpc_result(state, "memory.list", agent_id="coder")
+    assert [entry["content"] for entry in current["scopes"]["agent"]] == ["B", "C"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "same_text", [False, True], ids=["shifted-position", "identical-text-new-occurrence"]
 )
@@ -92,14 +154,11 @@ async def test_memory_editor_refuses_an_entry_number_from_a_changed_list(
     owner = {"agent_id": "coder", "scope": "agent"}
     for fact in ("A", "B") if same_text else ("A", "B", "C"):
         await rpc_result(state, "memory.add", **owner, content=fact)
-    if same_text:
-        await rpc_result(state, "memory.replace", **owner, entry_id=2, content="A")
     opened = await rpc_result(state, "memory.list", agent_id="coder")
     expected = opened["scope_versions"]["agent"]
-    await rpc_result(state, "memory.remove", **owner, entry_id=1)
+    await rpc_result(state, "memory.remove", **owner, entry_id=2 if same_text else 1)
     if same_text:
-        await rpc_result(state, "memory.add", **owner, content="C")
-        await rpc_result(state, "memory.replace", **owner, entry_id=2, content="A")
+        await rpc_result(state, "memory.add", **owner, content="B")
     changes_before = list(resource_changes(state))
     for method, fields in (("memory.replace", {"content": "B edited"}), ("memory.remove", {})):
         error = await rpc_error(
@@ -113,7 +172,7 @@ async def test_memory_editor_refuses_an_entry_number_from_a_changed_list(
     current = await rpc_result(state, "memory.list", agent_id="coder")
     await rpc_result(state, "memory.history", agent_id="coder")
     entries = [entry["content"] for entry in current["scopes"]["agent"]]
-    assert entries == [*(["A", "A"] if same_text else ["B", "C"]), "Outside edit."]
+    assert entries == [*(["A", "B"] if same_text else ["B", "C"]), "Outside edit."]
     await rpc_result(state, "memory.add", agent_id="coder", scope="user", content="Another scope")
     saved = await rpc_result(
         state,

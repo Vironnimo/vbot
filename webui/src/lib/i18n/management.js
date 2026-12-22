@@ -340,6 +340,9 @@ export default Object.freeze({
   'skills.archived.absorbed': 'Merged into {target} on {date}',
   'skills.archived.inactive': 'Retired as unused on {date}',
   'skills.archived.published': 'Made a global skill on {date}',
+  'skills.archived.unknown': 'Archived · reason unavailable',
+  'skills.archived.unavailable':
+    'Could not list the Skill Archive for {scopes}. Reload Skills to try again.',
   'skills.archived.restore': 'Restore',
   'skills.archived.purge': 'Delete permanently…',
   'skills.archived.purgeTitle': 'Delete “{name}” permanently?',

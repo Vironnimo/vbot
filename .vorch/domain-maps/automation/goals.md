@@ -109,6 +109,8 @@ goal with `restart` before any Run starts (`pause_after_restart`), except active
 `GoalService.execute_command` (`chat/commands.md`). It is unavailable in group
 conversations (user decision 2026-10-15).
 
+- A trailing `--max` or `--max=` without a number leaves the goal unchanged.
+  A mention inside the objective remains ordinary text.
 - `/goal <objective> [--max N]` sets or replaces the goal (`--max` 1 to 200,
   default 30, user decision 2026-10-15) and starts the first Run as a visible
   `user` Run: its message is the user's typed command

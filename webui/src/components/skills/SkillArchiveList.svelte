@@ -24,6 +24,7 @@
 
   let {
     items = [],
+    unavailableArchives = [],
     loading = false,
     loaded = false,
     filtersActive = false,
@@ -44,7 +45,7 @@
 </script>
 
 <div class="s-group-toolbar skills-results-meta" aria-live="polite">
-  {#if loaded}<span class="s-group-toolbar__meta"
+  {#if loaded && !unavailableArchives.length}<span class="s-group-toolbar__meta"
       >{items.length === 1
         ? t('skills.resultCountOne')
         : t('skills.resultCount', { count: items.length })}</span
@@ -59,11 +60,18 @@
   {/if}
 </div>
 <div class="skills-list">
+  {#if unavailableArchives.length}
+    <Banner variant="warn"
+      >{t('skills.archived.unavailable', {
+        scopes: unavailableArchives.join(', '),
+      })}</Banner
+    >
+  {/if}
   {#if loading && !loaded}
     <Banner variant="neutral" class="loading-delayed"
       >{t('skills.loading')}</Banner
     >
-  {:else if !items.length}
+  {:else if !items.length && !unavailableArchives.length}
     <EmptyState
       title={filtersActive ? t('skills.noMatches') : emptyTitle}
       description={filtersActive ? t('skills.noMatchesHelp') : emptyHelp}

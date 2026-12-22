@@ -182,6 +182,8 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `references/cron.md`: `--model ... and --thinking-effort ... override only this automation's Runs ...` through `changing one leaves the other unchanged.` | Teaches Run scope, supported effort values, inheritance and per-field clearing without making an Agent alter the user's Session settings or resend unrelated overrides. |
 | Agent `--project-memory`: `Use shared Memory from enabled Projects; independent of workspace Memory` | The Agent switch controls a separate scope, so selecting it with personal Memory off must remain understandable. |
 | Project `--memory`: `Allow Agents to use this Project's shared Memory.` and its omit rule | The Project switch gates Agent access while preserving entries and user editing; omission keeps defaults on create or the current switch on update. |
+| `Memory was saved. Reload the list before making another change.` and a same-target list command | A failed refresh after a saved edit must not lead to repeating a deletion at a shifted position. |
+| `Merged memory entry ... into entry ...` | The existing fact survives under the resulting position, which can differ from the addressed one. |
 | Memory target: `Identity Agent id, or Project id with --project` / `Select shared Project Memory for this id; the scope is project` | The same positional grammar supports all revision commands without confusing Project ids with Identity Agent ids. |
 | `Project Memory needs --project and scope project; personal Memory uses scope agent or user without --project. Nothing was changed.` | A conflicting owner/scope must be repaired before any RPC mutation rather than silently writing to another owner's Memory. |
 | `project_memory_enabled override must be true or false` | Team overrides have untyped positional input; other strings must not become truthy settings. |
@@ -225,6 +227,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `projects-sessions.md` and `agents.md` name Automations that block removal | Identifies the records to inspect when a Project or Agent remains in use. |
 | `channels.md`: `Automations with an email trigger can act on them.` | The absence of a Channel conversation does not exclude other mail handling. |
 | `Unloaded Skill packages (labels may be folder names):` / `Some Skill packages could not be loaded. Retry the read.` | Packages that failed during discovery appear separately, so the caller knows which documents may be missing. |
+| `Could not list the Skill Archive in ...` / `reason unknown` | A read failure must not be interpreted as an empty archive or a deletion. |
 | `Could not confirm whether ... exists in ...` | The folder name in a diagnostic does not establish whether the requested Skill is present. |
 | `Could not read SKILL.md for ...` / `Some Skill files could not be read. Retry the read.` | An unreadable document cannot be used as empty source for an edit. Unaffected files remain available in a scope read. |
 | `undo with: vbot skill revert <revision>...` retains the original target and scope. | Revision numbers belong to one Skill home on one server. |

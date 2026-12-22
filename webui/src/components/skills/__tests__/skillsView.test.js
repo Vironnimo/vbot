@@ -1752,6 +1752,31 @@ describe('Skills manager', () => {
     }
   });
 
+  it('keeps readable archives and distinguishes unknown history from a deletion', async () => {
+    archived = [
+      {
+        scope: 'global',
+        name: 'demo',
+        archive_id: 'demo_01',
+        archived_at: null,
+        reason: null,
+      },
+    ];
+    rpcMock.mockImplementation(async (method, params) =>
+      method === 'skill.inventory'
+        ? { ...snapshot(), unavailable_archives: ['agent:unreadable'] }
+        : defaultRpc(method, params),
+    );
+    await render();
+    collection('Archived');
+    const list = document.querySelector('.skills-list');
+    expect(list.textContent).toContain('agent:unreadable');
+    expect(list.querySelector('[data-archive-key]').textContent).toContain(
+      'demo',
+    );
+    expect(list.textContent).not.toContain('Deleted');
+  });
+
   it('lists archived Skills newest first and restores or permanently deletes them from their row', async () => {
     archived = [
       {

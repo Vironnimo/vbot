@@ -134,7 +134,7 @@ export function skillCollections(
       key: ARCHIVED_COLLECTION,
       label: t('skills.library.archived'),
       section: 'library',
-      count: archived.length,
+      count: archived?.length,
     },
     ...agentDisplayOrder(agents).map((agent) => ({
       key: `agent:${agent.id}`,

@@ -62,17 +62,20 @@ class SessionNotifications:
                 if through is not None
                 else _store_notifications.mark_runs_read(db, address, run_ids)
             )
-            activity = _store_runs._completion_activity(
-                db, int(_store_values._require_live(db, address)["session_key"])
-            )
-            return changed, _completion_activity_from_state(activity)
+            key = int(_store_values._require_live(db, address)["session_key"])
+            activity = _completion_activity_from_state(_store_runs._completion_activity(db, key))
+            if through is None:
+                activity["read_run_ids"] = (
+                    list(run_ids)
+                    if len(changed) == len(run_ids)
+                    else _store_notifications.confirmed_read_runs(db, key, run_ids)
+                )
+            return changed, activity
 
         changed, activity = self._store._execute_write(write, patience_s=ACTIVITY_WRITE_PATIENCE_S)
         for run_id in changed:
             self._read(address, run_id)
         activity["marked_read"] = bool(changed)
-        if through is None:
-            activity["read_run_ids"] = list(run_ids)
         return activity
 
     def schedule_activity(self, busy: Sequence[SessionAddress] = ()) -> dict[str, JsonObject]:

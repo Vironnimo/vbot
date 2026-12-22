@@ -472,6 +472,7 @@ def test_skill_inventory_prints_every_source_stale_share_and_diagnostic(
                     "archived_by": "human",
                 }
             ],
+            "unavailable_archives": ["agent:offline"],
             "stale_shared": [{"agent_id": "ghost", "name": "gone"}],
             "policy_diagnostics": ["policy file warning"],
         },
@@ -482,6 +483,7 @@ def test_skill_inventory_prints_every_source_stale_share_and_diagnostic(
     assert code == 0
     assert rpc.calls == [("skill.inventory", {})]
     for text in (
+        "agent:offline",
         "- librarian  Maintain the catalog  [agent]",
         "status: available; owner: assistant; shared_with: researcher; created_by: reflection; "
         "pinned: yes; last_used: 2026-09-30T08:00:00.000000Z (3 sessions)",

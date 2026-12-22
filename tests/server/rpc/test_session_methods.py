@@ -895,6 +895,14 @@ async def test_session_mark_read_through_leaves_later_and_other_results_unread(t
         assert await rpc_result(state, "session.notification_status", **target, run_id=run_id) == {
             "allowed": allowed
         }
+    selection = ["missing", "elsewhere", "later", "older"]
+    for expected in (True, False):
+        receipt = await rpc_result(state, "session.mark_read", **target, run_ids=selection)
+        assert receipt["read_run_ids"] == ["later", "older"]
+        assert receipt["marked_read"] is expected
+        assert sessions.summary(other)["local_unread_count"] == 1
+    missing = await rpc_result(state, "session.mark_read", **target, run_ids=selection[:2])
+    assert missing["read_run_ids"] == [] and missing["marked_read"] is False
 
 
 @pytest.mark.asyncio

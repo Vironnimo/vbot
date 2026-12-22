@@ -17,6 +17,7 @@
     inventory,
     schedule,
     archived,
+    archiveIncomplete = false,
     agents,
     projects,
     actions,
@@ -124,7 +125,10 @@
       t('skills.overview.created'),
       measured ? inventory.filter((entry) => entry.created_30d).length : null,
     )}
-    {@render metric(t('skills.library.archived'), archived.length)}
+    {@render metric(
+      t('skills.library.archived'),
+      archiveIncomplete ? null : archived.length,
+    )}
   </dl>
   <div class="skills-overview__columns">
     <div class="skills-overview__column">

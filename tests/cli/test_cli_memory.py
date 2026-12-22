@@ -203,6 +203,7 @@ def test_memory_remove_runs_without_confirmation_and_links_the_recorded_revision
 ) -> None:
     deleted = {"id": 1, "scope": "agent", "content": "Keep"}
     rpc.reply("memory.remove", {**memory_response(entry=deleted), "revision": 7})
+    rpc.reply("memory.remove", {"entry": deleted, "revision": 8, "refresh_required": True})
 
     code, out, _err = run_cli("memory", "remove", "assistant", "1")
 
@@ -210,6 +211,22 @@ def test_memory_remove_runs_without_confirmation_and_links_the_recorded_revision
     assert rpc.methods == ["memory.remove"]
     assert "Next: vbot memory show assistant 7 --host" in out and "--port 8420" in out
     assert "memory revert" not in out
+
+    code, out, _err = run_cli("memory", "remove", "assistant", "1")
+    assert code == 0
+    assert "Next: vbot memory list assistant --host" in out and "--port 8420" in out
+    assert "memory remove" not in out
+
+
+def test_memory_replace_accepts_a_different_id_only_for_a_confirmed_merge(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    result = memory_response(entry={"id": 2, "scope": "agent", "content": "Blue"})
+    args = ("memory", "replace", "assistant", "1", "--content", "Blue")
+    rpc.reply("memory.replace", result)
+    rpc.reply("memory.replace", {**result, "merged_from": 1})
+    assert run_cli(*args)[0] == 1
+    assert run_cli(*args)[0] == 0
 
 
 @pytest.mark.parametrize(

@@ -742,6 +742,8 @@ def test_entry_id_correction_targets_the_rendered_entry(workspace: Path, action:
     message = failure(one(workspace, call), "invalid_arguments")
     assert files(workspace)[0] == "- - Blue note\n- Blue note\n"
     correction, _ = json.JSONDecoder().raw_decode(message[message.index("{") :])
+    failure(one(workspace, {**correction, "old_text": "- Blue note"}), "memory_ambiguous")
+    assert files(workspace)[0] == "- - Blue note\n- Blue note\n"
     content(one(workspace, correction))
     expected = "- Updated\n" if action == "replace" else ""
     assert files(workspace) == (expected + "- Blue note\n", USER)

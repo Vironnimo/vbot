@@ -536,9 +536,13 @@ async def test_goal_commands_pause_resume_and_clear(harness: _Harness) -> None:
     await harness.command("Write the migration")
     await harness.settle()
 
-    assert await harness.command("--max 0") == "Use --max with a number from 1 to 200."
     assert await harness.command("pause") == "Goal paused. Resume it with /goal resume."
     assert harness.goal()["pause_reason"] == "user"
+    paused = dict(harness.goal())
+    starts = list(harness.loop.started)
+    for invalid in ("--max 0", "--max", "--max=", "Summarize --max ", "Summarize --max= "):
+        assert await harness.command(invalid) == "Use --max with a number from 1 to 200."
+        assert harness.goal() == paused and harness.loop.started == starts
     # The user paused it and knows; the Agent gets no pause note, only the row shows it.
     assert not any(note.startswith("The goal was paused") for note in harness.notes())
     assert harness.rows()[-1] == {"event": "paused", "reason": "user"}

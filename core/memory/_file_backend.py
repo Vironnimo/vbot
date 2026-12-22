@@ -233,11 +233,14 @@ class FilePinnedMemoryBackend:
             entries = self._read_synced(path, validated_scope, writer, expected_scope_version)
             index = _entry_index(entry_id, entries)
             normalized = _normalize_entry_content(content)
-            before = list(entries)
-            entries[index] = normalized
-            _enforce_scope_budget(validated_scope, entries, _total(before))
-            revision = self._commit(path, validated_scope, "replaced", before, entries, writer)
-            return MemoryEntry(entry_id, validated_scope, normalized, revision)
+            change = self._replace(path, validated_scope, entries, index, normalized, writer)
+            return MemoryEntry(
+                entries.index(normalized) + 1 if change.merged else entry_id,
+                validated_scope,
+                normalized,
+                change.revision,
+                merged_from=entry_id if change.merged else None,
+            )
 
     def remove_entry(
         self,
@@ -287,33 +290,39 @@ class FilePinnedMemoryBackend:
         with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             index = _single_match(validated_scope, entries, old_text)
-            previous = entries[index]
-            revision = None
-            merged = normalized != previous and normalized in entries
-            if normalized != previous:
-                before = list(entries)
-                if merged:
-                    entries.pop(index)
-                else:
-                    entries[index] = normalized
-                _enforce_scope_budget(validated_scope, entries, _total(before))
-                revision = self._commit(
-                    path,
-                    validated_scope,
-                    "replaced",
-                    before,
-                    entries,
-                    writer,
-                    removed_index=index if merged else None,
-                )
-            return MemoryTextChange(
-                validated_scope,
-                previous,
-                normalized,
-                revision,
-                merged=merged,
-                usage=_scope_usage(validated_scope, entries),
+            return self._replace(path, validated_scope, entries, index, normalized, writer)
+
+    def _replace(
+        self,
+        path: Path,
+        scope: MemoryScope,
+        entries: list[str],
+        index: int,
+        normalized: str,
+        writer: MemoryWriter,
+    ) -> MemoryTextChange:
+        previous = entries[index]
+        revision = None
+        merged = normalized != previous and normalized in entries
+        if normalized != previous:
+            before = list(entries)
+            if merged:
+                entries.pop(index)
+            else:
+                entries[index] = normalized
+            _enforce_scope_budget(scope, entries, _total(before))
+            revision = self._commit(
+                path,
+                scope,
+                "replaced",
+                before,
+                entries,
+                writer,
+                removed_index=index if merged else None,
             )
+        return MemoryTextChange(
+            scope, previous, normalized, revision, merged=merged, usage=_scope_usage(scope, entries)
+        )
 
     def remove_matching(
         self,
@@ -342,17 +351,21 @@ class FilePinnedMemoryBackend:
                 usage=_scope_usage(validated_scope, entries),
             )
 
-    def history(self, workspace: Path, agent_id: str) -> list[MemoryRevision]:
+    def history(
+        self, workspace: Path, agent_id: str, *, sync_scope: MemoryScope | None = None
+    ) -> list[MemoryRevision]:
         """Return every revision of the Agent's Memory, oldest first.
 
-        Changes made to the files since the last Memory operation are recorded
-        first, so the list ends with the current state.
+        Observe outside edits for the requested scopes, retaining the owner's
+        complete log for cursor positions and duplicate revision detection.
         """
         history = self._require_history(agent_id)
         with self._scope_locks(workspace), history.owner_lock(agent_id):
             pending = self._pending(history, agent_id)
             if pending is None:
                 for scope in self._scopes:
+                    if sync_scope is not None and scope != sync_scope:
+                        continue
                     path = self._path(workspace, scope)
                     history.sync(agent_id, scope, _read_entries(path), path)
             return self._settled_revisions(history, agent_id, pending)
@@ -361,7 +374,11 @@ class FilePinnedMemoryBackend:
         self, workspace: Path, agent_id: str, revision_id: int | None
     ) -> dict[MemoryScope, list[str]]:
         """Return each scope's entries after *revision_id*, or the current ones for ``None``."""
-        revisions = self.history(workspace, agent_id)
+        revisions = (
+            self.history(workspace, agent_id)
+            if revision_id is None
+            else self.recorded_revisions(agent_id)
+        )
         if revision_id is not None:
             _require_revisions(revisions, [revision_id])
         replayed = state_at(revisions, revision_id)
@@ -371,7 +388,11 @@ class FilePinnedMemoryBackend:
         self, workspace: Path, agent_id: str, from_id: int, to_id: int | None = None
     ) -> dict[MemoryScope, tuple[MemoryChange, ...]]:
         """Describe how each scope changed from *from_id* to *to_id* (current for ``None``)."""
-        revisions = self.history(workspace, agent_id)
+        revisions = (
+            self.history(workspace, agent_id)
+            if to_id is None
+            else self.recorded_revisions(agent_id)
+        )
         _require_revisions(revisions, [from_id] if to_id is None else [from_id, to_id])
         before = state_at(revisions, from_id)
         after = state_at(revisions, to_id)
@@ -1097,6 +1118,9 @@ def match_memory_entries(entries: Sequence[str], old_text: str) -> list[int]:
     else:
         fragment = _copied_fragment(locator)
         copied = _locator_matches(entries, fragment) if fragment else []
+        if bullet:
+            # An unquoted dash can be part of the stored fact itself.
+            copied.extend(_locator_matches(entries, shown.strip()))
     # Literal text can itself describe an escape. A fragment with distinct
     # readings cannot choose between them, even if one is a whole entry.
     return sorted(set(copied).union(_locator_matches(entries, locator)))
