@@ -320,9 +320,19 @@ class Transcript(ScrollView, can_focus=True):
         known = {row.key: row for row in self._rows}
         heights = self.view.row_heights
         rows: list[_Row] = []
+        gaps: set[tuple[str, str]] = set()
         for item in items:
             key = str(item["id"])
             row = known.get(key)
+            if item.get("type") == "history_gap":
+                gaps.add((str(item.get("run_id")), str(item.get("before"))))
+            if (
+                key in self.view.expanded_rows
+                and item.get("type") == "tool_call"
+                and item.get("rawTruncated")
+                and (row is None or row.item is not item)
+            ):
+                self.post_message(self.LoadToolCall(item))
             if row is None:
                 row = _Row(key, item)
                 cached = heights.get(key)
@@ -332,6 +342,8 @@ class Transcript(ScrollView, can_focus=True):
                 # does not jump before it is painted again.
                 row.item, row.lines, row.text, row.exact = item, None, None, False
             rows.append(row)
+        # A later snapshot can reintroduce a gap we already paged through.
+        self._requested_gaps.intersection_update(gaps)
         for index, row in enumerate(rows):
             row.gap = self._gap(rows[index - 1] if index else None, row)
         self._rows = rows
