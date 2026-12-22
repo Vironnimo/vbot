@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from core.models.pricing import TokenPricing, nonnegative_amount, price_usage, project_cost
-from core.providers._opencode_usage import opencode_usage
-from core.usage import normalize_request_usage
+from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
+from core.usage import normalize_request_usage, request_token_count
 
 
 def has_only_decision_output(capabilities: Any) -> bool:
@@ -34,7 +34,12 @@ def pricing_for_decision(model: Any | None) -> TokenPricing | None:
     return None
 
 
-def price_decision_usage(usage: Mapping[str, Any], pricing: TokenPricing | None) -> dict[str, Any]:
+def price_decision_usage(
+    usage: Mapping[str, Any],
+    pricing: TokenPricing | None,
+    *,
+    raw_usage: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Copy measured Usage with an explicit, honestly sourced cost snapshot.
 
     Both raw observers and validated results use this boundary: native cache
@@ -42,7 +47,8 @@ def price_decision_usage(usage: Mapping[str, Any], pricing: TokenPricing | None)
     Unknown task prices explicitly prevent the ledger's general Chat-price
     fallback. A finite Provider-reported charge remains authoritative.
     """
-    result: dict[str, Any] = {**usage, **opencode_usage(usage)}
+    raw = raw_usage if raw_usage is not None else usage
+    result: dict[str, Any] = {**usage, **opencode_usage(raw)}
     result.pop("request_token_parts", None)
     for details_key, wire_name, canonical_name in (
         ("input_tokens_details", "cached_tokens", "cache_read_tokens"),
@@ -53,6 +59,18 @@ def price_decision_usage(usage: Mapping[str, Any], pricing: TokenPricing | None)
         if isinstance(details, Mapping) and canonical_name not in result and wire_name in details:
             result[canonical_name] = details[wire_name]
     result = normalize_request_usage(result)
+    # Observer snapshots precede validation. Invalid native counters must
+    # neither reach arithmetic nor block a valid Console measurement.
+    for field in (
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "reasoning_tokens",
+    ):
+        if field in result and request_token_count(result[field]) is None:
+            result.pop(field)
+    apply_opencode_tokens(result, raw)
     reported = nonnegative_amount(result.get("reported_cost_usd"))
     if reported is None:
         reported = nonnegative_amount(result.get("cost"))

@@ -742,7 +742,13 @@ def content_refusal(
 
     if not 400 <= response.status_code < 500:
         return None
-    return content_refusal_in(_response_error(response, json_document))
+    payload = (json_document or _TaskJsonDocument.decode(response)).payload
+    if not isinstance(payload, Mapping):
+        return None
+    refusal = content_refusal_in(payload.get("error"))
+    if refusal is not None and isinstance(usage := payload.get("usage"), Mapping):
+        refusal.task_usage = usage
+    return refusal
 
 
 def content_refusal_in(error: Any) -> ProviderContentRefusedError | None:

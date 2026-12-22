@@ -357,6 +357,8 @@ class ProviderContentRefusedError(ProviderError):
     failure_class = "refused"
 
     code = "generation_refused"
+    # Native counters for task wires that return refusals as a normal result.
+    task_usage: Mapping[str, Any] | None = None
 
     def __init__(self, reason: str | None = None) -> None:
         self.reason = reason

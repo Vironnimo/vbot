@@ -13,7 +13,6 @@ import httpx
 from core.model_tasks.decision_pricing import price_decision_usage
 from core.model_tasks.decision_profile import DecisionProfile
 from core.model_tasks.decision_types import DecisionError, validate_answers, wire_questions
-from core.providers._opencode_usage import opencode_usage
 from core.providers.errors import ProviderContentRefusedError
 from core.providers.task_client import (
     DEFAULT_TASK_REQUEST_RETRY_POLICY,
@@ -177,11 +176,11 @@ class ProviderDecisionClient(ProviderTaskClient):
                 before_send=before_send,
                 parse=lambda response: _parse(response, questions, profile, ids, self._model_id),
             )
-        except ProviderContentRefusedError:
+        except ProviderContentRefusedError as exc:
             if profile.wire.protocol != "google_decisions":
                 raise
             # Google's input filter declined the shared input, so every question.
-            return _refused(questions, self._model_id, None, profile)
+            return _refused(questions, self._model_id, _google_usage(exc.task_usage), profile)
 
     @override
     async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
@@ -227,9 +226,9 @@ def _parse(
                 else None
             )
     result = validate_answers(payload, questions)
-    if isinstance(raw_usage := payload.get("usage"), Mapping):
-        result["usage"].update(opencode_usage(raw_usage))
-    result["usage"] = price_decision_usage(result["usage"], profile.pricing)
+    result["usage"] = price_decision_usage(
+        result["usage"], profile.pricing, raw_usage=payload.get("usage")
+    )
     return result
 
 
