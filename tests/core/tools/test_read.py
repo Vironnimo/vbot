@@ -1429,17 +1429,32 @@ async def test_word_formulas_keep_fraction_bars_and_mark_unsupported_structures(
     tmp_path: Path,
 ) -> None:
     ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+    def run(text: str) -> str:
+        return f"<m:r><m:t>{text}</m:t></m:r>"
+
+    def fraction(numerator: str) -> str:
+        return f"<m:f><m:num>{numerator}</m:num><m:den>{run('10')}</m:den></m:f>"
+
+    part = fraction(run("3"))
+    cases = [
+        (part, "3/10"),
+        (fraction(run("a+b")), "(a+b)/10"),
+        (run("2") + part, "2 (3/10)"),
+        (part + run("x"), "(3/10) x"),
+        (part + part, "(3/10) (3/10)"),
+        (fraction(run("2") + part), "(2 (3/10))/10"),
+        (run("1") + run("2+") + part, "12+3/10"),
+    ]
     body = "".join(
         f'<w:p><w:r><w:t>Scale: </w:t></w:r><m:oMath xmlns:m="{ns}">'
-        f"<m:f><m:num><m:r><m:t>{value}</m:t></m:r></m:num>"
-        "<m:den><m:r><m:t>10</m:t></m:r></m:den></m:f></m:oMath>"
-        "<w:r><w:t> mm</w:t></w:r></w:p>"
-        for value in ("3", "a+b")
+        f"{formula}</m:oMath><w:r><w:t> mm</w:t></w:r></w:p>"
+        for formula, _ in cases
     )
     path = tmp_path / "scale.docx"
     path.write_bytes(docx_bytes(body))
     result = await read(tmp_path, {"path": path.name})
-    assert content(result).endswith("Scale: 3/10 mm\nScale: (a+b)/10 mm")
+    assert content(result).endswith("\n".join(f"Scale: {text} mm" for _, text in cases))
     assert "note" not in result["data"]
     path.write_bytes(docx_bytes(body.replace("m:f>", "m:rad>")))
     partial = await read(tmp_path, {"path": path.name, "pattern": "310"})
