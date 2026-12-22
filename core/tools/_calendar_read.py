@@ -29,7 +29,7 @@ from core.tools._calendar_arguments import (
 )
 from core.tools._calendar_pages import CalendarPage, Position, Record, catalog_identity
 from core.tools.tools import JsonObject, tool_success
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_schedule_datetime
 
 
 class _CalendarRead:
@@ -361,7 +361,7 @@ def _bound(arguments: JsonObject, name: str, zone: tzinfo) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        moment = datetime.fromisoformat(value.strip())
+        moment = parse_schedule_datetime(value.strip())
     except ValueError:
         raise _not_a_time(arguments, name) from None
     return (moment if moment.tzinfo else moment.replace(tzinfo=zone)).astimezone(UTC)

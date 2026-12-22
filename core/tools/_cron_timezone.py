@@ -35,6 +35,7 @@ from core.tools._named_zones import (
     server_text,
     unclear_local_time,
 )
+from core.utils.timestamps import parse_schedule_datetime
 
 _CRON_STAND_IN = "<five cron fields in server time>"
 _WEEKDAY_NAMES = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
@@ -139,7 +140,7 @@ def _moment_in_zone(
 ) -> tuple[dict[str, Any], str | None]:
     text = schedule.strip()
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = parse_schedule_datetime(text)
     except ValueError:
         # The schedule parser explains the form; a time zone cannot fix it.
         return arguments, None

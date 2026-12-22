@@ -55,7 +55,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_schedule_datetime
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
@@ -772,7 +772,7 @@ def _check_event_times(arguments: JsonObject) -> None:
         if not isinstance(value, str):
             continue
         try:
-            datetime.fromisoformat(value.strip())
+            parse_schedule_datetime(value.strip())
         except ValueError:
             raise _not_a_time(arguments, name) from None
 

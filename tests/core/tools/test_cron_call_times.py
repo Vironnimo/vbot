@@ -359,17 +359,38 @@ def test_local_time_in_another_zone_converts_exactly(tool: CronTool) -> None:
     ) in text
 
 
-def test_offset_timestamp_in_its_own_zone_passes(tool: CronTool) -> None:
+@pytest.mark.parametrize(
+    ("offset", "zone", "utc_time"),
+    [("-05:00", "America/New_York", "14:00"), ("+05:45", "+05:45", "03:15")],
+)
+def test_offset_timestamp_in_its_own_zone_passes(
+    tool: CronTool, offset: str, zone: str, utc_time: str
+) -> None:
     job, _text = tool.created(
         {
             "action": "create",
             "prompt": JOB_PROMPT,
-            "schedule": "2030-01-01T09:00:00-05:00",
-            "timezone": "America/New_York",
+            "schedule": f"2030-01-01T09:00:00{offset}",
+            "timezone": zone,
         },
     )
 
-    assert job.run_at == "2030-01-01T14:00:00+00:00"
+    assert job.run_at == f"2030-01-01T{utc_time}:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"schedule": "2030-07-01T10:00+05:75"},
+        {"schedule": "2030-07-01T10:00+0575", "timezone": "+06:15"},
+        {"schedule": "2030-07-01T10:00-03:60", "timezone": "UTC"},
+    ],
+)
+def test_invalid_timestamp_offset_is_not_a_choice_of_instants(
+    tool: CronTool, fields: dict[str, str]
+) -> None:
+    message = tool.refused({"action": "create", "prompt": JOB_PROMPT, **fields})
+    assert "is not valid" in message
 
 
 @pytest.mark.parametrize("server", ["Europe/Berlin", "America/New_York", "US/Eastern"])

@@ -52,6 +52,8 @@ the existing imports for the handler and time-zone reader.
 
 ## Time zones
 
+Cron and Calendar use the same date-time parser for scheduled times. Offset minute and second fields must be below 60, including in compact offsets. Invalid values cannot be normalized into a different instant or offered as a valid time-zone choice.
+
 Jobs store no zone of their own (a per-job zone would change the persisted format). Event jobs drop a sent zone: they follow their event's occurrences. Webhook jobs drop it too: they keep no time. `_cron_timezone.zoned_schedule` reads a named zone against the server zone and executes only when every fire lands on the instant the named zone means. `_named_zones` finds the exact instants at which each zone changes its UTC offset over the coming year (hourly scan, bisected to the second, cached per zone and day); the difference between server and named time is read now and just after each such change, never sampled. The scheduler steps server wall-clock time (a skipped fire moves past the gap, a repeated hour fires once), so a conversion is exact only when that difference is constant all year: then both zones skip and repeat at the same instants.
 
 - the server zone (by key, or a difference of zero all year) on an offset-free schedule, or any zone on a relative schedule: dropped;

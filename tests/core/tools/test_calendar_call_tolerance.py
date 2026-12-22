@@ -579,6 +579,8 @@ def test_calls_with_different_readings_are_refused_with_the_corrected_call(
 def test_when_and_start_must_describe_the_same_time_before_writing(tool: CalendarTool) -> None:
     create = {"action": "create", "title": "Call", "when": "2030-01-03T11:00"}
     tool.refused({**create, "start": "2030-01-04T11:00"})
+    tool.refused({**create, "when": "2030-01-03T11:00+05:75", "start": "2030-01-03T11:00+06:15"})
+    tool.refused({**create, "when": "2030-01-03T11:00+05:75"})
     tool.succeeded(create)
     event = tool.only_event()
     assert event.start == "2030-01-03T11:00:00"

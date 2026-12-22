@@ -58,7 +58,7 @@ from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
 from core.settings import is_valid_agent_id, is_valid_project_id
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_schedule_datetime
 
 ScheduleType = Literal["cron", "interval", "once", "event", "webhook", "email", "task", "startup"]
 
@@ -1603,7 +1603,7 @@ def _parse_iso_datetime(value: str, *, field_name: str, allow_naive: bool) -> da
         raise CronJobValidationError(f"{field_name} must be a non-empty ISO 8601 timestamp")
 
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = parse_schedule_datetime(value)
     except ValueError as error:
         raise CronJobValidationError(f"{field_name} must be a valid ISO 8601 timestamp") from error
 
