@@ -60,8 +60,9 @@ export function createDesktopBadge(context) {
       document.removeEventListener('visibilitychange', update);
       window.removeEventListener('focus', update);
       window.removeEventListener('blur', update);
-      // The page stops counting (it lost its access to the server).
-      if (sent || sending) {
+      // A failed update can leave an older count on the Desktop. Clear it
+      // whenever this page used the bridge. flush skips a confirmed zero.
+      if (wanted !== null) {
         wanted = 0;
         void flush();
       }

@@ -84,13 +84,20 @@ describe('Desktop taskbar badge', () => {
     expect(setDesktopTaskbarBadge).toHaveBeenCalledTimes(3);
   });
 
-  it('removes the badge when the page stops counting', async () => {
-    harness = createBadgeHarness({ attended: 2 });
-    await settle();
-    harness.dispose();
-    harness = null;
-    expect(setDesktopTaskbarBadge).toHaveBeenLastCalledWith(0);
-  });
+  it.each([true, false])(
+    'removes the badge on disposal after an update succeeds: %s',
+    async (success) => {
+      harness = createBadgeHarness({ attended: 2 });
+      await settle();
+      if (!success)
+        setDesktopTaskbarBadge.mockRejectedValueOnce(new Error('bridge gone'));
+      harness.counts.attended = 4;
+      await settle();
+      harness.dispose();
+      harness = null;
+      expect(setDesktopTaskbarBadge.mock.calls).toEqual([[2], [4], [0]]);
+    },
+  );
 
   it('clears a pending badge after disposal instead of publishing a queued count', async () => {
     const call = Promise.withResolvers();

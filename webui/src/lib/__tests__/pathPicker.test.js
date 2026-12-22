@@ -345,4 +345,18 @@ describe('createListingCache', () => {
       'Maß',
     ]);
   });
+
+  it('uses the longest complete prefix when concurrent listings differ', async () => {
+    const listing = { entries: [dir('Alpen')] };
+    const cache = createListingCache(
+      vi
+        .fn()
+        .mockResolvedValueOnce({ entries: [] })
+        .mockResolvedValueOnce(listing),
+    );
+    const list = (prefix) => cache.list({ path: '/home', prefix });
+    await Promise.all([list('a'), list('al')]);
+    await expect(list('al')).resolves.toBe(listing);
+    await expect(list('alp')).resolves.toBe(listing);
+  });
 });

@@ -476,16 +476,35 @@ async def test_find_reads_a_pipe_between_words_as_alternatives(
 
 @pytest.mark.asyncio
 async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path, monkeypatch):
-    page = "Milk* costs 5. Token` is active.\n\n**Tea** costs 4. `*Text*` is code."
+    page = (
+        "# *Menu\nMilk* costs 5. Token` is active.\n\n"
+        "- *Menu\n- Cake* costs 3.\n\n1. *Menu\n2. Bread* costs 2.\n\n"
+        "*Menu\n  \t\nJam* costs 1.\n\n"
+        "A *fresh\nMint* costs 2. **Tea** costs 4. `*Text*` is code."
+    )
     install_http_get(
         monkeypatch,
         lambda url: make_result(text=page, url=url, headers={"content-type": "text/markdown"}),
     )
     tool, context = web_fetch_registry(), make_context(tmp_path)
     ref = (await tool.dispatch(context, {"url": "https://example.com/menu"}))["data"]["ref"]
-    for term in ("Milk* costs", "Token` is active", "Tea costs", "*Text* is code"):
+    for term in (
+        "Milk* costs",
+        "Token` is active",
+        "fresh Mint costs",
+        "Tea costs",
+        "*Text* is code",
+    ):
         assert "shown" in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
-    for term in ("Milk costs", "Token is active", "Tea* costs", "Text is code"):
+    for term in (
+        "Milk costs",
+        "Cake costs",
+        "Bread costs",
+        "Jam costs",
+        "Token is active",
+        "Tea* costs",
+        "Text is code",
+    ):
         assert "shown" not in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
 
 
