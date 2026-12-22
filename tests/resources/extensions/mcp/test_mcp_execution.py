@@ -111,26 +111,15 @@ async def test_schema_change_before_transmission_never_sends_prepared_call(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tool", "operation"])
-@pytest.mark.parametrize("failure", ["storage", "media"])
 async def test_result_preparation_failure_preserves_completed_call_state(
-    context_service, host, monkeypatch, kind, failure
+    context_service, host, monkeypatch, kind
 ):
-    service, registry, runner, calls = context_service
-    if failure == "storage":
+    service, registry, _runner, calls = context_service
 
-        async def unavailable(*args, **kwargs):
-            raise OSError("test-owned-storage-failure")
+    async def unavailable(*args, **kwargs):
+        raise OSError("test-owned-storage-failure")
 
-        monkeypatch.setattr(service.content, "present", unavailable)
-    else:
-
-        async def malformed(operation, arguments, invocation_context=None):
-            calls.append((operation, arguments))
-            return {
-                "content": [{"type": "image", "mimeType": "image/png", "data": "invalid base64"}]
-            }
-
-        monkeypatch.setattr(runner, "invoke", malformed)
+    monkeypatch.setattr(service.content, "present", unavailable)
     if kind == "tool":
         target, arguments = await tool_target(registry, host), {"value": "sentinel"}
     else:
@@ -139,13 +128,10 @@ async def test_result_preparation_failure_preserves_completed_call_state(
 
     result = await _call(registry, host, target, arguments)
 
-    detail = {
-        "storage": "OSError: test-owned-storage-failure",
-        "media": "Error: Only base64 data is allowed",
-    }[failure]
     assert model_text(result) == (
         "Error (mcp_result_unavailable): The MCP server answered, but vBot could not save or "
-        f"prepare its answer: {detail}. The call ran, and whether it succeeded is unknown. "
+        "prepare its answer: OSError: test-owned-storage-failure. The call ran, "
+        "and whether it succeeded is unknown. "
         "Before you repeat a call that changes something, check the application's current "
         "state. A call that only reads is safe to repeat."
     )

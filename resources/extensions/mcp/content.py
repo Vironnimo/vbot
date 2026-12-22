@@ -160,8 +160,14 @@ class ContentStore:
             return
         field = self._binary_field(value, resource=resource)
         if field is not None:
-            encoded = value[field]
-            raw = base64.b64decode(encoded, validate=True)
+            try:
+                raw = base64.b64decode(value[field], validate=True)
+            except ValueError:
+                # One unreadable item does not cost the rest of the answer.
+                value.pop(field)
+                value["content_omitted"] = True
+                value["media_delivery_error"] = "The MCP server sent data that is not valid base64"
+                return
             media_type = value.get("mimeType", "application/octet-stream")
             suffix = mimetypes.guess_extension(media_type) or ".bin"
             filename = f"{new_id('mcp')}{suffix}"
