@@ -18,6 +18,7 @@ import {
   reflectionTaskRows,
   reflectionUndoErrorText,
   runChangeStats,
+  runsChangeStats,
   runFooterDetails,
   runSpanGroups,
   runFooterNotice,
@@ -551,6 +552,21 @@ describe('change statistics', () => {
 
   it.each([
     [
+      'literal POSIX backslashes distinct from subdirectories',
+      [lines('/home/a\\b.txt', 1, 0), lines('/home/a/b.txt', 1, 0)],
+      ['/', 'home'],
+      [
+        ['', 1, 0, [['a\\b.txt', 1, 0]]],
+        ['a', 1, 0, [['b.txt', 1, 0]]],
+      ],
+    ],
+    [
+      'a Windows network share',
+      [lines('\\\\host\\share\\b.txt', 1, 0)],
+      ['\\', '\\', 'host\\', 'share'],
+      [['', 1, 0, [['b.txt', 1, 0]]]],
+    ],
+    [
       'Windows paths grouped by folder below their shared directory',
       [
         lines('C:\\game\\src\\actors\\player.gd', 4, 1),
@@ -644,6 +660,20 @@ describe('change statistics', () => {
       added: 9,
       removed: 3,
       unlisted: 204,
+    });
+  });
+
+  it('bounds distinct files when unnamed changes may overlap across Runs', () => {
+    const paths = Array.from({ length: 200 }, (_, index) => String(index));
+    const run = { changeStats: { files: 201, paths, added: 201, removed: 0 } };
+    const span = runsChangeStats([run, run]);
+    expect(changeStatsParts(span)[0].text).toContain('201–202');
+    expect(changeStatsLabel(span)).toContain('201–202');
+    expect(changedFilesCard(span)).toMatchObject({
+      title: t('chat.changeStats.filesMany', { count: '201–202' }),
+      added: 402,
+      unlistedMinimum: 1,
+      unlisted: 2,
     });
   });
 });

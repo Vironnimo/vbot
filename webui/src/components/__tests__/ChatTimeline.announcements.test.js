@@ -63,6 +63,9 @@ describe('ChatTimeline announcements', () => {
     expect(document.querySelector('.messages').hasAttribute('aria-live')).toBe(
       false,
     );
+    props.transientCards = [{ id: 'first', text: 'Model: test' }];
+    flushSync();
+    expect(announced()).toBe('Model: test');
     // The displayed Session's History arriving is not news.
     loadHistory(sessionState, [], {
       items: historyTurns(3, { firstSequence: 100 }),
@@ -71,7 +74,7 @@ describe('ChatTimeline announcements', () => {
     expect(document.querySelectorAll('[data-timeline-item-id]')).toHaveLength(
       6,
     );
-    expect(announced()).toBe('');
+    expect(announced()).toBe('Model: test');
 
     applyTimelineEvent(sessionState, 'timeline_snapshot', {
       run_id: 'run-new',
@@ -87,7 +90,7 @@ describe('ChatTimeline announcements', () => {
       ],
     });
     flushSync();
-    expect(announced()).toBe('');
+    expect(announced()).toBe('Model: test');
 
     applyTimelineEvent(sessionState, 'timeline_snapshot', {
       run_id: 'run-new',
@@ -99,13 +102,17 @@ describe('ChatTimeline announcements', () => {
         ),
         assistantRun(
           'run-new',
-          [outputItem('The **timeline** now mounts `visible` rows.')],
+          [
+            outputItem('The **time', { id: 'prefix', interrupted: true }),
+            outputItem('line** costs 1', { id: 'amount', interrupted: true }),
+            outputItem('25 `Euros`.', { finalAnswer: true }),
+          ],
           { status: 'completed' },
         ),
       ],
     });
     flushSync();
-    expect(announced()).toBe('The timeline now mounts visible rows.');
+    expect(announced()).toBe('The timeline costs 125 Euros.');
 
     props.transientCards = [
       { id: 'card-status', text: 'Model: fake', anchorId: 'gone' },
