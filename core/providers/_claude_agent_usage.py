@@ -24,8 +24,7 @@ class ClaudeAgentUsage:
 
     def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self._clock = clock
-        self._windows: dict[str, UsageWindow] = {}
-        self._observed_at: datetime | None = None
+        self._windows: dict[str, tuple[UsageWindow, datetime]] = {}
         self._lock = Lock()
 
     def observe(self, info: object) -> None:
@@ -46,8 +45,8 @@ class ClaudeAgentUsage:
                 and (window := _window(window_type, entry)) is not None
             }
             with self._lock:
-                self._windows = windows
-                self._observed_at = self._now() if windows else None
+                now = self._now()
+                self._windows = {key: (window, now) for key, window in windows.items()}
             return
         window_type = info.get("rate_limit_type") or info.get("rateLimitType")
         if not _known(window_type, info.get("status")):
@@ -59,29 +58,27 @@ class ClaudeAgentUsage:
                 # observation's percentage, even when its label stayed unchanged.
                 self._windows.pop(window_type, None)
             else:
-                self._windows[window_type] = window
-                self._observed_at = self._now()
+                self._windows[window_type] = window, self._now()
 
     def age_seconds(self) -> float | None:
-        """Seconds since the last measured observation; None when nothing is observed."""
-        with self._lock:
-            observed_at = self._observed_at if self._windows else None
+        """Age of the oldest active measurement, or None when no window remains."""
+        observed_at, _ = self.observation()
         return None if observed_at is None else (self._now() - observed_at).total_seconds()
 
     def observation(self) -> tuple[datetime | None, tuple[UsageWindow, ...]]:
         """Read fresh immutable facts and their measurement time together."""
         now = self._now()
         with self._lock:
-            for window_type, window in tuple(self._windows.items()):
+            for window_type, (window, _) in tuple(self._windows.items()):
                 if window.reset_at is not None and datetime.fromisoformat(window.reset_at) <= now:
                     self._windows.pop(window_type)
-            windows = tuple(self._windows[key] for key in _WINDOWS if key in self._windows)
-            return self._observed_at if windows else None, windows
+            windows = tuple(self._windows[key][0] for key in _WINDOWS if key in self._windows)
+            oldest = min((when for _, when in self._windows.values()), default=None)
+            return oldest, windows
 
     def clear(self) -> None:
         with self._lock:
             self._windows.clear()
-            self._observed_at = None
 
     def _now(self) -> datetime:
         now = self._clock()

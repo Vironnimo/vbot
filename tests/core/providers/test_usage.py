@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from typing import Any
 
@@ -971,6 +971,15 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
             ("Week", 71.0),
         ]
         assert unified.windows[0].reset_at == _iso(reset)
+        measured = now
+        now += timedelta(seconds=300)
+        update = {"rate_limit_type": "five_hour", "status": "allowed", "utilization": 0.2}
+        for reading in (0.2, None):
+            observed.observe({**update, "utilization": reading})
+            assert observed.age_seconds() == 300
+            assert observed.observation()[0] == measured
+        observed.observe({**update, "rate_limit_type": "seven_day"})
+        assert observed.age_seconds() == 0
         observed.clear()
         assert (await service.report()).providers == []
         assert transport.calls == []

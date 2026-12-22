@@ -434,18 +434,6 @@ def _http_error_status(value: Any) -> int | None:
 _ABORTED_TURNS = ("aborted_streaming", "aborted_tools")
 
 
-def _result_failed(message: JsonObject) -> bool:
-    # terminal_reason describes the native loop, stop_reason the Model.
-    # The SDK flags Model refusals as errors even on a successful Result.
-    return (
-        message.get("subtype") != "success"
-        or _http_error_status(message.get("api_error_status")) is not None
-        or message.get("terminal_reason") in _ABORTED_TURNS
-        or message.get("terminal_reason") == "prompt_too_long"
-        or (bool(message.get("is_error")) and message.get("stop_reason") != "refusal")
-    )
-
-
 def _retry_delta(message: JsonObject) -> JsonObject:
     info = message.get("data", message)
     if not isinstance(info, Mapping):
@@ -600,6 +588,7 @@ class StreamState:
             self._open_tool = None
             self._cut_tool = False
             self.stop_reason = None
+            self.error_code = None
         self.message_id = message_id
         if message_id not in self._usage_by_message:
             self._usage_by_message[message_id] = {}
@@ -725,8 +714,25 @@ class StreamState:
             self.usage.update(cost)
         return {"type": "usage", **self.usage} if self.usage else None
 
+    def _result_failed(self, message: JsonObject) -> bool:
+        # terminal_reason describes the native loop, stop_reason the Model.
+        # The SDK can flag a refusal without repeating its reason in the Result.
+        terminal = message.get("terminal_reason")
+        if (
+            message.get("subtype") != "success"
+            or _http_error_status(message.get("api_error_status")) is not None
+            or terminal in _ABORTED_TURNS
+            or terminal == "prompt_too_long"
+        ):
+            return True
+        return bool(message.get("is_error")) and (
+            terminal not in (None, "completed")
+            or self.error_code is not None
+            or (message.get("stop_reason") or self.stop_reason) != "refusal"
+        )
+
     def _result_cost(self, message: JsonObject) -> ResultCost | None:
-        if _result_failed(message) or message.get("parent_tool_use_id"):
+        if self._result_failed(message) or message.get("parent_tool_use_id"):
             return None
         session_id = message.get("session_id")
         total = nonnegative_amount(message.get("total_cost_usd"))
@@ -866,7 +872,8 @@ class StreamState:
                 if block is not None:
                     self._keep_reasoning(block, parts)
             if event_type == "message_delta":
-                self.stop_reason = event.get("delta", {}).get("stop_reason")
+                if (reason := event.get("delta", {}).get("stop_reason")) is not None:
+                    self.stop_reason = reason
                 usage = self.update_usage(event.get("usage"))
                 if usage:
                     parts.append(usage)
@@ -944,7 +951,7 @@ class StreamState:
                 elif block_type == "tool_use":
                     self._tool_block(block, parts)
         if message_kind == "result":
-            if _result_failed(message):
+            if self._result_failed(message):
                 self.raise_error(message)
             if self.calls or self._open_tool is not None or self._cut_tool:
                 # Older native versions can omit message_stop on a cut stream.
