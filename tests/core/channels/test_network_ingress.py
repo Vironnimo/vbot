@@ -79,7 +79,7 @@ class Socket:
 
 
 @pytest.mark.asyncio
-async def test_slack_acknowledges_before_dispatch_and_clears_connection(
+async def test_slack_acknowledges_only_handled_events_and_clears_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def slack(request: httpx.Request) -> httpx.Response | None:
@@ -91,21 +91,28 @@ async def test_slack_acknowledges_before_dispatch_and_clears_connection(
     h = make_adapter(tmp_path, "slack", http=slack, connected=False)
     adapter = h.adapter
     socket = Socket(
-        [{"type": "events_api", "envelope_id": "e1", "payload": {"event": {"text": "hi"}}}]
+        [
+            {"type": "events_api", "envelope_id": key, "payload": {"event": {"text": key}}}
+            for key in ("e1", "e2")
+        ]
     )
     monkeypatch.setattr("core.channels.slack.ChannelConnection", lambda *a, **kw: socket)
 
     async def handle(event: dict[str, Any]) -> None:
         assert adapter.connection_status() == {"connected": True}
-        assert socket.send.await_args is not None
-        assert json.loads(socket.send.await_args.args[0]) == {"envelope_id": "e1"}
-        assert event["text"] == "hi"
+        if event["text"] == "e1":
+            socket.send.assert_not_awaited()
+        else:
+            raise OSError("cannot record receipt")
 
     adapter.handle_event = AsyncMock(side_effect=handle)
     try:
-        with pytest.raises(ChannelError, match="connection closed"):
+        with pytest.raises(ChannelError):
             await adapter.start()
-        adapter.handle_event.assert_awaited_once()
+        assert adapter.handle_event.await_count == 2
+        socket.send.assert_awaited_once()
+        assert socket.send.await_args is not None
+        assert json.loads(socket.send.await_args.args[0]) == {"envelope_id": "e1"}
         assert adapter.connection_status() == {"connected": False}
         assert [request.url.path for request in h.requests] == [
             "/api/auth.test",
@@ -113,6 +120,23 @@ async def test_slack_acknowledges_before_dispatch_and_clears_connection(
         ]
     finally:
         await adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_slack_thread_broadcast_and_repeated_message_share_receipt(tmp_path: Path) -> None:
+    h = make_adapter(tmp_path, "slack")
+    message = event("slack", direct=False, text="<@BOT> time?") | {"thread_ts": "122.0"}
+    try:
+        await h.adapter.handle_event({**message, "subtype": "message_changed"})
+        h.reserve_waiting_work.assert_not_called()
+        await h.adapter.handle_event({**message, "subtype": "thread_broadcast"})
+        await h.drain()
+        h.trigger.assert_awaited_once()
+        await h.adapter.handle_event(message)
+        h.reserve_waiting_work.assert_called_once()
+        assert json.loads(h.requests[-1].content)["thread_ts"] == "122.0"
+    finally:
+        await h.adapter.stop()
 
 
 @pytest.mark.asyncio

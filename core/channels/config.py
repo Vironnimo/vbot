@@ -140,6 +140,10 @@ class ChannelError(VBotError):
         self.user_message = message if user_message is None else user_message
 
 
+class ExpiredMediaError(ChannelError):
+    """The platform no longer has the attachment available for download."""
+
+
 class ChannelNotFoundError(ChannelError):
     """Raised when a channel id is unknown."""
 

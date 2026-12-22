@@ -77,12 +77,13 @@ class SlackChannelAdapter(NetworkChannelAdapter):
             try:
                 async for encoded in socket:
                     event = json.loads(encoded)
+                    if event.get("type") == "events_api":
+                        # A failed admission or receipt write must leave Slack free to retry.
+                        await self.handle_event(event.get("payload", {}).get("event", {}))
                     if event.get("envelope_id"):
                         await socket.send(json.dumps({"envelope_id": event["envelope_id"]}))
                     if event.get("type") == "disconnect":
                         break
-                    if event.get("type") == "events_api":
-                        await self.handle_event(event.get("payload", {}).get("event", {}))
             finally:
                 self._connected = False
 
@@ -100,7 +101,11 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         )
 
     async def handle_event(self, event: dict[str, Any]) -> None:
-        if event.get("type") != "message" or event.get("subtype") not in (None, "file_share"):
+        if event.get("type") != "message" or event.get("subtype") not in (
+            None,
+            "file_share",
+            "thread_broadcast",
+        ):
             return
         if event.get("bot_id") or not event.get("user") or event["user"] == self._bot_id:
             return

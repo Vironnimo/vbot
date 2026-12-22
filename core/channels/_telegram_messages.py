@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import Any, TypeGuard
 
 from core.channels._message_chunks import split_message
@@ -168,7 +169,20 @@ def _location_coordinates(location: Any) -> str | None:
     longitude = getattr(location, "longitude", None)
     if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)):
         return None
-    return f"latitude {latitude}, longitude {longitude}"
+    parts = [f"latitude {latitude}", f"longitude {longitude}"]
+    accuracy = getattr(location, "horizontal_accuracy", None)
+    if isinstance(accuracy, (int, float)):
+        parts.append(f"accuracy radius {accuracy} m")
+    period = getattr(location, "live_period", None)
+    if isinstance(period, timedelta):
+        period = int(period.total_seconds())
+    if _is_integer(period):
+        duration = "indefinite" if period == 2**31 - 1 else f"{period} s"
+        parts.append(f"live location snapshot ({duration} sharing period)")
+    heading = getattr(location, "heading", None)
+    if _is_integer(heading):
+        parts.append(f"heading {heading} degrees")
+    return ", ".join(parts)
 
 
 def _render_location(location: Any) -> str | None:

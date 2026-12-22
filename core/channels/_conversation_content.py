@@ -14,6 +14,7 @@ from core.channels.adapter import (
     parse_bound_run_callback_data,
 )
 from core.channels.checklist import CHECKLIST_DONE_DATA, checklist_changes, is_checklist_button
+from core.channels.config import ExpiredMediaError
 from core.chat.messages import MessageSender
 from core.extensions import InteractionButton
 from core.runs import is_silent_answer
@@ -231,8 +232,8 @@ class RunReply:
         if not isinstance(message, Mapping):
             return
         interrupted = message.get("interrupted") is True
-        if not interrupted and message.get("tool_calls"):
-            # A Tool step closes its preamble, including any recovered fragments.
+        if message.get("phase") == "commentary" or (not interrupted and message.get("tool_calls")):
+            # Progress and Tool preambles never stand in for an answer.
             self._answer.clear()
             self._has_final_answer = False
             return
@@ -287,6 +288,6 @@ def _media_failure_reply(error: Exception) -> str:
         return _UNSUPPORTED_FILE_REPLY
     if isinstance(error, AttachmentTooLargeError):
         return _FILE_TOO_LARGE_REPLY
-    if getattr(error, "retryable", False) is True:
+    if isinstance(error, ExpiredMediaError) or getattr(error, "retryable", False) is True:
         return _MEDIA_DOWNLOAD_FAILED_REPLY
     return _MEDIA_FAILED_REPLY

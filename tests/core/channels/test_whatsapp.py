@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from core.channels.adapter import FileData, ReplyPlanFacts
-from core.channels.config import ChannelError
+from core.channels.config import ChannelError, ExpiredMediaError
 
 from .channels_test_support import wait_until
 from .engine_test_support import FakeTransport, connect, make_completed_run, settle_replies
@@ -128,6 +128,45 @@ async def test_committed_account_transfer_resumes_after_a_connection_loss(
         assert accounts.connect(channel, old_account).route is None
     finally:
         await stop_bridge(adapter, listener)
+
+
+@pytest.mark.asyncio
+async def test_self_chat_keeps_embedded_quotes_separate_from_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = make_adapter(tmp_path, "whatsapp", connected=False)
+    bridge = FakeBridge()
+    listener = await start_bridge(h.adapter, bridge, monkeypatch)
+    try:
+        for i, quote in enumerate((None, "Monday", "Friday")):
+            await h.adapter.handle_event(
+                {"account": bridge.account, "id": str(i), "text": "This", "quote": quote}
+            )
+            await h.drain(h.adapter.reply_target)
+        bodies = [call.args[1] for call in h.trigger.await_args_list]
+        assert bodies[0] == "This"
+        assert '"Monday"' in bodies[1] and '"Friday"' in bodies[2]
+        assert all(body.startswith("This") for body in bodies)
+    finally:
+        await stop_bridge(h.adapter, listener)
+
+
+@pytest.mark.asyncio
+async def test_expired_media_is_a_permanent_download_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
+    bridge = FakeBridge(answer=False)
+    listener = await start_bridge(adapter, bridge, monkeypatch)
+    pending = asyncio.create_task(adapter.download({"id": "photo"}))
+    try:
+        await bridge.written.wait()
+        bridge.emit({"id": bridge.requests[0]["id"], "ok": False, "error": "media_expired"})
+        with pytest.raises(ExpiredMediaError) as error:
+            await pending
+        assert not error.value.retryable
+    finally:
+        await stop_bridge(adapter, listener, pending)
 
 
 @pytest.mark.asyncio

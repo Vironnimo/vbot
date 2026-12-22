@@ -3,11 +3,26 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acceptsSelfMessage, accountKey } from '../../../core/channels/whatsapp_bridge/gate.js';
+import { acceptsSelfMessage, accountKey, incomingMessage } from '../../../core/channels/whatsapp_bridge/gate.js';
 import { hasLegacyDelivery, openDelivery } from '../../../core/channels/whatsapp_bridge/delivery.js';
 
 const user = { id: '491234:8@s.whatsapp.net', lid: '987:8@lid' };
 const message = { key: { id: 'incoming', fromMe: true, remoteJid: '491234@s.whatsapp.net' }, messageTimestamp: 200 };
+test('only media evicts pending media and a reply retains its embedded text', () => {
+  const cache = new Map();
+  incomingMessage(message, { imageMessage: {} }, cache);
+  for (let i = 0; i < 257; i++) {
+    const contextInfo = { stanzaId: 'A', quotedMessage: { conversation: 'Monday' } };
+    const reply = incomingMessage({ key: { id: String(i) } }, { extendedTextMessage: { text: 'This', contextInfo } }, cache);
+    assert.equal(reply.quote, 'Monday');
+  }
+  assert.equal(cache.size, 1);
+  assert.equal(cache.get('incoming'), message);
+  for (let i = 0; i < 256; i++) incomingMessage({ key: { id: String(i) } }, { imageMessage: {} }, cache);
+  assert.equal(cache.has('incoming'), false);
+  assert.equal(cache.size, 256);
+  assert.equal(incomingMessage(message, { extendedTextMessage: { text: 'This', contextInfo: { stanzaId: 'B' } } }, cache).quote, undefined);
+});
 test('accepts phone and LID self-chat identities', () => {
   assert.equal(acceptsSelfMessage(message, user, new Set(), 100), true);
   assert.equal(acceptsSelfMessage({ ...message, key: { ...message.key, remoteJid: '987@lid' } }, user, new Set(), 100), true);

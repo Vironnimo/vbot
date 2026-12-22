@@ -185,6 +185,7 @@ class Clock:
 
     def __init__(self) -> None:
         self.delays: list[float] = []
+        self.now = 0.0
         self._wakes: asyncio.Queue[None] = asyncio.Queue()
 
     async def sleep(self, delay: float) -> None:
@@ -193,6 +194,7 @@ class Clock:
 
     async def tick(self) -> None:
         expected = len(self.delays) + 1
+        self.now += self.delays[-1]
         self._wakes.put_nowait(None)
         await wait_until(lambda: len(self.delays) >= expected, timeout=2)
 
@@ -261,6 +263,7 @@ def make_adapter(
 async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     clock = Clock()
     monkeypatch.setattr(email_module, "_sleep", clock.sleep)
+    monkeypatch.setattr(email_module, "monotonic", lambda: clock.now)
     adapter, state, mailbox, engine, sink, sent = make_adapter(tmp_path)
     inbox = mailbox.folders["INBOX"]
     # A mail from before the first connect is not handled.
@@ -381,7 +384,18 @@ async def test_no_configured_authentication_server_trusts_no_sender(harness: Har
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "invalid", ["charset", "date", "missing_zone", "bad_zone", "two_zones", "open_comment"]
+    "invalid",
+    [
+        "charset",
+        "date",
+        "missing_zone",
+        "bad_zone",
+        "two_zones",
+        "open_comment",
+        "known_then_unknown",
+        "known_zones",
+        "open_after_known",
+    ],
 )
 async def test_invalid_mail_metadata_does_not_block_later_mail(
     harness: Harness, invalid: str
@@ -397,6 +411,9 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
             "bad_zone": b" invalid",
             "two_zones": b" -0000 (GMT) +0200",
             "open_comment": b" -0000 (GMT",
+            "known_then_unknown": b" +0100 -0000",
+            "known_zones": b" +0200 +0100",
+            "open_after_known": b" +0100 (GMT",
         }[invalid]
         raw = raw.replace(b" +0100", suffix)
     await harness.deliver(raw)
@@ -406,6 +423,37 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
         assert harness.sink.mails[0].sent_at is None
     assert len(harness.engine.inbound) == 1
     assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 3)
+
+
+@pytest.mark.parametrize("merged", [0, 1, 2])
+def test_html_mail_merged_cells_have_the_same_coordinates_as_explicit_cells(merged: int) -> None:
+    def body(row1: str, row2: str) -> str:
+        html = (
+            "<table><tr><th>Mon</th><th>Tue</th><th>Wed</th></tr>"
+            f"<tr>{row1}</tr><tr>{row2}</tr></table>"
+        )
+        return parse_mail(make_mail(html=html), fallback_message_id="unused").text
+
+    first = ["Anna", "Bela", "Cem"]
+    second = ["Doris", "Emil"]
+    plain = "".join(f"<td>{name}</td>" for name in first)
+    expanded = second.copy()
+    expanded.insert(merged, first[merged])
+    assert body(
+        plain.replace(f"<td>{first[merged]}", f'<td rowspan="2">{first[merged]}'),
+        "".join(f"<td>{name}</td>" for name in second),
+    ) == body(plain, "".join(f"<td>{name}</td>" for name in expanded))
+
+
+def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> None:
+    html = (
+        '<ul><li><input type="checkbox" checked disabled>Done</li>'
+        '<li><input type="checkbox" disabled>Open</li></ul>'
+        '<table><tr><td colspan="50000">Name</td></tr></table>'
+    )
+    text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
+    assert "[x] Done" in text and "[ ] Open" in text
+    assert "[Table" in text and "Name" in text
 
 
 @pytest.mark.asyncio
@@ -548,7 +596,7 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
     harness.adapter._settings = replace(harness.adapter._settings, folders=("INBOX", "Tasks"))
     await harness.clock.tick()
     other.add(make_mail(message_id="<independent@example.com>"))
-    harness.sink.failures = 1
+    harness.sink.failures = 5
 
     pending = MailboxWatermark(_ACCOUNT, 1, 1, legacy_receipt=True)
     harness.state.email.save_watermark(_CHANNEL, "INBOX", pending)
@@ -560,7 +608,19 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
     assert len(harness.engine.inbound) == 1
     assert harness.state.email.watermark(_CHANNEL, "Tasks") == MailboxWatermark(_ACCOUNT, 1, 1)
 
-    await harness.clock.tick()
+    for delay in email_module.RETRY_SECONDS:
+        due = harness.clock.now + delay
+        attempts_left = harness.sink.failures
+        while harness.clock.now < due:
+            assert harness.clock.delays[-1] <= email_module.POLL_SECONDS
+            assert harness.sink.failures == attempts_left
+            assert harness.watermark() == pending
+            if delay == 600 and due - harness.clock.now == 600:
+                other.add(make_mail(message_id="<during-backoff@example.com>"))
+            await harness.clock.tick()
+            if delay == 600:
+                assert len(harness.engine.inbound) == 2
+        assert harness.clock.now == due
     assert harness.watermark() == replace(pending, last_uid=2)
     # A restored watermark can trail more than one Automation receipt.
     await harness.deliver(anonymous)
@@ -569,9 +629,24 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
         "<1.2.83ecb521bf32@mail.vbot.invalid>",
         "<1.3.83ecb521bf32@mail.vbot.invalid>",
     ]
-    assert len(harness.engine.inbound) == 1
+    assert len(harness.engine.inbound) == 2
     # Back to the normal wait once the mail is taken.
     assert harness.clock.delays[-1] == email_module.POLL_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_a_searched_uid_gap_is_consumed_only_through_the_status_boundary(
+    harness: Harness,
+) -> None:
+    gap = harness.inbox.add(make_mail())
+    del harness.inbox.mails[gap]
+    await harness.clock.tick()
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, gap)
+    harness.mailbox.selected = ""
+    await harness.clock.tick()
+    assert harness.mailbox.selected == ""
+    await harness.deliver(make_mail())
+    assert len(harness.engine.inbound) == 1
 
 
 @pytest.mark.asyncio

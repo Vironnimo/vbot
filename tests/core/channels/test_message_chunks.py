@@ -48,6 +48,18 @@ def test_code_fence_is_closed_and_reopened_with_its_info_string(separator: str) 
     )
 
 
+def test_ordered_lists_restart_after_paragraphs_and_do_not_renumber_code() -> None:
+    body = "1. one\n1. two\n\nNew list\n\n1. three\n1. four"
+    assert split_message(body, 23, ordered_lists=True) == [
+        "1. one\n1. two\n\nNew list",
+        "1. three\n1. four",
+    ]
+    code = "```\n" + "1. text\n" * 20 + "```"
+    assert split_message(code, 27, ordered_lists=True) == split_message(code, 27)
+    # With a tiny limit even the corrected ordinal might not fit in the post.
+    assert split_message("9. a\n1. b", 1, ordered_lists=True) == ["9", ".", "a", "1", ".", "b"]
+
+
 def test_tilde_fences_keep_their_marker_length() -> None:
     message = "~~~~ js\n" + "\n".join(f"let v{index} = {index};" for index in range(8)) + "\n~~~~"
 

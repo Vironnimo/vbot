@@ -20,15 +20,19 @@ Only a boolean `ok` confirms acceptance or refusal. A malformed receipt after a 
 
 Repeated sends to a Slack destination reuse its last outbound lookup while the adapter retains it. An inbound message carries different sender and thread facts and triggers a fresh destination lookup.
 
-The bot token comes from `token_env_var`; the Socket Mode app token comes from a distinct `app_token_env_var`. `auth.test` establishes the bot identity. `apps.connections.open` uses only the app token and yields a validated Slack WebSocket URL. Envelopes are acknowledged before message dispatch. Bot/self messages and edited/deleted subtypes are ignored. Text/file-share events use stable string conversation IDs.
+The bot token comes from `token_env_var`. The Socket Mode app token comes from a distinct `app_token_env_var`. `auth.test` establishes the bot identity. `apps.connections.open` uses only the app token and yields a validated Slack WebSocket URL. Envelopes are acknowledged after handling, including the receipt write for admitted messages. Bot/self messages and edited/deleted subtypes are ignored. Thread broadcasts share the receipt and reply thread of the ordinary message.
 
 Outbound files use `files.getUploadURLExternal`, raw-byte upload, then `files.completeUploadExternal`; the retired `files.upload` endpoint is never used. Only HTTPS `files.slack.com` attachment URLs receive the bot token, and redirects are disabled. `conversations.info` validates outbound chat metadata before recording Session context; like the Mattermost channel lookup, this lookup runs under the same per-step retry as the posts, so a transient failure before anything was sent does not fail the send. Required app scopes/events and installation steps are in `USAGE.md` -> Slack.
 
 ## Mattermost
 
+The shared splitter preserves the next ordinal when a new Mattermost post starts inside a continuous ordered list. It leaves markers inside fenced code untouched.
+
 `server_url` is the operator-selected HTTP(S) server root, including any deployment subpath, without embedded credentials/query/fragment. The bot token comes from `token_env_var`. `/api/v4/users/me` establishes identity; the WebSocket authentication challenge must succeed within 15 seconds before `connected` becomes true. Posted events supply sender, channel type, mention IDs, root and file IDs. Bot/self/system posts are ignored. REST handles Channel metadata, bounded authenticated file download, multipart file upload and posts.
 
 ## WhatsApp self chat
+
+The bridge caches up to 256 downloadable media messages. Plain text never evicts an attachment. Expired media requests a resend. Embedded reply text or captions are JSON-quoted separately from the self-chat instruction, outside Command parsing. A reference alone never causes a lookup.
 
 This integration is an explicitly selected unofficial linked-device connection to an existing account, limited to the self chat. It does not use the Business Cloud API or require a separate number. Both inbound allowlist and outbound target accept only literal `self`; empty inbound allowlist still denies all. No other chat may trigger a Run.
 

@@ -10,6 +10,7 @@ Shutdown closes inbound admission and cancels/drains Gateway message callbacks, 
 
 ## Routing And Gating
 
+- Native polls retain the question and answer choices as JSON-quoted message data, including in observations and quotes. Only the accompanying message text participates in wake-word and Command matching. A failed quoted attachment leaves a marker in place of that file and preserves the caption and other attachments. Group secret checks still reject the whole turn.
 - Discord configs use `platform: "discord"`. `token_env_var` resolves the bot token through the injected credential resolver; `allowed_chat_ids` contains Discord channel ids as normalized strings.
 - This adapter uses the bot-token Gateway `on_message` path. Discord bot accounts cannot join group DMs ([Discord's Bot vs User Accounts contract](https://docs.discord.com/developers/topics/oauth2#bot-vs-user-accounts)); user-installed application commands in private channels use a separate interaction API that this adapter does not implement.
 - DMs are `direct`; guild channels and threads are `group`. A thread's own id is its `chat_id`, so each thread gets its own `ch-<channel-id>-<thread-id>` Session. An allowlisted parent channel also permits its threads; an explicitly allowlisted thread works independently. Group `access_scope_id` is the parent channel id for a thread and otherwise the guild channel id, so sibling threads share one admin list even though they keep separate Sessions.

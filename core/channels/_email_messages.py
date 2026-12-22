@@ -7,6 +7,7 @@ every mailbox and server connection.
 from __future__ import annotations
 
 import base64
+import copy
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -16,11 +17,15 @@ from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_datetime
 from io import StringIO
+from typing import TYPE_CHECKING
 
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
 from core.channels.mail import MAIL_TEXT_MAX_CHARS, InboundMail, MailAttachment, MailboxReference
 from core.utils.timestamps import format_canonical_timestamp
+
+if TYPE_CHECKING:
+    from bs4 import Tag
 
 _SUBJECT_MAX_CHARS = 78
 _DEFAULT_SUBJECT = "Message"
@@ -373,15 +378,24 @@ def _sent_at(message: Message) -> str | None:
     value = next((v for name, v in message.raw_items() if name.lower() == "date"), None)
     if value is None:
         return None
+    # The stdlib parser ignores extra zones and unclosed comments. Strip
+    # balanced comments and require exactly one zone after the clock.
+    clauses = _header_clauses(value)
+    if len(clauses) != 1:
+        return None
+    clock = re.search(r"\b\d\d?:\d\d(?::\d\d)?\s*", clauses[0])
+    if clock is None:
+        return None
+    zone = clauses[0][clock.end() :]
+    if not re.fullmatch(r"[+-]\d\d[0-5]\d|[a-zA-Z]+", zone):
+        return None
     try:
-        sent = parsedate_to_datetime(value)
+        sent = parsedate_to_datetime(clauses[0][: clock.end()] + " " + zone)
     except TypeError, ValueError, IndexError, OverflowError:
         return None
     if sent.tzinfo is None:
-        # RFC 5322: -0000 gives the UTC instant but no local zone. Validate
-        # the entire suffix, including any comments the date parser ignored.
-        clock = re.search(r"\b\d\d:\d\d(?::\d\d)?(?=\s)", value)
-        if clock is None or _header_clauses(value[clock.end() :]) != ["-0000"]:
+        # RFC 5322: -0000 gives the UTC instant but no local zone.
+        if zone != "-0000":
             return None
         sent = sent.replace(tzinfo=UTC)
     try:
@@ -454,14 +468,93 @@ def _part_text(part: Message) -> str:
     return ""
 
 
+def _expand_table(table: Tag) -> bool:
+    """Fill merged cells within each row group, bounding untrusted expansion."""
+    from bs4 import Tag
+
+    budget = MAIL_TEXT_MAX_CHARS
+    # Email templates often nest tables. A nested table has its own coordinates.
+    rows = [
+        r for r in table.find_all("tr") if isinstance(r, Tag) and r.find_parent("table") is table
+    ]
+    if not rows:
+        return False
+    occupied: dict[int, tuple[int, Tag]] = {}
+    group = None
+    for index, row in enumerate(rows):
+        if row.parent is not group:
+            occupied.clear()
+            group = row.parent
+        cells = [c for c in row.find_all(["td", "th"], recursive=False) if isinstance(c, Tag)]
+        if any(
+            isinstance(c, Tag)
+            and c.name not in ("td", "th")
+            or not isinstance(c, Tag)
+            and str(c).strip()
+            for c in row.children
+        ):
+            return False
+        column = 0
+        filled: list[Tag] = []
+        for cell in cells:
+            while column in occupied:
+                filled.append(copy.copy(occupied[column][1]))
+                column += 1
+            width = str(cell.attrs.pop("colspan", "1")).strip()
+            height = str(cell.attrs.pop("rowspan", "1")).strip()
+            if not all(re.fullmatch(r"[0-9]{1,5}", n) for n in (width, height)):
+                return False
+            columns = max(1, int(width))
+            end = min(len(rows), index + (int(height) or len(rows)))
+            copies = columns * (end - index) - 1
+            if copies:
+                budget -= copies * len(str(cell))
+                if budget < 0:
+                    return False
+            for offset in range(columns):
+                if column in occupied:
+                    return False
+                filled.append(copy.copy(cell) if offset else cell)
+                if end > index + 1:
+                    occupied[column] = end, cell
+                column += 1
+        while column in occupied:
+            filled.append(copy.copy(occupied[column][1]))
+            column += 1
+        if any(pos >= column for pos in occupied):
+            return False
+        occupied = {pos: slot for pos, slot in occupied.items() if slot[0] > index + 1}
+        row.clear()
+        row.extend(filled)
+    return True
+
+
 def _html_text(html: str) -> tuple[str, str | None]:
     """Return content and, when different, the text eligible for Commands."""
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, Tag
     from markdownify import MarkdownConverter
 
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["script", "style"]):
         tag.decompose()
+    for field in soup.find_all("input"):
+        if (
+            isinstance(field, Tag)
+            and str(field.get("type")).lower() == "checkbox"
+            and "hidden" not in field.attrs
+        ):
+            field.replace_with("[x] " if "checked" in field.attrs else "[ ] ")
+    tables = {
+        id(table): table
+        for cell in soup.select("td[rowspan], th[rowspan], td[colspan], th[colspan]")
+        if isinstance(table := cell.find_parent("table"), Tag)
+    }
+    for table in reversed(tables.values()):
+        if not _expand_table(table):
+            for cell in table.find_all(["td", "th"]):
+                if isinstance(cell, Tag):
+                    cell.attrs.pop("colspan", None)
+            table.insert_before("\n[Table layout unavailable: merged cells could not be mapped.]\n")
 
     def render() -> str:
         try:

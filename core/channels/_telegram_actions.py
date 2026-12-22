@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched, groupby
 from pathlib import PurePath
-from typing import Any, Literal
+from typing import Any, Literal, override
 
 from core.channels.adapter import FileData, retry_send_part
 from core.channels.config import ChannelConfigError, ChannelError
@@ -86,8 +86,33 @@ def _require_message_id(action: TelegramAction) -> int:
     return action.message_id
 
 
-def _check_text_length(value: str, limit: int, subject: str) -> None:
-    if _utf16_length(value) > limit:
+def _fits_text(value: str, limit: int, parse_mode: str | None) -> bool:
+    """Measure visible content only. Telegram still validates the original markup."""
+    if _utf16_length(value) <= limit:
+        return True
+    if parse_mode == "HTML":
+        from html.parser import HTMLParser
+
+        class VisibleText(HTMLParser):
+            length = 0
+
+            @override
+            def handle_data(self, data: str) -> None:
+                self.length += _utf16_length(data)
+
+        parser = VisibleText()
+        try:
+            parser.feed(value)
+            parser.close()
+        except AssertionError, ValueError:
+            raise ChannelConfigError("Invalid Telegram HTML") from None
+        return parser.length <= limit
+    # Telegram validates MarkdownV2. Never split inside an entity or link target.
+    return parse_mode == "MarkdownV2" and any(c in value for c in "*_~`|[>\\")
+
+
+def _check_text_length(value: str, limit: int, subject: str, parse_mode: str | None = None) -> None:
+    if not _fits_text(value, limit, parse_mode):
         raise ChannelConfigError(f"{subject} exceeds Telegram's {limit} UTF-16 unit limit")
 
 
@@ -187,13 +212,14 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
         and caption is None
         and batches[0][0][1] != "sticker"
         and not (markup is not None and has_album)
-        and _utf16_length(text) <= TELEGRAM_CAPTION_LIMIT
+        and (action.parse_mode != "MarkdownV2" or _utf16_length(text) <= TELEGRAM_CAPTION_LIMIT)
+        and _fits_text(text, TELEGRAM_CAPTION_LIMIT, action.parse_mode)
     ):
         caption, text = text, None
     if markup is not None and has_album and text is None:
         raise ChannelConfigError("Telegram albums need separate message text for their buttons")
     if caption is not None:
-        _check_text_length(caption, TELEGRAM_CAPTION_LIMIT, "Caption")
+        _check_text_length(caption, TELEGRAM_CAPTION_LIMIT, "Caption", action.parse_mode)
     if action.parse_mode is not None and text is None and caption is None:
         raise ChannelConfigError("Telegram parse mode requires text or a caption")
 
@@ -202,10 +228,11 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
     text_requests: list[_Request] = []
     reply = _reply_parameters(action)
     if text is not None:
-        chunks = split_telegram_message(text)
         if action.parse_mode is not None:
-            _check_text_length(text, TELEGRAM_MESSAGE_LIMIT, "Formatted message")
+            _check_text_length(text, TELEGRAM_MESSAGE_LIMIT, "Formatted message", action.parse_mode)
             chunks = [text]
+        else:
+            chunks = split_telegram_message(text)
         for index, chunk in enumerate(chunks):
             payload = {**delivery, "text": chunk, "parse_mode": action.parse_mode}
             if index == len(chunks) - 1 and (has_album or not batches):
@@ -260,11 +287,11 @@ def _edit_request(bot: Any, action: TelegramAction, payload: dict[str, Any]) -> 
     if action.text is not None:
         if not action.text.strip():
             raise ChannelConfigError("Telegram message text must not be blank")
-        _check_text_length(action.text, TELEGRAM_MESSAGE_LIMIT, "Message")
+        _check_text_length(action.text, TELEGRAM_MESSAGE_LIMIT, "Message", action.parse_mode)
         payload.update(text=action.text, parse_mode=action.parse_mode)
         method = bot.edit_message_text
     elif action.caption is not None:
-        _check_text_length(action.caption, TELEGRAM_CAPTION_LIMIT, "Caption")
+        _check_text_length(action.caption, TELEGRAM_CAPTION_LIMIT, "Caption", action.parse_mode)
         payload.update(caption=action.caption, parse_mode=action.parse_mode)
         method = bot.edit_message_caption
     else:

@@ -128,7 +128,7 @@ class EmailChannelAdapter(ChannelAdapter):
         self._denied = DeniedChatLog()
         self._mailbox: MailboxConnection | None = None
         self._connected = False
-        self._retries = 0
+        self._retries: dict[str, tuple[int, float]] = {}  # attempts and next eligible time
         self._idle = _idle_health.setdefault(engine, _IdleHealth())
         # IMAP (including IDLE) and outbound SMTP use independent connections.
         self._mailbox_pool = BoundedWorkerPool(
@@ -161,12 +161,12 @@ class EmailChannelAdapter(ChannelAdapter):
             assert mailbox is not None
             self._mailbox = mailbox
             # The first pass also proves that every folder exists.
-            handled = await self._sync(mailbox)
+            await self._sync(mailbox)
             self._connected = True
             self._report_connected()
             while True:
-                await self._wait(mailbox, retry=not handled)
-                handled = await self._sync(mailbox)
+                await self._wait(mailbox)
+                await self._sync(mailbox)
         except ChannelError:
             raise
         except OSError, imaplib.IMAP4.error:
@@ -216,26 +216,28 @@ class EmailChannelAdapter(ChannelAdapter):
                 await work
             raise
 
-    async def _wait(self, mailbox: MailboxConnection, *, retry: bool) -> None:
-        if retry:
-            delay = RETRY_SECONDS[min(self._retries, len(RETRY_SECONDS) - 1)]
-            self._retries += 1
-            await _sleep(delay)
+    async def _wait(self, mailbox: MailboxConnection) -> None:
+        folders = [folder for folder in self._settings.folders if folder not in self._retries]
+        now = monotonic()
+        next_retry = min((due for _, due in self._retries.values()), default=float("inf"))
+        remaining = max(0.0, next_retry - now)
+        if not folders:
+            await _sleep(remaining)
             return
-        self._retries = 0
-        folders = self._settings.folders
-        if not mailbox.supports_idle or monotonic() < self._idle.probe_at:
-            await _sleep(POLL_SECONDS)
+        if not mailbox.supports_idle or now < self._idle.probe_at or remaining < 1:
+            await _sleep(min(POLL_SECONDS, remaining))
             return
         # IDLE watches one folder; the others are checked after each IDLE.
         await self._mailbox_io(mailbox, mailbox.select, folders[0])
-        seconds = IDLE_SECONDS if len(folders) == 1 else POLL_SECONDS
+        seconds = IDLE_SECONDS if len(self._settings.folders) == 1 else POLL_SECONDS
         started = monotonic()
+        if started >= next_retry:
+            return
         try:
-            await self._mailbox_io(mailbox, mailbox.idle, seconds)
+            await self._mailbox_io(mailbox, mailbox.idle, min(seconds, next_retry - started))
         except IdleRejectedError:
             self._defer_idle()
-            await _sleep(POLL_SECONDS)
+            await _sleep(min(POLL_SECONDS, max(0.0, next_retry - monotonic())))
         except OSError, imaplib.IMAP4.abort:
             if self._connected:
                 now = monotonic()
@@ -261,13 +263,17 @@ class EmailChannelAdapter(ChannelAdapter):
 
     # -- Inbound ----------------------------------------------------------------------
 
-    async def _sync(self, mailbox: MailboxConnection) -> bool:
-        """Handle every new mail of every folder in order; False when one must wait."""
-        handled = True
+    async def _sync(self, mailbox: MailboxConnection) -> None:
+        """Handle each eligible folder in order, independently of its neighbors."""
         for folder in self._settings.folders:
-            if not await self._sync_folder(mailbox, folder):
-                handled = False
-        return handled
+            if folder in self._retries and monotonic() < self._retries[folder][1]:
+                continue
+            if await self._sync_folder(mailbox, folder):
+                self._retries.pop(folder, None)
+            else:
+                attempts = self._retries.get(folder, (0, 0))[0]
+                delay = RETRY_SECONDS[min(attempts, len(RETRY_SECONDS) - 1)]
+                self._retries[folder] = attempts + 1, monotonic() + delay
 
     async def _sync_folder(self, mailbox: MailboxConnection, folder: str) -> bool:
         status = await self._mailbox_io(mailbox, mailbox.status, folder)
@@ -304,9 +310,19 @@ class EmailChannelAdapter(ChannelAdapter):
                 raw, header_only, folder, watermark, uid, selected_validity
             ):
                 return False
+            self._retries.pop(folder, None)
             watermark = replace(watermark, last_uid=uid)
             await database.run_async(
                 self._mail_state.save_watermark, self._config.id, folder, watermark
+            )
+        # A successful search can end in a gap (messages already moved or deleted).
+        # Only STATUS's boundary is known to have been assigned before the search.
+        if selected_validity == status.uid_validity and watermark.last_uid < status.uid_next - 1:
+            await database.run_async(
+                self._mail_state.save_watermark,
+                self._config.id,
+                folder,
+                replace(watermark, last_uid=status.uid_next - 1),
             )
         return True
 
@@ -371,7 +387,7 @@ class EmailChannelAdapter(ChannelAdapter):
                 )
             )
         except Exception:
-            log = _LOGGER.warning if self._retries == 0 else _LOGGER.debug
+            log = _LOGGER.debug if folder in self._retries else _LOGGER.warning
             log(
                 "Email mail not taken by its triggers; it is handed over again later (channel=%s)",
                 self._config.id,

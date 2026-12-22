@@ -33,3 +33,22 @@ export function acceptsSelfMessage(message, user, sent, since) {
     identities.includes(normalizeJid(key.remoteJid)) && !sent.has(key.id) &&
     Number(message.messageTimestamp || 0) >= since;
 }
+
+// The media cache holds only messages needed by a later download request.
+export function incomingMessage(raw, body, messages) {
+  const id = raw.key.id;
+  const text = body.conversation || body.extendedTextMessage?.text || '';
+  const media = body.imageMessage || body.audioMessage || body.videoMessage || body.documentMessage;
+  if (!text && !media) return null;
+  if (media) {
+    messages.set(id, raw);
+    while (messages.size > 256) messages.delete(messages.keys().next().value);
+  }
+  const original = (body.extendedTextMessage || media)?.contextInfo?.quotedMessage;
+  const quote = original?.conversation || original?.extendedTextMessage?.text ||
+    original?.imageMessage?.caption || original?.videoMessage?.caption || original?.documentMessage?.caption;
+  return {
+    id, text: text || media?.caption || '', quote,
+    files: media ? [{ id, name: media.fileName || 'whatsapp-media', size: Number(media.fileLength || 0), mimetype: media.mimetype }] : [],
+  };
+}

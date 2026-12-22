@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import { createInterface } from 'node:readline';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { acceptsSelfMessage, accountKey, accountLid } from './gate.js';
+import { acceptsSelfMessage, accountKey, accountLid, incomingMessage } from './gate.js';
 import { hasLegacyDelivery, openDelivery } from './delivery.js';
 
 const directory = process.argv[2];
@@ -55,12 +55,8 @@ function receive(raw) {
   if (!acceptsSelfMessage(raw, state.creds.me, delivery.sent, delivery.since)) return;
   const body = normalizeMessageContent(raw.message);
   if (!body) return;
-  const text = body.conversation || body.extendedTextMessage?.text || '';
-  const media = body.imageMessage || body.audioMessage || body.videoMessage || body.documentMessage;
-  if (!text && !media) return;
-  messages.set(raw.key.id, raw);
-  while (messages.size > 256) messages.delete(messages.keys().next().value);
-  emit({ event: 'message', account, id: raw.key.id, text: text || media?.caption || '', files: media ? [{ id: raw.key.id, name: media.fileName || 'whatsapp-media', size: Number(media.fileLength || 0), mimetype: media.mimetype }] : [] });
+  const incoming = incomingMessage(raw, body, messages);
+  if (incoming) emit({ event: 'message', account, ...incoming });
 }
 
 socket.ev.on('messages.upsert', ({ messages: incoming, type }) => {
@@ -142,7 +138,8 @@ input.on('line', line => {
       if (request.action !== 'activate') emit({ id: request.id, ok: true, ...result });
     } catch (error) {
       if (request?.action === 'activate') fail('activation_failed');
-      emit({ id: request?.id, ok: false, error: 'operation_failed', possibly_delivered: error?.possiblyDelivered === true });
+      const code = request?.action === 'download' && error?.message === 'media_expired' ? 'media_expired' : 'operation_failed';
+      emit({ id: request?.id, ok: false, error: code, possibly_delivered: error?.possiblyDelivered === true });
     }
   });
 });

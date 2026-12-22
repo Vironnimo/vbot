@@ -7,8 +7,8 @@ its callback data ``chk:<0|1>:<item id>`` the state it was sent with, so the
 whole checklist lives in the message: a tap flips the glyph in place without a
 Run (the adapter calls :func:`toggled_checklist_buttons`), and the done button,
 a reserved ``run:`` button, wakes the Agent with what changed since sending
-(:func:`checklist_changes`). Nothing is stored server-side, so a checklist
-works the same from Identity and Project Sessions and across restarts.
+(:func:`checklist_changes`). A transport can retain recent confirmed edits
+to reconcile overlapping taps without persisting a second copy of the list.
 """
 
 from __future__ import annotations
@@ -97,6 +97,24 @@ def toggled_checklist_buttons(
         ]
         for row in buttons
     ]
+
+
+def same_checklist(
+    first: tuple[tuple[InteractionButton, ...], ...],
+    second: tuple[tuple[InteractionButton, ...], ...],
+) -> bool:
+    """Only the selection glyphs may differ between two snapshots."""
+    if len(first) != len(second):
+        return False
+    for before, after in zip(first, second, strict=True):
+        if len(before) != len(after):
+            return False
+        for a, b in zip(before, after, strict=True):
+            if a.data != b.data or (
+                a.label != b.label and (_sent_item(a) is None or _flipped(a.label) != b.label)
+            ):
+                return False
+    return True
 
 
 def checklist_changes(

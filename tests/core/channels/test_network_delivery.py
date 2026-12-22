@@ -114,6 +114,28 @@ async def test_chunk_retry_never_replays_delivered_text(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("start", [1, 5])
+async def test_mattermost_keeps_ordered_list_numbers_across_posts(
+    tmp_path: Path, start: int
+) -> None:
+    h = make_adapter(tmp_path, "mattermost")
+    items = [f"P{index} " + "x" * 53 for index in range(180)]
+    message = "\n".join(f"{1 if i else start}. {text}" for i, text in enumerate(items))
+    try:
+        await h.adapter.send_text("C1", message)
+        delivered = h.posted_texts()
+        assert len(delivered) >= 3
+        seen: list[str] = []
+        for chunk in delivered:
+            assert len(chunk) <= 3500
+            assert chunk.startswith(f"{len(seen) + start}. ")
+            seen.extend(line.partition(". ")[2] for line in chunk.splitlines())
+        assert seen == items
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 async def test_long_markdown_is_split_without_breaking_code_fences(tmp_path: Path) -> None:
     h = make_adapter(tmp_path, "slack")
     code = "\n".join(f"print({index})" for index in range(600))

@@ -327,11 +327,21 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("caption", "structured"),
-    [("Sunset", False), ("Sunset", True), ("/start@MyBot vbot_private", False)],
+    ("caption", "structured", "selection"),
+    [
+        ("Sunset", False, None),
+        ("Sunset", True, None),
+        ("/start@MyBot vbot_private", False, "vbot_private"),
+        ("Sunset", False, "Sun"),
+        (None, False, "Blue"),
+    ],
 )
 async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caption: str, structured: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caption: str | None,
+    structured: bool,
+    selection: str | None,
 ) -> None:
     trigger = AsyncMock(
         return_value=make_completed_run(output_text="ok", session_id=_GROUP_SESSION)
@@ -351,9 +361,9 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     bot.get_file.return_value = quoted_file
     quoted_photo = SimpleNamespace(
         from_user=SimpleNamespace(id=77, full_name="Juan", username="juan"),
-        text=None,
+        text="Red or Blue" if caption is None else None,
         caption=caption,
-        photo=photo("juan-1"),
+        photo=photo("juan-1") if caption else None,
     )
 
     if structured:
@@ -372,15 +382,15 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         )
     else:
         question = "@MyBot, what do you think?"
-        await adapter._handle_inbound_message(
-            make_update(
-                chat_id=-10001, text=question, message_id=701, reply_to_message=quoted_photo
-            ),
-            None,
+        update = make_update(
+            chat_id=-10001, text=question, message_id=701, reply_to_message=quoted_photo
         )
+        if selection:
+            update.effective_message.quote = SimpleNamespace(text=selection)
+        await adapter._handle_inbound_message(update, None)
     await drain_chat_queue(adapter, -10001)
 
-    if caption.startswith("/start"):
+    if caption and caption.startswith("/start"):
         bot.get_file.assert_not_awaited()
         assert trigger.await_args is not None
         assert trigger.await_args.args[1] == "@MyBot, what do you think?"
@@ -388,17 +398,24 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         return
 
     # The quoted photo is only downloaded because the reply addresses the bot.
-    bot.get_file.assert_awaited_once()
-    assert bot.get_file.await_args.args == ("photo-juan-1",)
-    quoted_file.download_as_bytearray.assert_awaited_once()
+    if caption:
+        bot.get_file.assert_awaited_once()
+        assert bot.get_file.await_args.args == ("photo-juan-1",)
+        quoted_file.download_as_bytearray.assert_awaited_once()
+    else:
+        bot.get_file.assert_not_awaited()
     assert trigger.await_args is not None
     blocks = trigger.await_args.args[1]
-    assert blocks[:3] == [
+    assert blocks[:2] == [
         TextBlock(type="text", text=question),
         TextBlock(type="text", text="[quoted-message] [Juan|77|member]:"),
-        TextBlock(type="text", text="Sunset"),
     ]
-    assert [type(block) for block in blocks[3:]] == [MediaBlock]
+    if selection:
+        assert f'"{selection}"' in blocks[2].text
+    if caption:
+        assert blocks[-2] == TextBlock(type="text", text="Sunset")
+        assert isinstance(blocks[-1], MediaBlock)
+    assert len(blocks) == 2 + bool(selection) + (2 if caption else 0)
     assert trigger.await_args.kwargs["sender"] == MessageSender(
         id="50", display_name="50", role="admin"
     )
