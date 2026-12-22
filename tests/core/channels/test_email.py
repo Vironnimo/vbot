@@ -384,7 +384,18 @@ async def test_no_configured_authentication_server_trusts_no_sender(harness: Har
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "invalid", ["charset", "date", "missing_zone", "bad_zone", "two_zones", "open_comment"]
+    "invalid",
+    [
+        "charset",
+        "date",
+        "missing_zone",
+        "bad_zone",
+        "two_zones",
+        "open_comment",
+        "known_then_unknown",
+        "known_zones",
+        "open_after_known",
+    ],
 )
 async def test_invalid_mail_metadata_does_not_block_later_mail(
     harness: Harness, invalid: str
@@ -400,6 +411,9 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
             "bad_zone": b" invalid",
             "two_zones": b" -0000 (GMT) +0200",
             "open_comment": b" -0000 (GMT",
+            "known_then_unknown": b" +0100 -0000",
+            "known_zones": b" +0200 +0100",
+            "open_after_known": b" +0100 (GMT",
         }[invalid]
         raw = raw.replace(b" +0100", suffix)
     await harness.deliver(raw)
@@ -409,6 +423,37 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
         assert harness.sink.mails[0].sent_at is None
     assert len(harness.engine.inbound) == 1
     assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 3)
+
+
+@pytest.mark.parametrize("merged", [0, 1, 2])
+def test_html_mail_merged_cells_have_the_same_coordinates_as_explicit_cells(merged: int) -> None:
+    def body(row1: str, row2: str) -> str:
+        html = (
+            "<table><tr><th>Mon</th><th>Tue</th><th>Wed</th></tr>"
+            f"<tr>{row1}</tr><tr>{row2}</tr></table>"
+        )
+        return parse_mail(make_mail(html=html), fallback_message_id="unused").text
+
+    first = ["Anna", "Bela", "Cem"]
+    second = ["Doris", "Emil"]
+    plain = "".join(f"<td>{name}</td>" for name in first)
+    expanded = second.copy()
+    expanded.insert(merged, first[merged])
+    assert body(
+        plain.replace(f"<td>{first[merged]}", f'<td rowspan="2">{first[merged]}'),
+        "".join(f"<td>{name}</td>" for name in second),
+    ) == body(plain, "".join(f"<td>{name}</td>" for name in expanded))
+
+
+def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> None:
+    html = (
+        '<ul><li><input type="checkbox" checked disabled>Done</li>'
+        '<li><input type="checkbox" disabled>Open</li></ul>'
+        '<table><tr><td colspan="50000">Name</td></tr></table>'
+    )
+    text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
+    assert "[x] Done" in text and "[ ] Open" in text
+    assert "[Table" in text and "Name" in text
 
 
 @pytest.mark.asyncio
