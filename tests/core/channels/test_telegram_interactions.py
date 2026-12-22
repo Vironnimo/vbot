@@ -162,6 +162,38 @@ async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
     )
     assert dispatcher.events == []
     trigger.assert_not_awaited()
+    # Telegram captured both callbacks before either edit was visible.
+    snapshot = update.callback_query.message.reply_markup.inline_keyboard
+    eggs = keyboard[1][0].data
+    for message_id, milk_label in [(777, "✅ Milk"), (778, "⬜ Milk")]:
+        await adapter._handle_callback_query(
+            make_callback_update(
+                data=eggs,
+                inline_keyboard=snapshot,
+                callback_id=f"cb-{message_id}",
+                message_id=message_id,
+            ),
+            None,
+        )
+        rows = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
+        assert [row[0].text for row in rows] == [milk_label, "⬜ Eggs", "Fertig"]
+    await adapter._handle_callback_query(update, None)
+    assert bot.edit_message_reply_markup.await_count == 3
+    assert bot.answer_callback_query.await_args.kwargs["show_alert"]
+    run_tap = AsyncMock(return_value="enqueued")
+    monkeypatch.setattr(adapter._engine, "trigger_interaction_reply", run_tap)
+    await adapter._handle_callback_query(
+        make_callback_update(
+            data=keyboard[2][0].data, inline_keyboard=snapshot, callback_id="done"
+        ),
+        None,
+    )
+    assert run_tap.await_args is not None
+    assert [row[0].label for row in run_tap.await_args.args[1].buttons] == [
+        "✅ Milk",
+        "⬜ Eggs",
+        "Fertig",
+    ]
     await adapter.stop()
 
 

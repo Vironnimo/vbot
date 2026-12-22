@@ -461,6 +461,19 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
             "[location shared] latitude 52.5, longitude 13.4",
         ),
         (
+            {
+                "location": SimpleNamespace(
+                    latitude=52.5,
+                    longitude=13.4,
+                    horizontal_accuracy=1400,
+                    live_period=900,
+                    heading=90,
+                )
+            },
+            "[location shared] latitude 52.5, longitude 13.4, accuracy radius 1400 m, "
+            "live location snapshot (900 s sharing period), heading 90 degrees",
+        ),
+        (
             # A venue also carries its location; the venue rendering wins.
             {
                 "venue": SimpleNamespace(
@@ -523,6 +536,7 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
     ],
     ids=[
         "location",
+        "live-location",
         "venue",
         "contact",
         "contact-name-only",

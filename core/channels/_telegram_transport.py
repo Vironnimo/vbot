@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from itertools import batched
 from typing import Any, Protocol, cast
@@ -505,8 +506,23 @@ class TelegramTransport:
         blocks.extend(content_blocks_for_attachment(record))
         return blocks
 
+    def selected_quote(self, message: Any) -> str | None:
+        """Keep the chosen excerpt separate from both the question and any full caption."""
+        text = getattr(getattr(message, "quote", None), "text", None)
+        if not isinstance(text, str) or not text.strip():
+            return None
+        original = getattr(message, "reply_to_message", None)
+        for source in (text, getattr(original, "text", None), _extract_caption(original)):
+            if isinstance(source, str) and (
+                is_setup_start(source)
+                or self._is_sensitive_input_text
+                and self._is_sensitive_input_text(source)
+            ):
+                return None
+        return f"[quoted excerpt] {json.dumps(text, ensure_ascii=False)}"
+
     async def build_quoted_message(self, raw_message: Any) -> QuotedMessageFacts | None:
-        """Download attachment content from the Telegram message being replied to."""
+        """Read an explicit selection and optional media from the replied-to message."""
         replied_message = getattr(raw_message, "reply_to_message", None)
         # A reply cannot reintroduce a setup caption as quoted Agent input.
         if replied_message is None or is_setup_start(_extract_caption(replied_message)):
@@ -520,13 +536,15 @@ class TelegramTransport:
                 content=None,
             )
         user_id, display_name = author
-        if self.bot_id is not None and user_id == str(self.bot_id):
-            return None
-        if not _telegram_message_has_media(replied_message):
+        excerpt = self.selected_quote(raw_message)
+        media = user_id != str(self.bot_id) and _telegram_message_has_media(replied_message)
+        if not media and not excerpt:
             return None
 
-        blocks = await self.build_media_blocks(replied_message, quoted=True)
-        if not any(not isinstance(block, TextBlock) for block in blocks):
+        blocks = await self.build_media_blocks(replied_message, quoted=True) if media else []
+        if excerpt:
+            blocks.insert(0, TextBlock(type="text", text=excerpt))
+        elif not any(not isinstance(block, TextBlock) for block in blocks):
             return QuotedMessageFacts(
                 user_id=user_id,
                 user_display_name=display_name,

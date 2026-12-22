@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import re
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, override
@@ -20,7 +21,7 @@ from core.channels.adapter import (
     RouteFacts,
     UpdateOffsetStore,
 )
-from core.channels.checklist import toggled_checklist_buttons
+from core.channels.checklist import same_checklist, toggled_checklist_buttons
 from core.channels.config import (
     ChannelConfig,
     ChannelConfigError,
@@ -154,6 +155,9 @@ class TelegramChannelAdapter(ChannelAdapter):
         # reload/disable needs no channel re-wiring — the next tap uses the current
         # registry. None means taps are always acknowledged but never dispatched.
         self._interaction_dispatcher = interaction_dispatcher
+        self._recent_checklists: OrderedDict[
+            tuple[str, str], tuple[tuple[InteractionButton, ...], ...] | None
+        ] = OrderedDict()
         self._update_offset_store = update_offset_store
         if update_offset_store is not None:
             self._transport.record_reply_origin = self._record_relay_reply
@@ -471,7 +475,10 @@ class TelegramChannelAdapter(ChannelAdapter):
     async def perform(
         self, action: TelegramAction, *, on_confirmed: Callable[[TelegramReceipt], Awaitable[None]]
     ) -> TelegramReceipt:
-        return await self._transport.perform(action, on_confirmed=on_confirmed)
+        receipt = await self._transport.perform(action, on_confirmed=on_confirmed)
+        if not receipt.error and action.action in ("edit", "delete"):
+            self._recent_checklists.pop((str(action.chat_id), str(action.message_id)), None)
+        return receipt
 
     @override
     async def send(
@@ -545,7 +552,13 @@ class TelegramChannelAdapter(ChannelAdapter):
 
         conversation = await self._with_reply_origin(conversation, message)
         await self._inbound._buffer_possible_forward_comment(
-            conversation, message_text, message, claim
+            conversation,
+            message_text,
+            message,
+            claim,
+            excerpt=self._transport.selected_quote(message)
+            if conversation.kind == "direct"
+            else None,
         )
         return True
 
@@ -854,7 +867,14 @@ class TelegramChannelAdapter(ChannelAdapter):
             thread_id=conversation.thread_id,
         )
 
-        if data.split(":", 1)[0] == RUN_TRIGGER_PREFIX:
+        key = (conversation.chat_id, conversation.message_id)
+        prefix = data.partition(":")[0]
+        snapshot = event.buttons
+        recent = self._recent_checklists.get(key, snapshot)
+        if recent is not None and recent != snapshot and same_checklist(recent, snapshot):
+            event = replace(event, buttons=recent)
+
+        if prefix == RUN_TRIGGER_PREFIX:
             await self._inbound.flush_chat(conversation.chat_id)
             # A reserved-prefix tap wakes the agent instead of an extension. Bound
             # buttons first claim their durable origin and repoint the conversation;
@@ -890,15 +910,32 @@ class TelegramChannelAdapter(ChannelAdapter):
             with contextlib.suppress(ChannelError):
                 await responder.answer(answer_text, alert=answer_alert)
             if close_keyboard:
+                if key in self._recent_checklists:
+                    self._recent_checklists[key] = None
                 with contextlib.suppress(ChannelError):
                     await responder.edit(buttons=[])
             return
 
-        if data.split(":", 1)[0] == CHECKLIST_PREFIX:
-            # The checklist's state lives in the message: flip the tapped item there.
-            # Its done button is a reserved Run button and was handled above.
-            with contextlib.suppress(ChannelError):
-                await responder.edit(buttons=toggled_checklist_buttons(event.buttons, data))
+        if prefix == CHECKLIST_PREFIX:
+            tapped = next((b for row in snapshot for b in row if b.data == data), None)
+            if recent is None or not any(tapped in row for row in event.buttons):
+                with contextlib.suppress(ChannelError):
+                    await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
+                return
+            # Poll callbacks are serialized, but their keyboards can predate earlier taps.
+            buttons = toggled_checklist_buttons(event.buttons, data)
+            try:
+                await responder.edit(buttons=buttons)
+            except ChannelError:
+                with contextlib.suppress(ChannelError):
+                    await responder.answer(
+                        "Could not confirm the change. Check the list.", alert=True
+                    )
+                return
+            self._recent_checklists[key] = tuple(tuple(row) for row in buttons)
+            self._recent_checklists.move_to_end(key)
+            if len(self._recent_checklists) > 256:
+                self._recent_checklists.popitem(last=False)
             with contextlib.suppress(ChannelError):
                 await responder.answer()
             return

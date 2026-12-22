@@ -196,6 +196,8 @@ class TelegramInboundBuffer:
         message_text: str,
         raw_message: Any,
         claim: TelegramInboxClaim | None = None,
+        *,
+        excerpt: str | None = None,
     ) -> None:
         message_id = _parse_message_id(conversation.message_id)
         rendered = (
@@ -203,6 +205,8 @@ class TelegramInboundBuffer:
             if message_text == getattr(raw_message, "text", None)
             else None
         )
+        if excerpt:
+            rendered = f"{rendered or message_text}\n{excerpt}"
         if message_id is None:
             await self.flush_chat(conversation.chat_id)
             await self._text_handler(

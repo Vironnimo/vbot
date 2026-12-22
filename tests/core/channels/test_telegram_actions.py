@@ -99,6 +99,53 @@ async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "field", "method", "limit"),
+    [
+        ("send", "text", "send_message", 4096),
+        ("send", "caption", "send_document", 1024),
+        ("edit", "text", "edit_message_text", 4096),
+        ("edit", "caption", "edit_message_caption", 1024),
+    ],
+)
+async def test_html_limits_apply_to_parsed_text(
+    operation: TelegramActionName, field: str, method: str, limit: int
+) -> None:
+    call = AsyncMock(return_value=SimpleNamespace(message_id=10))
+    bot = SimpleNamespace(**{method: call})
+    transport = TelegramTransport("telegram", lambda: bot, None)
+    files = (
+        (FileData("x", "application/pdf", b"x"),)
+        if operation == "send" and field == "caption"
+        else ()
+    )
+
+    async def perform(value: str) -> None:
+        await transport.perform(
+            TelegramAction(
+                action=operation,
+                chat_id=1,
+                message_id=10,
+                parse_mode="HTML",
+                files=files,
+                text=value if field == "text" else None,
+                caption=value if field == "caption" else None,
+            )
+        )
+
+    value = "<b>" + "a" * (limit - 1) + "&amp;</b>"
+    await perform(value)
+    with pytest.raises(ChannelConfigError):
+        await perform(value + "!")
+    call.assert_awaited_once()
+    assert call.await_args is not None and call.await_args.kwargs[field] == value
+    call.side_effect = BadRequest("can't parse entities")
+    with pytest.raises(ChannelError):
+        await perform("<unknown>" + value)
+    assert call.await_args.kwargs[field] == "<unknown>" + value
+
+
+@pytest.mark.asyncio
 async def test_explicit_reply_refusal_does_not_resend_without_the_reply() -> None:
     bot = create_autospec(telegram.Bot, instance=True)
     bot.send_message.side_effect = BadRequest("Message to be replied not found")
