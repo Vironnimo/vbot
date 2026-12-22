@@ -23,7 +23,11 @@ from core.automation.cron import (
     CronService,
     CronStorageError,
 )
-from core.automation.reminders import convert_to_reminder, create_with_reminders
+from core.automation.reminders import (
+    convert_to_reminder,
+    convertible_reminder,
+    create_with_reminders,
+)
 from core.calendar import (
     BoundJob,
     CalendarService,
@@ -1010,6 +1014,28 @@ async def test_calendar_reminders_follow_an_agent_rename(
 
     await calendar.update_event_fields(event.id, {}, actor="rpc", change_reminders=keep_offset)
     assert {job.id for job in restarted.list_jobs(event_id=event.id)} == {managed.id, edited.id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attempt", "completion", "eligible"),
+    [
+        ("12:00:00.000001+00:00", "12:00:00Z", False),
+        ("12:00:00Z", "12:00:00.000001+00:00", True),
+        ("12:00:00Z", "12:00:00+00:00", True),
+    ],
+)
+async def test_reminder_conversion_compares_attempt_and_completion_instants(
+    services: _Services, attempt: str, completion: str, eligible: bool
+) -> None:
+    cron = services.cron
+    job = await cron.create_job(
+        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression="0 10 * * *"
+    )
+    job.last_attempt_at = f"2030-01-05T{attempt}"
+    job.last_completed_at = f"2030-01-05T{completion}"
+    offered = convertible_reminder(cron, job, cron.next_fire_at(job))
+    assert (offered is not None) is eligible
 
 
 @pytest.mark.asyncio
