@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import { isImeComposing } from '$lib/keyboard.js';
-  import { bodyMatchOffsets } from '$lib/debugView.js';
+  import { bodyMatchOffsets, debugJsonEntries } from '$lib/debugView.js';
   import Toggle from '../ui/Toggle.svelte';
   import TabList from '../ui/TabList.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
@@ -19,11 +19,7 @@
   let raw = $derived(inspection.raw);
   let parsed = $derived(inspection.parsed);
   let parseable = $derived(parsed !== undefined);
-  let entries = $derived(
-    parsed !== null && typeof parsed === 'object'
-      ? Object.entries(parsed)
-      : null,
-  );
+  let entries = $derived(debugJsonEntries(parsed));
   let effectiveView = $derived(parseable ? view : 'raw');
   let text = $derived(
     effectiveView === 'formatted' ? inspection.formatted : raw,

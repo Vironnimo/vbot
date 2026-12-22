@@ -1,12 +1,11 @@
 <script>
   import DebugJsonValue from './DebugJsonValue.svelte';
+  import { debugJsonEntries } from '$lib/debugView.js';
   import { t } from '$lib/i18n.js';
   let { value, name = '', depth = 0 } = $props();
   let open = $state(false);
   let visibleCount = $state(50);
-  let entries = $derived(
-    value !== null && typeof value === 'object' ? Object.entries(value) : null,
-  );
+  let entries = $derived(debugJsonEntries(value));
   let summary = $derived(
     entries
       ? Array.isArray(value)

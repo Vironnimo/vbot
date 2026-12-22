@@ -9,7 +9,7 @@
     debugTraceList,
   } from '../lib/api.js';
   import {
-    applyDebugStatus,
+    normalizeDebugStatus,
     applyModelProbeProviders,
     applyTraceDetail,
     applyTraceList,
@@ -41,7 +41,8 @@
   let viewState = $state(createDebugViewState());
   // An old index can still open known rows, but cannot rule out a new link.
   let indexCurrent = $state(false);
-  let status = $state({ enabled: false, traceLimit: 50, traceCount: 0 });
+  let status = $state(null);
+  let statusError = $state('');
   let showClearConfirm = $state(false);
   let listRequestToken = 0;
   let disposed = false;
@@ -88,6 +89,21 @@
     });
   });
 
+  async function refreshStatus(token) {
+    statusError = '';
+    try {
+      const result = await debugStatus();
+      if (disposed || token !== listRequestToken) return;
+      status = normalizeDebugStatus(result);
+    } catch (error) {
+      if (disposed || token !== listRequestToken) return;
+      status = null;
+      statusError = t('debug.statusFailed', {
+        message: errorMessageText(error, t('errors.generic')),
+      });
+    }
+  }
+
   async function refreshTraces() {
     indexCurrent = false;
     if (clearing) {
@@ -96,17 +112,14 @@
     }
     refreshPending = false;
     const token = ++listRequestToken;
+    void refreshStatus(token);
     if (!hasTraces) viewState.loading = true;
     viewState.error = '';
     try {
-      const [result, statusResult] = await Promise.all([
-        enabled ? debugTraceList() : Promise.resolve({ traces: [] }),
-        debugStatus(),
-      ]);
+      const result = enabled ? await debugTraceList() : { traces: [] };
       if (disposed || token !== listRequestToken) return;
       applyTraceList(viewState, result);
       if (!viewState.selectedTrace) resetDetail();
-      status = applyDebugStatus(viewState, statusResult);
       indexCurrent = true;
     } catch (error) {
       if (disposed || token !== listRequestToken) return;
@@ -272,7 +285,7 @@
       use:tooltip={t('debug.statusCountHint', { limit: traceLimit })}
       ><Badge variant="neutral"
         >{t('debug.statusCount', {
-          count: status.traceCount,
+          count: status?.traceCount ?? '—',
           limit: traceLimit,
         })}</Badge
       ></span
@@ -281,7 +294,7 @@
     <div class="storage-actions">
       <Button
         variant="tertiary"
-        disabled={(!hasTraces && status.traceCount === 0) || clearing}
+        disabled={(!hasTraces && !status?.traceCount) || clearing}
         onClick={() => {
           clearError = '';
           showClearConfirm = !showClearConfirm;
@@ -307,9 +320,9 @@
     </div>
   {/if}
 
-  {#if viewState.error}
+  {#if viewState.error || statusError}
     <Banner variant="error" aria-live="polite"
-      ><span>{viewState.error}</span><Button
+      ><span>{viewState.error || statusError}</span><Button
         variant="secondary"
         onClick={refreshTraces}>{t('common.retry')}</Button
       ></Banner

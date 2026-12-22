@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { setApplicationTimeZone } from '../dateTimePrefs.svelte.js';
 
 import {
-  applyDebugStatus,
+  normalizeDebugStatus,
   applyModelProbeProviders,
   applyModelProbeResult,
   applyTraceDetail,
@@ -150,12 +150,8 @@ describe('debugView trace state', () => {
   });
 
   it('normalizes the debug status with safe defaults', () => {
-    const state = createDebugViewState();
-    state.loading = true;
-    state.error = 'stale';
-
     expect(
-      applyDebugStatus(state, {
+      normalizeDebugStatus({
         enabled: true,
         trace_limit: 100,
         trace_count: 12,
@@ -167,11 +163,8 @@ describe('debugView trace state', () => {
       traceCount: 12,
       dataDirectory: 'C:/data',
     });
-    expect(state.error).toBe('');
-    expect(state.loading).toBe(false);
-
     expect(
-      applyDebugStatus(state, {
+      normalizeDebugStatus({
         enabled: 'yes',
         trace_limit: -3,
         trace_count: 4.5,
@@ -321,6 +314,11 @@ describe('debugView body projections', () => {
   });
 
   it('pretty-prints JSON bodies and leaves other text unchanged', () => {
+    expect(
+      formattedBodyText('[-9007199254740993,"-9007199254740993",1e400,-0]'),
+    ).toBe(
+      '[\n  -9007199254740993,\n  "-9007199254740993",\n  1e400,\n  -0\n]',
+    );
     expect(formattedBodyText('{"a":1,"b":[1,2]}')).toBe(
       '{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}',
     );

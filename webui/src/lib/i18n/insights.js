@@ -100,6 +100,7 @@ export default Object.freeze({
   'debug.resetFilters': 'Reset filters',
   'debug.title': 'Debug',
   'debug.statusCount': 'Traces: {count} / {limit}',
+  'debug.statusFailed': 'Trace count unavailable. {message}',
   'debug.traceList': 'Traces',
   'debug.modelProbe': 'Model Probe',
   'debug.providerRequest': 'Provider request',

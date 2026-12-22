@@ -54,6 +54,12 @@ describe('DebugBody', () => {
     flushSync();
     expect(document.querySelector('.json-children')).not.toBeNull();
     expect(document.querySelector('script')).toBeNull();
+    expect(
+      document.querySelector('.json-leaf:last-child pre').textContent,
+    ).toBe('9007199254740993');
+    tab('formatted');
+    find('9007199254740993');
+    expect(document.querySelector('mark').textContent).toBe('9007199254740993');
     tab('raw');
     expect(document.querySelector('.body-content pre').textContent).toBe(raw);
   });
