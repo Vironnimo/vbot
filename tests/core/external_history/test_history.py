@@ -147,6 +147,15 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
 
 
 def test_codex_keeps_unmirrored_messages_in_file_order(tmp_path: Path) -> None:
+    event = {"type": "event_msg", "payload": {"type": "agent_message", "message": "OK"}}
+    response: dict[str, Any] = {
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "OK"}],
+        },
+    }
     rows = [
         {"type": "event_msg", "payload": {"type": "user_message", "message": "question"}},
         {"type": "response_item", "payload": {"type": "reasoning", "summary": "summary"}},
@@ -156,11 +165,20 @@ def test_codex_keeps_unmirrored_messages_in_file_order(tmp_path: Path) -> None:
             "type": "response_item",
             "payload": {"type": "message", "role": "user", "content": "question"},
         },
+        event,
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "call"}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call"}},
+        response,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t2"}},
+        {**event, "turn_id": "t2"},
+        {**response, "payload": {**response["payload"], "turn_id": "t3"}},
+        {"type": "event_msg", "payload": {"type": "token_count"}},
+        {**event, "turn_id": "t3"},
     ]
     path = tmp_path / "s.jsonl"
     path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
     entries = ExternalHistory().read("codex", "s", path=str(path)).entries
-    assert [entry.raw for entry in entries] == [*rows[:3], rows[4]]
+    assert [entry.raw for entry in entries] == [*rows[:3], *rows[4:9], rows[10], rows[11]]
 
 
 @pytest.mark.parametrize(
@@ -401,7 +419,15 @@ def test_mixed_record_keeps_text_and_activity_in_source_order(tmp_path: Path, so
             },
         }
         path = tmp_path / "s.jsonl"
-        path.write_text(json.dumps(raw), encoding="utf-8")
+        mirror = {
+            "type": "event_msg",
+            "payload": {
+                "type": "user_message",
+                "message": "First\n\nAnswer",
+                "images": ["opaque-record"],
+            },
+        }
+        path.write_text("\n".join(map(json.dumps, (raw, mirror))), encoding="utf-8")
     elif source == "claude-code":
         raw = {
             "type": "assistant",
