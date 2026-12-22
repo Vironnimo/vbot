@@ -12,7 +12,7 @@ When enabled, a host-stopped Run qualifies when all hold:
 - A `user` Run has its own non-superseded User entry after recovery. Manual Compaction has none, even when the Session has earlier User messages.
 - Not waiting on an approval (`approval_wait_json IS NULL`; clean `shutdown`/`update` marks approval-waiting Runs `auto_resume_checked = 1` at `finish_run`).
 - Did not already persist a complete non-interrupted Assistant answer without Tool Calls.
-- Stopped within `AUTO_RESUME_MAX_AGE_SECONDS` (30 minutes), measured from `completed_at` for `shutdown`/`update` and from `pre_recovery_activity_at` (captured before `recover_interrupted_runs` writes) for `process_restart`.
+- Stopped within `AUTO_RESUME_MAX_AGE_SECONDS` (30 minutes), measured from `completed_at` for `shutdown`/`update` and from `runs.pre_recovery_activity_at` (stored with interruption using the last activity before recovery, so another restart before selection keeps the same age) for `process_restart`.
 - Crash-loop guard: if the interrupted Run was itself started by Auto-Resume (`auto_resume_of IS NOT NULL`), it must have completed at least one Model step (`iteration_count > 0` or a non-interrupted non-programmatic Assistant entry).
 
 ## Startup coordination

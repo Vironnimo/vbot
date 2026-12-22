@@ -310,6 +310,8 @@ CREATE TABLE runs (
   auto_resume_of TEXT,
   -- Set once restart recovery has evaluated this Run for Auto-Resume.
   auto_resume_checked INTEGER NOT NULL DEFAULT 0 CHECK (auto_resume_checked IN (0, 1)),
+  -- Last activity before restart recovery touched this Session.
+  pre_recovery_activity_at TEXT,
   UNIQUE (session_key, run_id),
   CHECK ((status = 'running') = (completed_at IS NULL))
 ) STRICT;

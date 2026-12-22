@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from core.chat.errors import ChatSessionError
@@ -336,7 +335,6 @@ def claim_auto_resume_candidates(
     *,
     enabled: bool,
     max_age_seconds: float,
-    recovered_activity_at: Mapping[str, str] = {},
     now_iso: str | None = None,
 ) -> AutoResumeRecoverySnapshot:
     """Evaluate unchecked host-stopped Runs and drain closed-terminal records in one transaction.
@@ -352,7 +350,7 @@ def claim_auto_resume_candidates(
         "SELECT r.run_key, r.session_key, r.run_id, r.run_kind, r.work_id, "
         "r.contributes_to_activity, r.status, r.started_at, r.start_seq, r.completed_at, "
         "r.end_entry_key, r.completion_reason, r.iteration_count, r.approval_wait_json, "
-        "r.auto_resume_of, "
+        "r.auto_resume_of, r.pre_recovery_activity_at, "
         "EXISTS (SELECT 1 FROM run_continuation_sources c "
         "WHERE c.run_key = r.run_key AND c.depth = 0) AS has_source, "
         "(SELECT n.schedule_id FROM run_notifications AS n WHERE n.run_key = r.run_key) "
@@ -430,7 +428,7 @@ def claim_auto_resume_candidates(
             continue
 
         reference_time = (
-            recovered_activity_at.get(run_id) or str(row["started_at"])
+            str(row["pre_recovery_activity_at"] or row["started_at"])
             if row["completion_reason"] == "process_restart"
             else str(row["completed_at"] or row["started_at"])
         )
