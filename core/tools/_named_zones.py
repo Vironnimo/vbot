@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from core.tools.call_syntax import spelling
 
 _UTC_NAMES = frozenset({"utc", "z", "gmt", "zulu", "etcutc", "etcgmt", "universal", "utc0", "gmt0"})
-_OFFSET = re.compile(r"^(?:utc|gmt)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$", re.IGNORECASE)
+_OFFSET = re.compile(r"^(?:utc|gmt)?\s*([+-])(\d{1,2})(?::?([0-5]\d))?$", re.IGNORECASE)
 _LARGEST_OFFSET = timedelta(hours=14)
 # Offset changes are found by stepping through the year and bisecting each step whose
 # offsets differ. No zone changes its offset twice within one step, so none is missed.

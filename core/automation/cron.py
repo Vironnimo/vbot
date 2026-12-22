@@ -2289,7 +2289,7 @@ class CronService:
             return
 
         def local(value: datetime) -> str:
-            return value.astimezone(self._timezone).replace(tzinfo=None, microsecond=0).isoformat()
+            return value.astimezone(self._timezone).isoformat(timespec="seconds")
 
         raise CronJobInPastError(
             f"The one-time schedule {local(run_at)} is in the past: it is now {local(now)} "

@@ -73,19 +73,18 @@ def zoned_schedule(
             )
         return result, None
     if zone is None:
-        raise CronCallRefusedError(_unknown_zone(name, server, result))
-    if same_zone(zone, server, now):
-        return result, None
+        raise CronCallRefusedError(_unknown_zone(name, server))
     if schedule_kind(schedule) == "cron":
+        if same_zone(zone, server, now):
+            return result, None
         return _cron_in_zone(result, schedule, name, zone, server, now)
-    return _moment_in_zone(result, schedule, name, zone, server)
+    return _moment_in_zone(result, schedule, name, zone, server, now)
 
 
-def _unknown_zone(name: str, server: tzinfo, arguments: dict[str, Any]) -> str:
-    return refusal(
-        f'"timezone" "{name}" is not a known time zone. Use an IANA name such as '
-        f'"Europe/Berlin", or omit it for the server time zone {server}.',
-        arguments,
+def _unknown_zone(name: str, server: tzinfo) -> str:
+    return (
+        f'cron was not run: "timezone" "{name}" is not a known time zone. Use an IANA name such as '
+        f'"Europe/Berlin" or a UTC offset such as "+05:30". Omit timezone only for {server}.'
     )
 
 
@@ -102,21 +101,23 @@ def _next_clock_time(
     if isinstance(name, str):
         found = named_zone(name)
         if found is None:
-            raise CronCallRefusedError(_unknown_zone(name, server, arguments))
+            raise CronCallRefusedError(_unknown_zone(name, server))
         if not same_zone(found, server, now):
             zone, where = found, name
     shown = f"{clock.group(1)}:{clock.group(2)}"
     today = now.astimezone(zone).date()
     for day in (today, today + timedelta(days=1)):
         wall = datetime.combine(day, time(int(clock.group(1)), int(clock.group(2))))
-        unclear = unclear_local_time(wall, zone, where)
-        instants = (
-            [moment for moment, _label in unclear[1]] if unclear else local_readings(wall, zone)
-        )
-        if all(moment <= now for moment in instants):
+        instants = local_readings(wall, zone)
+        future = [moment for moment in instants if moment > now]
+        if instants and not future:
             continue
-        if unclear is not None:
+        if len(future) != 1:
+            unclear = unclear_local_time(wall, zone, where)
+            assert unclear is not None
             reason, readings = unclear
+            if all(moment <= now for moment, _ in readings):
+                continue
             calls = [
                 f"{render_call(arguments, schedule=server_text(moment, server))} ({label})"
                 for moment, label in readings
@@ -125,7 +126,7 @@ def _next_clock_time(
                 f"cron was not run: {shown} next comes on {day.isoformat()}, and {reason} Send "
                 f"the one that is meant: {' or '.join(calls)}."
             )
-        arguments["schedule"] = server_text(instants[0], server)
+        arguments["schedule"] = server_text(future[0], server)
         return arguments, (
             f"Read the clock time {shown} as its next occurrence in {where}: "
             f"{arguments['schedule']}."
@@ -134,13 +135,15 @@ def _next_clock_time(
 
 
 def _moment_in_zone(
-    arguments: dict[str, Any], schedule: str, name: str, zone: tzinfo, server: tzinfo
+    arguments: dict[str, Any], schedule: str, name: str, zone: tzinfo, server: tzinfo, now: datetime
 ) -> tuple[dict[str, Any], str | None]:
     text = schedule.strip()
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
         # The schedule parser explains the form; a time zone cannot fix it.
+        return arguments, None
+    if parsed.tzinfo is None and same_zone(zone, server, now):
         return arguments, None
     if parsed.tzinfo is not None and offset_matches(parsed, zone):
         # An offset the zone has at that time names the instant exactly.
@@ -245,6 +248,9 @@ def _shift_cron(fields: list[str], shift: int) -> str | None:
         first, last = int(start_text), int(end_text or start_text)
         if first >= 24 or last >= 24:
             return None
+        if dash and first == last:
+            # croniter expands equal range endpoints to the full cycle.
+            first, last = 0, 23
         # A wrapped input range selects the early and late hours of each source day.
         ranges = ((first, last),) if first <= last else ((first, 23), (0, last))
         for first_hour, last_hour in ranges:
@@ -287,7 +293,9 @@ def _shift_weekdays(field: str, days: int) -> str | None:
             if first_day is None or last_day is None or (slash and not dash):
                 return None
             first, last = first_day, last_day
-            if last == 0 and first > 0:
+            if dash and first % 7 == last % 7:
+                first, last = 0, 6
+            elif last == 0 and first > 0:
                 last = 7  # "fri-sun": Sunday closes the range.
             if last < first:
                 return None
