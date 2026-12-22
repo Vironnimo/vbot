@@ -248,6 +248,7 @@ async def test_subscription_image_preserves_each_returned_entry(
     )
 
     assert route.call_count == 1
+    assert result.carrier_issue == (None if output else "incomplete")
     expected = [index for index in range(2) if index != failed_index]
     assert [image.index for image in result.images] == expected
     assert [failure.index for failure in result.failures] == (
@@ -430,6 +431,7 @@ _SAFETY = "The image_generation tool reported: Your request was rejected by the 
             id="carrier-declined",
         ),
         pytest.param(_COMPLETED, "unknown", id="nothing"),
+        pytest.param(_carrier_reply("Starting."), "incomplete", id="eof-after-progress"),
         pytest.param(
             _carrier_reply("Starting.")
             + _sse_event(
@@ -485,7 +487,7 @@ async def test_subscription_image_without_image_is_never_retried(
     )
     client = _openai_subscription_image_client("chatgpt-images")
 
-    if refusal_reason in {"unknown", "max_output_tokens", "server_error"}:
+    if refusal_reason in {"unknown", "max_output_tokens", "server_error", "incomplete"}:
         with pytest.raises(ProviderOutcomeUnknownError) as unknown:
             await client.generate("a cat", options={})
         assert unknown.value.retryable is False
