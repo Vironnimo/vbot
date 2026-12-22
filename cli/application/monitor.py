@@ -451,7 +451,9 @@ class ServerMonitor:
         self._wake.clear()
 
     def _set_status(self, status: MonitorStatus) -> None:
-        if status != self._status:
+        # Each new stream emits connected once, even when it resumes on
+        # the same server before a failed attempt could change the status.
+        if status.connection == "connected" or status != self._status:
             self._status = status
             self._notify("status_changed", status)
 

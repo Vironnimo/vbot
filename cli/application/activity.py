@@ -397,11 +397,13 @@ def _load(path: Path) -> tuple[list[ActivityEntry], int]:
     except OSError as error:
         _LOGGER.warning("Could not read the tray activity journal: %s", error)
         return [], 0
-    lines = data.decode("utf-8", errors="replace").splitlines()
+    # Only physical line breaks delimit records. Unicode line separators can
+    # occur unescaped inside the JSON string of an activity.
+    lines = data.splitlines()
     entries: list[ActivityEntry] = []
     for raw in lines:
         with contextlib.suppress(ValueError):
-            value = json.loads(raw)
+            value = json.loads(raw.decode("utf-8", errors="replace"))
             if not isinstance(value, dict):
                 continue
             at, text = value.get("at"), value.get("text")
