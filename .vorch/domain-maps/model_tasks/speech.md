@@ -34,6 +34,8 @@ files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
 `SpeechTranscriptionResult` contains normalized `text`, optional `language`, optional `segments`, optional `usage`, and the raw response payload when available.
 
+OpenRouter and Google transcription label `audio/wav`, `audio/x-wav` and `audio/wave` as WAV independently of the filename.
+
 On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Text media types return the transcript directly, regardless of type casing or parameters.
 
 `SpeechSynthesisResult` contains raw audio bytes, media type, response format, and optional generation id.

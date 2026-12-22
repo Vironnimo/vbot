@@ -46,6 +46,7 @@ _INLINE_AUDIO_CHUNK_BYTES = 3 * 256 * 1024
 # Gemini answers TTS and transcription only once the whole result exists; a
 # transcript of up to an hour of audio or minutes of speech take longer.
 GOOGLE_SPEECH_TIMEOUT = 600.0
+_WAV_MEDIA_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
 # Gemini Transcribe input media types (aistudio.google.com/docs/transcribe,
 # reviewed 2026-11-17), keyed by vBot's prepared audio formats.
 _GOOGLE_TRANSCRIPTION_MEDIA_TYPES = {
@@ -661,9 +662,9 @@ def audio_format_from(filename: str = "", media_type: str = "") -> str:
     """Infer the audio format string expected by provider STT endpoints."""
 
     media_type_lower = media_type.split(";", 1)[0].lower().strip()
+    if media_type_lower in _WAV_MEDIA_TYPES:
+        return "wav"
     media_type_formats = {
-        "audio/wav": "wav",
-        "audio/x-wav": "wav",
         "audio/mpeg": "mp3",
         "audio/mp3": "mp3",
         "audio/flac": "flac",
@@ -921,7 +922,7 @@ def _google_audio(candidate: Mapping[str, Any] | None) -> list[tuple[bytes, int,
             raise ValueError("Speech response exceeds the audio size limit")
         audio = base64.b64decode(encoded, validate=True)
         media_type = mime_type.split(";", 1)[0].strip().lower()
-        if media_type in {"audio/wav", "audio/x-wav", "audio/wave"}:
+        if media_type in _WAV_MEDIA_TYPES:
             try:
                 with wave.open(io.BytesIO(audio)) as reader:
                     if reader.getsampwidth() != 2:
