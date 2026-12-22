@@ -1488,6 +1488,7 @@ describe('Project scan projections', () => {
           source_path: 'a.md',
         },
         { type: 'bad_model', detail: 'bad model', agent_id: 'b' },
+        { type: 'source_scope', detail: 'excluded', source_path: 'other/a.md' },
         {
           type: 'unslugifiable_name',
           detail: 'no slug',
@@ -1502,13 +1503,17 @@ describe('Project scan projections', () => {
     });
 
     expect(report.clean).toBe(false);
-    expect(report.findingCount).toBe(5);
+    expect(report.findingCount).toBe(6);
     expect(report.groups.map((group) => group.type)).toEqual([
       'slug_collision',
       'unslugifiable_name',
       'bad_model',
       'orphan',
+      'source_scope',
     ]);
+    expect(report.groups.flatMap((group) => group.findings)).toHaveLength(
+      report.findingCount,
+    );
     expect(report.groups[0].findings).toHaveLength(2);
   });
 });
