@@ -289,7 +289,9 @@ class SessionStore:
                     f"AND NOT {_store_queries.ARCHIVED_WORKING_PROJECT} "
                     "AND json_extract(metadata_json, '$.external_import.source') = ? "
                     "AND json_extract(metadata_json, '$.external_import.session_id') = ? "
-                    "AND json_extract(metadata_json, '$.external_import.digest') = ?",
+                    "AND json_extract(metadata_json, '$.external_import.digest') = ? "
+                    "AND json_extract(metadata_json, '$.external_import.cwd') = ? "
+                    "AND coalesce(json_extract(metadata_json, '$.external_import.title'), s.title) = ?",
                     (
                         address.project_id or "",
                         address.agent_id,
@@ -297,6 +299,8 @@ class SessionStore:
                         provenance.get("source"),
                         provenance.get("session_id"),
                         provenance.get("digest"),
+                        provenance.get("cwd"),
+                        provenance.get("title"),
                     ),
                 ).fetchone()
                 if existing is not None:

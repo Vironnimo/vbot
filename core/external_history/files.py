@@ -67,7 +67,7 @@ def read_records(path: Path) -> Any:
 def read_session(source: str, path: Path) -> ExternalSession:
     data = read_records(path)
     modified = timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z")
-    result = ExternalSession(source, path.stem, path.as_posix(), path.stem, modified)
+    result = ExternalSession(source, path.stem, path.as_posix(), "", modified)
     if source == "opencode":
         _opencode(result, data)
     elif isinstance(data, list):
@@ -77,7 +77,7 @@ def read_session(source: str, path: Path) -> ExternalSession:
     elif isinstance(data, dict) and isinstance(data.get("messages"), list):
         info = data.get("session", data)
         result.id = str(info.get("id", info.get("session_id", result.id)))
-        result.title = str(info.get("title", result.id))
+        result.title = str(info.get("title") or "")
         result.cwd = str(info.get("cwd", ""))
         if not all(isinstance(item, dict) for item in data["messages"]):
             raise ExternalHistoryError("The transcript contains a non-object message.")
@@ -95,7 +95,7 @@ def read_session(source: str, path: Path) -> ExternalSession:
         raise ExternalHistoryError(
             f"No conversation entries found in {path.as_posix()}. Nothing was imported."
         )
-    if result.title in {path.stem, result.id}:
+    if not result.title:
         first = next(
             (e.content for e in result.entries if e.role == "user" and e.kind == "message"),
             result.id,
@@ -151,7 +151,6 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             )
         declared_id = result.id = selected
 
-    has_codex_items = any(row.get("type") == "response_item" for row in records)
     for row in records:
         kind = row.get("type")
         if result.source == "codex":
@@ -205,11 +204,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                         "compaction",
                     )
                 )
-            elif (
-                kind == "event_msg"
-                and not has_codex_items
-                and payload.get("type") in {"user_message", "agent_message"}
-            ):
+            elif kind == "event_msg" and payload.get("type") in {"user_message", "agent_message"}:
                 role = "user" if payload["type"] == "user_message" else "assistant"
                 result.entries.append(
                     ExternalEntry(
@@ -225,7 +220,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 select_session(row["sessionId"])
             result.cwd = str(row.get("cwd", result.cwd))
             if kind == "custom-title":
-                result.title = str(row.get("customTitle", result.title))
+                result.title = str(row.get("customTitle") or "")
             if kind in {"user", "assistant"} and not isinstance(row.get("message"), dict):
                 raise ExternalHistoryError("The transcript contains a non-object message.")
             if kind in {"user", "assistant"} or kind == "system" and row.get("content"):
@@ -252,6 +247,29 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if "role" in row or isinstance(row.get("message"), dict):
             result.entries.append(conversation_entry(row, result.updated_at))
+    if result.source == "codex":
+        result.entries = _codex_conversation(result.entries)
+
+
+def _codex_conversation(entries: list[ExternalEntry]) -> list[ExternalEntry]:
+    """Prefer response items when a matching message event mirrors the same turn."""
+    previous: int | None = None
+    mirrored: set[int] = set()
+    for index, entry in enumerate(entries):
+        if entry.kind != "message":
+            continue
+        if previous is not None:
+            other = entries[previous]
+            if (
+                entry.role == other.role
+                and entry.content == other.content
+                and entry.raw["type"] != other.raw["type"]
+            ):
+                mirrored.add(index if entry.raw["type"] == "event_msg" else previous)
+                previous = None
+                continue
+        previous = index
+    return [entry for index, entry in enumerate(entries) if index not in mirrored]
 
 
 def _opencode(result: ExternalSession, data: Any) -> None:
