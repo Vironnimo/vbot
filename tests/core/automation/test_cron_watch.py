@@ -194,6 +194,55 @@ async def test_a_replaced_watch_does_not_report_the_previous_checks_change(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schedule", "delay_minutes", "first_minutes", "next_minutes"),
+    [
+        ({"schedule_type": "cron", "cron_expression": "0 * * * *"}, 150, 150, 180),
+        ({"schedule_type": "interval", "interval_seconds": 3600}, 240, 240, 300),
+        ({"schedule_type": "interval", "interval_seconds": 3600}, 10, 60, 120),
+    ],
+)
+async def test_waiting_watch_projects_one_check_then_resumes_the_original_cadence(
+    tmp_path: Path,
+    clock: _Clock,
+    schedule: dict[str, Any],
+    delay_minutes: int,
+    first_minutes: int,
+    next_minutes: int,
+) -> None:
+    service, _ = make_service(tmp_path, tz="UTC")
+    outage = WatchCheckError("HTTP 429", transient=True, retry_after=60 * delay_minutes)
+    service.set_watch_checks(FakeChecks(["baseline", outage]))
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="Tell me what changed",
+        watch=CronWatch.parse("url", "https://example.org"),
+        remaining_runs=2,
+        **schedule,
+    )
+    clock.now += timedelta(hours=1)
+    await service._watcher.fire(job)
+    history = clock.now
+    clock.now += timedelta(hours=1)
+    await service._watcher.fire(service.get_job(job.id))
+    recovered, _ = make_service(tmp_path, tz="UTC")
+    pending = recovered.get_job(job.id)
+    first, second = (clock.now + timedelta(minutes=m) for m in (first_minutes, next_minutes))
+    end = second + timedelta(hours=5)
+    assert recovered.next_fire_at(pending) == first.isoformat()
+    assert not recovered.project_occurrences(clock.now, first).occurrences
+    preview = recovered.project_occurrences(history, end)
+    assert not preview.incomplete
+    assert [row.fire_at_utc for row in preview.occurrences] == [history, first, second]
+    # Reopening a later window cannot renew the two remaining checks.
+    preview = recovered.project_occurrences(first + timedelta(seconds=1), end)
+    assert [row.fire_at_utc for row in preview.occurrences] == [second]
+    clock.now = first - timedelta(minutes=1)
+    assert recovered.next_fire_at(pending) == first.isoformat()
+    assert recovered.project_occurrences(clock.now, end).occurrences[0].fire_at_utc == first
+
+
+@pytest.mark.asyncio
 async def test_a_transient_url_outage_keeps_the_schedule_and_baseline_across_restart(
     tmp_path: Path, clock: _Clock
 ) -> None:

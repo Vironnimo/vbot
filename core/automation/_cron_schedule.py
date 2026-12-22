@@ -312,6 +312,13 @@ def format_schedule(job: CronJob) -> str:
     return job.run_at or ""
 
 
+def _watch_retry_at(job: CronJob, now: datetime) -> datetime | None:
+    if job.watch is None or not job.watch_retry_at:
+        return None
+    retry_at = _parse_utc_timestamp(job.watch_retry_at, field_name="watch_retry_at")
+    return retry_at if retry_at >= now else None
+
+
 def next_fire_at(
     timezone: tzinfo, now: datetime, job: CronJob, *, reference_time: datetime | None = None
 ) -> str | None:
@@ -328,21 +335,24 @@ def next_fire_at(
         return None
     if job.schedule_type == "once":
         return _parse_run_at_utc(timezone, job).isoformat()
+    reference_utc = _as_utc(reference_time or now)
+    retry = _watch_retry_at(job, reference_utc)
+    if retry is not None:
+        # An interval missed earlier in the wait still earns a check at retry.
+        reference_utc = covered_until(job)
     if job.schedule_type == "interval":
-        tick = _next_interval_fire_at(now, job, reference_time=reference_time)
-        return tick.isoformat() if tick is not None else None
-    if job.cron_expression is None:
+        tick = _next_interval_fire_at(now, job, reference_time=reference_utc)
+        if tick is None:
+            return None
+    elif job.cron_expression is not None:
+        try:
+            local = reference_utc.astimezone(timezone)
+            tick = _next_cron_fire_local(timezone, job.cron_expression, local).astimezone(UTC)
+        except OverflowError:
+            return None
+    else:
         return None
-
-    reference_utc = reference_time or now
-    if reference_utc.tzinfo is None:
-        reference_utc = reference_utc.replace(tzinfo=UTC)
-    try:
-        reference_local = reference_utc.astimezone(timezone)
-        next_fire_local = _next_cron_fire_local(timezone, job.cron_expression, reference_local)
-        return next_fire_local.astimezone(UTC).isoformat()
-    except OverflowError:
-        return None
+    return (max(tick, retry) if retry is not None else tick).isoformat()
 
 
 def _next_cron_fire_local(
@@ -417,6 +427,28 @@ def _project_job_occurrences(
 ) -> Iterator[CronOccurrence]:
     """Yield only proven ticks; recurrence work includes a finite budget's earlier ticks."""
     future_budget = job.remaining_runs
+    if window_end > now_utc and (retry := _watch_retry_at(job, now_utc)) is not None:
+        if window_start < now_utc:
+            # A hold only changes the future half of a mixed window.
+            yield from _project_job_occurrences(timezone, job, window_start, now_utc, now_utc, step)
+        if window_end <= retry:
+            return
+        if job.schedule_type == "cron":
+            step()
+        first_check = next_fire_at(timezone, now_utc, job)
+        if first_check is None or (check := datetime.fromisoformat(first_check)) >= window_end:
+            return
+        if window_start <= check:
+            yield CronOccurrence(
+                job_id=job.id, name=job.name, fire_at_utc=check, schedule_type=job.schedule_type
+            )
+        if future_budget is not None:
+            future_budget -= 1
+            if future_budget == 0:
+                return
+        # A single check covers all skipped ticks including one exactly at retry.
+        now_utc = check + timedelta(microseconds=1)
+        window_start = max(window_start, now_utc)
     if job.schedule_type == "interval":
         if future_budget is not None and window_start > now_utc:
             assert job.interval_anchor_at is not None and job.interval_seconds is not None

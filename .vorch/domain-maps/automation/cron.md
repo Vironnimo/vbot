@@ -35,6 +35,8 @@ When an Identity Agent merges a Skill, Automation References asks Cron to rename
 
 ## Calendar preview
 
+During a watch retry wait the first upcoming check is the later of the first uncovered tick and the retry deadline. It appears once, including on an exact tick. Historical windows stay on the original schedule and future budgets count the delayed check only once.
+
 `CronProjection.project_occurrences` returns `CronPreview(occurrences, incomplete)`. Finite Cron and interval budgets count ticks from the captured clock, including ticks before the requested window; changing the viewed window cannot renew the budget. Historical ticks do not consume it. Interval counting is arithmetic; Cron uses the same next-tick and DST rules as the scheduler.
 
 Preview work is bounded to 8,192 recurrence steps overall and 1,024 per job: one existing Cron next-tick call or one Calendar occurrence iterator advance is a step, including pre-window budget counting and the lookahead needed to establish completeness. Once and interval jobs do not spend this work budget. Each job returns at most 500 rows by default. A reached work limit without proof of completion, or an additional row beyond the output cap, sets `incomplete`; a budget exhausted exactly at a limit is complete. Safe rows remain available, but unproven future rows are never added, so an incomplete preview can be empty. Event jobs stream candidates in occurrence-start order, then returned rows sort by due time; a partial preview need not contain the earliest due rows when end overrides change their order.
