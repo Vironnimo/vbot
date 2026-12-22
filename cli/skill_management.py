@@ -474,6 +474,8 @@ def skill_inventory(instance: ServerInstance) -> CommandResult:
         name: payload.data.get(name, [])
         for name in ("skills", "archived", "stale_shared", "policy_diagnostics")
     }
+    if "unavailable_archives" in payload.data:
+        groups["unavailable_archives"] = payload.data["unavailable_archives"]
     if "skills" not in payload.data or not all(isinstance(rows, list) for rows in groups.values()):
         return CommandResult(False, "The server returned no valid Skill inventory.", instance)
     return grouped_list_result(
@@ -758,7 +760,7 @@ def _archive_reason(entry: Mapping[str, Any]) -> str:
     absorbed_into = entry.get("absorbed_into")
     if reason == "absorbed" and isinstance(absorbed_into, str):
         return f"merged into {absorbed_into}"
-    return _ARCHIVE_REASON_TEXT.get(str(reason), "deleted")
+    return _ARCHIVE_REASON_TEXT.get(str(reason), "reason unknown")
 
 
 def format_skill_revision(revision: Mapping[str, Any]) -> list[str]:
@@ -829,6 +831,10 @@ def _format_inventory(data: object, *, has_skills: bool = False) -> str:
             lines.append(_format_inventory_row(skill))
     elif not has_skills:
         lines.append("no skills found in any source")
+    for scope in data.get("unavailable_archives", []):
+        lines.append(
+            f"Could not list the Skill Archive in {inline_text(str(scope))}. Retry the read."
+        )
     archived = _records(data.get("archived"))
     if archived:
         lines.append("")

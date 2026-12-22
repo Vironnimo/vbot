@@ -82,6 +82,7 @@
   const remembered = memory.read();
   let inventory = $state(remembered?.inventory ?? []);
   let archived = $state(remembered?.archived ?? []);
+  let unavailableArchives = $state(remembered?.unavailableArchives ?? []);
   let agents = $state(remembered?.agents ?? []);
   let projects = $state(remembered?.projects ?? []);
   let staleShared = $state(remembered?.staleShared ?? []);
@@ -149,7 +150,12 @@
   });
 
   let collections = $derived(
-    skillCollections(inventory, agents, projects, archived),
+    skillCollections(
+      inventory,
+      agents,
+      projects,
+      unavailableArchives.length ? null : archived,
+    ),
   );
   let collection = $derived(collections.find((item) => item.key === scope));
   let collectionText = $derived(skillCollectionText(collection));
@@ -464,6 +470,7 @@
       if (disposed || version !== inventoryVersion) return;
       inventory = Array.isArray(result?.skills) ? result.skills : [];
       archived = Array.isArray(result?.archived) ? result.archived : [];
+      unavailableArchives = result?.unavailable_archives ?? [];
       agents = Array.isArray(result?.agents) ? result.agents : [];
       projects = Array.isArray(result?.projects) ? result.projects : [];
       staleShared = result?.stale_shared ?? [];
@@ -523,6 +530,7 @@
     memory.write({
       inventory,
       archived,
+      unavailableArchives,
       agents,
       projects,
       staleShared,
@@ -844,6 +852,7 @@
               <SkillOverview
                 inventory={inventoryWithUsage}
                 schedule={settings?.librarian}
+                archiveIncomplete={unavailableArchives.length > 0}
                 {archived}
                 {agents}
                 {projects}
@@ -888,6 +897,7 @@
             />
           {:else if isArchive}
             <SkillArchiveList
+              {unavailableArchives}
               items={filteredArchived}
               {loading}
               {loaded}

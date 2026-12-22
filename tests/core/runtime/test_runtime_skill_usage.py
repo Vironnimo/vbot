@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +21,7 @@ from core.skills.policy import SkillPackageRef
 from core.utils.timestamps import parse_timestamp
 from server.events import ServerEventBus
 from server.rpc import skill_methods
+from server.rpc.errors import RpcError
 from tests.core.runtime.runtime_test_support import call_rpc, write_skill
 
 
@@ -108,3 +111,51 @@ async def test_skill_overview_separates_recent_use_from_learning(
         assert by_name["recent"]["uses"] == 2
         assert by_name["baseline"]["uses"] == 2
     assert rows["baseline"] == (False, 1, None)
+
+
+@pytest.mark.asyncio
+async def test_skill_archive_distinguishes_unknown_provenance_and_unreadable_scope(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, deny_access: Callable[[Path], None]
+) -> None:
+    state = SimpleNamespace(runtime=runtime, event_bus=ServerEventBus())
+    handlers = skill_methods.method_handlers()
+    private = runtime.agent_skills_dir("main")
+    public = runtime.global_skills_dir
+    authoring = runtime.skill_authoring
+    write_skill(private, "demo", "Description")
+    authoring.publish(private, public, "demo", writer=HUMAN_WRITER)
+    write_skill(public, "other", "Another description")
+    authoring.delete(public, "other", writer=HUMAN_WRITER)
+    scope = {"scope": "agent:main"}
+
+    async def inventory() -> dict:
+        items = await call_rpc(handlers, "skill.inventory", state, {"include_usage": False})
+        assert isinstance(items, dict)
+        return items
+
+    async def listing() -> list:
+        rows = (await call_rpc(handlers, "skill.archived", state, scope))["archived"]
+        assert isinstance(rows, list)
+        return rows
+
+    [original] = await listing()
+    assert original["reason"] == "published"
+    log = history.SkillHistory(private)
+    with monkeypatch.context() as patch:
+
+        def unavailable(*_args: object) -> None:
+            raise OSError("History unavailable")
+
+        patch.setattr(history.SkillHistory, "archives", unavailable)
+        [unknown] = await listing()
+        assert unknown["archive_id"] == original["archive_id"]
+        assert unknown["reason"] is None and unknown["archived_at"] is None
+        assert all(row["reason"] is None for row in (await inventory())["archived"])
+    deny_access(log.archive_root)
+    with pytest.raises(RpcError):
+        await listing()
+    partial = await inventory()
+    assert partial["unavailable_archives"] == ["agent:main"]
+    assert [row["scope"] for row in partial["archived"]] == ["global"]
+    monkeypatch.undo()
+    assert await listing() == [original]

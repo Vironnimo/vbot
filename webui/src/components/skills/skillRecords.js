@@ -202,8 +202,10 @@ export function archivedSkillSummary(item) {
       return t('skills.archived.inactive', { date });
     case 'published':
       return t('skills.archived.published', { date });
-    default:
+    case 'deleted':
       return t('skills.archived.deleted', { date });
+    default:
+      return t('skills.archived.unknown');
   }
 }
 

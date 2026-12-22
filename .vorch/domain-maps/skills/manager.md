@@ -15,7 +15,8 @@ Each inventory builds fresh Agent and Project projections from one operation-loc
 ```text
 {
   "skills": [entry, ...],             // one per scanned package per source, never policy-filtered
-  "archived": [archived, ...],        // every writable home's Skill Archive, per home newest first
+  "unavailable_archives": [scope, ...], // only if some homes could not be listed
+  "archived": [archived, ...],        // every writable home's Skill Archive, per home newest first, undated last
   "agents": [agent_access, ...],      // Identity Agents in roster order
   "projects": [project_access, ...],  // by display_name (casefolded), then project_id
   "policy_diagnostics": [...],

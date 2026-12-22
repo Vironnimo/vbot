@@ -159,7 +159,7 @@ class ArchivedSkill:
 
     archive_id: str
     name: str
-    archived_at: str
+    archived_at: str | None
     reason: str | None
     absorbed_into: str | None
     archived_by: str | None
