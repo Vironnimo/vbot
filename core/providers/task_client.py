@@ -610,11 +610,6 @@ class ProviderTaskClient:
                     response = await client.get(endpoint, headers=request_headers)
                 except httpx.TransportError as exc:
                     raise wrap_network_error(exc) from transport_error_cause(exc)
-                if self._usage_observer is not None:
-                    # A status poll may report the Usage of the job its POST created.
-                    await self._usage_observer.update_latest(
-                        await self._observe_response_usage(response)
-                    )
                 auth_recovery.record_response(
                     response.status_code,
                     request_headers,

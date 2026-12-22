@@ -39,6 +39,7 @@ from core.providers.task_client import (
 )
 from core.utils.errors import ConfigError, VBotError
 from core.utils.logging import get_logger
+from core.utils.retry import caller_owns_retries
 from core.utils.workers import cancel_and_wait
 
 JsonObject = dict[str, Any]
@@ -66,6 +67,7 @@ _GOOGLE_VIDEO_RETRY_POLICY = TaskRequestRetryPolicy(
 GOOGLE_FRAME_PAIR_MAX_SECONDS = 10
 _MAX_REASON_CHARS = 500
 _LOGGER = get_logger("video.providers")
+_sleep = asyncio.sleep
 
 #: Takes over the polling of a job whose caller was cancelled; see ``generate``.
 type CancelledJobHandler = Callable[[str, asyncio.Task[JsonObject]], None]
@@ -210,11 +212,7 @@ class ProviderVideoClient(ProviderTaskClient):
         if origin != self._base_url:
             raise ConfigError("Video endpoint changed after submission")
         job = _GOOGLE_JOB if self._provider.adapter == "google" else _OPENROUTER_JOB
-        status = await self.get_and_parse(
-            job.status_path.format(job_id=quote(job_id, safe="")),
-            timeout=VIDEO_REQUEST_TIMEOUT_SECONDS,
-            parse=job.parse,
-        )
+        status = await self._job_status(job_id, job)
         if on_usage is not None and (usage := self._video_usage(status)) is not None:
             await on_usage(usage)
         if failure := job.failure(status):
@@ -279,6 +277,20 @@ class ProviderVideoClient(ProviderTaskClient):
             return _interactions_usage(raw_usage)
         return raw_usage if isinstance(raw_usage, Mapping) else None
 
+    async def _job_status(self, job_id: str, job: _JobWire) -> JsonObject:
+        status = await self.get_and_parse(
+            job.status_path.format(job_id=quote(job_id, safe="")),
+            timeout=VIDEO_REQUEST_TIMEOUT_SECONDS,
+            parse=job.parse,
+        )
+        if "id" in status and status["id"] != job_id:
+            raise VideoJobUnfinishedError(job_id, "the status response named a different job")
+        # Usage belongs to the accepted POST only after correlating this poll.
+        if self._usage_observer is not None:
+            await self._usage_observer.update_latest(self._video_usage(status))
+        _check_status(status)
+        return status
+
     async def _await_completion(
         self,
         job_id: str,
@@ -295,7 +307,7 @@ class ProviderVideoClient(ProviderTaskClient):
         failure after submission leaves the job running at the provider.
         """
 
-        status_path = job.status_path.format(job_id=quote(job_id, safe=""))
+        delay = poll_interval
         last_problem = ""
         try:
             async with asyncio.timeout(poll_timeout):
@@ -305,19 +317,23 @@ class ProviderVideoClient(ProviderTaskClient):
                         if ended_without_video is not None:
                             await ended_without_video()
                         raise failure
-                    await asyncio.sleep(poll_interval)
+                    await _sleep(delay)
+                    delay = poll_interval
                     try:
-                        status_payload = await self.get_and_parse(
-                            status_path,
-                            timeout=VIDEO_REQUEST_TIMEOUT_SECONDS,
-                            parse=job.parse,
-                        )
+                        # One wait policy for this accepted job, even when the
+                        # outer task resolver is not managing request retries.
+                        with caller_owns_retries():
+                            status_payload = await self._job_status(job_id, job)
                         last_problem = ""
+                    except VideoJobUnfinishedError:
+                        raise
                     except VBotError as exc:
                         if not getattr(exc, "retryable", False):
                             raise VideoJobUnfinishedError(
                                 job_id, f"checking its status failed: {exc}"
                             ) from exc
+                        if isinstance(exc, ProviderError) and exc.retry_after is not None:
+                            delay = max(delay, exc.retry_after)
                         last_problem = f" (the last status check failed: {exc})"
         except TimeoutError as exc:
             minutes = max(1, round(poll_timeout / 60))
@@ -430,8 +446,15 @@ def _duration_seconds(value: Any) -> int | None:
     return None
 
 
+def _check_status(payload: Mapping[str, Any]) -> None:
+    status = payload.get("status")
+    if status is not None and not isinstance(status, str):
+        raise ProviderError("Video generation failed: invalid job status.", retryable=False)
+
+
 def _parse_created_video_response(response: httpx.Response) -> tuple[str, JsonObject]:
     payload = _parse_video_response(response)
+    _check_status(payload)
     job_id = payload.get("id")
     if not isinstance(job_id, str) or not job_id:
         raise ProviderError("OpenRouter did not return a video job id.", retryable=False)
@@ -442,12 +465,6 @@ def _parse_video_response(response: httpx.Response) -> JsonObject:
     payload = decode_response_json(response, "OpenRouter video generation")
     if not isinstance(payload, Mapping):
         raise ProviderError("OpenRouter did not return a video job id.", retryable=False)
-    status = payload.get("status")
-    if status is not None and not isinstance(status, str):
-        raise ProviderError(
-            "OpenRouter video generation failed: invalid job status.",
-            retryable=False,
-        )
     return dict(payload)
 
 
@@ -546,6 +563,7 @@ def _google_video_payload(
 
 def _parse_created_interaction(response: httpx.Response) -> tuple[str, JsonObject]:
     payload = _parse_interaction(response)
+    _check_status(payload)
     job_id = payload.get("id")
     if not isinstance(job_id, str) or not job_id:
         raise ProviderError("Google did not return a video interaction id.", retryable=False)
@@ -557,11 +575,6 @@ def _parse_interaction(response: httpx.Response) -> JsonObject:
     if not isinstance(payload, Mapping):
         raise ProviderError(
             "Google answered the video request with a non-object body.", retryable=False
-        )
-    status = payload.get("status")
-    if status is not None and not isinstance(status, str):
-        raise ProviderError(
-            "Google video generation failed: invalid interaction status.", retryable=False
         )
     return dict(payload)
 
