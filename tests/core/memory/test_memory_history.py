@@ -296,13 +296,13 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
             id="explicitly-readded-fact-already-satisfies-a-removal",
         ),
         pytest.param(
-            [("add", "A"), ("add", "B"), ("replace-index", "2", "A"), ("remove-index", "1")],
+            [("add", "A"), ("add", "B"), ("external", "A", "A"), ("remove-index", "1")],
             [3],
             ["B"],
             id="rpc-removal-keeps-the-other-duplicate-addressable",
         ),
         pytest.param(
-            [("add", "A"), ("add", "B"), ("replace-index", "2", "A"), ("remove", "A")],
+            [("add", "A"), ("add", "B"), ("external", "A", "A"), ("remove", "A")],
             [1],
             ["A"],
             id="matched-removal-keeps-the-surviving-duplicate",
@@ -312,7 +312,7 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
                 ("add", "A"),
                 ("add", "B"),
                 ("add", "C"),
-                ("replace-index", "3", "A"),
+                ("external", "A", "B", "A"),
                 ("remove-index", "1"),
                 ("replace-index", "2", "D"),
             ],
@@ -363,7 +363,7 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
         pytest.param(
             [
                 ("external", "A", "C", "B"),
-                ("replace-index", "3", "C"),
+                ("external", "A", "C", "C"),
                 ("external", "X", "A", "C", "C"),
             ],
             [2],
@@ -379,7 +379,7 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
         pytest.param(
             [
                 ("external", "A", "C", "B"),
-                ("replace-index", "3", "C"),
+                ("external", "A", "C", "C"),
                 ("external", "C", "C"),
             ],
             [2],
@@ -395,7 +395,7 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
         pytest.param(
             [
                 ("external", "A", "C", "B"),
-                ("replace-index", "3", "C"),
+                ("external", "A", "C", "C"),
                 ("remove-index", "3"),
                 ("external", "X", "A", "C"),
             ],
@@ -429,7 +429,7 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
         pytest.param(
             [
                 ("external", "A", "C", "B"),
-                ("replace-index", "3", "C"),
+                ("external", "A", "C", "C"),
                 ("remove-index", "3"),
                 ("revert", "3"),
                 ("external", "X", "A", "C", "C"),
@@ -582,8 +582,8 @@ def test_revert_does_not_confuse_a_changed_occurrence_with_an_identical_survivor
     memory_file = workspace / "MEMORY.md"
     memory_file.write_text("- A\n- C\n- B\n", encoding="utf-8")
     service.history(workspace, "coder")
-    replacement = service.replace_entry(workspace, "agent", 3, "C", writer=_RPC)
-    assert replacement.revision is not None
+    memory_file.write_text("- A\n- C\n- C\n", encoding="utf-8")
+    replacement = service.history(workspace, "coder")[-1]
     if later_action == "remove":
         service.remove_entry(workspace, "agent", 3, writer=_RPC)
     else:
@@ -592,7 +592,7 @@ def test_revert_does_not_confuse_a_changed_occurrence_with_an_identical_survivor
     revisions = service.recorded_revisions("coder")
 
     with pytest.raises(MemoryRevertError) as error:
-        service.revert(workspace, [replacement.revision], writer=_RPC)
+        service.revert(workspace, [replacement.id], writer=_RPC)
 
     assert [
         (conflict.revision, conflict.text, conflict.later) for conflict in error.value.conflicts

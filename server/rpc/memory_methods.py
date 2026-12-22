@@ -18,6 +18,7 @@ from core.external_history import ExternalHistory, ExternalHistoryError
 from core.external_history.history import memory_entries
 from core.memory import (
     MemoryEntry,
+    MemoryFileError,
     MemoryRevertIncompleteError,
     MemoryRevision,
     MemoryScope,
@@ -165,7 +166,7 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
             source_document=(source, document["content"]),
         )
         return {
-            **_memory_response(state, owner),
+            **_memory_response(state, owner, after_write=True),
             "entries": [_entry_response(entry) for entry in saved],
             "source": source,
             "source_path": path,
@@ -252,7 +253,9 @@ async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
 
         def page() -> JsonObject:
             # History services may journal an external edit while reading the log.
-            revisions = state.runtime.memory.history(owner.workspace, **owner.fields)
+            revisions = state.runtime.memory.history(
+                owner.workspace, sync_scope=scope, **owner.fields
+            )
             return _history_page(revisions, scope, limit, before, before_position)
 
         result = await _MEMORY_READS.for_owner(owner.workspace).run(_operate, state, owner, page)
@@ -387,7 +390,7 @@ async def _memory_revert(state: Any, params: JsonObject) -> JsonObject:
         nonlocal changed
         result = state.runtime.memory.revert(owner.workspace, revision_ids, writer=owner.writer)
         changed = result.changed
-        response = _memory_response(state, owner)
+        response = _memory_response(state, owner, after_write=True)
         response["revisions"] = [_revision_response(revision) for revision in result.revisions]
         return response
 
@@ -547,7 +550,13 @@ def _apply_mutation(
 ) -> JsonObject:
     try:
         entry = mutation()
-        return _memory_response(state, owner, entry=entry)
+        response = _memory_response(state, owner, after_write=True)
+        response["entry"] = _entry_response(entry)
+        if entry.revision is not None:
+            response["revision"] = entry.revision
+        if entry.merged_from is not None:
+            response["merged_from"] = entry.merged_from
+        return response
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
@@ -585,7 +594,7 @@ def _memory_response(
     state: Any,
     owner: _MemoryOwner,
     *,
-    entry: MemoryEntry | None = None,
+    after_write: bool = False,
 ) -> JsonObject:
     try:
         scopes = {}
@@ -596,14 +605,18 @@ def _memory_response(
             )
             scopes[scope] = [_entry_response(item) for item in entries]
             versions[scope] = version
+    except (MemoryFileError, OSError) as exc:
+        if after_write:
+            # The write already settled. A stale position is unsafe to retry.
+            return {
+                **owner.fields,
+                "refresh_required": True,
+                "warning": "Memory was saved. Reload the list before making another change.",
+            }
+        raise _map_expected_error(exc) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    response: JsonObject = {**owner.fields, "scopes": scopes, "scope_versions": versions}
-    if entry is not None:
-        response["entry"] = _entry_response(entry)
-        if entry.revision is not None:
-            response["revision"] = entry.revision
-    return response
+    return {**owner.fields, "scopes": scopes, "scope_versions": versions}
 
 
 def _entry_response(entry: MemoryEntry) -> JsonObject:

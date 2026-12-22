@@ -190,11 +190,16 @@ def _memory_mutation(
             return _with_available_entry_ids(instance, agent_id, scope, failed, project=project)
         return failed
     entry = payload.data.get("entry")
+    merged = (
+        method == "memory.replace"
+        and type(payload.data.get("merged_from")) is int
+        and payload.data["merged_from"] == entry_id
+    )
     if (
         not isinstance(entry, dict)
         or type(entry.get("id")) is not int
         or entry["id"] < 1
-        or (entry_id is not None and entry["id"] != entry_id)
+        or (entry_id is not None and entry["id"] != entry_id and not merged)
         or entry.get("scope") != scope
         or not isinstance(entry.get("content"), str)
     ):
@@ -208,14 +213,19 @@ def _memory_mutation(
     label = (
         f"{verb} memory entry" if recorded or method == "memory.remove" else "Memory entry present"
     )
+    if merged:
+        label = f"Merged memory entry {entry_id} into entry {entry['id']}"
     lines = [f"{label} in {inline_text(agent_id)} (scope: {scope})", _format_entry(entry)]
     counts = _scope_counts(payload.data)
     if counts is not None:
         lines.append(f"remaining entries: {counts}")
     owner_flags = ("--project",) if project else ()
     if recorded:
-        inspect = ("vbot", "memory", "show", agent_id, str(revision), *owner_flags)
         lines.append(f"Revision: {revision}")
+    if payload.data.get("refresh_required") is True:
+        lines.extend(_reload_memory(instance, agent_id, project))
+    elif recorded:
+        inspect = ("vbot", "memory", "show", agent_id, str(revision), *owner_flags)
         lines.append("Next: " + format_command((*inspect, *target_options(instance))))
     elif method == "memory.remove":
         history = ("vbot", "memory", "history", agent_id, "--scope", scope, *owner_flags)
@@ -227,8 +237,26 @@ def _memory_mutation(
         ok=True,
         message="\n".join(lines),
         instance=instance,
-        data=public_fields(payload.data, "agent_id", "project_id", "entry", "revision"),
+        data=public_fields(
+            payload.data,
+            "agent_id",
+            "project_id",
+            "entry",
+            "revision",
+            "merged_from",
+            "refresh_required",
+            "warning",
+        ),
     )
+
+
+def _reload_memory(instance: ServerInstance, agent_id: str, project: bool) -> list[str]:
+    owner_flags = ("--project",) if project else ()
+    command = ("vbot", "memory", "list", agent_id, *owner_flags, *target_options(instance))
+    return [
+        "Memory was saved. Reload the list before making another change.",
+        "Next: " + format_command(command),
+    ]
 
 
 def _format_memory_response(
@@ -476,11 +504,15 @@ def memory_revert(
     counts = _scope_counts(payload.data)
     if counts is not None:
         lines.append(f"entries now: {counts}")
+    if payload.data.get("refresh_required") is True:
+        lines.extend(_reload_memory(instance, agent_id, project))
     return CommandResult(
         ok=True,
         message="\n".join(lines),
         instance=instance,
-        data=public_fields(payload.data, "agent_id", "project_id", "revisions"),
+        data=public_fields(
+            payload.data, "agent_id", "project_id", "revisions", "refresh_required", "warning"
+        ),
     )
 
 
