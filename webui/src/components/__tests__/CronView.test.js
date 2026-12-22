@@ -630,6 +630,40 @@ describe('CronView', () => {
     ).toContain('Provider timed out');
   });
 
+  it('keeps measured cost separate from missing Overview counts until Retry', async () => {
+    const fallback = createAgentListRpcMock();
+    let failed = false;
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'automation.overview' && !failed) {
+        failed = true;
+        throw new Error('summary unavailable');
+      }
+      if (method === 'statistics.report')
+        return {
+          runs: { by_origin: [{ origin: 'automation', cost_usd: 42 }] },
+        };
+      return fallback(method, params);
+    });
+    mountView();
+    await waitForCondition(() => document.querySelector('.tile--cost'));
+    expect(
+      document.querySelector('.tile--cost .tile__value').textContent,
+    ).toContain('42');
+    for (const tile of document.querySelectorAll('.tile:not(.tile--cost)')) {
+      expect(tile.querySelector('.tile__value').textContent).toBe('—');
+      expect(tile.querySelector('.tile__detail').textContent).toBe('');
+    }
+    buttonByText(t('common.retry')).click();
+    await waitForCondition(
+      () =>
+        document.querySelector('.tile--running .tile__value').textContent ===
+        '0',
+    );
+    expect(
+      document.querySelector('.tile--running .tile__detail').textContent,
+    ).toBe(t('cron.dashboard.tile.idle'));
+  });
+
   it('suspends Overview reads while hidden and catches up on return', async () => {
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);

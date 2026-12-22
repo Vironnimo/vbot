@@ -284,10 +284,7 @@
             <span
               class="tile__value"
               tabindex={tile.valueTooltip ? 0 : undefined}
-              use:tooltip={tile.valueTooltip ?? ''}
-              >{overview === null && tile.id !== 'cost'
-                ? '…'
-                : tile.value}</span
+              use:tooltip={tile.valueTooltip ?? ''}>{tile.value}</span
             >
             <span class="tile__detail">{tile.detail}</span>
           </div>
