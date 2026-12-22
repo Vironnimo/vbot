@@ -239,7 +239,7 @@ def ipynb_bytes() -> bytes:
     return json.dumps(notebook).encode("utf-8")
 
 
-def pdf_bytes(lines: list[str], *, compressed: bool = False) -> bytes:
+def pdf_bytes(lines: list[str], *, compressed: bool = False, form: bool = False) -> bytes:
     """A minimal single-page PDF drawing ``lines``; no lines means no text layer.
 
     Cross-reference offsets come from the real byte layout so pypdf reads the file
@@ -264,6 +264,19 @@ def pdf_bytes(lines: list[str], *, compressed: bool = False) -> bytes:
         stream,
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
+    if form:
+        objects[0] = objects[0][:-2] + b"/AcroForm << /Fields [6 0 R 8 0 R 9 0 R 10 0 R] >> >>"
+        objects[2] = objects[2][:-2] + b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>"
+        widget = b"<< /Subtype /Widget /Rect [72 600 172 620] "
+        objects.extend(
+            [
+                b"<< /FT /Tx /T (Amount) /V (27 EURO) /Kids [7 0 R] >>",
+                widget + b"/Parent 6 0 R /F 4 >>",
+                widget + b"/FT /Tx /T (Hidden) /V (28 EURO) /F 2 >>",
+                widget + b"/FT /Tx /T (Password) /V (secret) /Ff 8192 >>",
+                widget + b"/FT /Tx /T (Blank) /V () >>",
+            ]
+        )
     pdf = bytearray(b"%PDF-1.4\n")
     offsets: list[int] = []
     for index, body in enumerate(objects, start=1):

@@ -1310,6 +1310,11 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
             pdf_bytes(["Hello PDF", "Second line"]),
             "(PDF document)]:\n# Page 1\nHello PDF\nSecond line",
         ),
+        (
+            "form.pdf",
+            pdf_bytes(["Total"], form=True),
+            "(PDF document)]:\n# Page 1\nTotal\nAmount: 27 EURO",
+        ),
         # A file without an extension is recognized by its content.
         ("download", pdf_bytes(["Hello PDF"]), "(PDF document)]:\n# Page 1\nHello PDF"),
         # A scanned PDF has no text layer.
@@ -1353,6 +1358,7 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         "strict_docx",
         "ipynb",
         "pdf",
+        "pdf_form",
         "pdf_without_extension",
         "scanned_pdf",
         *[f"xlsx_target_{index}" for index in range(5)],

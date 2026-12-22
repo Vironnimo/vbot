@@ -22,9 +22,13 @@ from io import BytesIO
 from pathlib import Path
 from string import ascii_letters
 from threading import RLock
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree
 
 from core.utils.surrogates import replace_lone_surrogates
+
+if TYPE_CHECKING:
+    from pypdf import PageObject
 
 # Human label per document kind, used in the extraction header the callers build.
 _DOCUMENT_LABELS = {
@@ -221,7 +225,9 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
             # permissions; that still opens for reading. A real password fails.
             if reader.is_encrypted and not reader.decrypt(""):
                 raise DocumentPasswordError("the PDF requires a password")
-            page_texts = [(page.extract_text() or "").strip() for page in reader.pages]
+            # Many widgets can reference the same inherited field value.
+            output = _ExtractionBudget()
+            page_texts = [_pdf_page_text(page, output) for page in reader.pages]
         except ExtractionError:
             raise
         except Exception as error:
@@ -232,6 +238,43 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
     if not any(page_texts):
         return ""
     return "\n\n".join(f"# Page {index}\n{text}" for index, text in enumerate(page_texts, start=1))
+
+
+def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> str:
+    """Visible AcroForm text widgets live outside the page's content stream."""
+    from pypdf.constants import AnnotationFlag, FieldDictionaryAttributes
+    from pypdf.generic import DictionaryObject
+
+    hidden = AnnotationFlag.INVISIBLE | AnnotationFlag.HIDDEN | AnnotationFlag.NO_VIEW
+    parts = []
+    text = (page.extract_text() or "").strip()
+    if text:
+        output.consume(len(text.encode("utf-8")))
+        parts.append(text)
+    for reference in page.annotations or ():
+        widget = reference.get_object()
+        if not isinstance(widget, DictionaryObject) or widget.get("/Subtype") != "/Widget":
+            continue
+        if "/F" in widget:
+            flags = widget["/F"]  # __getitem__ resolves indirect values.
+            if not isinstance(flags, int) or flags & hidden:
+                continue
+        if widget.get_inherited("/FT") != "/Tx":
+            continue
+        field_flags = widget.get_inherited("/Ff", 0)
+        if (
+            not isinstance(field_flags, int)
+            or field_flags & FieldDictionaryAttributes.FfBits.Password
+        ):
+            continue
+        value = widget.get_inherited("/V")
+        if not isinstance(value, str) or not value.strip():
+            continue
+        name = widget.get_inherited("/T")
+        field_text = f"{name}: {value}" if isinstance(name, str) and name else value
+        output.consume(len(field_text.encode("utf-8")) + 1)
+        parts.append(field_text)
+    return "\n".join(parts)
 
 
 def _bounded_pdf_decompress(data: bytes, budget: _ExtractionBudget) -> bytes:
