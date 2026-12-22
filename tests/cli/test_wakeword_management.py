@@ -34,12 +34,23 @@ def test_list_reports_desktops_without_session_grant_instructions(
             ]
         },
     )
+    legacy = {"id": "pc_old", "name": "Office", "online": True, "shared": False}
+    offline = {"id": "pc_off", "name": "Laptop", "online": False, "shared": True}
+    disconnected = ([legacy, offline], [offline, legacy], [offline])
+    for computers in disconnected:
+        rpc.reply(METHOD, {"computers": computers})
     code, out, _ = run_cli("wakeword", "list")
     assert code == 0 and "0" in out and "Settings >" not in out
     code, out, _ = run_cli("wakeword", "list")
     assert code == 0
     assert all(value in out for value in ("pc_home", "pc_away", "online", "offline"))
     assert "Settings >" not in out and "allowed" not in out
+    assert out.count("pc_home") == 1
+
+    for computers in disconnected:
+        code, out, _ = run_cli("wakeword", "list")
+        assert code == 0 and out.count("pc_off") == 2
+        assert out.count("pc_old") == int(legacy in computers)
 
 
 def test_set_this_uses_the_run_and_prints_the_effective_destinations(

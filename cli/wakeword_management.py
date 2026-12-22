@@ -77,12 +77,20 @@ def _computers(computers: list[dict[str, Any]]) -> str:
         lines.append(
             f"{inline_text(item['id'])}  {inline_text(item['name'])}  {state}, routing {routing}"
         )
-    if not any(item["online"] for item in computers):
+    if any(item["online"] and item["shared"] for item in computers):
+        return "\n".join(lines)
+    supported = [inline_text(item["id"]) for item in computers if item["shared"]]
+    if supported:
+        lines.append(
+            "No connected Desktop supports Wakeword routing. "
+            f"Reconnect a Desktop that supports it ({', '.join(supported)})."
+        )
+    elif any(item["online"] for item in computers):
+        lines.append("No connected Desktop supports Wakeword routing. Check the Desktop version.")
+    else:
         lines.append(
             "No Desktop is connected to this server. Open vBot Desktop and connect to this server."
         )
-    elif not any(item["shared"] for item in computers):
-        lines.append("No connected Desktop supports Wakeword routing. Check the Desktop version.")
     return "\n".join(lines)
 
 
