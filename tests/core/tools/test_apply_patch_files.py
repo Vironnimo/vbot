@@ -657,11 +657,15 @@ def test_parser_resource_failure_keeps_the_successful_file_change(
         # The parser reads bytes, so a coding cookie is no error.
         (None, "module.py", "# -*- coding: utf-8 -*-\nx = 1", None),
         (None, "broken.py", "if True:\npass", WRITE_WARNING + "IndentationError"),
+        (None, "broken.py", "if True:\n    break", WRITE_WARNING + "SyntaxError"),
         (None, "data.json", '{"a": 1,}', WRITE_WARNING + "JSONDecodeError"),
-        (None, "data.json", '{"a": 1, "b": [2, 3]}', None),
+        (None, "data.json", '{"a": "NaN", "b": [-1.25, 3]}', None),
+        (None, "data.json", '{"a": NaN}', WRITE_WARNING + "JSONDecodeError"),
         (None, "config.yaml", "a: 1\n  b: 2\n bad: indent", WRITE_WARNING + "YAMLError"),
         (None, "date.yaml", "date: 2025-02-31", WRITE_WARNING + "YAMLError"),
         (None, "config.yml", "a: 1\nb:\n  - 2", None),
+        (None, "stream.yml", "a: 1\n---\nb: 2", None),
+        (None, "stream.yml", "a: 1\n---\nb: [", "line 4, column 1"),
         (None, "pyproject.toml", "key = = 1", WRITE_WARNING + "TOMLDecodeError"),
         (None, "pyproject.toml", '[tool]\nname = "x"', None),
         (None, "tab.yml", "name:	value", WRITE_WARNING + "YAMLError"),
@@ -716,6 +720,11 @@ def test_written_files_are_syntax_checked(tmp_path, original, name, content, war
             "Warning: File was already syntactically invalid before this edit",
         ),
         ("def f(:\n    return 1\n", "@@\n-def f(:\n+def f():", None),
+        (
+            "return 1\n",
+            "@@\n-return 1\n+return 2",
+            "Warning: File was already syntactically invalid before this edit",
+        ),
         # A Python 2 file is not checked, so an edit to it gets no warning.
         ('print "a"\nx = 1\n', '@@\n-x = 1\n+print "b"', None),
     ],
@@ -740,6 +749,22 @@ def test_edited_files_are_syntax_checked_without_blaming_earlier_errors(
         assert numbered == ["1| a = 1", "2| x = (1", "3| b = 2"]
         caret = next(line for line in shown[index + 1 :] if line.strip() == "^")
         assert caret.index("^") == numbered[1].index("(")
+
+
+@pytest.mark.parametrize(
+    ("newline", "invalid"), [("\r", "]"), ("\r\n", "Infinity"), ("\n", "-Infinity")]
+)
+def test_json_syntax_location_uses_the_file_line_breaks(tmp_path, newline, invalid):
+    path = tmp_path / "plan.json"
+    before = newline.join(["{", r'  "note": "\"Infinity -Infinity",', '  "two": 2', "}", ""])
+    path.write_bytes(before.encode())
+    result = apply(tmp_path, update(f'@@\n-  "two": 2\n+  "two": {invalid}', path.name))
+
+    assert result["ok"], result
+    assert path.read_bytes() == before.replace(": 2", ": " + invalid).encode()
+    lines = text(result).splitlines()
+    line = lines.index(f'3|   "two": {invalid}')
+    assert lines[line + 1].index("^") == lines[line].index(invalid)
 
 
 @pytest.mark.parametrize("written", [True, False], ids=["merged", "left-as-it-was"])

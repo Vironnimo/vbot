@@ -194,6 +194,9 @@ Every parsed source and destination is preflighted together before the first ope
   none, since that error is not the Agent's to find now. A parser's `RecursionError`
   or `MemoryError` instead says the change was applied but its syntax check could
   not finish; the completed write remains a successful Tool Result.
+  JSON checks reject bare NaN and infinities and locate errors on the same LF,
+  CRLF or CR lines as `read`. YAML checks consume the entire document stream.
+  Python checks compile the written bytes without executing them.
   Python files whose first Python 3 parse error is syntax only Python 2 has
   (`print` or `exec` statements, backticks, `<>`, `0777`, `10L`, `ur''`,
   `raise E, "message"`, tuple parameters) are taken as Python 2 and not checked,
@@ -971,6 +974,7 @@ replacements still went through Delete File plus Add File (agent-eval
 | `Use the same path or omit the root path and give every edit its own path.` | Keeps both single-file and multi-file calls possible without guessing which target was intended. |
 | `The call gives content, old_string/new_string, patch.` | Names every competing change, even when there are more than two. The Agent can remove all conflicting fields in one retry. |
 | Syntax warning excerpt (shared with `edit` and `write`): `Warning: Syntax check failed after this edit: SyntaxError: '(' was never closed (line 2, column 12)` followed by `1| ...`, `2| ...`, a caret line and `3| ...` | Real Sessions (2026-10) read 30-45 lines after a warning to find the line the error names; the excerpt shows it in the result. Only the error's own lines are shown, not more, so a result stays short. |
+| `NaN is not a JSON number` (also `Infinity` and `-Infinity`) | Names the invalid token at the warning's caret so the Agent can repair the written file without guessing at a replacement value. |
 | Escaped line breaks (shared with `edit` and `write`): `Line 424 holds 221 \n sequences followed by indentation, outside a string, so the text after them stays on that line. If they stand for line breaks, write real line breaks.` | One `write` of a Python file put its last 220 lines, with their line breaks written as `\n`, behind a comment on one line; the file still parsed, so no syntax warning came and the code silently did nothing (Sessions, 2026-10-13). Of 237 `write` contents and 713 edit texts of that day, only this one gets the note. The text is never rewritten: a string or a comment can hold such sequences on purpose. |
 | Decorator note (shared with `edit`): `The added lines went above line 13 (@staticmethod), not between it and the definition at line 14 it belongs to.` | The written text differs from the call, so the Agent learns it and gets the region shown; without the note it would see its lines below where it put them and could "fix" them back between decorator and definition. Line numbers name the decorators and the definition, not the added lines, whose numbers the `Updated X (lines ...)` header can count differently when an added line repeats a decorator. |
 | `context_lines_not_found`: `X: the context lines around the + lines were not found.` | A block that only adds lines was reported as `the lines to replace were not found`, which names lines the block does not have and points the Agent at text to replace instead of at its context lines (review of a Swarm Run, 2026-10). |

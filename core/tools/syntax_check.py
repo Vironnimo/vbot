@@ -31,7 +31,6 @@ without them, Agents read 30-45 lines to find the spot (Sessions, 2026-10).
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 import tomllib
@@ -40,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import PurePath
 
 from core.tools._change_preview import preview_window, render_preview_line
-from core.tools.arguments import split_text_lines
+from core.tools.arguments import count_line_breaks, split_text_lines, text_line_start
 
 # Lines shown above and below the line an error names.
 _CONTEXT_LINES = 2
@@ -106,11 +105,10 @@ def _is_python2_syntax(error: SyntaxError) -> bool:
 
 
 def _check_python(content: str) -> _Problem | None:
-    # Parse the utf-8 *bytes*, not the str: a ``# coding:`` cookie in a str source
-    # makes ast.parse raise "encoding declaration in Unicode string" — a false
-    # positive. The content was decoded as utf-8 on read, so re-encoding is exact.
+    # Compile without executing. Only the compiler catches e.g. a misplaced
+    # return. Use the written bytes so coding cookies still apply.
     try:
-        ast.parse(content.encode("utf-8"))
+        compile(content.encode("utf-8"), "<file>", "exec", dont_inherit=True)
     except SyntaxError as error:
         if _is_python2_syntax(error):
             # A Python 2 file: there is no parser to check it with.
@@ -123,23 +121,33 @@ def _check_python(content: str) -> _Problem | None:
 
 
 def _check_json(content: str) -> _Problem | None:
+    def reject_constant(value: str) -> None:
+        # The callback has no position. Locate the first such token outside
+        # strings in the prefix the decoder already accepted.
+        tokens = re.finditer(r'"(?:[^"\\]++|\\.)*+"|(NaN|-?Infinity)', content)
+        position = next(token.start() for token in tokens if token[1] == value)
+        raise json.JSONDecodeError(f"{value} is not a JSON number", content, position)
+
     try:
-        json.loads(content)
+        json.loads(content, parse_constant=reject_constant, parse_int=str)
     except json.JSONDecodeError as error:
+        line = count_line_breaks(content, end=error.pos) + 1
+        column = error.pos - text_line_start(content, error.pos) + 1
         return _Problem(
-            f"JSONDecodeError: {error.msg} (line {error.lineno}, column {error.colno})",
-            error.lineno,
-            error.colno,
+            f"JSONDecodeError: {error.msg} (line {line}, column {column})", line, column
         )
     return None
 
 
 def _check_yaml(content: str) -> _Problem | None:
-    from core.utils.yaml_loader import YAML_PARSE_ERRORS, load_yaml
+    import yaml
+
+    from core.utils.yaml_loader import YAML_PARSE_ERRORS
 
     # PyYAML's message already quotes the line and marks the column.
     try:
-        load_yaml(content)
+        for _ in yaml.safe_load_all(content):
+            pass
     except YAML_PARSE_ERRORS as error:
         return _Problem(f"YAMLError: {error}")
     return None
