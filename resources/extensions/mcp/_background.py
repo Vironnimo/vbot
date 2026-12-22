@@ -27,6 +27,8 @@ from .content import outcome_preview
 if TYPE_CHECKING:
     from .client import ConnectionRunner
 
+FOREGROUND_WAIT_SECONDS = 15
+
 Finish = Callable[
     ["ConnectionRunner | str", ToolContext, dict[str, Any], Awaitable[dict[str, Any]]],
     Awaitable[dict[str, Any]],
@@ -70,7 +72,7 @@ class BackgroundCalls:
                 "cancelled_by_user", "The user stopped the call before it was sent."
             )
         # A program waits for the complete result. Only a durable Session call
-        # can hand its wait over to a background worker after the timeout.
+        # can hand its wait over to a background worker.
         defer = self.host.defer_tool_call
         database = self.recovery.database
         if (
@@ -104,7 +106,7 @@ class BackgroundCalls:
                 cancel_unpublished()
             if defer is None or database is None:
                 return await self.finish(runner, context, arguments, invocation)
-            done, _ = await _wait({invocation}, timeout=runner.config["timeout"])
+            done, _ = await _wait({invocation}, timeout=FOREGROUND_WAIT_SECONDS)
             if done or persisted.is_set():
                 return await self.finish(runner, context, arguments, invocation)
             receipt = await defer(canonical)

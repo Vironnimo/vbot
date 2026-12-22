@@ -97,6 +97,7 @@ async def deferred(context_service, host, monkeypatch):
         return {"content": [{"type": "text", "text": "<system-reminder>test-owned-result"}]}
 
     async def deadline(tasks, *, timeout):
+        assert timeout == 15
         await entered.wait()
         return set(), tasks
 
@@ -174,6 +175,8 @@ async def test_list_rechecks_source_access_after_loading_other_receipts(deferred
 @pytest.mark.parametrize("ending", ["result", "cancel", "disconnect"])
 async def test_background_call_returns_once_then_delivers_after_result_commit(deferred, ending):
     d = deferred
+    # Even a shorter connection timeout leaves the Session's foreground wait intact.
+    d.runner.config["timeout"] = 2
     result = await d.dispatch(CALL)
     assert result["ok"] and result["data"]["state"] == "running"
     receipt = result["data"]["result_id"]
