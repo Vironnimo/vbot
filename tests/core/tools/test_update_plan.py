@@ -319,3 +319,18 @@ async def test_display_shows_each_step_with_its_status(
     assert payload["details"] == [
         {"type": "plan", "steps": [{"step": s.step, "status": s.status} for s in steps]}
     ]
+
+
+@pytest.mark.parametrize("extra", [{"append": True}, {"mode": "merge"}])
+async def test_rejected_plan_shows_the_refusal_without_claiming_completion(
+    extra: dict[str, Any],
+) -> None:
+    registry = ToolRegistry()
+    register_update_plan_tool(registry, plans=SessionPlans(_Sessions()))  # type: ignore[arg-type]
+    arguments = {"plan": [{"step": "Ship", "status": "completed"}], **extra}
+    result = await dispatch_as_executor(registry, make_context("update_plan"), arguments)
+    assert not result["ok"]
+    display = await registry.display_for_chat("update_plan", arguments, result=result)
+    assert not display["summary"]
+    assert [block["type"] for block in display["details"]] == ["notice"]
+    assert display["details"][0]["level"] == "error"

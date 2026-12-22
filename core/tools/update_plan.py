@@ -287,7 +287,9 @@ def register_update_plan_tool(
         unadvertised_parameters=_UNADVERTISED_PARAMETERS,
         announce_changes=("description", "parameters"),
         result_schema={"type": "object"},
-        display=ToolDisplay(summary_builder=_summary, detail_builder=_details),
+        display=ToolDisplay(
+            summary_builder=_summary, detail_builder=_details, hide_arguments_on_error=True
+        ),
         parallel_safe=False,
         family="planning",
     )

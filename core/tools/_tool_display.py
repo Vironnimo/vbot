@@ -192,6 +192,8 @@ class ToolDisplay:
     detail_builder: ToolDisplayDetailBuilder | None = None
     # Put the execution-time task summary ahead of blocks derived from the result.
     recorded_details_first: bool = False
+    # A preview of the requested effect would misrepresent a rejected mutation.
+    hide_arguments_on_error: bool = False
 
     def __post_init__(self) -> None:
         _validate_display_strings(self.summary_fields, "summary_fields")
@@ -253,6 +255,8 @@ class ToolDisplay:
         facts: Sequence[JsonObject] = (),
     ) -> JsonObject:
         """Return the UI-safe display payload for one concrete invocation."""
+        if self.hide_arguments_on_error and result is not None and result.get("ok") is False:
+            arguments = None
         primary = self._primary_payload(arguments, context=context)
         payload: JsonObject = {
             "version": 1,

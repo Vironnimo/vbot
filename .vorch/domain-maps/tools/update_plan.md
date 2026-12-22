@@ -103,7 +103,8 @@ in_progress, completed.`). An unknown status is refused rather than guessed,
 because open steps control whether the plan survives waiting for background
 work and whether steering and Compaction reminders treat it as open.
 
-Display: summary `<done>/<n> done`; details are one `plan` block with the
+Rejected calls show the refusal without a completion count or checklist.
+Pending and successful calls show `<done>/<n> done` and one `plan` block with the
 normalized steps (`tools/display.md`), which the WebUI shows as a checklist in
 the call and pins above the composer (`webui/chat.md` -> Composer and inputs ->
 Plan).
