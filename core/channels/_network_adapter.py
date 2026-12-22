@@ -322,7 +322,8 @@ class NetworkChannelAdapter(ChannelAdapter):
         if not self._connected:
             raise ChannelError(f"{self.platform_display_name} is not connected", retryable=True)
 
-    @staticmethod
-    def message_chunks(message: str | None) -> list[str]:
+    def message_chunks(self, message: str | None) -> list[str]:
         """Split outbound Markdown text at readable boundaries, keeping code fences intact."""
-        return split_message(message or "", _MESSAGE_CHUNK_LIMIT)
+        return split_message(
+            message or "", _MESSAGE_CHUNK_LIMIT, ordered_lists=self.platform == "mattermost"
+        )

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
+_ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
 
 
 @dataclass(frozen=True)
@@ -25,12 +26,46 @@ class _Fence:
         return run >= len(self.marker) and not stripped[run:].strip()
 
 
+def _list_starts(message: str) -> dict[int, str]:
+    """Correct the first marker only when a new post starts mid-list.
+
+    Key by the length of the remaining source. Earlier replacements can
+    change the number of digits but leave the next suffix unchanged.
+    """
+    starts: dict[int, str] = {}
+    remaining = len(message)
+    fence: _Fence | None = None
+    marker = ""
+    ordinal = 0
+    for line in message.split("\n"):
+        if fence:
+            if fence.closes(line):
+                fence = None
+        elif opener := _FENCE_OPEN.match(line):
+            fence = _Fence(line, opener.group(1))
+            marker = ""
+        elif item := _ORDERED_ITEM.match(line):
+            indent, number, delimiter = item.groups()
+            if marker == indent + delimiter:
+                ordinal += 1
+                if ordinal != int(number):
+                    starts[remaining] = f"{indent}{ordinal}{delimiter}"
+            else:
+                marker = indent + delimiter
+                ordinal = int(number)
+        elif line.strip() and not line.startswith((" ", "\t")):
+            marker = ""
+        remaining -= len(line) + 1
+    return starts
+
+
 def split_message(
     message: str,
     limit: int,
     *,
     measure: Callable[[str], int] = len,
     code_fences: bool = True,
+    ordered_lists: bool = False,
 ) -> list[str]:
     """Split ``message`` into chunks whose ``measure`` never exceeds ``limit``.
 
@@ -44,6 +79,7 @@ def split_message(
     if limit <= 0:
         raise ValueError("max_chars must be positive")
     chunks: list[str] = []
+    starts = _list_starts(message) if ordered_lists and measure(message) > limit else {}
     rest = message
     fence: _Fence | None = None
     while rest:
@@ -52,6 +88,8 @@ def split_message(
             _append(chunks, prefix + rest)
             break
         chunk, rest, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
+        if fence is None and (marker := starts.get(len(rest))):
+            rest = _ORDERED_ITEM.sub(marker, rest, count=1)
         _append(chunks, chunk)
     return chunks
 
