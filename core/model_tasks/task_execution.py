@@ -394,6 +394,8 @@ class TaskBindingResolver:
                 attempts = min(attempts, 2)
             deadline = _clock() + (15 if speech else 60)
             for number in range(attempts):
+                if number and _clock() >= deadline:
+                    break
                 attempt = None
                 try:
                     resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, binding)
@@ -484,7 +486,7 @@ class TaskBindingResolver:
         seconds = math.ceil(wait)
         unit = "second" if seconds == 1 else "seconds"
         error = ProviderRateLimitError(
-            f"Nothing was sent. All routes are busy. Try again in {seconds} {unit}."
+            f"Nothing was sent. Requests are limited for another {seconds} {unit}."
         )
         error.retry_after = wait
         error.attempts_made = 0

@@ -16,6 +16,13 @@ A Session Video attempt seals when the Provider accepts its job. A definitive te
 
 A failed route cools down for 15 minutes, doubling to one hour after further failures, with a two-attempt probe after expiry. Success clears it even when the route ran alone while fallbacks were disabled. Route identity includes task, target/Connection/Account and options. State is process-local and bounded. If all routes cool down, one probe uses the first route due back among those whose explicit Provider wait has elapsed. A Provider wait applies across requests, even while a retry sleeps. If every route is still blocked, execution reports the shortest remaining wait with zero attempts. Preflight can still describe the target. Selection never rewrites Settings. TTS seals an attempt before delivering its first non-empty audio chunk; a Live call seals after its wire opens. Video/Music/image ambiguous-outcome errors retain their existing no-resubmission boundary. Decision items fall back independently using the call's snapshotted native profiles/options, never replaying completed siblings.
 
+## Agent-facing text
+
+| Text | Reason |
+|---|---|
+| `Nothing was sent.` | A request blocked by a wait on every route made no new attempt. This matters before retrying paid generation. |
+| `Requests are limited for another ...` | Name the remaining wait without inviting an immediate repeat. Media Tools already supply their own guidance for rate limits. |
+
 ## Coverage
 
 `tests/core/model_tasks/test_task_execution.py`, `test_model_tasks.py`, `test_speech.py`, and `test_live.py` cover recovery, validation, partial audio and startup. Settings round trips are covered by `tests/core/storage/test_storage_settings_sections.py`; the Settings editor by `webui/src/components/__tests__/SettingsSpecializedModelsPanel.test.js`.

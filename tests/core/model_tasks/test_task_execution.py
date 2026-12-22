@@ -316,8 +316,8 @@ async def test_route_probes_respect_the_earliest_provider_wait(monkeypatch, task
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("elapsed", [59, 60, 61])
-async def test_retry_checks_actual_deadline_after_resolving(monkeypatch, elapsed):
+@pytest.mark.parametrize("wake,resolve", [(59, 0), (59, 1), (60, 0), (61, 0)])
+async def test_retry_checks_actual_deadline_after_resolving(monkeypatch, wake, resolve):
     from core.model_tasks import task_execution
     from core.providers.errors import NetworkError
 
@@ -330,12 +330,13 @@ async def test_retry_checks_actual_deadline_after_resolving(monkeypatch, elapsed
 
     async def sleep(_delay):
         nonlocal now
-        now = elapsed - 1
+        now = wake
 
     def validate(binding):
         nonlocal now
         if calls and binding == bindings[0]:
-            now += 1
+            assert now < 60
+            now += resolve
         return configured_task_target(binding)
 
     monkeypatch.setattr(service, "validate_execution_target", validate)
@@ -348,7 +349,7 @@ async def test_retry_checks_actual_deadline_after_resolving(monkeypatch, elapsed
             raise NetworkError("temporary")
 
     await resolver.execute(task, execute, bindings=bindings)
-    assert calls == ["first", "first" if elapsed < 60 else "second"]
+    assert calls == ["first", "first" if wake + resolve < 60 else "second"]
 
 
 @pytest.mark.asyncio
