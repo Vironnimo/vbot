@@ -1,9 +1,11 @@
-"""What the connection Tool's definition shows of each connection's catalog.
+"""The last catalog of each connection and what the connection Tool's definition shows of it.
 
 The description of ``mcp_<id>`` names the application; its ``target`` parameter
 lists the names of its remote Tools. A restart or reconnect reuses the last
 catalog summary (server title, Tool names and the first line of server guidance)
 from memory or the Extension database ``catalog`` until a new catalog arrives.
+The catalog itself is kept too, encrypted, so an Agent can use the actions and
+saved results it knows before the server answers after a restart.
 """
 
 from __future__ import annotations
@@ -17,9 +19,10 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
-from core.extensions.databases import Database
+from core.extensions.databases import Database, ExtensionDataProtection
 from core.extensions.operations import ExtensionHost
 from core.utils.errors import VBotError
 from core.utils.timestamps import utc_now_timestamp
@@ -49,7 +52,8 @@ CREATE TABLE connection_catalogs(
     updated_at TEXT NOT NULL,
     endpoint_key TEXT,
     negotiated_transport TEXT,
-    instruction_summary TEXT
+    instruction_summary TEXT,
+    sealed_catalog TEXT
 ) STRICT;
 """
 
@@ -137,17 +141,19 @@ def _heading(connection: str, about: str) -> str:
 
 
 class CatalogSummaries:
-    """Catalog summaries per connection and their durable copy."""
+    """The last catalog and its summary per connection, and their durable copy."""
 
     def __init__(self, logger: logging.Logger) -> None:
         self._logger = logger
         self._summaries: dict[str, CatalogSummary] = {}
+        self._catalogs: dict[str, dict[str, Any]] = {}
         self._database: Database | None = None
+        self._protection: ExtensionDataProtection | None = None
         self._write_lock = asyncio.Lock()
         self._writes: set[asyncio.Task[None]] = set()
 
     async def open(self, host: ExtensionHost) -> None:
-        """Load the saved summaries; without the database they live in memory only."""
+        """Load what was saved; without the database it lives in memory only."""
         if host.open_database is None:
             return
         try:
@@ -157,7 +163,8 @@ class CatalogSummaries:
             self._logger.warning("MCP catalog summaries are unavailable: %s", error)
             return
         self._database = database
-        for connection, title, names, endpoint, transport, instructions in rows:
+        self._protection = host.protected_data
+        for connection, title, names, endpoint, transport, instructions, sealed in rows:
             try:
                 tools = json.loads(names)
             except ValueError:
@@ -170,6 +177,17 @@ class CatalogSummaries:
             self._summaries[connection] = CatalogSummary(
                 title, tuple(tools), endpoint, transport, instructions
             )
+            if sealed is None or self._protection is None:
+                continue
+            try:
+                self._catalogs[connection] = await database.run_async(
+                    partial(_unseal, self._protection, connection, sealed)
+                )
+            except (VBotError, ValueError, OSError) as error:
+                # The server reports it again; until then its actions stay unknown.
+                self._logger.warning(
+                    "MCP catalog could not be read (connection=%s): %s", connection, error
+                )
 
     async def close(self) -> None:
         """Finish the pending writes; later changes stay in memory."""
@@ -190,15 +208,23 @@ class CatalogSummaries:
             return None
         return known.transport
 
-    def record(self, connection: str, summary: CatalogSummary) -> None:
-        """Keep the summary of a new catalog."""
-        if self._summaries.get(connection) == summary:
+    def catalog(self, connection: str) -> dict[str, Any] | None:
+        """The last catalog this connection's server reported, if known."""
+        return self._catalogs.get(connection)
+
+    def record(self, connection: str, summary: CatalogSummary, catalog: dict[str, Any]) -> None:
+        """Keep a new catalog and its summary."""
+        # The raw protocol pages repeat every entry and are only of use live.
+        catalog = {key: value for key, value in catalog.items() if key != "pages"}
+        if self._summaries.get(connection) == summary and self._catalogs.get(connection) == catalog:
             return
         self._summaries[connection] = summary
+        self._catalogs[connection] = catalog
         self._save(connection)
 
     def forget(self, connection: str) -> None:
-        """Drop a removed connection's summary."""
+        """Drop a removed connection's catalog and summary."""
+        self._catalogs.pop(connection, None)
         if self._summaries.pop(connection, None) is not None:
             self._save(connection)
 
@@ -237,6 +263,7 @@ class CatalogSummaries:
             if database is None:
                 return
             summary = self._summaries.get(connection)
+            sealed = await self._seal(database, connection)
 
             def write(connection_db: sqlite3.Connection) -> None:
                 if summary is None:
@@ -246,13 +273,14 @@ class CatalogSummaries:
                     return
                 connection_db.execute(
                     "INSERT INTO connection_catalogs(connection_id,server_title,tool_names,"
-                    "updated_at,endpoint_key,negotiated_transport,instruction_summary) "
-                    "VALUES(?,?,?,?,?,?,?) "
+                    "updated_at,endpoint_key,negotiated_transport,instruction_summary,"
+                    "sealed_catalog) VALUES(?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(connection_id) DO UPDATE SET "
                     "server_title=excluded.server_title,tool_names=excluded.tool_names,"
                     "updated_at=excluded.updated_at,endpoint_key=excluded.endpoint_key,"
                     "negotiated_transport=excluded.negotiated_transport,"
-                    "instruction_summary=excluded.instruction_summary",
+                    "instruction_summary=excluded.instruction_summary,"
+                    "sealed_catalog=excluded.sealed_catalog",
                     (
                         connection,
                         summary.title,
@@ -261,6 +289,7 @@ class CatalogSummaries:
                         summary.endpoint_key,
                         summary.transport,
                         summary.instruction_summary,
+                        sealed,
                     ),
                 )
 
@@ -271,16 +300,42 @@ class CatalogSummaries:
                     "MCP catalog summary was not saved (connection=%s): %s", connection, error
                 )
 
+    async def _seal(self, database: Database, connection: str) -> str | None:
+        """Encrypt the current catalog; without protection only the summary is saved."""
+        catalog, protection = self._catalogs.get(connection), self._protection
+        if catalog is None or protection is None:
+            return None
+        try:
+            return await database.run_async(partial(_sealed, protection, connection, catalog))
+        except (VBotError, ValueError, TypeError, OSError) as error:
+            self._logger.warning("MCP catalog was not saved (connection=%s): %s", connection, error)
+            return None
+
+
+def _identity(connection: str) -> str:
+    return f"connection_catalogs.catalog/{connection}"
+
+
+def _sealed(protection: ExtensionDataProtection, connection: str, catalog: dict[str, Any]) -> str:
+    return protection.seal(_identity(connection), json.dumps(catalog).encode())
+
+
+def _unseal(protection: ExtensionDataProtection, connection: str, sealed: str) -> dict[str, Any]:
+    catalog = json.loads(protection.open(_identity(connection), sealed))
+    if not isinstance(catalog, dict):
+        raise ValueError("not a catalog")
+    return catalog
+
 
 def _read_rows(
     connection: sqlite3.Connection,
-) -> list[tuple[str, str, str, str | None, str | None, str | None]]:
+) -> list[tuple[str, str, str, str | None, str | None, str | None, str | None]]:
     rows = connection.execute(
         "SELECT connection_id,server_title,tool_names,endpoint_key,negotiated_transport,"
-        "instruction_summary "
+        "instruction_summary,sealed_catalog "
         "FROM connection_catalogs"
     ).fetchall()
-    return [(str(row[0]), str(row[1]), str(row[2]), row[3], row[4], row[5]) for row in rows]
+    return [(str(row[0]), str(row[1]), str(row[2]), *row[3:7]) for row in rows]
 
 
 def _repeats_name(about: str, connection: str) -> bool:

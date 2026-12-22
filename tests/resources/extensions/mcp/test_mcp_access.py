@@ -105,7 +105,7 @@ async def test_direct_remote_dispatch_rechecks_revoked_parent(context_service, h
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("changed", [None, "schema", "removed"])
 async def test_known_tool_reconnects_and_checks_the_new_definition_before_dispatch(
     context_service, host, monkeypatch, changed
 ):
@@ -115,7 +115,9 @@ async def test_known_tool_reconnects_and_checks_the_new_definition_before_dispat
 
     async def reconnect():
         assert not calls
-        if changed:
+        if changed == "removed":
+            runner.catalog["tools"] = []
+        elif changed == "schema":
             runner.catalog["tools"][0]["inputSchema"]["properties"]["value"]["type"] = "integer"
         service._publish(runner, runner.catalog)
         runner.state = "connected"
@@ -131,6 +133,30 @@ async def test_known_tool_reconnects_and_checks_the_new_definition_before_dispat
     else:
         assert result["ok"]
         assert calls == [("tools/call", {"name": "inspect", "arguments": {"value": "sentinel"}})]
+
+
+@pytest.mark.asyncio
+async def test_waiting_call_never_moves_to_a_reconfigured_server(
+    context_service, host, monkeypatch
+):
+    service, registry, runner, calls = context_service
+    monkeypatch.setattr(mcp_client.ConnectionRunner, "start", lambda self: None)
+    name = remote_tool_name("example", "inspect")
+    waiting = registry.get(name).handler
+    await service.management.manage(
+        "save",
+        {"connection": {"id": "example", "transport": "stdio", "command": "new-command"}},
+    )
+    replacement = service.runners["example"]
+    assert replacement is not runner
+    replacement.catalog, replacement.state = runner.catalog, "connected"
+    replacement.invoke = runner.invoke
+    service._publish(replacement, replacement.catalog)
+
+    result = await waiting(replace(context(host), tool_name=name), {"value": "sentinel"})
+
+    assert result["error"]["code"] == "mcp_tool_changed"
+    assert calls == []
 
 
 @pytest.mark.asyncio

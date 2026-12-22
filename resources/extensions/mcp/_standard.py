@@ -229,9 +229,10 @@ def _handler(
             return runner
         reference = referenced_tool(owner.id, context.tool_name, arguments)
         if reference is not None and reference not in await service._catalog_access(context):
-            return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
-        registry = service.api.operations.tool_registry
-        tool = registry.get(context.tool_name) if registry is not None else None
+            if not reference:
+                return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            return service._refused(reference)
+        tool = service._registered(context.tool_name)
         if (
             runner is not owner
             or tool is None

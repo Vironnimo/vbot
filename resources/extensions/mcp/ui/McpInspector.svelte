@@ -31,6 +31,17 @@
     categories.find((item) => item.value === inspector?.kind) ?? categories[0],
   );
 
+  // A refresh can move items. Their inputs and preview stay with the item.
+  function itemKey(items, item, index) {
+    const identity = item.uri ?? item.uriTemplate ?? item.name;
+    const repeats = items
+      .slice(0, index)
+      .filter(
+        (other) => (other.uri ?? other.uriTemplate ?? other.name) === identity,
+      ).length;
+    return `${category.value}:${repeats}:${identity}`;
+  }
+
   function inspect(params = {}) {
     return controller.inspect(inspector.id, {
       agent,
@@ -240,11 +251,11 @@
             {:else}
               <p>{t('mcp.readHelp')}</p>
               <ul class="mcp-capability-list">
-                {#each items as item, index (index)}
+                {#each items as item, index (itemKey(items, item, index))}
                   <McpCatalogItem
                     kind={category.value}
                     {item}
-                    itemKey={category.value + (inspector.offset + index)}
+                    itemKey={itemKey(items, item, index)}
                     {inspector}
                     enabled={current.configuration.enabled}
                     {controller}

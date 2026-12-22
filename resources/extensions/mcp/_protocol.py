@@ -264,7 +264,7 @@ class ConnectionProtocol:
             return catalog
 
     def _skip_unusable_tools(self, catalog: dict[str, Any]) -> None:
-        """Leave out the Tools whose input schema vBot's Tool contract refuses.
+        """Leave out repeated names and input schemas vBot's Tool contract refuses.
 
         The catalog keeps the other Tools with their schemas in the contract's
         dialect (``usable_tool``). One refused schema must not cost the connection
@@ -274,9 +274,13 @@ class ConnectionProtocol:
         """
         usable: list[dict[str, Any]] = []
         skipped: set[str] = set()
+        names: set[str] = set()
         for listed in catalog["tools"]:
             tool, problem = usable_tool(self._runner.id, listed)
+            if problem is None and tool["name"] in names:
+                problem = "The server lists another tool with this name."
             if problem is None:
+                names.add(tool["name"])
                 usable.append(tool)
                 continue
             skipped.add(tool["name"])
@@ -284,8 +288,8 @@ class ConnectionProtocol:
                 continue
             self._runner._events.record("tool_skipped", {"tool": tool["name"], "problem": problem})
             _LOGGER.warning(
-                "MCP tool skipped: its input schema does not fit the Tool contract "
-                "(connection=%s tool=%s)",
+                "MCP tool skipped: its name repeats or its input schema does not fit the "
+                "Tool contract (connection=%s tool=%s)",
                 self._runner.id,
                 remote_tool_name(self._runner.id, tool["name"]),
             )
