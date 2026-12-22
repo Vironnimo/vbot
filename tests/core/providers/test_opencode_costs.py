@@ -10,8 +10,26 @@ import pytest
 import respx
 
 from core.chat.streaming import StreamingAccumulator
+from core.models.pricing import TokenPricing, price_usage
+from core.providers.opencode_go import OpenCodeGoAdapter
+from core.providers.opencode_zen import OpenCodeZenAdapter
 
 from .opencode_go_test_support import GEMINI_STREAM_URL, HELLO, WIRES, go_adapter, success_response
+
+
+@pytest.mark.parametrize("adapter", [OpenCodeGoAdapter, OpenCodeZenAdapter])
+@pytest.mark.parametrize("first,second", [(100, 200), (200, 100), (100, 100)])
+def test_independent_context_prices_survive_catalog_round_trip(adapter, first, second):
+    prices = {
+        "input": {"price": 1, "overrides": [{"when": {"context": {"gt": first}}, "price": 3}]},
+        "output": {"price": 2, "overrides": [{"when": {"context": {"gt": second}}, "price": 7}]},
+    }
+    model = adapter.normalize_catalog_entry({"id": "test", "cost": {"text": prices}}, {})
+    pricing = TokenPricing.from_dict(model.pricing.to_dict())
+    for tokens in (100, 101, 200, 201):
+        expected = tokens * (3 if tokens > first else 1) + 20 * (7 if tokens > second else 2)
+        usage = {"input_tokens": tokens, "output_tokens": 20}
+        assert price_usage(usage, pricing)["amount_usd"] == pytest.approx(expected / 1_000_000)
 
 
 @pytest.mark.asyncio

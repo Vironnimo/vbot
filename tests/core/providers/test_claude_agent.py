@@ -786,6 +786,64 @@ def test_sdk_dataclasses_stream_usage_and_terminal_errors_are_normalized(
             }
         )
 
+    rejected.consume({"type": "assistant", "error": "server_error"})
+    rejected.consume({"type": "system", "subtype": "api_retry"})
+    rejected.consume(
+        {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "new"}}}
+    )
+    with pytest.raises(ProviderContextOverflowError):
+        rejected.consume(
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                **context_error,
+            }
+        )
+
+
+@pytest.mark.parametrize("source", ["assistant", "stream"])
+def test_refusal_survives_an_omitted_result_stop_reason_only_on_completion(source):
+    state = StreamState({}, subscription=False, fresh_native_turn=True)
+    if source == "assistant":
+        state.consume(
+            record(
+                AssistantMessage(content=[], model="opus", message_id="m", stop_reason="refusal")
+            )
+        )
+    else:
+        state.consume(
+            {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m"}}}
+        )
+        state.consume(
+            {
+                "type": "stream_event",
+                "event": {"type": "message_delta", "delta": {"stop_reason": "refusal"}},
+            }
+        )
+    result = {
+        "type": "result",
+        "subtype": "success",
+        "terminal_reason": "completed",
+        "is_error": True,
+        "num_turns": 1,
+        "session_id": "native",
+        "total_cost_usd": 0.01,
+    }
+    usage = state.result_usage(result)
+    assert usage is not None and usage["cost"]["amount_usd"] == 0.01
+    assert state.consume(result)[-1] == {"type": "finish", "reason": "content_filtered"}
+    for failure in (
+        {"api_error_status": 500},
+        {"terminal_reason": "api_error"},
+        {"stop_reason": "end_turn"},
+    ):
+        with pytest.raises(ProviderError):
+            state.consume({**result, **failure})
+    state.consume({"type": "assistant", "error": "server_error"})
+    with pytest.raises(ProviderError):
+        state.consume(result)
+
 
 @pytest.mark.parametrize(
     "account,expected",

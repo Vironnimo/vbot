@@ -222,6 +222,7 @@ class VideoService:
         self._resolver = TaskBindingResolver(
             model_tasks,
             configuration_error=VideoConfigurationError,
+            throttled_error=VideoExecutionError,
         )
         self._cancelled_jobs: dict[asyncio.Task[None], asyncio.Task[JsonObject]] = {}
 

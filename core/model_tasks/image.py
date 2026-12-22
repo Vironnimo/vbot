@@ -273,7 +273,9 @@ class ImageService:
             WeakValueDictionary()
         )
         self._resolver = TaskBindingResolver(
-            model_tasks, configuration_error=ImageConfigurationError
+            model_tasks,
+            configuration_error=ImageConfigurationError,
+            throttled_error=ImageExecutionError,
         )
 
     def generation_profile(self) -> ImageProfile:

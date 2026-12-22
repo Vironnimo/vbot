@@ -70,7 +70,9 @@ class DecisionService:
         self._runtime = runtime
         self._usage_recorder = usage_recorder
         self._resolver = TaskBindingResolver(
-            model_tasks, configuration_error=_DecisionConfigurationError
+            model_tasks,
+            configuration_error=_DecisionConfigurationError,
+            throttled_error=lambda message: DecisionError(message, code="provider_error"),
         )
 
     def available(self) -> bool:

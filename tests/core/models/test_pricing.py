@@ -39,6 +39,20 @@ def test_separate_reasoning_price_replaces_normal_output_rate():
     )
     assert result["amount_usd"] == pytest.approx(0.00036)
 
+    price = pricing(
+        input=1,
+        output=2,
+        reasoning=2,
+        tiers=[{"tier": {"type": "context", "size": 1000}, "reasoning": 4}],
+    )
+    usage = {"input_tokens": 1000, "output_tokens": 100}
+    assert price_usage(usage, price)["amount_usd"] == pytest.approx(0.0012)
+    usage["input_tokens"] += 1
+    assert price_usage(usage, price)["reason"] == "missing_reasoning_usage"
+    usage["output_tokens"] = 0
+    assert price_usage(usage, price)["amount_usd"] == pytest.approx(0.001001)
+    assert "reasoning_tokens" not in usage
+
 
 def test_tiers_apply_per_call_and_use_full_input_including_cache():
     price = pricing(
