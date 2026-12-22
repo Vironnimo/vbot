@@ -12,6 +12,7 @@ from core.tools.tools import ToolContext
 from ._tasks import TaskRun
 
 if TYPE_CHECKING:
+    from ._invocation import RetainedCall
     from .client import ConnectionRunner
 
 
@@ -83,7 +84,7 @@ class _Call:
     canonical_context: ToolContext | None = None
     # Reuse the dequeue policy when an operation also needs its task's source Tool.
     allowed_tools: tuple[str, ...] | None = None
-    retained: bool = False
+    retained: RetainedCall | None = None
     task: asyncio.Task[None] | None = None
     # A read that may run again: it failed transiently or lost its connection.
     retry: bool = False

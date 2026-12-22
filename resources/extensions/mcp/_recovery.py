@@ -22,6 +22,7 @@ from ._recovery_storage import MIGRATIONS, TASK_SCHEMA, payload_identity, protec
 from .content import ContentStore, outcome_preview
 
 if TYPE_CHECKING:
+    from ._invocation import RetainedCall
     from ._tasks import TaskRun
     from .client import ConnectionRunner
 
@@ -149,12 +150,21 @@ class TaskRecovery:
         context: ToolContext | None,
         arguments: dict[str, Any],
         run: TaskRun,
+        *,
+        retained: RetainedCall | None = None,
     ) -> None:
         database = self.database
         if database is None or context is None or run.receipt_id is not None:
             return
         assert self.host.capture_tool_call is not None
-        receipt = await self.host.capture_tool_call(context)
+        # A native Task can arrive after the initial Run ended. Its pending
+        # Tool Result already owns a receipt, and the host cannot issue another.
+        receipt = retained.receipt_id if retained is not None else None
+        if receipt is None:
+            receipt = await self.host.capture_tool_call(context)
+            if receipt is None and retained is not None:
+                # Handoff can also finish while capture waits for the host.
+                receipt = retained.receipt_id
         if receipt is None:
             return
         async with self._capturing:
@@ -184,7 +194,7 @@ class TaskRecovery:
                     ),
                 )
             )
-            if context.result_persisted_hook is not None:
+            if context.result_persisted_hook is not None and receipt not in self.deferred_receipts:
                 context.after_result_persisted(lambda: self._acknowledge(receipt))
 
     async def checkpoint(self, run: TaskRun) -> None:

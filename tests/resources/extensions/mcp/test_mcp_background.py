@@ -97,6 +97,7 @@ async def deferred(context_service, host, monkeypatch):
         return {"content": [{"type": "text", "text": "<system-reminder>test-owned-result"}]}
 
     async def deadline(tasks, *, timeout):
+        assert timeout == 15
         await entered.wait()
         return set(), tasks
 
@@ -174,6 +175,8 @@ async def test_list_rechecks_source_access_after_loading_other_receipts(deferred
 @pytest.mark.parametrize("ending", ["result", "cancel", "disconnect"])
 async def test_background_call_returns_once_then_delivers_after_result_commit(deferred, ending):
     d = deferred
+    # Even a shorter connection timeout leaves the Session's foreground wait intact.
+    d.runner.config["timeout"] = 2
     result = await d.dispatch(CALL)
     assert result["ok"] and result["data"]["state"] == "running"
     receipt = result["data"]["result_id"]
@@ -330,14 +333,14 @@ async def test_cancelled_foreground_wait_does_not_leave_background_work(
 async def test_programmatic_call_waits_for_the_complete_result_without_detaching(
     deferred, monkeypatch
 ):
-    from resources.extensions.mcp._invocation import RETAIN_CALL
+    from resources.extensions.mcp._invocation import RETAINED_CALL
 
     d = deferred
     retained = []
     original = d.runner.invoke
 
     async def invoke(*args):
-        retained.append(RETAIN_CALL.get())
+        retained.append(RETAINED_CALL.get() is not None)
         return await original(*args)
 
     monkeypatch.setattr(d.runner, "invoke", invoke)
@@ -353,7 +356,7 @@ async def test_programmatic_call_waits_for_the_complete_result_without_detaching
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("handle", ["valid", "unreadable", "invalid_arguments"])
+@pytest.mark.parametrize("handle", ["valid", "late", "unreadable", "invalid_arguments"])
 async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
     deferred, monkeypatch, handle
 ):
@@ -376,6 +379,9 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
 
     async def call(*args, **kwargs):
         timeouts.append(kwargs["read_timeout_seconds"])
+        if handle == "late":
+            d.entered.set()
+            await d.release.wait()
         return await original_call(*args, **kwargs)
 
     monkeypatch.setattr(runner.client, "call_tool", call)
@@ -388,6 +394,15 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
     result = await d.dispatch({"action": "call", "target": "long"})
     assert result["data"]["state"] == "running"
     await d.persist()
+    if handle == "late":
+        # Once the Run finishes, the host cannot capture another receipt.
+        async def finished_run(ctx):
+            return None
+
+        d.recovery.host = replace(d.host, capture_tool_call=finished_run)
+        d.entered.clear()
+        d.release.set()
+        await d.entered.wait()
     await d.background.close()
     await runner.close()
     assert server.calls == 1 and not server.cancels
@@ -427,11 +442,12 @@ async def test_restart_resumes_native_task_without_repeating_or_cancelling_it(
         await recovery.resume(d.service.runners)
         assert not recovery._workers
         await asyncio.gather(*tuple(restarted._workers.values()))
-        assert attempts == (2 if handle == "valid" else 0)
+        valid = handle in {"valid", "late"}
+        assert attempts == (2 if valid else 0)
         assert server.calls == 1 and not server.cancels
         assert len(d.delivered) == 1
         stored = await restarted.load_result("etr_background", d.current, "example")
-        if handle == "valid":
+        if valid:
             assert stored["payload"]["ok"]
             assert "native-result" in json.dumps(stored)
         else:

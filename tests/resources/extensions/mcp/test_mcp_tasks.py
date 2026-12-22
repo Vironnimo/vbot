@@ -407,7 +407,7 @@ async def test_a_cancelled_call_cancels_its_task_at_the_server(
     if capturing:
         from types import SimpleNamespace
 
-        async def remember(owner, ctx, arguments, run):
+        async def remember(owner, ctx, arguments, run, *, retained):
             if capturing == "write":
                 run.receipt_id = "etr_cancelled"
             entered.set()

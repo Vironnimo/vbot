@@ -1,6 +1,7 @@
 """Canonical Session identity across the MCP connection Tool's delegated dispatch."""
 
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from core.tools.tools import ToolContext
@@ -8,7 +9,16 @@ from core.tools.tools import ToolContext
 CANONICAL_CONTEXT: ContextVar[ToolContext | None] = ContextVar(
     "mcp_canonical_context", default=None
 )
-RETAIN_CALL: ContextVar[bool] = ContextVar("mcp_retain_call", default=False)
+
+
+@dataclass
+class RetainedCall:
+    """Shared by the foreground wait and its invocation, even across reconnects."""
+
+    receipt_id: str | None = None
+
+
+RETAINED_CALL: ContextVar[RetainedCall | None] = ContextVar("mcp_retained_call", default=None)
 
 
 class ScopedReply(dict[str, Any]):
