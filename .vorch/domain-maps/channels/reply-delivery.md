@@ -10,6 +10,8 @@ Manual Run retry uses the original ingress reply plan and Tool limits. Each live
 
 ## Run relay
 
+Assistant messages with phase `commentary` are progress updates. They cannot become an answer or hide the Run's failure or cancellation.
+
 WhatsApp recovery takes rows only for the active account's route. Age and abandoned-send checks run when that route resumes. Live relays and queued media also wait for their own route across adapter replacements; the final send rechecks it after the durable claim.
 
 The service marks the engine connected when the adapter reports its connection and disconnected when the adapter task ends or the still-running WhatsApp bridge reports a disconnect. A finished Run's reply selects the connected adapter after its durable send claim. If the Channel lost its connection while claiming, the engine releases the unsent claim before waiting for a new connection.

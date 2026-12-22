@@ -250,7 +250,7 @@ class DiscordChannelAdapter(ChannelAdapter):
         else:
             message = raw_message
             attachments = _message_attachments(message)
-            if content := _message_content(message):
+            if content := _rendered_content(message):
                 blocks.append(TextBlock(type="text", text=content))
         group = getattr(message, "guild", None) is not None
         for attachment in attachments:
@@ -294,16 +294,27 @@ class DiscordChannelAdapter(ChannelAdapter):
             )
         if user_id == self._effective_bot_id():
             return None
-        if not _message_attachments(replied_message):
+        attachments = _message_attachments(replied_message)
+        if not attachments and getattr(replied_message, "poll", None) is None:
             return None
 
-        blocks = await self.build_media_blocks(replied_message)
-        if not any(not isinstance(block, TextBlock) for block in blocks):
-            return QuotedMessageFacts(
-                user_id=user_id,
-                user_display_name=_user_display_name(getattr(replied_message, "author", None)),
-                content=None,
-            )
+        blocks: list[ContentBlock] = []
+        if content := _rendered_content(replied_message):
+            blocks.append(TextBlock(type="text", text=content))
+        for attachment in attachments:
+            try:
+                blocks.extend(
+                    await self.build_media_blocks(_InboundAttachment(replied_message, attachment))
+                )
+            except GroupAttachmentKeyError:
+                raise
+            except Exception as error:
+                _LOGGER.warning(
+                    "Discord quoted attachment unavailable (channel=%s type=%s)",
+                    self._config.id,
+                    type(error).__name__,
+                )
+                blocks.append(TextBlock(type="text", text="[quoted attachment unavailable]"))
         return QuotedMessageFacts(
             user_id=user_id,
             user_display_name=_user_display_name(getattr(replied_message, "author", None)),
@@ -345,8 +356,9 @@ class DiscordChannelAdapter(ChannelAdapter):
             return
 
         content = _message_content(message)
+        rendered = _rendered_content(message)
         attachments = _message_attachments(message)
-        if content is None and not attachments:
+        if rendered is None and not attachments:
             return
 
         async with self._message_lock(conversation.chat_id):
@@ -374,21 +386,23 @@ class DiscordChannelAdapter(ChannelAdapter):
 
             if attachments:
                 # One observation per post, independent downloads after admission.
-                multiple = len(attachments) > 1
+                separate_caption = len(attachments) > 1 or rendered != content
                 admitted = await self._engine.handle_inbound_media(
                     conversation,
                     tuple(_InboundAttachment(message, attachment) for attachment in attachments)
-                    if multiple
+                    if separate_caption
                     else (message,),
                     quote_source=quote_source,
-                    companion_text=content if multiple else None,
+                    companion_text=content if separate_caption else None,
+                    rendered_companion=rendered if rendered != content else None,
                     observation_body=_observed_message_body(message),
                     observed_context=observed_context,
                 )
-            elif content is not None:
+            elif rendered is not None:
                 admitted = await self._engine.handle_inbound_text(
                     conversation,
-                    content,
+                    content or "",
+                    rendered_text=rendered,
                     raw_message=quote_source,
                     observed_context=observed_context,
                 )
@@ -833,6 +847,20 @@ def _message_content(message: Any) -> str | None:
     return content
 
 
+def _rendered_content(message: Any) -> str | None:
+    """Poll data accompanies the message but cannot act as a Command or wake word."""
+    content = _message_content(message)
+    poll = getattr(message, "poll", None)
+    if poll is None:
+        return content
+    answers = [
+        " ".join(str(part) for part in (getattr(answer, "emoji", None), answer.text) if part)
+        for answer in poll.answers
+    ]
+    data = json.dumps({"question": poll.question, "answers": answers}, ensure_ascii=False)
+    return f"{content}\n[poll] {data}" if content else f"[poll] {data}"
+
+
 def _message_attachments(message: Any) -> tuple[Any, ...]:
     attachments = getattr(message, "attachments", None)
     if not isinstance(attachments, Sequence):
@@ -862,7 +890,7 @@ def _cached_reply(reference: Any) -> Any:
 
 def _observed_message_body(message: Any) -> str | None:
     parts: list[str] = []
-    content = _message_content(message)
+    content = _rendered_content(message)
     if content is not None:
         parts.append(content)
 

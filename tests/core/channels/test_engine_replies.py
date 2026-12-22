@@ -84,6 +84,14 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
         (lambda: make_completed_run(output_text=" [SILENT] "), None),
         # The failure text stays internal.
         (lambda: make_failed_run(message="boom"), engine_module._FAILED_REPLY),
+        (
+            _ended_after("failed", {"content": "Checking", "phase": "commentary"}),
+            engine_module._FAILED_REPLY,
+        ),
+        (
+            _cancelled_after({"content": "Checking", "phase": "commentary"}),
+            content_module._CANCELLED_REPLY,
+        ),
         # A failure after the complete answer still delivers it.
         (_ended_after("failed", {"content": "final reply"}), "final reply"),
         (make_cancelled_run, content_module._CANCELLED_REPLY),
@@ -150,6 +158,8 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
         "empty",
         "silent",
         "failed",
+        "failed-after-progress",
+        "cancelled-after-progress",
         "failed-after-answer",
         "cancelled",
         "cancelled-after-answer",

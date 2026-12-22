@@ -319,6 +319,29 @@ async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption", ["", "Compare"])
+async def test_native_poll_reaches_the_run_with_or_without_text(
+    tmp_path: Path, caption: str
+) -> None:
+    channel = FakeChannel(100, guild=None)
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    message = make_message(channel, message_id=197, author_id=50, content=caption)
+    message.poll = SimpleNamespace(
+        question="When?", answers=[SimpleNamespace(text="Monday"), SimpleNamespace(text="Friday")]
+    )
+    try:
+        await h.receive(message)
+        await h.drain()
+        h.trigger.assert_awaited_once()
+        assert h.trigger.await_args is not None
+        body = h.trigger.await_args.args[1]
+        assert body.startswith(caption)
+        assert all(word in body for word in ("When?", "Monday", "Friday"))
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("file_count", [0, 1, 2])
 async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
     tmp_path: Path,
@@ -333,13 +356,14 @@ async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
         attachment_store=AttachmentStore(tmp_path),
     )
     quoted_attachment = FakeAttachment(300, "juan.png", b"\x89PNG\r\n\x1a\nDATA")
+    oversized = FakeAttachment(301, "large.png", b"", size=10**10)
     quoted_message = make_message(
         channel,
         message_id=199,
         author_id=77,
         content="Sunset",
         display_name="Juan",
-        attachments=[quoted_attachment],
+        attachments=[oversized, quoted_attachment],
     )
     message = make_message(
         channel,
@@ -359,19 +383,21 @@ async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
     await h.drain()
 
     quoted_attachment.read.assert_awaited_once()
+    oversized.read.assert_not_awaited()
     h.trigger.assert_awaited_once()
     awaited = h.trigger.await_args
     assert awaited is not None
     blocks = awaited.args[1]
     assert isinstance(blocks, list)
     assert blocks[0] == TextBlock(type="text", text="What do you think, <@999>?")
-    assert [block.filename for block in blocks[1:-3]] == [
+    assert [block.filename for block in blocks[1:-4]] == [
         f"plan-{i}.png" for i in range(file_count)
     ]
-    assert blocks[-3:-1] == [
+    assert blocks[-4:-2] == [
         TextBlock(type="text", text="[quoted-message] [Juan|77|member]:"),
         TextBlock(type="text", text="Sunset"),
     ]
+    assert isinstance(blocks[-2], TextBlock)
     assert isinstance(blocks[-1], MediaBlock)
     assert blocks[-1].filename == "juan.png"
     assert awaited.kwargs["sender"] == MessageSender(id="50", display_name="Alice", role="admin")

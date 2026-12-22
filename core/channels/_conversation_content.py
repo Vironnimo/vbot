@@ -231,8 +231,8 @@ class RunReply:
         if not isinstance(message, Mapping):
             return
         interrupted = message.get("interrupted") is True
-        if not interrupted and message.get("tool_calls"):
-            # A Tool step closes its preamble, including any recovered fragments.
+        if message.get("phase") == "commentary" or (not interrupted and message.get("tool_calls")):
+            # Progress and Tool preambles never stand in for an answer.
             self._answer.clear()
             self._has_final_answer = False
             return
