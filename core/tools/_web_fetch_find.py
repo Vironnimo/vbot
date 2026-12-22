@@ -188,22 +188,36 @@ def _opening_bracket(text: str, close: int) -> int | None:
     return None
 
 
-def _flanking(text: str, start: int, end: int, line_start: int, line_end: int) -> bool:
-    """Whether a marker run opens or closes a span, as ``**`` around a word does."""
-    before = text[start - 1] if start > line_start else " "
-    after = text[end] if end < line_end else " "
-    opens = not after.isspace() and (before.isspace() or not before.isalnum())
-    closes = not before.isspace() and (after.isspace() or not after.isalnum())
-    return opens or closes
+def _code_closers(text: str, start: int, end: int) -> dict[int, int]:
+    """Index the next equal backtick run once, even for many unmatched runs."""
+    closers: dict[int, int] = {}
+    previous: dict[str, int] = {}
+    if text.find("`", start, end) >= 0:
+        for found in _INLINE.finditer(text, start, end):
+            if (marker := found["marker"]) and marker.startswith("`"):
+                if marker in previous:
+                    closers[previous[marker]] = found.start()
+                previous[marker] = found.start()
+    return closers
 
 
 def _line_presentation(
-    text: str, start: int, end: int, replacements: list[_Replacement], addresses: list[str]
+    text: str,
+    start: int,
+    end: int,
+    replacements: list[_Replacement],
+    addresses: list[str],
+    openings: dict[str, list[int]],
 ) -> None:
     prefix = _LINE_PREFIX.match(text, start, end)
     if prefix and prefix.end() > start:
         replacements.append((start, prefix.end(), " "))
-    for found in _INLINE.finditer(text, prefix.end() if prefix else start, end):
+    body = prefix.end() if prefix else start
+    closers = _code_closers(text, body, end)
+    code_end = body
+    for found in _INLINE.finditer(text, body, end):
+        if found.start() < code_end:
+            continue
         if found["escape"]:
             replacements.append((found.start(), found.start() + 1, ""))
         elif found["target"]:
@@ -223,9 +237,23 @@ def _line_presentation(
             replacements.append((found.start("omitted"), found.end("omitted"), " "))
         elif found["spans"]:
             replacements.append((found.start(), found.end(), " "))
-        elif found["marker"]:
-            if _flanking(text, found.start(), found.end(), start, end):
+        elif marker := found["marker"]:
+            if marker.startswith("`"):
+                if (close := closers.get(found.start())) is not None:
+                    code_end = close + len(marker)
+                    replacements.append((found.start(), found.end(), ""))
+                    replacements.append((close, code_end, ""))
+                continue
+            # A footnote star can flank a word just like the end of emphasis.
+            # Remove neither delimiter until both ends of the span are known.
+            before = text[found.start() - 1] if found.start() > body else " "
+            after = text[found.end()] if found.end() < end else " "
+            if openings.get(marker) and not before.isspace() and not after.isalnum():
+                opening = openings[marker].pop()
+                replacements.append((opening, opening + len(marker), ""))
                 replacements.append((found.start(), found.end(), ""))
+            elif not after.isspace() and not before.isalnum():
+                openings.setdefault(marker, []).append(found.start())
         elif found["pipe"]:
             before = text[found.start() - 1] if found.start() > start else " "
             after = text[found.end()] if found.end() < end else " "
@@ -237,12 +265,15 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
     """Return the Markdown syntax of ``text`` to read differently, and its link addresses."""
     replacements: list[_Replacement] = []
     addresses: list[str] = []
+    openings: dict[str, list[int]] = {}
     fence: str | None = None
     start = 0
     while start <= len(text):
         end = text.find("\n", start)
         end = len(text) if end == -1 else end
         opened = _FENCE.match(text, start, end)
+        if opened or start == end:
+            openings.clear()
         if fence is not None:
             if opened and opened[1][0] == fence[0] and len(opened[1]) >= len(fence):
                 replacements.append((start, end, " "))
@@ -253,9 +284,10 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
         elif end > start and (
             _HORIZONTAL_RULE.fullmatch(text, start, end) or _TABLE_RULE.fullmatch(text, start, end)
         ):
+            openings.clear()
             replacements.append((start, end, " "))
         else:
-            _line_presentation(text, start, end, replacements, addresses)
+            _line_presentation(text, start, end, replacements, addresses, openings)
         start = end + 1
     replacements.sort()
     kept: list[_Replacement] = []
