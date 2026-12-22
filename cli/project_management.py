@@ -100,6 +100,12 @@ def project_list(instance: ServerInstance) -> CommandResult:
         instance,
         projects,
         _format_project_rows,
+        incomplete_notice=(
+            "The Project list is incomplete. Some Projects could not be read. "
+            "Retry this list from the first page."
+            if payload.data.get("incomplete") is True
+            else None
+        ),
         project=lambda rows: {
             "projects": [
                 public_fields(
@@ -113,7 +119,7 @@ def project_list(instance: ServerInstance) -> CommandResult:
                 )
                 for row in rows
             ],
-            **public_fields(payload.data, "order_revision"),
+            **public_fields(payload.data, "order_revision", "incomplete"),
         },
     )
 

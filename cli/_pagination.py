@@ -187,6 +187,7 @@ def list_result[T](
     key: str = "items",
     project: Callable[[list[T]], dict[str, Any]] | None = None,
     json_text: bool = False,
+    incomplete_notice: str | None = None,
 ) -> CommandResult:
     """Render actual records and expose the same page to structured output."""
     from cli._output import json_requested
@@ -194,14 +195,17 @@ def list_result[T](
     from cli._server_target import CommandResult
     from cli.formatting import inline_text
 
+    attention = (incomplete_notice,) if incomplete_notice else ()
+    warning = f"Warning: {incomplete_notice}\n" if incomplete_notice and not json_text else ""
     args = _list_arguments()
     if args is None or not getattr(args, "_list_requested", False) or args.all:
         rows = list(items)
         return CommandResult(
             ok=True,
             instance=instance,
-            message=render(rows),
+            message=warning + render(rows),
             data=project(rows) if project else {key: rows},
+            attention=attention,
         )
     # Bind cursors to the originating command, filters, positionals and server.
     target = target_options(instance)
@@ -266,6 +270,8 @@ def list_result[T](
             return f"\nContinue this command with --cursor {metadata['next_cursor']}"
         return ""
 
+    of_total = "" if incomplete_notice else f" of {len(items)}"
+
     def page(count: int) -> tuple[str, dict[str, Any]]:
         rows = list(items[offset : offset + count])
         end = offset + count
@@ -274,7 +280,7 @@ def list_result[T](
         data = {
             **data,
             "page": {
-                "total": len(items),
+                "total": None if incomplete_notice else len(items),
                 "offset": offset,
                 "count": count,
                 "next_cursor": next_cursor,
@@ -283,12 +289,9 @@ def list_result[T](
         }
         if json_text:
             return json.dumps(data, ensure_ascii=False), data
-        label = (
-            f"Showing {offset + 1}–{end} of {len(items)}."
-            if count
-            else f"Showing 0 of {len(items)}."
-        )
-        message = f"{label}\n{render(rows)}" + continuation(data["page"])
+        bounds = f"{offset + 1}–{end}" if count else "0"
+        label = f"Showing {bounds}{of_total}."
+        message = f"{warning}{label}\n{render(rows)}" + continuation(data["page"])
         return message, data
 
     count = min(limit, len(items) - offset)
@@ -297,7 +300,7 @@ def list_result[T](
         count = fitting_count(count, lambda n: len(page(n)[0]) + 1, PAGE_CHARACTERS)
         message, data = page(count)
     if len(message) + 1 > PAGE_CHARACTERS and not (json_text and json_requested(args)):
-        label = f"Entry {offset + 1} of {len(items)}" if count else "The empty page's metadata"
+        label = f"Entry {offset + 1}{of_total}" if count else "The empty page's metadata"
         notice = f"{label} exceeds the text page size."
         read = command(token(offset) if offset else None, force_json=True)
         if read is None:
@@ -305,10 +308,14 @@ def list_result[T](
         if json_text:
             message = json.dumps({"message": notice, "read_command": read, "page": data["page"]})
         else:
-            message = (f"{notice} Read it in full: {read}" if read else notice) + continuation(
-                data["page"]
+            message = (
+                warning
+                + (f"{notice} Read it in full: {read}" if read else notice)
+                + continuation(data["page"])
             )
-    return CommandResult(ok=True, message=message, data=data, instance=instance)
+    return CommandResult(
+        ok=True, message=message, data=data, instance=instance, attention=attention
+    )
 
 
 def fitting_count(count: int, size: Callable[[int], int], budget: int) -> int:

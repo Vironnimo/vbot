@@ -313,7 +313,11 @@ async def _ordered_projects_payload(state: Any, listing: Any, include_scan: bool
             if matches_working_directory(authority, project.ssh_directory)
         )
     )
-    return {"projects": rows, "order_revision": listing.order_revision}
+    return {
+        "projects": rows,
+        "order_revision": listing.order_revision,
+        **({"incomplete": True} if listing.incomplete else {}),
+    }
 
 
 async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:

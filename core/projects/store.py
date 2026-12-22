@@ -466,7 +466,11 @@ class ProjectStore:
             listing = await self._visible_catalog(snapshot, allow_partial=allow_partial)
             result = await render(listing)
             current = await _CATALOG_READS.run(self._catalog_snapshot, allow_partial=allow_partial)
-            if (snapshot.order, snapshot.documents) == (current.order, current.documents):
+            if (
+                snapshot.order == current.order
+                and snapshot.documents == current.documents
+                and (snapshot.unavailable is None) == (current.unavailable is None)
+            ):
                 return result
             snapshot = current
 
@@ -625,6 +629,7 @@ class ProjectStore:
                 item_id=lambda project: project.project_id,
             ),
             order_revision=order.revision if order is not None else 0,
+            incomplete=unavailable is not None,
         )
 
     @contextmanager
