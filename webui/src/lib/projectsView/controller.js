@@ -15,6 +15,10 @@ import {
 } from '../api.js';
 import { scheduleAutosave } from '../autosave.js';
 import { parseSamplingValue } from '../agentForm.js';
+import {
+  invalidCompactionCap,
+  normalizeCompactionPolicy,
+} from '../compactionPolicy.js';
 import { t } from '../i18n.js';
 import { createModelCatalogLoader } from '../modelSelection.js';
 import { shouldApplyReloadNow } from '../resourceInvalidation.js';
@@ -764,7 +768,10 @@ export function createProjectsController({
       return parseSamplingValue(field, draft[field]).value;
     }
     if (field === 'compaction_policy') {
-      return draft.compaction_policy;
+      return (
+        draft.compaction_policy &&
+        normalizeCompactionPolicy(draft.compaction_policy)
+      );
     }
     if (field === 'tool_access') {
       return normalizeToolAccess(draft.tool_access);
@@ -793,7 +800,10 @@ export function createProjectsController({
       return parseSamplingValue(field, draft[field]).value !== null;
     }
     if (field === 'compaction_policy') {
-      return draft.compaction_policy !== null;
+      return (
+        draft.compaction_policy !== null &&
+        !invalidCompactionCap(draft.compaction_policy)
+      );
     }
     if (field === 'tool_access') {
       return draft.tool_access !== null;

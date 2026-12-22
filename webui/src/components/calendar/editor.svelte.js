@@ -20,6 +20,7 @@ const FORM_PROBLEMS = {
   time: () => t('calendar.errors.timeRequired'),
   end: () => t('calendar.errors.endBeforeStart'),
   recurrence: () => t('calendar.errors.recurrence'),
+  weekdays: () => t('calendar.errors.weekdays'),
 };
 
 // The event dialogs of the Calendar: the create and edit form, the card with
@@ -173,6 +174,7 @@ export function createCalendarEventEditor(context) {
   }
 
   function toggleWeekday(code) {
+    formError = '';
     formValues.by_weekday = formValues.by_weekday.includes(code)
       ? formValues.by_weekday.filter((day) => day !== code)
       : [...formValues.by_weekday, code];

@@ -164,7 +164,11 @@
   </ul>
   {#if card.unlisted > 0}
     <p class="changed-files-card__unlisted">
-      {unlistedLabel(card.unlisted)}
+      {unlistedLabel(
+        card.unlistedMinimum === card.unlisted
+          ? card.unlisted
+          : `${card.unlistedMinimum}–${card.unlisted}`,
+      )}
     </p>
   {/if}
 {/snippet}

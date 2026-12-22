@@ -6,7 +6,10 @@
   import TextField from '../ui/TextField.svelte';
   import Toggle from '../ui/Toggle.svelte';
   import { t } from '$lib/i18n.js';
-  import { normalizeCompactionPolicy } from '$lib/compactionPolicy.js';
+  import {
+    invalidCompactionCap,
+    normalizeCompactionPolicy,
+  } from '$lib/compactionPolicy.js';
 
   let {
     value,
@@ -25,6 +28,11 @@
   } = $props();
 
   let policy = $derived(normalizeCompactionPolicy(value));
+  let invalidCap = $derived(invalidCompactionCap(policy));
+  let capId = $derived(`${idPrefix}-max-tokens`);
+  let capError = $derived(
+    invalidCap && !disabled ? t('compaction.trigger.invalidCap') : '',
+  );
   const picker = $derived(
     summaryModelPicker ??
       (Array.isArray(summaryModelOptions)
@@ -247,16 +255,14 @@
         <div class="s-row-desc">
           {t('compaction.trigger.maxTokensDescription')}
         </div>
+        {#if capError}
+          <p class="s-row-error" id={`${capId}-error`} role="alert">
+            {capError}
+          </p>
+        {/if}
       </div>
       <div class="s-row-control s-row-control--number">
-        <TextField
-          type="number"
-          value={policy.trigger.tokens ?? ''}
-          {disabled}
-          placeholder={t('compaction.trigger.noTokenCap')}
-          ariaLabel={t('compaction.trigger.maxTokens')}
-          onInput={(next) => changeTriggerField('tokens', next)}
-        />
+        {@render capControl()}
       </div>
     </div>
   {/if}
@@ -357,20 +363,31 @@
             onInput={(next) => changeTriggerField('threshold', next)}
           />
         </FormField>
-        <FormField label={t('compaction.trigger.maxTokens')}>
-          <TextField
-            type="number"
-            value={policy.trigger.tokens ?? ''}
-            {disabled}
-            placeholder={t('compaction.trigger.noTokenCap')}
-            ariaLabel={t('compaction.trigger.maxTokens')}
-            onInput={(next) => changeTriggerField('tokens', next)}
-          />
+        <FormField
+          controlId={capId}
+          error={capError}
+          label={t('compaction.trigger.maxTokens')}
+        >
+          {@render capControl()}
         </FormField>
       {/if}
     </div>
   </div>
 {/if}
+
+{#snippet capControl()}
+  <TextField
+    id={capId}
+    inputmode="decimal"
+    value={value?.trigger?.tokens ?? ''}
+    {disabled}
+    invalid={Boolean(capError)}
+    aria-describedby={capError ? `${capId}-error` : undefined}
+    placeholder={t('compaction.trigger.noTokenCap')}
+    ariaLabel={t('compaction.trigger.maxTokens')}
+    onInput={(next) => changeTriggerField('tokens', next)}
+  />
+{/snippet}
 
 {#snippet summaryModelControl()}
   {#if picker}

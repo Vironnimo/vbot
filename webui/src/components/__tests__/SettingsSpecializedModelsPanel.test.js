@@ -120,6 +120,76 @@ describe('SettingsSpecializedModelsPanel', () => {
     expect(field().getAttribute('aria-invalid')).toBe('true');
   });
 
+  it('preserves exact option numbers and resets only one route at a time', async () => {
+    const target = 'test/image';
+    const backup = 'test/backup';
+    targetsFor('image_generation', [
+      { id: target, label: 'Image' },
+      { id: backup, label: 'Backup' },
+    ]);
+    api.getTaskModelOptions.mockResolvedValue({
+      fields: [
+        { name: 'seed', type: 'number', step: 1 },
+        { name: 'extra', type: 'json' },
+      ],
+    });
+    echoSavedModelTasks();
+    const fallback = { target: backup, options: { extra: { version: 2 } } };
+    mountPanel(
+      committingProps({
+        taskTypes: ['image_generation'],
+        settings: {
+          model_tasks: {
+            image_generation: {
+              target,
+              options: { seed: 42 },
+              fallbacks: [fallback],
+            },
+          },
+        },
+      }),
+    );
+    const seed = () =>
+      document.getElementById('task-model-image_generation-seed');
+    await waitForCondition(
+      () =>
+        seed() && document.querySelectorAll('.text-area--code').length === 2,
+    );
+    const extra = document.querySelectorAll('.text-area--code')[1];
+    function edit(field, text) {
+      field.value = text;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(field.value).toBe(text);
+    }
+    edit(seed(), '9007199254740993');
+    expect(seed().getAttribute('aria-invalid')).toBe('true');
+    edit(extra, '{"seed":-9007199254740993}');
+    expect(extra.getAttribute('aria-invalid')).toBe('true');
+    expect(button('Save')).toBeUndefined();
+    edit(seed(), '9007199254740994');
+    button('Save').click();
+    await settle();
+    expect(
+      api.updateTaskModelSettings.mock.calls[0][0].image_generation,
+    ).toEqual({
+      target,
+      options: { seed: 9007199254740994 },
+      fallbacks: [fallback],
+    });
+    const [resetPrimary, resetFallback] = document.querySelectorAll(
+      '.s-task-model-reset',
+    );
+    resetPrimary.click();
+    flushSync();
+    expect(extra.value).toBe('{"seed":-9007199254740993}');
+    expect(extra.getAttribute('aria-invalid')).toBe('true');
+    resetFallback.click();
+    flushSync();
+    expect(extra.value).toBe('');
+    expect(extra.getAttribute('aria-invalid')).toBe('false');
+  });
+
   it('shows the saved JSON when a conflict replaces the binding', async () => {
     const target = 'test/image';
     const image = (text) => ({ target, options: { layout: [{ text }] } });

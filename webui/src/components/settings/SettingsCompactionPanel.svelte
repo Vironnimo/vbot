@@ -5,6 +5,7 @@
   } from '$lib/api.js';
 
   import { onDestroy, untrack } from 'svelte';
+  import { t } from '$lib/i18n.js';
 
   import CompactionPolicyEditor from '../compaction/CompactionPolicyEditor.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
@@ -14,6 +15,7 @@
   } from '$lib/autosave.js';
   import {
     compactionPoliciesEqual,
+    invalidCompactionCap,
     normalizeCompactionPolicy,
   } from '$lib/compactionPolicy.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
@@ -40,7 +42,12 @@
     fromSettings: (next) => normalizeCompactionPolicy(next?.compaction),
     read: () => policy,
     write: (next) => (policy = next),
-    toPayload: (value) => ({ compaction: normalizeCompactionPolicy(value) }),
+    toPayload: (value, origin) => {
+      // A conflict retry can capture a newer draft than the original save.
+      if (origin && invalidCompactionCap(value))
+        throw new Error(t('compaction.trigger.invalidCap'));
+      return { compaction: normalizeCompactionPolicy(value) };
+    },
   });
   const catalog = createModelCatalog(
     () => modelsRefreshToken,
@@ -76,6 +83,7 @@
   }
 
   async function save() {
+    if (invalidCompactionCap(policy)) return false;
     if (compactionPoliciesEqual(policy, settings?.compaction)) return true;
     return compactionDraft.save({
       onCommit,

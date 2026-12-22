@@ -8,7 +8,10 @@ import {
 } from '$lib/api.js';
 import { t } from '$lib/i18n.js';
 import { isImeComposing } from '$lib/keyboard.js';
-import { normalizeCompactionPolicy } from '$lib/compactionPolicy.js';
+import {
+  invalidCompactionCap,
+  normalizeCompactionPolicy,
+} from '$lib/compactionPolicy.js';
 import { sessionDisplayName } from '$lib/sessionListView.js';
 
 export function createSessionActions(context) {
@@ -162,6 +165,7 @@ export function createSessionActions(context) {
     const targetAgentId =
       policySession?.agent_address || asText(context.agentId);
     if (!targetAgentId || !policySession || policySaving) return;
+    if (policyUsesOverride && invalidCompactionCap(policyDraft)) return;
     policySaving = true;
     policyError = null;
     try {

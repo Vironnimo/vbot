@@ -136,7 +136,7 @@ describe('calendar event form', () => {
       '03:30',
       '03:30',
       '04:30',
-      '2026-03-08T07:30:00.000Z',
+      '2026-03-08T07:30:17.000Z',
       '2026-03-08T09:00:00.000Z',
     ],
     [
@@ -146,7 +146,7 @@ describe('calendar event form', () => {
       '03:30',
       '03:30',
       '04:30',
-      '2026-03-29T01:30:00.000Z',
+      '2026-03-29T01:30:17.000Z',
       '2026-03-29T03:00:00.000Z',
     ],
     [
@@ -156,7 +156,7 @@ describe('calendar event form', () => {
       '03:15',
       '02:45',
       '03:45',
-      '2026-10-03T15:45:00.000Z',
+      '2026-10-03T15:45:17.000Z',
       '2026-10-03T18:00:00.000Z',
     ],
     [
@@ -166,7 +166,7 @@ describe('calendar event form', () => {
       '03:30',
       '02:30',
       '03:30',
-      '2026-10-25T00:30:00.000Z',
+      '2026-10-25T00:30:17.000Z',
       '2026-10-25T04:00:00.000Z',
     ],
   ])(
@@ -181,11 +181,13 @@ describe('calendar event form', () => {
       const baseline = eventFormValues(stored, zone);
       expect(baseline).toMatchObject({
         start_date: day,
-        start_time: shownStart,
+        start_time: `${shownStart}:17`,
         end_date: day,
-        end_time: shownEnd,
+        end_time: `${shownEnd}:17`,
       });
-      expect(eventFormValues(stored, 'UTC').start_time).toBe(shownStart);
+      expect(eventFormValues(stored, 'UTC').start_time).toBe(
+        `${shownStart}:17`,
+      );
       expect(eventFormProblem(baseline)).toBe('');
       // Keeping times and rule out of a title-only patch preserves the
       // nominal recurring time, seconds and original RRULE in storage.
@@ -284,6 +286,35 @@ describe('calendar event form', () => {
     moveEventStart(days, { start_date: '2026-09-10' });
     expect(days.end_date).toBe('2026-09-12');
   });
+
+  it.each([
+    ['10:00:10', '10:01:50', '11:01:40'],
+    ['10:00:20', '10:00:50', '11:00:30'],
+  ])(
+    'moves a span from %s to %s without losing seconds',
+    (start, end, movedEnd) => {
+      const baseline = eventFormValues(
+        event({
+          start: `2026-09-07T${start}`,
+          end: `2026-09-07T${end}`,
+          start_utc: `2026-09-07T${start}Z`,
+          end_utc: `2026-09-07T${end}Z`,
+        }),
+      );
+      const values = { ...baseline };
+      moveEventStart(values, { start_date: '2026-09-08' });
+      expect(eventFormProblem(values, { baseline })).toBe('');
+      expect(eventFormPayload(values, { baseline })).toEqual({
+        start: `2026-09-08T${start}.000Z`,
+        end: `2026-09-08T${end}.000Z`,
+      });
+      moveEventStart(values, { start_time: '11:00' });
+      expect(eventFormPayload(values, { baseline })).toEqual({
+        start: '2026-09-08T11:00:00.000Z',
+        end: `2026-09-08T${movedEnd}.000Z`,
+      });
+    },
+  );
 
   it.each([true, false])(
     'shifts the entire edited span out of a gap (series %s)',

@@ -343,6 +343,18 @@ describe('AgentsView behavior and access', () => {
       agentScope.querySelector('textarea[aria-label="Edit Memory entry"]'),
       'Keep releases focused.',
     );
+    rpcMock.mockRejectedValueOnce(new Error('Write interrupted'));
+    getButtonWithin(agentScope, t('common.save')).click();
+    await waitForText(t('memory.reload'));
+    getButton(t('memory.reload')).click();
+    await flushAsyncUpdates();
+    expect(
+      agentScope.querySelector('textarea[aria-label="Edit Memory entry"]')
+        .value,
+    ).toBe('Keep releases focused.');
+    expect(
+      rpcMock.mock.calls.filter(([method]) => method === 'memory.replace'),
+    ).toHaveLength(1);
     getButtonWithin(agentScope, t('common.save')).click();
     await waitForText('Keep releases focused.');
 
@@ -359,7 +371,19 @@ describe('AgentsView behavior and access', () => {
       t('common.delete'),
     ).click();
     flushSync();
+    const remove = rpcMock.getMockImplementation();
+    rpcMock.mockImplementationOnce(async (...args) => {
+      await remove(...args);
+      return { refresh_required: true };
+    });
     getButton(t('memory.deleteConfirmAction')).click();
+    await waitForText(t('memory.savedReloadRequired'));
+    expect(document.querySelector('.agents-view__memory-scope')).toBeNull();
+    getButton(t('memory.reload')).click();
+    await waitForText('Prefers concise answers.');
+    expect(
+      rpcMock.mock.calls.filter(([method]) => method === 'memory.remove'),
+    ).toHaveLength(1);
     await waitForCondition(
       () => !document.body.textContent.includes('Keep releases focused.'),
       100,

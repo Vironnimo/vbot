@@ -863,28 +863,37 @@ it('pauses early speech when another shared player starts and releases it on tea
   expect(stream.stop).toHaveBeenCalledOnce();
 });
 
-it('uses the final artifact on manual Play when the browser blocked the early start', async () => {
-  const stream = {
-    play: vi.fn(),
-    pause: vi.fn(),
-    setVolume: vi.fn(),
-    stop: vi.fn(),
-  };
-  vi.spyOn(speechPlayback, 'createSpeechPlayback').mockReturnValue(stream);
-  const props = reactiveProps({
-    src: '',
-    playback: '/api/speech/playback/early',
-    autoplay: true,
-  });
-  render(props);
-  await flush();
-  props.src = '/api/speech/artifacts/final';
-  await flush();
-  ready();
-  expect(stream.stop).toHaveBeenCalledOnce();
-  expect(play).not.toHaveBeenCalled();
-  control('audio.play').click();
-  await flush();
-  expect(play).toHaveBeenCalledOnce();
-  expect(stream.play).toHaveBeenCalledOnce();
-});
+it.each([false, true])(
+  'allows seeking before Play after an unused stream (autoplay requested: %s)',
+  async (autoplay) => {
+    const stream = {
+      play: vi.fn(),
+      pause: vi.fn(),
+      setVolume: vi.fn(),
+      stop: vi.fn(),
+    };
+    vi.spyOn(speechPlayback, 'createSpeechPlayback').mockReturnValue(stream);
+    const props = reactiveProps({
+      src: '',
+      playback: '/api/speech/playback/early',
+      autoplay,
+    });
+    render(props);
+    await flush();
+    props.src = '/api/speech/artifacts/final';
+    await flush();
+    const audio = ready();
+    expect(stream.stop).toHaveBeenCalledOnce();
+    expect(play).not.toHaveBeenCalled();
+    const seek = control('audio.seek');
+    expect(seek.disabled).toBe(false);
+    expect(seek.max).toBe('125');
+    seek.value = '60';
+    seek.dispatchEvent(new Event('input', { bubbles: true }));
+    control('audio.play').click();
+    await flush();
+    expect(audio.currentTime).toBe(60);
+    expect(play).toHaveBeenCalledOnce();
+    expect(stream.play).toHaveBeenCalledTimes(autoplay ? 1 : 0);
+  },
+);

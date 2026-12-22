@@ -34,8 +34,6 @@
 </script>
 
 {#snippet optionField(field)}
-  {@const jsonError =
-    field.type === JSON_OPTION_TYPE ? editor.jsonError(taskType, field) : ''}
   {@const fieldControlId = `task-model-${taskType}-${field.name}`}
   <!-- The field's explanation from the backend schema sits behind the
        label's "?"; the controls name themselves, so the hint does not become
@@ -43,11 +41,7 @@
   <FormField
     controlId={fieldControlId}
     full={field.type === JSON_OPTION_TYPE}
-    error={jsonError
-      ? t('settings.specializedModels.jsonInvalid', {
-          error: jsonError,
-        })
-      : ''}
+    error={editor.optionError(taskType, field)}
   >
     {#snippet labelContent()}
       {field.label}
@@ -104,6 +98,7 @@
         <TextField
           id={formField.controlId}
           type="number"
+          invalid={formField.invalid}
           ariaLabel={field.label}
           placeholder={field.placeholder}
           aria-describedby={formField.describedBy}

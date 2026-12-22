@@ -726,6 +726,11 @@ export default Object.freeze({
   'memory.entries': 'Memory entries',
   'memory.loading': 'Loading Memory entries…',
   'memory.loadError': 'Memory entries could not be loaded.',
+  'memory.reload': 'Reload entries',
+  'memory.savedReloadRequired':
+    'Change saved. Reload Memory to see the latest entries.',
+  'memory.editChanged':
+    'Memory changed during editing. Copy your draft, then cancel to see the latest entries.',
   'memory.scope.agent': 'Agent Memory',
   'memory.scope.user': 'User profile',
   'memory.scope.project': 'Project Memory',

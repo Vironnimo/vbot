@@ -230,7 +230,7 @@
               >
                 <TimeField
                   id="calendar-form-start-time"
-                  value={values.start_time}
+                  value={values.start_time.slice(0, 5)}
                   required
                   onChange={(next) => editor.setStart({ start_time: next })}
                 />
@@ -258,7 +258,7 @@
                 >
                   <TimeField
                     id="calendar-form-end-time"
-                    value={values.end_time}
+                    value={values.end_time.slice(0, 5)}
                     required
                     onChange={(next) => (values.end_time = next)}
                   />

@@ -583,6 +583,16 @@ describe('CalendarView', () => {
       chooseOption('calendar-form-freq', weekly);
       expect(freqTrigger.textContent.trim()).toBe(weekly);
       expect(document.querySelector('.calendar-weekday-picker')).not.toBeNull();
+      const wednesday = document.querySelector(
+        '.calendar-weekday-option[aria-pressed="true"]',
+      );
+      wednesday.click();
+      flushSync();
+      button(t('calendar.form.create')).click();
+      flushSync();
+      expect(rpcCalls('calendar.create')).toEqual([]);
+      wednesday.click();
+      flushSync();
       chooseOption('calendar-form-end-mode', t('calendar.form.endsUntil'));
       expect(
         document.querySelector('.calendar-form-ends .date-field'),

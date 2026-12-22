@@ -296,6 +296,9 @@ def test_website_preview_serves_the_site_under_an_opaque_origin_capability(
     assert external.text.startswith("<!doctype html>")
     assert "Website" in external.text and "vbot-preview-ready" in external.text
     assert revision_url in external.text
+    assert preview["revision"] in external.text
+    assert preview["revision"] in subpage.text
+    assert changed.json()["revision"] not in external.text
     policy = external.headers["content-security-policy"]
     assert policy == embedded.headers["content-security-policy"]
     directives = dict(part.split(" ", 1) for part in policy.split("; "))
@@ -1200,6 +1203,7 @@ def test_capability_responses_follow_the_open_file_across_an_editor_save(
     if surface == "preview_html":
         assert response.content.startswith(expected)
         assert b"vbot-preview-ready" in response.content
+        assert delivery.preview_revision(preview["token"]) not in response.text
     else:
         assert response.content == expected
     if surface == "original":

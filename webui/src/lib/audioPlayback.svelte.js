@@ -226,9 +226,10 @@ export function createAudioPlayback({
       (!attached || src === attached)
     ) {
       attached = src;
-      if (src && stream && state.paused && state.currentTime === 0) {
-        stream.stop();
+      if (src && state.paused && state.currentTime === 0) {
+        stream?.stop();
         stream = null;
+        streamAttached = false;
         state.streaming = false;
         state.loading = false;
       }

@@ -256,20 +256,46 @@ describe('HtmlPreview', () => {
     expect(first.classList.contains('unavailable')).toBe(false);
   });
 
-  it('loads a fresh document when retrying an unavailable entry with Live paused', async () => {
-    const { frame: first } = await mountPreview();
-    document.querySelector('[role="switch"]').click();
-    postFromFrame(first, 'vbot-preview-unavailable', assetUrl(result.url));
-    await settle();
+  it.each([result.url, '/api/preview-assets/capability/sub/page.html#section'])(
+    'retries the unavailable document %s with Live paused',
+    async (path) => {
+      const { frame: first } = await mountPreview();
+      document.querySelector('[role="switch"]').click();
+      postFromFrame(first, 'vbot-preview-unavailable', assetUrl(path));
+      await settle();
 
+      alertBanner().querySelector('button').click();
+      await settle();
+      expect(alertBanner()).toBeNull();
+      expect(first.isConnected).toBe(false);
+      expect(frame().src).toBe(assetUrl(path));
+      expect(open).toHaveBeenCalledOnce();
+      expect(frame().classList.contains('unavailable')).toBe(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(revision).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retries a failed revision read without navigating away from a subpage', async () => {
+    const { frame: first } = await mountPreview();
+    const subpage = assetUrl(
+      '/api/preview-assets/capability/sub/page.html#section',
+    );
+    postFromFrame(first, 'vbot-preview-ready', subpage);
+    revision.mockRejectedValueOnce(new Error('poll failed'));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await settle();
     alertBanner().querySelector('button').click();
     await settle();
+    expect(revision).toHaveBeenCalledTimes(2);
     expect(alertBanner()).toBeNull();
-    expect(first.isConnected).toBe(false);
-    expect(frame().getAttribute('src')).toBe(result.url);
-    expect(frame().classList.contains('unavailable')).toBe(false);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(revision).not.toHaveBeenCalled();
+    expect(frame()).toBe(first);
+    expect(open).toHaveBeenCalledOnce();
+    revision.mockResolvedValue({ revision: 'two' });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await settle();
+    expect(frame().src).toBe(subpage);
+    expect(revision).toHaveBeenCalledTimes(3);
   });
 
   it('does not erase a failed open when the previous preview polls successfully', async () => {

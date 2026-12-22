@@ -39,6 +39,7 @@
   let abortController;
   let openGeneration = 0;
   let handledRequest = null;
+  let retryPoll;
 
   async function open({ source, standalone, filename } = handledRequest) {
     if (!source.trim()) return;
@@ -90,6 +91,15 @@
     frameGeneration += 1;
   }
 
+  function retry() {
+    if (openError) void open();
+    else if (refreshError) retryPoll?.();
+    else if (frameUnavailable) {
+      frameUnavailable = false;
+      reload();
+    }
+  }
+
   onMount(() => {
     const onNavigation = (event) => {
       if (
@@ -125,13 +135,17 @@
 
   $effect(() => {
     const token = preview?.token;
-    if (!active || !autoRefresh || !token || loading) return;
+    if (!active || !token || loading) return;
+    const live = autoRefresh;
     let disposed = false;
+    let checking = false;
     let timer;
     let revision = untrack(() => preview.revision);
     const controller = new AbortController();
     async function check() {
-      if (disposed) return;
+      if (disposed || checking) return;
+      checking = true;
+      clearTimeout(timer);
       if (document.visibilityState !== 'hidden') {
         try {
           const next = await getFilePreviewRevision(token, {
@@ -149,11 +163,14 @@
           if (!disposed) refreshError = cause.message;
         }
       }
-      if (!disposed) timer = setTimeout(check, 1500);
+      checking = false;
+      if (!disposed && live) timer = setTimeout(check, 1500);
     }
-    timer = setTimeout(check, 1500);
+    retryPoll = check;
+    if (live) timer = setTimeout(check, 1500);
     return () => {
       disposed = true;
+      retryPoll = null;
       controller.abort();
       clearTimeout(timer);
     };
@@ -237,7 +254,7 @@
     <Banner variant="error" role="alert" class="html-preview__feedback">
       {t('preview.failed')}
       {error}
-      <Button onClick={() => void open()}>{t('common.retry')}</Button>
+      <Button onClick={retry}>{t('common.retry')}</Button>
     </Banner>
   {:else if loading}
     <Banner class="html-preview__feedback" role="status"

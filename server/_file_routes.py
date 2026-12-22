@@ -354,7 +354,7 @@ def register_file_routes(app: FastAPIType) -> None:
                     content = await resource.workers.run(
                         delivery.preview_html,
                         opened.handle,
-                        f"{PREVIEW_URL_PREFIX}{token}/.revision",
+                        token,
                     )
                     return await encoded_response(
                         content,

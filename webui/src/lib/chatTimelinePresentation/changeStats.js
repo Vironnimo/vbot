@@ -24,7 +24,8 @@ export const runChangeStats = (assistantRun) => {
 // The change statistics of the Runs of one work span, shown once in its
 // footer, or null when they changed no files. Like the Session totals, line
 // counts are sums over the Runs; a file changed in several Runs counts once,
-// and its own counts add up. Files a Run did not name are added to the count.
+// and its own counts add up. An unnamed file may occur in another Run, so
+// files is an upper bound when minimumFiles is present.
 export const runsChangeStats = (runs) => {
   const stats = (runs ?? []).map(runChangeStats).filter(Boolean);
   if (stats.length <= 1) {
@@ -32,12 +33,14 @@ export const runsChangeStats = (runs) => {
   }
   const byPath = new Map();
   let unlisted = 0;
+  let largestRun = 0;
   let added = 0;
   let removed = 0;
   for (const run of stats) {
     added += run.added;
     removed += run.removed;
     unlisted += Math.max(0, run.files - run.fileStats.length);
+    largestRun = Math.max(largestRun, run.files);
     for (const entry of run.fileStats) {
       const known = byPath.get(entry.path);
       byPath.set(
@@ -52,8 +55,11 @@ export const runsChangeStats = (runs) => {
       );
     }
   }
+  const files = byPath.size + unlisted;
+  const minimumFiles = Math.max(largestRun, byPath.size);
   return {
-    files: byPath.size + unlisted,
+    files,
+    ...(minimumFiles < files ? { minimumFiles } : {}),
     added,
     removed,
     fileStats: [...byPath.values()],
@@ -97,7 +103,7 @@ export const changeStatsLabel = (stats) => {
   if (!stats) {
     return '';
   }
-  return `${filesChangedLabel(stats.files)}, +${stats.added} -${stats.removed}`;
+  return `${filesChangedLabel(stats)}, +${stats.added} -${stats.removed}`;
 };
 
 // Structured change-stat parts for colored rendering: the file-count label
@@ -109,7 +115,7 @@ export const changeStatsParts = (stats) => {
     return [];
   }
   return [
-    { kind: 'files', text: `${filesChangedLabel(stats.files)},` },
+    { kind: 'files', text: `${filesChangedLabel(stats)},` },
     { kind: 'added', text: `+${stats.added}` },
     { kind: 'removed', text: `-${stats.removed}` },
   ];
@@ -151,7 +157,7 @@ export const changedFilesCard = (stats) => {
     });
   });
   return {
-    title: filesChangedLabel(stats.files),
+    title: filesChangedLabel(stats),
     added: stats.added,
     removed: stats.removed,
     rootSegments: rootSegments.map((segment, index) =>
@@ -173,6 +179,10 @@ export const changedFilesCard = (stats) => {
         ),
       })),
     unlisted: Math.max(0, stats.files - fileStats.length),
+    unlistedMinimum: Math.max(
+      0,
+      (stats.minimumFiles ?? stats.files) - fileStats.length,
+    ),
   };
 };
 
@@ -184,10 +194,12 @@ function compareText(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function filesChangedLabel(files) {
+function filesChangedLabel({ files, minimumFiles }) {
   return files === 1
     ? t('chat.changeStats.filesOne')
-    : t('chat.changeStats.filesMany', { count: files });
+    : t('chat.changeStats.filesMany', {
+        count: minimumFiles == null ? files : `${minimumFiles}–${files}`,
+      });
 }
 
 // Validated Run statistics carried by the live event, the terminal event or
@@ -239,7 +251,8 @@ function isLineCount(value) {
 // A path's segments and the separator it uses ('\' for Windows paths).
 function splitPath(path) {
   const separator = path.includes('\\') && !path.includes('/') ? '\\' : '/';
-  return { segments: path.split(/[\\/]/), separator };
+  const segments = path.startsWith('/') ? path.split('/') : path.split(/[\\/]/);
+  return { segments, separator };
 }
 
 // Number of leading directory segments every path shares; a file name never

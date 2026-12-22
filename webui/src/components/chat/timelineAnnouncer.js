@@ -8,7 +8,7 @@
 // it.
 import {
   errorMessagePresentation,
-  visibleRunChildren,
+  conversationTimelineRows,
 } from '$lib/chatTimelinePresentation.js';
 import { t } from '$lib/i18n.js';
 import { renderMarkdown } from '$lib/markdown.js';
@@ -30,13 +30,9 @@ function plainText(markdown) {
 
 function runAnswerText(item) {
   return plainText(
-    visibleRunChildren(item)
-      .filter(
-        (child) =>
-          child.type === 'assistant_output' &&
-          typeof child.content === 'string',
-      )
-      .map((child) => child.content.trim())
+    conversationTimelineRows([item])
+      .filter((row) => row.message?.role === 'assistant')
+      .map((row) => row.message.content)
       .filter(Boolean)
       .join('\n\n'),
   );
@@ -63,10 +59,9 @@ export function createTimelineAnnouncer() {
   const pendingRuns = new Set();
   const announcedRuns = new Set();
 
-  function reset(key, items, cards) {
+  function reset(key, items) {
     sessionKey = key;
     knownRows = new Set(items.map((item) => item.id));
-    knownCards = new Set(cards.map((card) => card.id));
     pendingRuns.clear();
     announcedRuns.clear();
     for (const item of items) {
@@ -108,16 +103,14 @@ export function createTimelineAnnouncer() {
     // change; returns the text to announce, or '' for nothing new.
     update(items, cards, key, { loading = false } = {}) {
       if (key !== sessionKey || loading) {
-        reset(key, items, cards);
+        reset(key, items);
+        knownCards = new Set(cards.map((card) => card.id));
         return '';
       }
       const appended = appendedRows(items);
-      if (appended === null) {
-        reset(key, items, cards);
-        return '';
-      }
+      if (appended === null) reset(key, items);
       const texts = [];
-      for (const item of appended) {
+      for (const item of appended ?? []) {
         knownRows.add(item.id);
         if (item.type === 'assistant_run') {
           announceRun(item, texts);

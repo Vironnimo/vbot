@@ -384,36 +384,75 @@ describe('SessionListDrawer row actions', () => {
     },
   );
 
-  it('hands a saved Session Compaction Policy to Chat', async () => {
-    const effective = {
-      enabled: false,
-      trigger: { type: 'context_ratio', threshold: 0.8 },
-      strategy: { type: 'summary_tail', tail_tokens: 15000 },
-    };
-    api.setSessionCompactionPolicy.mockResolvedValue({
-      override: null,
-      effective,
-    });
-    const onCompactionPolicyChange = vi.fn();
-    drawer.mount({ onCompactionPolicyChange });
-    await waitForCondition(() => rowCount() === 1);
+  it.each([
+    ['inherit', null],
+    ['clear', ''],
+    ['set', '15000'],
+  ])(
+    'hands a saved Session Compaction Policy to Chat (%s)',
+    async (_mode, cap) => {
+      const effective = {
+        enabled: false,
+        trigger: { type: 'context_ratio', threshold: 0.8 },
+        strategy: { type: 'summary_tail', tail_tokens: 15000 },
+      };
+      api.setSessionCompactionPolicy.mockResolvedValue({
+        override: null,
+        effective,
+      });
+      const onCompactionPolicyChange = vi.fn();
+      drawer.mount({ onCompactionPolicyChange });
+      await waitForCondition(() => rowCount() === 1);
 
-    chooseRowAction(t('sessions.compactionPolicy'));
-    buttonByText(t('common.save')).click();
+      chooseRowAction(t('sessions.compactionPolicy'));
+      if (cap !== null) {
+        document
+          .querySelector(`[aria-label="${t('sessions.compactionOverride')}"]`)
+          .click();
+        flushSync();
+        const input = document.querySelector(
+          `input[aria-label="${t('compaction.trigger.maxTokens')}"]`,
+        );
+        function typeLimit(text) {
+          input.value = text;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          flushSync();
+        }
+        typeLimit('20000');
+        for (const invalid of ['-1', '0', '0.5', '-', '9007199254740993']) {
+          typeLimit(invalid);
+          expect(input.getAttribute('aria-invalid')).toBe('true');
+          expect(input.value).toBe(invalid);
+          buttonByText(t('common.save')).click();
+          expect(api.setSessionCompactionPolicy).not.toHaveBeenCalled();
+        }
+        typeLimit(cap);
+        expect(input.hasAttribute('aria-invalid')).toBe(false);
+      }
+      buttonByText(t('common.save')).click();
 
-    await vi.waitFor(() =>
-      expect(onCompactionPolicyChange).toHaveBeenCalledWith(
+      await vi.waitFor(() =>
+        expect(onCompactionPolicyChange).toHaveBeenCalledWith(
+          'alpha',
+          'session-1',
+          effective,
+        ),
+      );
+      expect(api.setSessionCompactionPolicy).toHaveBeenCalledWith(
         'alpha',
         'session-1',
-        effective,
-      ),
-    );
-    expect(api.setSessionCompactionPolicy).toHaveBeenCalledWith(
-      'alpha',
-      'session-1',
-      null,
-    );
-  });
+        cap === null
+          ? null
+          : expect.objectContaining({
+              trigger: {
+                type: 'context_ratio',
+                threshold: 0.8,
+                ...(cap ? { tokens: Number(cap) } : {}),
+              },
+            }),
+      );
+    },
+  );
 
   it.each([
     ['rename', 'Agent selection', 'alpha', 'beta'],

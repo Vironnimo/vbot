@@ -204,7 +204,22 @@ describe('JSON option fields', () => {
     // Empty input is a binding without a value, not an error.
     expect(parseJsonFieldValue('')).toEqual({ value: undefined, error: '' });
 
-    for (const invalid of ['[{"text": "hi"', 'not json at all']) {
+    for (const n of [
+      '9007199254740991',
+      '9007199254740992',
+      '9007199254740994',
+    ]) {
+      expect(JSON.stringify(parseJsonFieldValue(`[{"seed":${n}}]`).value)).toBe(
+        `[{"seed":${n}}]`,
+      );
+    }
+    for (const invalid of [
+      '[{"text": "hi"',
+      'not json at all',
+      '[{"seed":9007199254740993}]',
+      '{"seed":-9007199254740993}',
+      '1e999',
+    ]) {
       const result = parseJsonFieldValue(invalid);
       expect(result.value, invalid).toBeUndefined();
       expect(result.error.length, invalid).toBeGreaterThan(0);
