@@ -243,7 +243,7 @@ def iter_responses_sse_deltas_with_state(
     """Parse Responses SSE lines using caller-owned stream state."""
 
     return _responses_line_deltas(
-        (line for chunk in lines for line in split_stream_lines(chunk)), state
+        (line for chunk in lines for line in (split_stream_lines(chunk) if chunk else [""])), state
     )
 
 

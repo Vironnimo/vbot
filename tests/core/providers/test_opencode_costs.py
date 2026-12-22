@@ -44,8 +44,26 @@ async def test_completed_and_streamed_requests_keep_go_allowance_separate(wire: 
     usage = {**native, "cost": 0, "opencode": extension}
     complete["usageMetadata" if wire == "gemini" else "usage"] = usage
     if wire == "messages":
-        event = {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}
+        start = {
+            "input_tokens": 1200,
+            "opencode": {"tokens": {"input": 1200, "cache_read": 8000, "cache_write_5m": 200}},
+        }
+        end = {
+            "cost": 0,
+            "opencode": {
+                **extension,
+                "tokens": {
+                    "cache_write_1h": 100,
+                    "cache_write_5m": -1,
+                    "output": 300,
+                    "reasoning": 120,
+                },
+            },
+        }
+        first = {"type": "message_start", "message": {"usage": start}}
+        event = {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": end}
         stream = (
+            f"event: message_start\ndata: {json.dumps(first)}\n\n"
             f"event: message_delta\ndata: {json.dumps(event)}\n\n"
             'event: message_stop\ndata: {"type":"message_stop"}\n\n'
         )
