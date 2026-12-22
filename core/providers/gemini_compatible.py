@@ -267,7 +267,11 @@ class GeminiCompatibleAdapter(OpenAICompatibleAdapter):
         _move_number(
             request, generation, "frequency_penalty", "frequencyPenalty", minimum=-2, maximum=2
         )
+        # Extension sampling uses stop_sequences. Keep conflicting aliases
+        # visible to the unsupported-parameter check below.
         stop = request.pop("stop", None)
+        if stop is None or request.get("stop_sequences") == stop:
+            stop = request.pop("stop_sequences", stop)
         if isinstance(stop, str):
             generation["stopSequences"] = [stop]
         elif isinstance(stop, list) and all(isinstance(item, str) for item in stop):

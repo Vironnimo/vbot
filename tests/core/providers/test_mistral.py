@@ -419,6 +419,28 @@ def test_completed_response_separates_text_and_reasoning(
         assert normalized["reasoning_meta"]["content_chunks"] == content
 
 
+@pytest.mark.parametrize("content", [[], [{"type": "text", "text": "First."}]])
+@respx.mock
+@pytest.mark.asyncio
+async def test_completed_refusal_survives_typed_chunk_replay(
+    content_wire: tuple[OpenAICompatibleAdapter, str, str],
+    content: list[dict[str, str]],
+) -> None:
+    adapter, url, model_id = content_wire
+    message = {"role": "assistant", "content": content, "refusal": "Cannot."}
+    assistant = adapter.normalize_response({"choices": [{"message": message}]}, model_id=model_id)
+    assert assistant["content"] == ("First." if content else "") + "Cannot."
+    route = respx.post(url).mock(return_value=httpx.Response(200, json=CHAT_SUCCESS))
+    await adapter.send(
+        [{"role": "user", "content": "Q"}, assistant, {"role": "user", "content": "Next"}],
+        model_id=model_id,
+    )
+    assert json.loads(route.calls.last.request.content)["messages"][1]["content"] == [
+        *content,
+        {"type": "refusal", "refusal": "Cannot."},
+    ]
+
+
 CAPTURED_CHUNKS = [
     {"type": "thinking", "thinking": [{"type": "text", "text": "Step one."}], "closed": True},
     {"type": "text", "text": "Answer"},

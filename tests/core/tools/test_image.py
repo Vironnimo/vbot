@@ -200,6 +200,35 @@ async def test_images_go_to_the_callers_directory(
 
 
 @pytest.mark.asyncio
+async def test_saved_image_survives_an_interrupted_carrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.model_tasks.image_types import GeneratedImage, ImageGenerationResult
+
+    service = RealImageService(_MissingModelTasks(), cast(Any, object()))
+
+    async def generated(prompt: str, **_kwargs: Any) -> ImageGenerationResult:
+        return ImageGenerationResult(
+            (GeneratedImage(b"red-image", "image/png"),),
+            model="model",
+            carrier_issue="max_output_tokens",
+        )
+
+    monkeypatch.setattr(service, "generate", generated)
+    registry = ToolRegistry()
+    register_generate_image_tool(registry, service)
+    result = await dispatch_as_executor(
+        registry, make_context(tmp_path, GENERATE_IMAGE_TOOL_NAME), {"prompt": "a horse"}
+    )
+
+    assert result["ok"] is True
+    data = result["data"]
+    assert Path(data["images"][0]["path"]).read_bytes() == b"red-image"
+    assert "max_output_tokens" in data["note"]
+    assert "failures" not in data
+
+
+@pytest.mark.asyncio
 @respx.mock
 @pytest.mark.parametrize("wire", ["openai", "openrouter"])
 @pytest.mark.parametrize(

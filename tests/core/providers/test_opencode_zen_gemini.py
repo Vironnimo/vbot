@@ -158,6 +158,7 @@ async def test_gemini_request_preserves_native_tools_media_thinking_and_replay(
         "thinking_effort": "high",
         "max_output_tokens": 70_000,
         "temperature": 1.2,
+        "stop_sequences": ["END", "DONE"],
         "tools": tools,
         "tool_choice": "required",
     }
@@ -207,6 +208,7 @@ async def test_gemini_request_preserves_native_tools_media_thinking_and_replay(
         "inlineData": {"mimeType": "image/png", "data": "aW1hZ2U="}
     }
     assert payload["generationConfig"]["maxOutputTokens"] == 65_536
+    assert payload["generationConfig"]["stopSequences"] == ["END", "DONE"]
     assert payload["generationConfig"]["thinkingConfig"] == {
         "includeThoughts": True,
         "thinkingLevel": "high",

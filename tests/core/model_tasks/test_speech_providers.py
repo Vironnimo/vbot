@@ -50,6 +50,7 @@ GOOGLE_BASE = "https://generativelanguage.googleapis.com/v1beta"
 def test_audio_format_from_prefers_browser_mime_type() -> None:
     assert audio_format_from(filename="clip.bin", media_type="audio/webm;codecs=opus") == "webm"
     assert audio_format_from(filename="clip.wav", media_type="") == "wav"
+    assert audio_format_from(filename="clip.bin", media_type="Audio/WAVE;rate=16000") == "wav"
 
 
 @pytest.mark.parametrize(
@@ -147,8 +148,8 @@ async def test_openrouter_request_limit_includes_base64_padding_and_utf8_options
     )
     transcription = client.transcribe(
         b"\xfb\xff\xfe\x80",
-        filename="recording.wav",
-        media_type="audio/wav",
+        filename="recording.bin",
+        media_type="Audio/Wave;rate=16000",
         options={"extra_options": {"note": expected["note"]}},
     )
     if budget_delta < 0:

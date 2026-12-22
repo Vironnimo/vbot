@@ -171,6 +171,33 @@ async def test_malformed_video_job_fails_without_resubmission(
 
 
 @pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("google", [False, True])
+@pytest.mark.parametrize("retry_after", [5, 60])
+async def test_video_polling_respects_retry_after(
+    monkeypatch: pytest.MonkeyPatch, google: bool, retry_after: int
+) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr("core.model_tasks.video_providers._sleep", sleep)
+    client = _google_video_client() if google else _openrouter_video_client()
+    url = GOOGLE_INTERACTIONS_URL if google else "https://openrouter.ai/api/v1/videos"
+    create = respx.post(url).respond(200, json={"id": "int-1", "status": "pending"})
+    poll = respx.get(f"{url}/int-1").mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": str(retry_after)}),
+            httpx.Response(200, json={"status": "pending"}),
+            httpx.Response(200, json=_interaction(MP4)),
+        ]
+    )
+    if not google:
+        respx.get(f"{url}/int-1/content?index=0").respond(200, content=MP4)
+    result = await client.generate("A river", options={})
+    assert result.data == MP4
+    assert (create.call_count, poll.call_count) == (1, 3)
+    assert [entry.args[0] for entry in sleep.await_args_list] == [10, max(10, retry_after), 10]
+
+
+@pytest.mark.asyncio
 async def test_video_job_survives_transient_poll_failures_and_reports_refusals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -747,6 +774,11 @@ async def test_google_video_runs_a_background_interaction_and_reads_its_inline_v
             id="undecodable-video",
         ),
         pytest.param(_interaction(b'{"error": "failed"}'), VideoJobUnfinishedError, id="not-video"),
+        pytest.param(
+            _interaction(MP4, id="int-2", usage={"total_input_tokens": 12}),
+            VideoJobUnfinishedError,
+            id="wrong-interaction",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -760,8 +792,9 @@ async def test_google_video_outcomes_never_resubmit_the_interaction(
     respx.get(f"{GOOGLE_INTERACTIONS_URL}/int-1").respond(200, json=finished)
 
     terminal = AsyncMock()
+    observer = AsyncMock()
     with pytest.raises(ProviderError) as caught:
-        await _google_video_client().generate(
+        await _google_video_client(usage_observer=observer).generate(
             "A river", options={}, poll_interval=0, ended_without_video=terminal
         )
     if isinstance(caught.value, VideoJobUnfinishedError):
@@ -775,6 +808,15 @@ async def test_google_video_outcomes_never_resubmit_the_interaction(
         assert caught.value.reason == outcome
     else:
         assert outcome in str(caught.value) and not caught.value.retryable
+    if finished.get("id") == "int-2":
+        observer.update_latest.assert_not_awaited()
+        recovered_usage = AsyncMock()
+        with pytest.raises(VideoJobUnfinishedError) as mismatch:
+            await _google_video_client().collect_existing(
+                "int-1", GOOGLE_BASE, on_usage=recovered_usage
+            )
+        assert mismatch.value.job_id == "int-1"
+        recovered_usage.assert_not_awaited()
     if outcome is ProviderUsageLimitError:
         with pytest.raises(VideoJobEndedError) as recovered:
             await _google_video_client().collect_existing("int-1", GOOGLE_BASE)

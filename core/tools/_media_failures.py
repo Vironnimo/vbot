@@ -174,10 +174,11 @@ def analysis_refusal_message(reason: str | None, *, filtered: bool = False) -> s
     )
 
 
-def outcome_unknown_message(*, task: str, product: str) -> str:
+def outcome_unknown_message(*, task: str, product: str, issue: str | None = None) -> str:
     """Leave a possible second generation up to the user."""
+    reason = f" The response ended early ({issue})." if issue else ""
     return (
-        f"Nothing was saved. The {task} provider may already have created the {product}. "
+        f"Nothing was saved.{reason} The {task} provider may already have created the {product}. "
         "Ask the user whether to generate it again at possible additional cost."
     )
 

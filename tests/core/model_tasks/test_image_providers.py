@@ -439,6 +439,8 @@ async def test_generate_decodes_every_image_with_its_media_type(
             "no data",
             id="openrouter-empty-data",
         ),
+        pytest.param("openrouter", httpx.Response(200, json=[]), None, id="openrouter-list"),
+        pytest.param("openai", httpx.Response(200, text="null"), None, id="openai-null"),
         pytest.param(
             "openrouter",
             httpx.Response(200, json={"data": [{"b64_json": "not-base64!"}]}),
@@ -503,13 +505,14 @@ async def test_generate_decodes_every_image_with_its_media_type(
 @respx.mock
 @pytest.mark.asyncio
 async def test_unusable_image_response_is_never_replayed(
-    wire: str, response: httpx.Response, message: str
+    wire: str, response: httpx.Response, message: str | None
 ) -> None:
     route = respx.post(_url(wire)).mock(return_value=response)
 
     with pytest.raises(ProviderOutcomeUnknownError, match=message) as raised:
         await _client(wire).generate("a cat", options={})
 
+    assert raised.value.operation_key
     assert raised.value.retryable is False
     assert route.call_count == 1
 

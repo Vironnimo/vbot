@@ -45,12 +45,15 @@ class ImageGenerationResult:
     usage: JsonObject | None = None
     raw: JsonObject | None = None
     failures: tuple[ImageGenerationFailure, ...] = ()
+    carrier_issue: str | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
             "model": self.model,
             "image_count": len(self.images),
         }
+        if self.carrier_issue:
+            payload["carrier_issue"] = self.carrier_issue
         if self.usage is not None:
             payload["usage"] = dict(self.usage)
         return payload
@@ -111,3 +114,4 @@ class ImageArtifactBatch:
 
     artifacts: tuple[ImageArtifact, ...]
     failures: tuple[ImageGenerationFailure, ...] = ()
+    carrier_issue: str | None = None

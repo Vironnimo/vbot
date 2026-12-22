@@ -334,6 +334,14 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         """
         message = _openai_response_message(response) or {}
         content = message.get("content")
+        refusal = message.get("refusal")
+        if isinstance(refusal, str) and refusal:
+            if isinstance(content, list):
+                # Replay uses the captured chunks in place of the visible text.
+                content = [*content, {"type": "refusal", "refusal": refusal}]
+                message = {**message, "content": content}
+            else:
+                content = (content or "") + refusal
         if isinstance(content, list):
             content = (
                 "".join(
@@ -343,9 +351,6 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 )
                 or None
             )
-        refusal = message.get("refusal")
-        if isinstance(refusal, str) and refusal:
-            content = (content or "") + refusal
         normalized: dict[str, Any] = {
             "role": "assistant",
             "content": content if isinstance(content, str) or content is None else str(content),

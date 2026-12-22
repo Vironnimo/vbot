@@ -540,7 +540,9 @@ def test_stream_decodes_text_reasoning_tool_calls_usage_and_finish() -> None:
         "data: [DONE]\n\n",
     ]
 
-    assert decode_responses_sse(lines) == [
+    decoded = decode_responses_sse(lines)
+    assert decode_responses_sse("".join(lines).splitlines()) == decoded
+    assert decoded == [
         {"type": "content_delta", "text": "Hel"},
         _summary_delta("Thinking"),
         _tool_delta("call_1", name="search"),

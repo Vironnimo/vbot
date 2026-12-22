@@ -253,7 +253,7 @@ def _image_failure(error: ImageError, labels: tuple[str, str]) -> JsonObject:
     elif isinstance(error, ImageRefusedError):
         message = refusal_message(error.reason, task=task)
     elif isinstance(error, ImageOutcomeUnknownError):
-        message = outcome_unknown_message(task=task, product="image")
+        message = outcome_unknown_message(task=task, product="image", issue=error.carrier_issue)
     elif isinstance(error, ImageExecutionError):
         message = provider_failure_message(error, task=task, setting=setting)
     elif isinstance(error, ImageUnderstandingUnavailableError) or (
@@ -506,14 +506,18 @@ def make_generate_image_handler(image_service: Any):
                 payload["index"] = artifact.index + 1
             image_payloads.append(payload)
         result: JsonObject = {"images": image_payloads}
-        if batch.failures:
-            result["failures"] = [
-                {"index": failure.index + 1, "reason": failure.reason} for failure in batch.failures
-            ]
-            result["note"] = (
-                f"Saved {len(batch.artifacts)} of {len(batch.artifacts) + len(batch.failures)} "
-                "returned images. Repeating the call generates new images."
-            )
+        if batch.failures or batch.carrier_issue:
+            count = len(batch.artifacts)
+            saved = f"Saved {count} {'image' if count == 1 else 'images'}."
+            if batch.failures:
+                result["failures"] = [
+                    {"index": failure.index + 1, "reason": failure.reason}
+                    for failure in batch.failures
+                ]
+                saved = f"Saved {count} of {count + len(batch.failures)} returned images."
+            if batch.carrier_issue:
+                saved += f" The response ended early ({batch.carrier_issue})."
+            result["note"] = f"{saved} Repeating the call generates new images."
         return tool_success(result)
 
     return handler

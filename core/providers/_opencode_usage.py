@@ -31,6 +31,31 @@ def opencode_usage(raw: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def merge_opencode_usage(previous: Any, current: Any) -> dict[str, Any]:
+    """Keep measured cumulative Console counters across Messages snapshots."""
+    merged: dict[str, Any] = {}
+    tokens: dict[str, int] = {}
+    for snapshot in (previous, current):
+        if not isinstance(snapshot, Mapping):
+            continue
+        merged.update({key: value for key, value in snapshot.items() if value is not None})
+        values = snapshot.get("tokens")
+        if isinstance(values, Mapping):
+            for key in (
+                "input",
+                "output",
+                "reasoning",
+                "cache_read",
+                "cache_write_5m",
+                "cache_write_1h",
+            ):
+                if (count := request_token_count(values.get(key))) is not None:
+                    tokens[key] = count
+    if tokens:
+        merged["tokens"] = tokens
+    return merged
+
+
 def apply_opencode_tokens(
     normalized: dict[str, Any],
     raw: Mapping[str, Any],

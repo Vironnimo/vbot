@@ -232,7 +232,13 @@ class TaskUsage:
     async def update_latest(self, usage: Mapping[str, Any] | None) -> None:
         await self.update(self._latest_call_id, usage)
 
-    async def related(self, model_id: str, usage: Mapping[str, Any] | None) -> None:
+    async def related(
+        self,
+        model_id: str,
+        usage: Mapping[str, Any] | None,
+        *,
+        failure: BaseException | None = None,
+    ) -> None:
         """Retain independently reported carrier work under its actual Model."""
         if self._recorder is None or not usage:
             return
@@ -242,7 +248,12 @@ class TaskUsage:
             connection_id=self._target.connection_id or None,
             **self._context,
         )
-        await self._recorder.finish(call_id, task_usage(usage) or None)
+        await self._recorder.finish(
+            call_id,
+            task_usage(usage) or None,
+            status="failed" if failure is not None else "completed",
+            failure=failure,
+        )
 
     @asynccontextmanager
     async def attempt(self, reported: Mapping[str, Any] | None = None) -> AsyncIterator[str]:

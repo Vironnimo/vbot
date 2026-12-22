@@ -243,7 +243,13 @@ class TaskRequestObserver(Protocol):
 
     async def update_latest(self, usage: Mapping[str, Any] | None) -> None: ...
 
-    async def related(self, model_id: str, usage: Mapping[str, Any] | None) -> None: ...
+    async def related(
+        self,
+        model_id: str,
+        usage: Mapping[str, Any] | None,
+        *,
+        failure: BaseException | None = None,
+    ) -> None: ...
 
 
 async def prepare_task_client[Client: ProviderTaskClient](
@@ -610,11 +616,6 @@ class ProviderTaskClient:
                     response = await client.get(endpoint, headers=request_headers)
                 except httpx.TransportError as exc:
                     raise wrap_network_error(exc) from transport_error_cause(exc)
-                if self._usage_observer is not None:
-                    # A status poll may report the Usage of the job its POST created.
-                    await self._usage_observer.update_latest(
-                        await self._observe_response_usage(response)
-                    )
                 auth_recovery.record_response(
                     response.status_code,
                     request_headers,
@@ -742,7 +743,13 @@ def content_refusal(
 
     if not 400 <= response.status_code < 500:
         return None
-    return content_refusal_in(_response_error(response, json_document))
+    payload = (json_document or _TaskJsonDocument.decode(response)).payload
+    if not isinstance(payload, Mapping):
+        return None
+    refusal = content_refusal_in(payload.get("error"))
+    if refusal is not None and isinstance(usage := payload.get("usage"), Mapping):
+        refusal.task_usage = usage
+    return refusal
 
 
 def content_refusal_in(error: Any) -> ProviderContentRefusedError | None:

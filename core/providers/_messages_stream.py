@@ -20,6 +20,7 @@ from core.providers._messages_wire import (
     _is_supported_reasoning_block,
     extract_anthropic_usage,
 )
+from core.providers._opencode_usage import merge_opencode_usage
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -140,7 +141,12 @@ class AnthropicMessagesStreamDecoder:
         earlier value, so input and its cache shares always stay consistent.
         """
         if isinstance(usage, dict):
-            self._usage.update({key: value for key, value in usage.items() if value is not None})
+            for key, value in usage.items():
+                if key == "opencode":
+                    if isinstance(value, dict):
+                        self._usage[key] = merge_opencode_usage(self._usage.get(key), value)
+                elif value is not None:
+                    self._usage[key] = value
 
     def _usage_delta(self, *, include_output: bool) -> list[dict[str, Any]]:
         normalized = extract_anthropic_usage({"usage": self._usage}) or {}

@@ -1,4 +1,5 @@
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -34,7 +35,7 @@ def client():
     )
 
 
-def native_client(provider_id, base_url, model_id):
+def native_client(provider_id, base_url, model_id, *, observer=None):
     return ProviderDecisionClient(
         provider=ProviderConfig(
             id=provider_id,
@@ -51,6 +52,7 @@ def native_client(provider_id, base_url, model_id):
         ),
         credential="fixture-token",
         model_id=model_id,
+        usage_observer=observer,
     )
 
 
@@ -93,6 +95,47 @@ async def test_system_one_route_preserves_data_maps_ids_and_respects_declared_op
     assert result["usage"]["input_tokens"] == 10
     assert result["usage"]["output_tokens"] == 3
     assert result["usage"]["cost"]["source"] == "unknown"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("native_input", [None, 17, 20])
+async def test_console_decision_breakdown_complements_native_usage(native_input):
+    tokens = {
+        "input": 10,
+        "cache_read": 4,
+        "cache_write_5m": 1,
+        "cache_write_1h": 2,
+        "output": 6,
+        "reasoning": 2,
+    }
+    usage = {"opencode": {"tokens": tokens}, "cost": 0.002}
+    if native_input is not None:
+        usage["input_tokens"] = native_input
+    route = respx.post("https://native.example/v1/systemone").respond(
+        200,
+        json={
+            "model": "decision-model",
+            "answers": {"a": {"type": "noul", "noul": 0.5}},
+            "usage": usage,
+        },
+    )
+    observer = AsyncMock()
+    result = await native_client(
+        "opencode-go", "https://native.example/api", "decision-model", observer=observer
+    ).evaluate(
+        "text",
+        [{"id": "a", "type": "noul", "instructions": "Enough?"}],
+        profile=DecisionProfile(DecisionWire(protocol="system_one", endpoint="/v1/systemone")),
+    )
+    for measured in (result["usage"], observer.finish.await_args.kwargs["usage"]):
+        assert measured["input_tokens"] == (native_input or 17)
+        assert measured["output_tokens"] == 6
+        assert measured["reasoning_tokens"] == 2
+        assert measured["reported_cost_usd"] == 0.002
+        assert measured.get("cache_read_tokens") == (None if native_input == 20 else 4)
+        assert measured.get("cache_write_tokens") == (None if native_input == 20 else 3)
+    assert route.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -477,24 +520,16 @@ async def test_google_decisions_translates_ids_criteria_answers_and_usage(feedba
 @pytest.mark.asyncio
 @respx.mock
 @pytest.mark.parametrize(
-    "blocked",
+    ("status", "block"),
     [
-        httpx.Response(
-            400, json={"error": {"code": "safety", "message": "Request blocked (harmful content)."}}
-        ),
-        httpx.Response(
-            200,
-            json={
-                "answers": {},
-                "prompt_feedback": {"block_reason": "prohibited_content"},
-                "usage": {"total_input_tokens": 12, "total_output_tokens": 0},
-            },
-        ),
+        (400, {"error": {"code": "safety", "message": "Request blocked (harmful content)."}}),
+        (200, {"answers": {}, "prompt_feedback": {"block_reason": "prohibited_content"}}),
     ],
-    ids=["http-400", "prompt-feedback"],
 )
-async def test_a_google_input_block_declines_every_question_without_retry(blocked):
-    route = respx.post(_GOOGLE_URL).mock(return_value=blocked)
+@pytest.mark.parametrize("cached", [4, None])
+async def test_a_google_input_block_declines_every_question_without_retry(status, block, cached):
+    usage = {"total_input_tokens": 12, "total_output_tokens": 0, "total_cached_tokens": cached}
+    route = respx.post(_GOOGLE_URL).respond(status, json={**block, "usage": usage})
     questions = [
         {"id": "a", "type": "noul", "instructions": "Harmful?"},
         {"id": "b", "type": "score", "instructions": "How bad?", "criteria": ["Low", "High"]},
@@ -503,4 +538,7 @@ async def test_a_google_input_block_declines_every_question_without_retry(blocke
     result = await google_client().evaluate("text", questions, profile=_GOOGLE_PROFILE)
 
     assert result["answers"] == {"a": {"type": "refusal"}, "b": {"type": "refusal"}}
+    assert result["usage"]["input_tokens"] == 12
+    assert result["usage"]["output_tokens"] == 0
+    assert result["usage"].get("cache_read_tokens") == cached
     assert route.call_count == 1

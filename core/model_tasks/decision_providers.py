@@ -13,7 +13,6 @@ import httpx
 from core.model_tasks.decision_pricing import price_decision_usage
 from core.model_tasks.decision_profile import DecisionProfile
 from core.model_tasks.decision_types import DecisionError, validate_answers, wire_questions
-from core.providers._opencode_usage import opencode_usage
 from core.providers.errors import ProviderContentRefusedError
 from core.providers.task_client import (
     DEFAULT_TASK_REQUEST_RETRY_POLICY,
@@ -21,6 +20,7 @@ from core.providers.task_client import (
     is_omittable_option,
 )
 from core.providers.wire_profiles import standalone_wire_binding
+from core.usage import request_token_count
 
 
 def decision_payload(
@@ -177,11 +177,11 @@ class ProviderDecisionClient(ProviderTaskClient):
                 before_send=before_send,
                 parse=lambda response: _parse(response, questions, profile, ids, self._model_id),
             )
-        except ProviderContentRefusedError:
+        except ProviderContentRefusedError as exc:
             if profile.wire.protocol != "google_decisions":
                 raise
             # Google's input filter declined the shared input, so every question.
-            return _refused(questions, self._model_id, None, profile)
+            return _google_refused(questions, self._model_id, exc.task_usage, profile)
 
     @override
     async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
@@ -207,13 +207,13 @@ def _parse(
         payload = dict(payload)
         # Google answers without echoing the Model and with its own usage counters.
         payload.setdefault("model", model_id)
-        usage = _google_usage(payload.pop("usage", None))
-        if usage is not None:
-            payload["usage"] = usage
+        raw_usage = payload.pop("usage", None)
         feedback = payload.get("prompt_feedback")
         block_reason = feedback.get("block_reason") if isinstance(feedback, dict) else None
         if isinstance(block_reason, str) and block_reason in _GOOGLE_BLOCK_REASONS:
-            return _refused(questions, model_id, usage, profile)
+            return _google_refused(questions, model_id, raw_usage, profile)
+        if (usage := _google_usage(raw_usage)) is not None:
+            payload["usage"] = usage
     if isinstance(payload, dict):
         payload = dict(payload)
         if profile.wire.protocol == "openai_decisions":
@@ -227,9 +227,9 @@ def _parse(
                 else None
             )
     result = validate_answers(payload, questions)
-    if isinstance(raw_usage := payload.get("usage"), Mapping):
-        result["usage"].update(opencode_usage(raw_usage))
-    result["usage"] = price_decision_usage(result["usage"], profile.pricing)
+    result["usage"] = price_decision_usage(
+        result["usage"], profile.pricing, raw_usage=payload.get("usage")
+    )
     return result
 
 
@@ -274,17 +274,22 @@ def _openai_answers(answers: Any) -> Any:
     return result
 
 
-def _refused(
+def _google_refused(
     questions: list[dict[str, Any]],
     model_id: str,
-    usage: dict[str, Any] | None,
+    usage: Any,
     profile: DecisionProfile,
 ) -> dict[str, Any]:
-    """Answer every question as declined, keeping any reported Usage."""
+    """A malformed counter cannot invalidate a confirmed input block."""
+    counters = {}
+    if isinstance(usage, Mapping):
+        counters = {
+            key: value for key, value in usage.items() if request_token_count(value) is not None
+        }
     payload = {
         "model": model_id,
         "answers": {q["id"]: {"type": "refusal"} for q in questions},
-        "usage": usage or {},
+        "usage": _google_usage(counters),
     }
     result = validate_answers(payload, questions)
     result["usage"] = price_decision_usage(result["usage"], profile.pricing)

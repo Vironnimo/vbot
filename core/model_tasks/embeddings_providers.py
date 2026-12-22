@@ -224,7 +224,11 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             return await self.post_and_parse(
                 EMBEDDINGS_ENDPOINT,
                 timeout=DEFAULT_EMBEDDING_TIMEOUT,
-                parse_json=partial(_parse_embeddings_response, expected_count=len(inputs)),
+                parse_json=partial(
+                    _parse_embeddings_response,
+                    expected_count=len(inputs),
+                    expected_dimension=payload.get("dimensions"),
+                ),
                 json=payload,
             )
 
@@ -276,7 +280,11 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             response = await self.post_and_parse(
                 endpoint,
                 timeout=DEFAULT_EMBEDDING_TIMEOUT,
-                parse_json=partial(_parse_google_response, expected_count=len(chunk)),
+                parse_json=partial(
+                    _parse_google_response,
+                    expected_count=len(chunk),
+                    expected_dimension=options.get("dimensions"),
+                ),
                 json=payload,
             )
             if vectors and len(response.vectors[0]) != len(vectors[0]):
@@ -380,7 +388,9 @@ def _build_google_payload(
     return {"requests": requests}
 
 
-def _parse_google_response(payload: Any, *, expected_count: int) -> ProviderEmbeddingResponse:
+def _parse_google_response(
+    payload: Any, *, expected_count: int, expected_dimension: int | None
+) -> ProviderEmbeddingResponse:
     """Validate ``{"embeddings": [{"values": [...]}], "usageMetadata": ...}``.
 
     Embeddings follow request order. ``usageMetadata.promptTokenCount`` is the
@@ -410,7 +420,10 @@ def _parse_google_response(payload: Any, *, expected_count: int) -> ProviderEmbe
     if isinstance(metadata, dict):
         normalized["usage"] = {"input_tokens": metadata.get("promptTokenCount")}
     return _parse_embeddings_response(
-        normalized, expected_count=expected_count, base64_allowed=False
+        normalized,
+        expected_count=expected_count,
+        expected_dimension=expected_dimension,
+        base64_allowed=False,
     )
 
 
@@ -418,6 +431,7 @@ def _parse_embeddings_response(
     payload: Any,
     *,
     expected_count: int,
+    expected_dimension: int | None,
     base64_allowed: bool = True,
 ) -> ProviderEmbeddingResponse:
     """Normalize ``data[].embedding`` into vectors in input order.
@@ -464,7 +478,7 @@ def _parse_embeddings_response(
         )
 
     indexed: list[tuple[int | None, list[float]]] = []
-    dimension: int | None = None
+    dimension = expected_dimension
     for entry in data:
         if not isinstance(entry, dict):
             raise ProviderError(
@@ -491,7 +505,7 @@ def _parse_embeddings_response(
             dimension = len(normalized_vector)
         elif len(normalized_vector) != dimension:
             raise ProviderError(
-                "Embeddings response vectors have inconsistent dimensions",
+                f"Expected {dimension} embedding dimensions, received {len(normalized_vector)}",
                 retryable=False,
             )
         indexed.append((index, normalized_vector))
