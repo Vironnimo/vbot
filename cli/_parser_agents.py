@@ -791,8 +791,17 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     list_parser.add_argument(
         "--project",
         help=(
-            "Filter by Working Project id. "
-            "Omit for all Projects. Cannot be combined with --agent, --parent or --parent-agent"
+            "Filter by Working Project id. Omit both Project filters for all Sessions. "
+            "Cannot be combined with --no-project, --agent, --parent or --parent-agent"
+        ),
+    )
+    list_parser.add_argument(
+        "--no-project",
+        action="store_true",
+        help=(
+            "List Sessions without a registered Working Project, "
+            "including Sessions whose Project was removed. "
+            "Cannot be combined with --project, --agent, --parent or --parent-agent"
         ),
     )
     list_parser.add_argument(

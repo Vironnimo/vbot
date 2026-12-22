@@ -847,6 +847,8 @@ vbot session delete coder SESSION_ID --yes
 
 `session list` returns at most 40 Sessions by default. Use `--limit`, run the `Next:` command it prints for the following page, or explicitly request `--all` to collect every page.
 
+`vbot session list --no-project` finds Sessions without a registered Working Project, including Sessions whose Project was removed. Use `--project <id>` for a specific Working Project, even if its id is `workspace`. Omit both filters to list Sessions across Projects.
+
 Deleting an Agent, Project, or Session moves its vBot-owned state into the archive rather than erasing it (see [Archive](#archive)). Project source repositories are never archived or removed.
 
 ### Archive

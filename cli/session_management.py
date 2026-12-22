@@ -28,6 +28,7 @@ def session_list(
     agent_id: str | None = None,
     *,
     project: str | None = None,
+    no_project: bool = False,
     parent: str | None = None,
     parent_agent: str | None = None,
     include_subagents: bool = True,
@@ -56,7 +57,7 @@ def session_list(
             params["include_channels"] = False
         if agent_id is not None:
             params["agent_id"] = agent_id
-        if project is not None:
+        if project is not None or no_project:
             params["working_project_id"] = project
         if parent is not None:
             params["parent_session_id"] = parent
@@ -110,6 +111,7 @@ def session_list(
                 limit,
                 reduced=limit != requested_limit,
                 project=project,
+                no_project=no_project,
                 parent=parent,
                 parent_agent=parent_agent,
                 include_subagents=include_subagents,
@@ -148,7 +150,7 @@ def session_list(
             "total_count": total_count,
             "next_cursor": encode_cursor(cursor) if cursor is not None else None,
         }
-        if project is not None:
+        if project is not None or no_project:
             payload_data["project_id"] = project
         message = json.dumps(payload_data, ensure_ascii=True)
     else:
@@ -160,6 +162,7 @@ def session_list(
             cursor,
             limit,
             project=project,
+            no_project=no_project,
             parent=parent,
             parent_agent=parent_agent,
             include_subagents=include_subagents,
@@ -602,6 +605,7 @@ def _format_session_rows(
     *,
     reduced: bool = False,
     project: str | None = None,
+    no_project: bool = False,
     parent: str | None = None,
     parent_agent: str | None = None,
     include_subagents: bool = True,
@@ -613,6 +617,8 @@ def _format_session_rows(
     total = f" of {total_count}" if total_count is not None and total_count >= count else ""
     if project is not None:
         scope = f" in Project {inline_text(project)}"
+    elif no_project:
+        scope = " without a registered Working Project"
     elif agent_id is not None:
         scope = f" for {inline_text(agent_id)}"
     else:
@@ -657,6 +663,7 @@ def _format_session_rows(
             "list",
             *(("--agent", agent_id) if agent_id is not None else ()),
             *(("--project", project) if project is not None else ()),
+            *(("--no-project",) if no_project else ()),
             *(("--parent", parent) if parent is not None else ()),
             *(("--parent-agent", parent_agent) if parent_agent is not None else ()),
             *(("--no-subagents",) if not include_subagents else ()),
