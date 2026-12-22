@@ -251,6 +251,7 @@ export default Object.freeze({
   'calendar.errors.range': 'Enter a whole number between 1 and {max}.',
   'calendar.errors.recurrence':
     'Please check the repetition settings and make sure the end date is on or after the start date.',
+  'calendar.errors.weekdays': 'Choose at least one weekday.',
   'calendar.errors.delete': 'The event could not be deleted.',
   'calendar.jobs.heading': 'Agent jobs',
   'calendar.jobs.help':

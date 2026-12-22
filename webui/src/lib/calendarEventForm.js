@@ -216,6 +216,7 @@ export function eventFormProblem(
   if (values.freq === 'custom') {
     return values.custom_rrule.trim() ? '' : 'recurrence';
   }
+  if (values.freq === 'weekly' && !values.by_weekday.length) return 'weekdays';
   if (!validRecurrenceNumber(values.interval, MAX_RRULE_INTERVAL)) {
     return 'recurrence';
   }
@@ -252,8 +253,8 @@ export function eventFormPayload(
     payload.start = values.start_date;
     if (!point) payload.end = addDaysToKey(values.end_date, 1);
   } else {
-    payload.start = `${values.start_date}T${values.start_time}:00`;
-    if (!point) payload.end = `${values.end_date}T${values.end_time}:00`;
+    payload.start = wallDateTime(values.start_date, values.start_time);
+    if (!point) payload.end = wallDateTime(values.end_date, values.end_time);
     if (values.timezone) {
       const zone = values.timezone;
       const startWall = naiveWallMilliseconds(payload.start);
@@ -313,25 +314,25 @@ export function moveEventStart(values, patch) {
     Object.assign(values, patch);
     return;
   }
-  const before = spanMinutes(values);
+  const before = spanMilliseconds(values);
   Object.assign(values, patch);
   if (before === null) {
     return;
   }
   if (values.all_day) {
-    values.end_date = addDaysToKey(values.start_date, before / 1440);
+    values.end_date = addDaysToKey(values.start_date, before / 86400000);
     return;
   }
-  const start = naiveMinutes(values.start_date, values.start_time);
+  const start = clockMilliseconds(values.start_date, values.start_time);
   if (start === null) {
     return;
   }
-  const end = new Date((start + before) * 60000).toISOString();
+  const end = new Date(start + before).toISOString();
   values.end_date = end.slice(0, 10);
-  values.end_time = end.slice(11, 16);
+  values.end_time = clockTime(end);
 }
 
-function spanMinutes(values) {
+function spanMilliseconds(values) {
   if (values.all_day) {
     const point = values.kind === 'reminder';
     if (
@@ -340,28 +341,27 @@ function spanMinutes(values) {
     ) {
       return null;
     }
-    const days = Math.round(
-      (Date.parse(values.end_date) - Date.parse(values.start_date)) / 86400000,
+    return Math.max(
+      Date.parse(values.end_date) - Date.parse(values.start_date),
+      0,
     );
-    return Math.max(days, 0) * 1440;
   }
-  const start = naiveMinutes(values.start_date, values.start_time);
-  const end = naiveMinutes(values.end_date, values.end_time);
+  const start = clockMilliseconds(values.start_date, values.start_time);
+  const end = clockMilliseconds(values.end_date, values.end_time);
   if (values._exact_span === clockKey(values)) {
     return (
-      (Date.parse(values._source_times.end) -
-        Date.parse(values._source_times.start)) /
-      60000
+      Date.parse(values._source_times.end) -
+      Date.parse(values._source_times.start)
     );
   }
   return start === null || end === null ? null : Math.max(end - start, 0);
 }
 
-function naiveMinutes(day, time) {
+function clockMilliseconds(day, time) {
   if (!isDayKey(day) || !isTime(time)) {
     return null;
   }
-  return Date.parse(`${day}T${time}:00Z`) / 60000;
+  return naiveWallMilliseconds(wallDateTime(day, time));
 }
 
 // ---------------------------------------------------------------------------
@@ -605,12 +605,22 @@ function wallClockFields(prefix, instant, timeZone) {
   const wall = new Date(instant + zoneOffset(instant, timeZone)).toISOString();
   return {
     [`${prefix}_date`]: wall.slice(0, 10),
-    [`${prefix}_time`]: wall.slice(11, 16),
+    [`${prefix}_time`]: clockTime(wall),
   };
 }
 
+// TimeField edits minutes. Keep non-zero seconds in the form itself until
+// the user replaces that clock, including when only its day moves.
+function clockTime(iso) {
+  return iso.slice(11, iso.slice(17, 19) === '00' ? 16 : 19);
+}
+
+function wallDateTime(day, time) {
+  return `${day}T${time.length === 5 ? time + ':00' : time}`;
+}
+
 function isTime(value) {
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value ?? ''));
+  return /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(String(value ?? ''));
 }
 
 function positiveWhole(value) {
