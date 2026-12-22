@@ -225,8 +225,12 @@ def test_memory_replace_accepts_a_different_id_only_for_a_confirmed_merge(
     args = ("memory", "replace", "assistant", "1", "--content", "Blue")
     rpc.reply("memory.replace", result)
     rpc.reply("memory.replace", {**result, "merged_from": 1})
+    rpc.reply("memory.replace", {**result, "merged_from": 1, "entry": {**result["entry"], "id": 1}})
     assert run_cli(*args)[0] == 1
     assert run_cli(*args)[0] == 0
+    code, out, _ = run_cli(*args)
+    assert code == 0 and "Merged memory entry 1 with an existing entry" in out
+    assert "#1: Blue" in out
 
 
 @pytest.mark.parametrize(

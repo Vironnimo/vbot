@@ -214,7 +214,7 @@ def _memory_mutation(
         f"{verb} memory entry" if recorded or method == "memory.remove" else "Memory entry present"
     )
     if merged:
-        label = f"Merged memory entry {entry_id} into entry {entry['id']}"
+        label = f"Merged memory entry {entry_id} with an existing entry"
     lines = [f"{label} in {inline_text(agent_id)} (scope: {scope})", _format_entry(entry)]
     counts = _scope_counts(payload.data)
     if counts is not None:
