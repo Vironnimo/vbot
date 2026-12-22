@@ -68,9 +68,16 @@ def archive_list(
             return CommandResult(
                 ok=False, message="RPC result missing archive entries list", instance=instance
             )
+        days = payload.data.get("retention_days")
+        unknown = payload.data.get("retention_unknown") is True
+        if entries and (days, unknown) != (retention_days, retention_unknown):
+            return CommandResult(
+                False,
+                "Archive retention changed while reading pages. Repeat the listing.",
+                instance,
+            )
         entries.extend(page)
-        retention_days = payload.data.get("retention_days")
-        retention_unknown = payload.data.get("retention_unknown") is True
+        retention_days, retention_unknown = days, unknown
         next_cursor = payload.data.get("next_cursor")
         if next_cursor is not None and not isinstance(next_cursor, dict):
             return CommandResult(
@@ -542,8 +549,6 @@ def _format_entries(
     filtered: bool,
     retention_unknown: bool = False,
 ) -> list[str]:
-    if not entries:
-        return ["no matching archive entries" if filtered else "no archive entries"]
     if retention_unknown:
         header = "archive entries (automatic deletion paused: the retention period cannot be read):"
     elif isinstance(retention_days, int) and not isinstance(retention_days, bool):
@@ -551,6 +556,9 @@ def _format_entries(
         header = f"archive entries (automatic deletion after {retention_days} {unit}):"
     else:
         header = "archive entries (automatic deletion off):"
+    if not entries:
+        empty = "no matching archive entries" if filtered else "no archive entries"
+        return [header, empty] if retention_unknown else [empty]
     return [header, *(_format_entry_row(entry) for entry in entries)]
 
 
@@ -599,11 +607,14 @@ def _format_detail(data: Mapping[str, Any], instance: ServerInstance) -> str:
         lines.append(f"project: {entry['project_id']}")
     if entry.get("owner_name"):
         lines.append(f"extension: {entry['owner_name']}")
+    purge_at = entry.get("purge_at") or "-"
+    if data.get("retention_unknown") is True:
+        purge_at = "unknown (retention period unavailable)"
     lines.extend(
         [
             f"state: {entry.get('state')}",
             f"archived_at: {entry.get('archived_at')}",
-            f"purge_at: {entry.get('purge_at') or '-'}",
+            f"purge_at: {purge_at}",
         ]
     )
     if entry.get("origin") == "recovered":
