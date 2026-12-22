@@ -214,6 +214,7 @@ describe('onboardingProviders', () => {
     external.usable = true;
     external.external_auth = { connected: false };
     expect(connectedProviderId(settings)).toBe('');
+    expect(isOperational(settings)).toBe(false);
     expect(onboardingProviders(settings, 'Claude Code')[0]).toMatchObject({
       connected: false,
       scope: { scopedConnection: external },
@@ -225,6 +226,7 @@ describe('onboardingProviders', () => {
     ).toBeNull();
     external.external_auth.connected = true;
     expect(connectedProviderId(settings)).toBe('claude-agent');
+    expect(isOperational(settings)).toBe(true);
     expect(onboardingProviders(settings, 'Claude Code')[0]).toMatchObject({
       connected: true,
       scope: null,

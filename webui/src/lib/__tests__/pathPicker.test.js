@@ -214,6 +214,9 @@ describe('listed paths', () => {
     const names = (list) => list.map((entry) => entry.name);
 
     expect(names(filterEntries(entries, 'DO'))).toEqual(['Docs', 'docker.yml']);
+    expect(names(filterEntries([dir('Hauptstraße')], 'STRASS'))).toEqual([
+      'Hauptstraße',
+    ]);
     expect(names(filterEntries(entries, '', { showHidden: false }))).toEqual([
       'Docs',
       'docker.yml',
@@ -303,6 +306,25 @@ describe('createListingCache', () => {
     });
     await cache.list({ ...params, include_files: true });
     expect(listDirectory).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a complete listing when a concurrent folder read fails', async () => {
+    const old = Promise.withResolvers();
+    const listing = { entries: [dir('Alpen')] };
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(listing);
+    const cache = createListingCache(read);
+    const list = (prefix) => cache.list({ path: '/home', prefix });
+    const pending = list('a');
+    await expect(list('al')).resolves.toBe(listing);
+    old.reject(new Error('timeout'));
+    await expect(pending).rejects.toThrow();
+    await expect(list('al')).resolves.toBe(listing);
+    await expect(list('alpe')).resolves.toBe(listing);
+    await expect(list('b')).rejects.toThrow();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('answers a longer name prefix from a complete listing, not a cut one', async () => {

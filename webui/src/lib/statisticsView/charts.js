@@ -1,4 +1,9 @@
-import { formatDateTimeInApplicationZone } from '../dateTimePrefs.svelte.js';
+import {
+  dateTimePrefs,
+  formatDateTimeInApplicationZone,
+  timeZoneOffsetMilliseconds,
+  wallTimeInstants,
+} from '../dateTimePrefs.svelte.js';
 import { t } from '../i18n.js';
 import {
   finite,
@@ -274,8 +279,13 @@ export function formatSeriesDate(
   if (granularity === 'hour') {
     const hour = parseIso(dateKey);
     if (hour === null) return String(dateKey ?? EM_DASH);
+    // The two UTC buckets of a repeated wall hour need distinct labels.
+    const zone = dateTimePrefs.timeZone;
+    const wall = hour.getTime() + timeZoneOffsetMilliseconds(hour, zone);
+    const repeated = wallTimeInstants(wall, zone).matches.length > 1;
     return formatDateTimeInApplicationZone(hour, locale, {
       ...(long ? { month: 'short', day: 'numeric' } : {}),
+      ...(repeated ? { timeZoneName: 'shortOffset' } : {}),
       hour: 'numeric',
       minute: '2-digit',
     });

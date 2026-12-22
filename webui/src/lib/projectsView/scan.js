@@ -20,6 +20,7 @@ const FINDING_TYPES = Object.freeze([
   FINDING_TYPE_BAD_MODEL,
   FINDING_TYPE_ORPHAN,
   'invalid_source',
+  'source_scope',
   'skill_collision',
 ]);
 

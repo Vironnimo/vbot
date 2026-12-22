@@ -71,9 +71,33 @@ def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str], l
     folded = [word.casefold() for word in words]
     joined = ["".join(_WORD.findall(word)) for word in folded]
     selected = {exact[word] for word in folded if word in exact}
-    action: list[str] = []
     names: list[set[str]] = []
-    i = 0
+
+    def select_alias(start: int, end: int) -> bool:
+        # Joining the words accepts "home assistant", "home-assistant",
+        # "home_assistant" and "homeassistant". Exact spelling breaks ties.
+        found = aliases.get("".join(joined[start:end]), set())
+        if len(found) > 1:
+            written = "_".join(folded[start:end])
+            found = {g for g in found if g.casefold().removeprefix("mcp_") == written}
+        if len(found) != 1:
+            return False
+        selected.update(found)
+        names.append(_words(" ".join(words[start:end])))
+        return True
+
+    # An explicit ID protects nearby action words from being mistaken for
+    # other apps. "alias and ID" names both apps just like "ID and alias".
+    i = next((pos for pos, word in enumerate(folded) if word in exact), 0)
+    start = i
+    while start >= 2 and folded[start - 1] == "and":
+        for width in range(min(longest + 1, start - 1), 0, -1):
+            if select_alias(start - 1 - width, start - 1):
+                start -= width + 1
+                break
+        else:
+            break
+    action = words[:start]
     while i < len(words):
         if folded[i] in exact:
             i += 1
@@ -83,16 +107,8 @@ def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str], l
             i += 1
             continue
         # Consume the longest complete ID first, e.g. "work files" before "work".
-        # Joining the words accepts every spelling of one name: "home assistant",
-        # "home-assistant", "home_assistant" and "homeassistant".
         for width in range(min(longest + 1, len(words) - i), 0, -1):
-            found = aliases.get("".join(joined[i : i + width]), set())
-            if len(found) > 1:
-                written = "_".join(folded[i : i + width])
-                found = {g for g in found if g.casefold().removeprefix("mcp_") == written}
-            if len(found) == 1:
-                selected.update(found)
-                names.append(_words(" ".join(words[i : i + width])))
+            if select_alias(i, i + width):
                 i += width
                 break
         else:

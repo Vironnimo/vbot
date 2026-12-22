@@ -208,6 +208,9 @@ async def test_search_limits_results_to_matching_permitted_live_actions() -> Non
     combined = await load(query="takeWindowScreenshot9", names=["web_search"])
     assert "remote_9" in combined and _SEARCH_SECTION in combined
     assert "takeWindowScreenshot2" in await load(names=["remote_2"])
+    for query in ("web fetch and web_search", "web_search and web fetch"):
+        both = await load(query=query, programmatic=True)
+        assert "remote_2" in both and "remote_9" in both
 
 
 @pytest.mark.asyncio

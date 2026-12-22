@@ -50,9 +50,7 @@ export function clearTracesApplied(state) {
   return state.traces;
 }
 
-export function applyDebugStatus(state, result) {
-  state.error = '';
-  state.loading = false;
+export function normalizeDebugStatus(result) {
   return {
     enabled: resolveBoolean(result?.enabled, false),
     traceLimit: resolvePositiveInteger(result?.trace_limit, 50),
@@ -274,10 +272,26 @@ function retainSelectedTrace(state) {
 function parseBodyText(value) {
   if (!value) return undefined;
   try {
-    return JSON.parse(value);
+    return JSON.parse(value, (_key, item, context) => {
+      if (typeof item !== 'number') return item;
+      // Keep the exact token when a Number would round it or change its
+      // spelling. Older WebViews can still show the unmodified Raw body.
+      if (!context?.source) {
+        if (Number.isSafeInteger(item)) return item;
+        throw new RangeError('JSON number source unavailable');
+      }
+      if (context.source === String(item)) return item;
+      return JSON.rawJSON(context.source);
+    });
   } catch {
     return undefined;
   }
+}
+
+export function debugJsonEntries(value) {
+  return value !== null && typeof value === 'object' && !JSON.isRawJSON?.(value)
+    ? Object.entries(value)
+    : null;
 }
 
 export function rawBodyText(body) {

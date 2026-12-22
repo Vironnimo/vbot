@@ -243,8 +243,14 @@
         browser.mark(activeRow, { toggle: true });
         break;
       case 'Enter':
-        if (multiple && browser.selectedPaths.length > 1) browser.choose();
-        else if (activeRow) {
+        // Ctrl+Arrow moves focus without changing the confirmed selection.
+        if (
+          multiple &&
+          (browser.selectedPaths.length > 1 ||
+            (browser.selectedPaths.length && activeRow?.entry?.kind === 'file'))
+        ) {
+          browser.choose();
+        } else if (activeRow) {
           browser.open(activeRow);
         } else if (!browser.filter.trim() && browser.chosenPath !== null) {
           // A filter without matches chooses nothing.

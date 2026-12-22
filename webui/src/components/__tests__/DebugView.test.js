@@ -616,6 +616,7 @@ describe('DebugView', () => {
   );
 
   it('keeps the inspected trace across refreshes while it is listed and closes it once it is gone', async () => {
+    debugStatusMock.mockRejectedValue(new Error('count unavailable'));
     const navigation = createStandaloneNavigation();
     const props = reactiveProps({ debugTracesRefreshToken: 0, navigation });
     const traceA = traceListEntry({
@@ -637,6 +638,8 @@ describe('DebugView', () => {
 
     mountedComponent = mountDebugView({ target: document.body, props });
     await waitForText('claude-sonnet-4');
+    await waitForText('count unavailable');
+    expect(document.querySelector('.count-anchor').textContent).toContain('—');
     clickTraceRow('trace-keep');
     await switchToDetailTabWhenReady('request');
     await waitForBodyText('"x":1');
@@ -662,6 +665,12 @@ describe('DebugView', () => {
     expect(document.querySelector('.debug-view__refresh-btn')).toBeNull();
     // The vanished trace's entry is corrected to the plain list.
     expect(navigation.place).toEqual([]);
+    debugStatusMock.mockResolvedValueOnce({ trace_count: 0 });
+    retryIndexLoad();
+    await waitForCondition(() =>
+      document.querySelector('.count-anchor').textContent.includes('0 / 50'),
+    );
+    expect(document.body.textContent).not.toContain('count unavailable');
   });
 
   it('falls back to the placeholder when headers are missing and never shows (none)', async () => {

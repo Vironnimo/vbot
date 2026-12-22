@@ -294,6 +294,10 @@ describe('StatisticsView', () => {
     await waitForOverview();
 
     // Hours have no Day/Week/Month periods; each reads as its local time.
+    expect(
+      document.querySelector('.stats-toolbar .stats-toolbar__range')
+        .textContent,
+    ).toContain(t('statistics.range.since', { time: 'Jun 13, 12:00 AM' }));
     expect(buttonNamed('statistics.granularity.week')).toBeUndefined();
     expect(
       [...panel().querySelectorAll('.stats-chart__column')].map((column) =>

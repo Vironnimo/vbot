@@ -100,6 +100,7 @@ export default Object.freeze({
   'debug.resetFilters': 'Reset filters',
   'debug.title': 'Debug',
   'debug.statusCount': 'Traces: {count} / {limit}',
+  'debug.statusFailed': 'Trace count unavailable. {message}',
   'debug.traceList': 'Traces',
   'debug.modelProbe': 'Model Probe',
   'debug.providerRequest': 'Provider request',
@@ -189,7 +190,8 @@ export default Object.freeze({
   'statistics.period.activeHelp':
     'Counts activity from this exact start time, including new activity in existing Sessions. Model requests and Runs belong to the period in which they started. Provider limits keep their own reset schedule.',
   'statistics.range.hint':
-    'Days start at midnight in {timezone}, the time zone set in Settings; today counts so far. “Last 24 hours” is rolling. Changes compare with the period of the same length just before.',
+    'The start rounds down to the full UTC hour, so the report can include up to one extra hour. Day ranges count calendar days in {timezone}, including today. Changes compare with the preceding period of the same length.',
+  'statistics.range.since': 'From {time}',
   'statistics.chart.data': 'View chart data',
   'statistics.col.output': 'Output',
   'statistics.usage.breakdown': 'Breakdown',

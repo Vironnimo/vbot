@@ -25,7 +25,7 @@ export function overviewTiles(summary, cost, locale) {
   const week = summary?.week ?? {};
   const decided = (week.completed ?? 0) + problemCount(week);
   const running = summary?.running ?? 0;
-  return [
+  const tiles = [
     {
       id: 'runs',
       label: t('cron.dashboard.tile.runs'),
@@ -87,6 +87,14 @@ export function overviewTiles(summary, cost, locale) {
       tone: running > 0 ? 'running' : '',
     },
   ];
+  // Statistics can supply a cost even if the Overview request failed.
+  return summary
+    ? tiles
+    : tiles.map((tile) =>
+        tile.id === 'cost'
+          ? tile
+          : { id: tile.id, label: tile.label, value: '—', detail: '' },
+      );
 }
 
 // The position of `instant` on a timeline from `since` to `until`, in

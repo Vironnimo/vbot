@@ -31,8 +31,10 @@ export function createDesktopBadge(context) {
           await setDesktopTaskbarBadge(count);
           sent = count;
         } catch {
-          // The badge is a hint: the next change sends the count again.
-          wanted = null;
+          // A newer count may already be waiting. Don't retry the failed
+          // count in a tight loop or assume its effect on the Desktop.
+          sent = null;
+          if (wanted === count) break;
         }
       }
     } finally {
@@ -59,7 +61,10 @@ export function createDesktopBadge(context) {
       window.removeEventListener('focus', update);
       window.removeEventListener('blur', update);
       // The page stops counting (it lost its access to the server).
-      if (sent) void setDesktopTaskbarBadge(0).catch(() => {});
+      if (sent || sending) {
+        wanted = 0;
+        void flush();
+      }
     };
   });
 }
