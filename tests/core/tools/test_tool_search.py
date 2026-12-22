@@ -12,6 +12,14 @@ def test_search_groups_accepts_complete_ids_and_unique_labels_before_loading_cat
     }
     assert search_groups("godot screenshot", groups) == {"mcp_work"}
     assert search_groups("mcp_work and work files", groups) == {"mcp_work", "mcp_work_files"}
+    assert search_groups("work files and mcp_work", groups) == {"mcp_work", "mcp_work_files"}
+    assert search_groups("Godot and mcp_work_files", groups) == {"mcp_work", "mcp_work_files"}
+    assert search_groups("Godot and work files and mcp_home", groups) == {
+        "mcp_work",
+        "mcp_work_files",
+        "mcp_home",
+    }
+    assert search_groups("Godot mcp_work_files", groups) == {"mcp_work_files"}
     assert search_groups("work files", groups) == {"mcp_work_files"}
     assert search_groups("mcp_work files", groups) == {"mcp_work"}
     assert search_groups("work_files", groups) == {"mcp_work_files"}
@@ -20,7 +28,10 @@ def test_search_groups_accepts_complete_ids_and_unique_labels_before_loading_cat
     home = {"mcp_home_assistant": "", "mcp_time": ""}
     for name in ("home assistant", "home-assistant", "Home_Assistant", "homeassistant"):
         assert search_groups(f"{name} lights", home) == {"mcp_home_assistant"}
+        assert search_groups(f"{name} and mcp_time", home) == set(home)
     home["mcp_homeassistant"] = ""
+    assert search_groups("home-assistant and mcp_time", home) == {"mcp_time"}
+    assert search_groups("home_assistant and mcp_time", home) == {"mcp_home_assistant", "mcp_time"}
     assert search_groups("home_assistant lights", home) == {"mcp_home_assistant"}
     assert not search_groups("home-assistant lights", home)
     for name in ("list_files", "list-files", "list.files", "list/files", "list:files"):
