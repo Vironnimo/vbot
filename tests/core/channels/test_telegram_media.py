@@ -10,7 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import NetworkError
+from telegram.error import BadRequest, NetworkError
 
 import core.channels._conversation_content as content
 import core.channels._telegram_inbound as telegram_inbound
@@ -327,13 +327,14 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("caption", "structured", "selection"),
+    ("caption", "structured", "selection", "expired"),
     [
-        ("Sunset", False, None),
-        ("Sunset", True, None),
-        ("/start@MyBot vbot_private", False, "vbot_private"),
-        ("Sunset", False, "Sun"),
-        (None, False, "Blue"),
+        ("Sunset", False, None, False),
+        ("Sunset", True, None, False),
+        ("/start@MyBot vbot_private", False, "vbot_private", False),
+        ("Sunset", False, "Sun", False),
+        ("Sunset", False, "Sun", True),
+        (None, False, "Blue", False),
     ],
 )
 async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
@@ -342,6 +343,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     caption: str | None,
     structured: bool,
     selection: str | None,
+    expired: bool,
 ) -> None:
     trigger = AsyncMock(
         return_value=make_completed_run(output_text="ok", session_id=_GROUP_SESSION)
@@ -358,6 +360,8 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         attachment_store=AttachmentStore(tmp_path),
     )
     quoted_file = telegram_file(PNG_BYTES, file_size=12)
+    if expired:
+        quoted_file.download_as_bytearray.side_effect = BadRequest("File unavailable")
     bot.get_file.return_value = quoted_file
     quoted_photo = SimpleNamespace(
         from_user=SimpleNamespace(id=77, full_name="Juan", username="juan"),
@@ -412,10 +416,14 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     ]
     if selection:
         assert f'"{selection}"' in blocks[2].text
-    if caption:
+    if expired:
+        assert blocks[3:] == [TextBlock(type="text", text="[quoted attachment unavailable]")]
+    elif caption:
+        assert len(blocks) == 4 + bool(selection)
         assert blocks[-2] == TextBlock(type="text", text="Sunset")
         assert isinstance(blocks[-1], MediaBlock)
-    assert len(blocks) == 2 + bool(selection) + (2 if caption else 0)
+    else:
+        assert len(blocks) == 3
     assert trigger.await_args.kwargs["sender"] == MessageSender(
         id="50", display_name="50", role="admin"
     )

@@ -541,10 +541,26 @@ class TelegramTransport:
         if not media and not excerpt:
             return None
 
-        blocks = await self.build_media_blocks(replied_message, quoted=True) if media else []
+        blocks: list[ContentBlock] = []
+        if media:
+            try:
+                blocks = await self.build_media_blocks(replied_message, quoted=True)
+            except GroupAttachmentKeyError:
+                raise
+            except Exception as error:
+                if not excerpt:
+                    raise
+                _LOGGER.warning(
+                    "Telegram quoted attachment unavailable (channel=%s type=%s)",
+                    self._channel_id,
+                    type(error).__name__,
+                )
+        has_attachment = any(not isinstance(block, TextBlock) for block in blocks)
         if excerpt:
             blocks.insert(0, TextBlock(type="text", text=excerpt))
-        elif not any(not isinstance(block, TextBlock) for block in blocks):
+            if media and not has_attachment:
+                blocks.append(TextBlock(type="text", text="[quoted attachment unavailable]"))
+        elif not has_attachment:
             return QuotedMessageFacts(
                 user_id=user_id,
                 user_display_name=display_name,
