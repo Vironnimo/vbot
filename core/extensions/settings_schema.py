@@ -13,6 +13,7 @@ matches storage's ``ENV_KEY_PATTERN`` semantics.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -121,6 +122,12 @@ def _validate_env_key(key: str, field_type: str, env_key: Any) -> str | None:
     return None
 
 
+def _is_number(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _validate_default(key: str, field_type: str, default: Any) -> Any:
     """Enforce the default rule: forbidden for secrets, type-matched otherwise."""
     if default is None:
@@ -129,9 +136,7 @@ def _validate_default(key: str, field_type: str, default: Any) -> Any:
         raise ValueError(f"settings field {key!r}: a secret field cannot declare a default")
     if field_type in {"text", "textarea"} and not isinstance(default, str):
         raise ValueError(f"settings field {key!r}: default must be a string")
-    if field_type == "number" and (
-        isinstance(default, bool) or not isinstance(default, int | float)
-    ):
+    if field_type == "number" and not _is_number(default):
         raise ValueError(f"settings field {key!r}: default must be a number")
     if field_type == "toggle" and not isinstance(default, bool):
         raise ValueError(f"settings field {key!r}: default must be a boolean")
@@ -176,9 +181,7 @@ def _validate_config_field(
     if present:
         if field.type in {"text", "textarea"} and not isinstance(value, str):
             errors.append(f"{field.key!r}: must be a string")
-        elif field.type == "number" and (
-            isinstance(value, bool) or not isinstance(value, int | float)
-        ):
+        elif field.type == "number" and not _is_number(value):
             errors.append(f"{field.key!r}: must be a number")
         elif field.type == "toggle" and not isinstance(value, bool):
             errors.append(f"{field.key!r}: must be a boolean")

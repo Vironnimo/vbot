@@ -33,6 +33,19 @@ _SENSITIVE_WORDS = {
 _REDACTED = "[REDACTED]"
 
 
+def redact_error(error: BaseException) -> dict[str, str]:
+    """Snapshot a failure without allowing diagnostics to replace the original error."""
+    import httpx
+
+    # Protocol diagnostics can quote an entire malformed HTTP header.
+    try:
+        message = _REDACTED if isinstance(error, httpx.ProtocolError) else str(error)
+    except BaseException:
+        # Even an exception's formatting hook can fail during cancellation.
+        message = _REDACTED
+    return {"type": type(error).__name__, "message": message}
+
+
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
     """Return a copy of *headers* with sensitive values replaced.
 

@@ -79,7 +79,7 @@ Doctor reports configured roots that are missing or not directories, unavailable
 
 ## Settings schemas and live values
 
-`api.register_settings(fields)` declares at most one schema. `settings_schema.py` parses field keys, labels/descriptions, required/default metadata, and the supported `text`, `textarea`, `number`, `toggle`, and `secret` types. `textarea` has the same string validation as `text` and renders a multiline control. Invalid declarations fail registration with a field-specific error.
+`api.register_settings(fields)` declares at most one schema. `settings_schema.py` parses field keys, labels/descriptions, required/default metadata, and the supported `text`, `textarea`, `number`, `toggle`, and `secret` types. `textarea` has the same string validation as `text` and renders a multiline control. Numeric defaults and values must be finite JSON numbers. Invalid declarations fail registration with a field-specific error.
 
 Non-secret values live in `settings.extensions.config.<extension>` and are read live through `api.get_config()`. The Settings RPC layer validates config for loaded schema-owning Extensions before persistence because that layer has both the registry and the update; core Settings storage continues to own only the generic section shape.
 

@@ -237,12 +237,13 @@ def _unchanged_automatic_delivery(
     expected_epoch: int,
     boundary: int | None,
     wake_only: bool,
+    announce: bool,
 ) -> Json | None:
     """The result of an automatic preparation that writes nothing, else ``None``.
 
     Without an unacknowledged automatic batch to replay and without a pending
-    post there is nothing to prepare and no wake to announce, and a wake scan
-    prepares nothing for a participant that is not idle. Most Model requests
+    post there is nothing to prepare and no wake to announce, and a background
+    wake scan prepares nothing for a participant that is not idle. Most Model requests
     end here, so the Store answers them from a read transaction instead of
     queueing a write behind Board posts. That loses no delivery: a post or batch
     committed after this read stays pending, exactly as one committed after a
@@ -254,13 +255,16 @@ def _unchanged_automatic_delivery(
     participant = _participant(connection, swarm_id, participant_id)
     # Busy participants select their batch at the next request boundary;
     # freezing it in the wake scan could replay content read by a Tool.
-    if wake_only and participant["state"] != "idle":
+    # An explicit Resume prepares an inactive participant's first delivery
+    # even when its previous Run failed in the still-open epoch.
+    state = participant["state"]
+    if wake_only and (state == "running" or (announce and state != "idle")):
         return {
             "entries": [],
             "wake": False,
             "pending_remaining": _pending_count(connection, swarm_id, participant_id),
         }
-    if participant["state"] in {"failed", "cancelled", "interrupted"}:
+    if not wake_only and state in {"failed", "cancelled", "interrupted"}:
         return {"entries": [], "wake": False, "pending_remaining": 0}
     waiting = connection.execute(
         "SELECT EXISTS(SELECT 1 FROM delivery_batches WHERE participant_id=? "
@@ -304,7 +308,7 @@ def _prepare_automatic_delivery(
 
     def operation(connection: sqlite3.Connection) -> Json:
         unchanged = _unchanged_automatic_delivery(
-            connection, swarm_id, participant_id, expected_epoch, boundary, wake_only
+            connection, swarm_id, participant_id, expected_epoch, boundary, wake_only, announce
         )
         if unchanged is not None:
             return unchanged
@@ -322,6 +326,12 @@ def _prepare_automatic_delivery(
         ).fetchone()
         announced = int(participant["wake_announced_seq"] or 0)
         if prepared is not None:
+            # Resume takes over a batch whose automatic Run failed admission.
+            # Keep the receipt, but retire its outstanding wake request.
+            if wake_only and not announce and participant["wake_pending"]:
+                connection.execute(
+                    "UPDATE participants SET wake_pending=0 WHERE id=?", (participant_id,)
+                )
             newest = int(
                 connection.execute(
                     "SELECT COALESCE(MAX(p.sequence),0) FROM recipients r INDEXED BY recipients_pending_participant JOIN posts p ON p.id=r.post_id "
@@ -382,6 +392,8 @@ def _prepare_automatic_delivery(
             (swarm_id, participant_id),
         )
         candidates: list[tuple[str, int, bool]] = []
+        # Both a wake and an explicit Resume deliver at the idle boundary.
+        at_idle = wake_only or participant["state"] == "idle"
         pending_count = 0
         newest = 0
         can_wake = False
@@ -390,11 +402,9 @@ def _prepare_automatic_delivery(
             newest = int(row["sequence"])
             can_wake = can_wake or wakes(settings, row["route_class"], row["author_kind"])
             policy = settings[row["route_class"]]
-            if policy["mode"] == "pull" and not (
-                participant["state"] == "idle" and policy["wake_idle"]
-            ):
+            if policy["mode"] == "pull" and not (at_idle and policy["wake_idle"]):
                 continue
-            if policy["mode"] == "idle" and participant["state"] != "idle":
+            if policy["mode"] == "idle" and not at_idle:
                 continue
             # A post that addresses or answers the reader, or the user's, is never skipped.
             kept = row["route_class"] == "ping" or row["author_kind"] == "user"
@@ -405,12 +415,11 @@ def _prepare_automatic_delivery(
         if not epoch["is_open"] or int(epoch["epoch"]) != expected_epoch:
             raise SwarmStoreError("stale_epoch")
         epoch_value = int(epoch["epoch"])
-        wake = bool(
-            announce
-            and not participant["wake_pending"]
-            and can_wake
-            and participant["state"] in {"idle"}
-        )
+        # An outstanding wake can coalesce only into its own unacknowledged
+        # batch (handled above), never one with a new receipt.
+        wake = bool(announce and can_wake and participant["state"] == "idle")
+        # A scan that starts no Run must not freeze the first batch before
+        # the post that will actually wake the participant arrives.
         rows, skipped = (
             _automatic_batch(
                 connection,
@@ -420,7 +429,7 @@ def _prepare_automatic_delivery(
                 settings["batch_messages"],
                 settings["batch_chars"],
             )
-            if candidates and not (wake_routes is not None and not wake)
+            if candidates and (not wake_only or not announce or wake)
             else ([], [])
         )
         if wake:
@@ -433,9 +442,7 @@ def _prepare_automatic_delivery(
                     participant_id,
                 ),
             )
-        # A held wake freezes nothing, so the Run that eventually starts receives
-        # the posts pending then rather than a batch selected while it waited.
-        if not rows or (wake_routes is not None and not wake):
+        if not rows:
             return {
                 "entries": [],
                 "wake": wake,

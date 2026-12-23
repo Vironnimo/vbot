@@ -2,7 +2,7 @@
 
 Filenames and the cleanup sweep of `TemporaryFileManager` (`core/storage/temp_files.py`, `test_temp_files.py`). Categories, retention and leases are in `../storage.md` -> Temporary files.
 
-- New retained filenames use `tmp_` plus 12 lowercase base32 characters and the owner-selected suffix; exclusive file creation retries collisions without truncating existing logs.
+- New retained filenames use `tmp_` plus 12 lowercase base32 characters and the owner-selected suffix. Exclusive file creation retries collisions without truncating existing logs. Creation and reopening reject names that Windows would shorten, so a sweep sees the same name that the lease protects.
 - With a running Event Loop every sweep, the first included, runs on the `temporary-files` worker pool, never on the loop (a sweep lists every retained file, more than ten thousand command logs on a busy install); a start without a loop sweeps once inline.
 - If the worker cannot complete a sweep, periodic cleanup retries at the next regular interval.
 - Allocation, reopening, completion and cleanup refuse links and junctions from `artifacts/` through the category, owner and Terminal scope directories. Reopening and completion also check that an existing file is regular before touching it.

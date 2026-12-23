@@ -28,7 +28,7 @@ def test_manifest_only_extension_publishes_owned_ui_without_importing_native_cod
         "desktop": {"entry": "native.py"},
         "pages": [
             {
-                "page_id": "panel",
+                "page_id": "3d",
                 "title": "Panel",
                 "entry": "page.html",
                 "navigation": False,
@@ -41,7 +41,7 @@ def test_manifest_only_extension_publishes_owned_ui_without_importing_native_cod
                 "surface": "settings.sections",
                 "title": "Panel",
                 "kind": "view",
-                "page": "panel",
+                "page": "3d",
                 "height": 720,
             }
         ],
@@ -50,9 +50,9 @@ def test_manifest_only_extension_publishes_owned_ui_without_importing_native_cod
     registry = ExtensionRegistry.load(tmp_path)
     identity = registry.registration_identity("ui_only")
     contribution = registry.current_contribution(identity, "panel")
-    assert contribution is not None and contribution.spec["page"] == "panel"
+    assert contribution is not None and contribution.spec["page"] == "3d"
     assert contribution.spec["height"] == 720
-    current_page = registry.current_page(identity, "panel")
+    current_page = registry.current_page(identity, "3d")
     assert current_page is not None
     page, _entry = current_page
     assert page.navigation is False
@@ -75,6 +75,7 @@ def test_manifest_only_extension_publishes_owned_ui_without_importing_native_cod
         {"when": {"password": True}},
         {"order": float("nan")},
         {"action": {"command": "insert", "operation": "insert"}},
+        {"kind": "action", "action": None, "source": None},
         {"icon": {"paths": ["<script>alert(1)</script>"]}},
         {"text": {"context": "credentials"}},
         {"height": 480},
@@ -107,6 +108,16 @@ def test_contribution_declarations_detach_inputs_and_keep_explicit_operation_sco
         "context": "session_id"
     }
     assert declarations.contributions[0].spec["operations"] == ["read", "update"]
+    api.register_contribution(
+        "save",
+        surface="shell.status",
+        kind="action",
+        title="Save",
+        source=None,
+        action={"operation": "save"},
+    )
+    assert "source" not in declarations.contributions[1].spec
+    assert declarations.contributions[1].spec["operations"] == ["save"]
     with pytest.raises(ValueError):
         api.register_contribution(
             "status", surface="shell.status", kind="status", title="Duplicate"

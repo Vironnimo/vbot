@@ -1,12 +1,14 @@
 """Speech diagnostics preserve exact uploads under live Debug and retention policy."""
 
+import json
 import os
 import stat
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from core.debug import SpeechDebugDisabledError, SpeechDebugStore
@@ -15,9 +17,16 @@ from core.storage.layout import DataDirectoryLayout
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [None, RuntimeError("inference sentinel")])
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (None, None),
+        (RuntimeError("inference sentinel"), "inference sentinel"),
+        (httpx.LocalProtocolError("header sentinel"), "[REDACTED]"),
+    ],
+)
 async def test_original_upload_and_outcome_survive_reopening(
-    tmp_path: Path, error: Exception | None
+    tmp_path: Path, error: Exception | None, message: str | None
 ) -> None:
     settings = {"enabled": True, "speech_recording_limit": 10}
     store = SpeechDebugStore(tmp_path, lambda: settings)
@@ -31,7 +40,7 @@ async def test_original_upload_and_outcome_survive_reopening(
     record = records[0]
     assert record["text"] == ("Licht an." if error is None else None)
     assert record["error"] == (
-        None if error is None else {"type": "RuntimeError", "message": str(error)}
+        None if error is None else {"type": type(error).__name__, "message": message}
     )
     assert await reopened.audio_async(record["recording_id"]) == (audio, "audio/webm")
     if os.name == "posix":
@@ -108,10 +117,11 @@ async def test_retention_removes_oldest_audio_and_results_and_applies_a_smaller_
     tmp_path: Path,
 ) -> None:
     settings = {"enabled": True, "speech_recording_limit": 2}
-    now = [datetime(2026, 10, 30, tzinfo=UTC)]
-    store = SpeechDebugStore(tmp_path, lambda: settings, clock=lambda: now[0])
+    times = iter(["2026-10-30T01:00:00+01:00", "2026-10-30T00:00:01Z", "2026-10-30T00:00:02Z"])
+    store = SpeechDebugStore(
+        tmp_path, lambda: settings, clock=lambda: datetime.fromisoformat(next(times))
+    )
     for index in range(3):
-        now[0] = now[0].replace(second=index)
         capture = store.begin(bytes([index]), "audio/wav")
         assert capture is not None
         capture.finish(str(index), None)
@@ -132,8 +142,9 @@ async def test_retention_removes_oldest_audio_and_results_and_applies_a_smaller_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["unreadable", "invalid_timestamp"])
 async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
-    tmp_path: Path, deny_access: Any
+    tmp_path: Path, deny_access: Any, problem: str
 ) -> None:
     settings = {"enabled": True, "speech_recording_limit": 2}
     store = SpeechDebugStore(tmp_path, lambda: settings)
@@ -146,13 +157,18 @@ async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
     assert healthy is not None
     healthy.finish("healthy", None)
     await store.list_async()
-    deny_access(directory / f"{recording_id}.json")
+    metadata = directory / f"{recording_id}.json"
+    if problem == "unreadable":
+        deny_access(metadata)
+    else:
+        data = json.loads(metadata.read_text(encoding="utf-8"))
+        metadata.write_text(json.dumps({**data, "timestamp": "invalid"}), encoding="utf-8")
     capture = store.begin(b"new audio", "audio/wav")
     assert capture is not None
     capture.finish("second", None)
     listing = await store.list_async()
     assert listing.unreadable_count == 1
     assert [record["text"] for record in listing.recordings] == ["healthy"]
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError if problem == "unreadable" else ValueError):
         await store.prune_async()
     assert (directory / f"{recording_id}.audio").read_bytes() == b"keep this audio"

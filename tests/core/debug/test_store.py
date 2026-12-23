@@ -138,6 +138,8 @@ class TestSaveTrace:
             "invalid_root",
             "invalid_entry",
             "invalid_timestamp",
+            "impossible_date",
+            "duplicate_trace",
             "invalid_utf8",
         ],
     )
@@ -155,6 +157,8 @@ class TestSaveTrace:
             "invalid_root": b"{}",
             "invalid_entry": json.dumps([{"trace_id": "invalid"}]).encode(),
             "invalid_timestamp": json.dumps([{"trace_id": TRACE_ID_1, "timestamp": None}]).encode(),
+            "impossible_date": intact.replace(b"2025-01-01", b"2025-02-31"),
+            "duplicate_trace": json.dumps(json.loads(intact) * 2).encode(),
             "invalid_utf8": b"\xff",
         }.get(index_problem, intact)
         index.write_bytes(damaged)
@@ -335,8 +339,8 @@ class TestGetTraces:
         """get_traces() returns entries sorted by timestamp descending."""
         store = DebugTraceStore(tmp_path, trace_limit=10)
         store.save_trace(TRACE_ID_1, _make_trace_data(TRACE_ID_1, "2025-06-01T10:00:00Z"))
-        store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-06-01T12:00:00Z"))
-        store.save_trace(TRACE_ID_3, _make_trace_data(TRACE_ID_3, "2025-06-01T11:00:00Z"))
+        store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-06-01T10:00:00.500Z"))
+        store.save_trace(TRACE_ID_3, _make_trace_data(TRACE_ID_3, "2025-06-01T11:00:00+01:00"))
 
         traces = store.get_traces()
 
@@ -387,7 +391,7 @@ class TestRetentionPruning:
         store = DebugTraceStore(tmp_path, trace_limit=lambda: limit)
         store.save_trace(TRACE_ID_1, _make_trace_data(TRACE_ID_1, "2025-01-01T00:00:00Z"))
         limit = 1
-        store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-01-02T00:00:00Z"))
+        store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-01-01T00:00:00.500Z"))
 
         assert [trace["trace_id"] for trace in store.get_traces()] == [TRACE_ID_2]
         assert {path.stem for path in (store.get_data_dir() / "traces").glob("*.json")} == {

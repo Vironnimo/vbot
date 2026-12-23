@@ -31,6 +31,8 @@ from core.providers.adapter import (
     TerminalOutcome,
 )
 from core.providers.errors import ProviderError, classify_in_band_error_type
+from core.providers.reasoning import reasoning_token_count
+from core.usage import request_token_count
 
 
 def messages_terminal_outcome(stop_reason: Any, *, has_tool_calls: bool) -> TerminalOutcome:
@@ -137,16 +139,25 @@ class AnthropicMessagesStreamDecoder:
         Messages streams report usage cumulatively: ``message_start`` carries
         the input and cache counters, ``message_delta`` the output and, at
         some compatible gateways, a repeated or more authoritative input
-        snapshot. A counter that an event omits or sends as null keeps its
+        snapshot. A counter that an event omits or sends malformed keeps its
         earlier value, so input and its cache shares always stay consistent.
         """
-        if isinstance(usage, dict):
-            for key, value in usage.items():
-                if key == "opencode":
-                    if isinstance(value, dict):
-                        self._usage[key] = merge_opencode_usage(self._usage.get(key), value)
-                elif value is not None:
-                    self._usage[key] = value
+        if not isinstance(usage, dict):
+            return
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ):
+            if (count := request_token_count(usage.get(key))) is not None:
+                self._usage[key] = count
+        if (thinking := reasoning_token_count(usage)) is not None:
+            self._usage["output_tokens_details"] = {"thinking_tokens": thinking}
+        if isinstance(extension := usage.get("opencode"), dict):
+            self._usage["opencode"] = merge_opencode_usage(self._usage.get("opencode"), extension)
+        if usage.get("cost") is not None:
+            self._usage["cost"] = usage["cost"]
 
     def _usage_delta(self, *, include_output: bool) -> list[dict[str, Any]]:
         normalized = extract_anthropic_usage({"usage": self._usage}) or {}

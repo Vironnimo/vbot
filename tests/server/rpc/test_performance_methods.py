@@ -199,7 +199,7 @@ async def test_history_reads_stored_windows_in_a_time_range(service: Performance
         service,
         "performance.history",
         since="2026-09-28T10:00:00+02:00",
-        until="2026-09-28T08:00:00Z",
+        until="2026-09-28T08:00:00z",
         limit=10,
         names=["gc.gen2"],
     )
@@ -221,7 +221,14 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
     first = await _result(
         service,
         "performance.client_report",
-        histograms={"webui.rpc": _client_histogram(5.0, 15.0), "webui.other": _client_histogram(1)},
+        histograms={
+            "webui.rpc": _client_histogram(5.0, 15.0),
+            # JS rounds the logarithm of this boundary down to bucket 10.
+            "webui.other": {
+                **_client_histogram(0.025937424601000018),
+                "buckets": {"10": 1},
+            },
+        },
         counters={
             "webui.invalidations.extensions": 2,
             "webui.invalidation_rpcs.extensions.extensions.pages": 4,
@@ -233,7 +240,14 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
     await _result(
         service,
         "performance.client_report",
-        histograms={"webui.rpc": _client_histogram(40.0)},
+        histograms={
+            "webui.rpc": _client_histogram(40.0),
+            # Sequential addition of 50.1 ms ten times in the browser.
+            "webui.long_animation_frame": {
+                **_client_histogram(*([50.1] * 10)),
+                "sum_ms": 501.0000000000001,
+            },
+        },
         counters={"webui.invalidations.extensions": 1},
     )
     snapshot = await _result(service, "performance.snapshot")
@@ -251,6 +265,7 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
     assert (rpc["count"], rpc["sum_ms"], rpc["min_ms"], rpc["max_ms"]) == (3, 60.0, 5.0, 40.0)
     assert 13.5 <= rpc["p50_ms"] <= 16.5
     assert "webui.other" not in snapshot["metrics"]
+    assert snapshot["metrics"]["webui.long_animation_frame"]["sum_ms"] == 501.0
     counters = snapshot["counters"]
     assert counters["webui.invalidations.extensions"] == 3
     assert counters["webui.invalidation_rpcs.extensions.extensions.pages"] == 4
@@ -316,6 +331,8 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         ("performance.heap", {"top": 101}),
         ("performance.heap", {"depth": 2}),
         ("performance.history", {"since": "2026-09-28T10:00:00"}),
+        ("performance.history", {"since": "2026-09-28T10:00:00+01:72"}),
+        ("performance.history", {"since": "0001-01-01T00:00:00+03:00"}),
         ("performance.history", {"until": "yesterday"}),
         (
             "performance.history",
@@ -357,6 +374,26 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         (
             "performance.client_report",
             {"histograms": {"webui.rpc": {**_client_histogram(5.0), "max_ms": float("inf")}}},
+        ),
+        (
+            "performance.client_report",
+            {"histograms": {"webui.rpc": {**_client_histogram(5.0), "sum_ms": 10**400}}},
+        ),
+        (
+            "performance.client_report",
+            {"histograms": {"webui.rpc": {**_client_histogram(0.0), "buckets": {"0": 1, "00": 1}}}},
+        ),
+        (
+            "performance.client_report",
+            {"histograms": {"webui.rpc": {**_client_histogram(100.0), "buckets": {"0": 1}}}},
+        ),
+        (
+            "performance.client_report",
+            {"histograms": {"webui.rpc": {**_client_histogram(5.0), "sum_ms": 0.0}}},
+        ),
+        (
+            "performance.client_report",
+            {"histograms": {"webui.rpc": {**_client_histogram(1, 5, 100), "sum_ms": 150}}},
         ),
         ("performance.client_report", {"histograms": {"webui.rpc": {"count": 1}}}),
     ],

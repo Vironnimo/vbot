@@ -521,6 +521,8 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
                     if delta.get("type") == "finish":
                         seen_finish_delta = True
                     yield delta
+                if parsed.get("type") == "message_stop":
+                    break
             if not seen_finish_delta:
                 raise NetworkError("Stream ended without message stop reason")
         except httpx.TimeoutException as exc:

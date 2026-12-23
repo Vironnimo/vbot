@@ -678,14 +678,34 @@ async def test_targeted_resume_rejects_foreign_or_active_participant(store):
 
 
 @pytest.mark.asyncio
-async def test_explicit_resume_prepares_delivery_without_scheduling_another_run(store):
+@pytest.mark.parametrize(
+    ("state", "pending_wake"), [("idle", False), ("failed", False), ("idle", True)]
+)
+async def test_explicit_resume_prepares_delivery_without_scheduling_another_run(
+    store, state, pending_wake
+):
     started = await _swarm(store)
     sid = started["swarm_id"]
-    sender, recipient = [item["id"] for item in (await store.get_swarm(sid))["participants"]]
-    await store.set_participant_state(sid, recipient, "idle", idle_boundary=7)
+    swarm = await store.get_swarm(sid)
+    sender, recipient = [item["id"] for item in swarm["participants"]]
+    await store.set_swarm_state(sid, "running")
+    await store.apply_delivery_settings(
+        sid,
+        {**swarm["delivery"], "main": {"mode": "idle", "wake_idle": pending_wake}},
+        expected_revision=1,
+        request_id="idle-only",
+        actor="user",
+    )
+    await store.set_participant_state(sid, recipient, state, idle_boundary=7)
     await store.post(sid, sender, text="resume delivery", request_id="post")
+    if pending_wake:
+        assert (await store.prepare_wake(sid, recipient, expected_epoch=0))["wake"]
+    await store.begin_resume(sid, participant_id=recipient, request_id="resume", actor="user")
     for _ in range(2):
         prepared = await store.prepare_wake(sid, recipient, expected_epoch=0, announce=False)
         assert prepared["entries"]
         assert not prepared["wake"]
         assert not (await store.list_wake_intents(sid)).entries
+    await store.record_run_started(sid, recipient, run_id="resumed", expected_epoch=0)
+    delivered = await store.prepare_automatic_delivery(sid, recipient, expected_epoch=0)
+    assert [entry["text"] for entry in delivered["entries"]] == ["resume delivery"]

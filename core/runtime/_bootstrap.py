@@ -216,6 +216,14 @@ def bootstrap(
 
     runtime._close_task = None
     runtime._starting = True
+    try:
+        yield from _bootstrap_graph(runtime, defer_background=defer_background)
+    finally:
+        # A competing start or stop must also stay out of failed-start cleanup.
+        runtime._starting = False
+
+
+def _bootstrap_graph(runtime: Runtime, *, defer_background: bool) -> Iterator[Callable[[], None]]:
     skill_worker: ThreadPoolExecutor | None = None
     try:
         runtime._started_at = datetime.now(UTC)
@@ -1279,7 +1287,6 @@ def bootstrap(
     else:
         return
     finally:
-        runtime._starting = False
         if skill_worker is not None:
             skill_worker.shutdown(wait=True)
     # Outside the handler, a failed cleanup step's log entry does not repeat the

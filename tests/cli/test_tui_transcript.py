@@ -13,7 +13,7 @@ from textual.widgets import TextArea
 from cli.tui import _timers
 from cli.tui.app import ConversationApp
 from cli.tui.rendering import transcript_item_text
-from cli.tui.state import Conversation
+from cli.tui.state import Conversation, TimelineGapError
 from cli.tui.transport import ClientError
 from tests.cli.test_tui import Server
 
@@ -321,6 +321,21 @@ def test_windowed_history_pages_and_reconnect_keep_the_loaded_prefix() -> None:
     )
     assert view.items[0]["items"][-1]["position"] == 11
     assert [item["id"] for item in view.items[0]["items"]][1:3] == ["step-7", "step-6"]
+    assert view.items[0]["items"][0]["before"] == "step-7"
+    assert not view.child_page({"run_id": "run", "before": "step-6", "items": [child(5)]})
+    # A retry that drops the entire visible suffix requires a new snapshot.
+    with pytest.raises(TimelineGapError):
+        view.event(
+            {
+                "type": "timeline_update",
+                "run_id": "run",
+                "sequence": 4,
+                "base_sequence": 3,
+                "windowed": True,
+                "remove_children": [f"step-{i}" for i in range(6, 12)],
+            }
+        )
+    assert view.sequence == 3
     view.page({"history_generation": "other", "items": [run(10, 12)]})
     assert [item["position"] for item in view.items[0]["items"]] == [-1, 10, 11]
 

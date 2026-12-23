@@ -18,6 +18,7 @@ import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from core.utils.atomic import atomic_write_text
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
+from core.utils.timestamps import parse_timestamp
 from core.utils.workers import OrderedWorker
 
 _logger = get_logger("debug")
@@ -63,6 +65,15 @@ class _LoadedIndex:
 # the trace thread. A changed stamp means another writer (an operator, an older
 # process) replaced the file: it is read again and its orphans are swept again.
 _LOADED_INDEXES: dict[Path, _LoadedIndex] = {}
+
+
+def _capture_time(entry: dict[str, Any]) -> datetime:
+    """Order captures by instant across ISO offset and fraction spellings."""
+    try:
+        return parse_timestamp(entry.get("timestamp", ""))
+    except ValueError:
+        # A damaged field must not reach the worker's error log.
+        raise ValueError("Invalid debug capture timestamp") from None
 
 
 def _temporary_json_stem(path: Path) -> str | None:
@@ -249,6 +260,7 @@ class DebugTraceStore:
     # ------------------------------------------------------------------
 
     def _save(self, trace_path: Path, trace_id: str, trace_data: dict[str, Any]) -> None:
+        _capture_time(trace_data)
         # A Provider's JSON can decode to a lone surrogate, which UTF-8 cannot
         # write; the capture keeps U+FFFD in its place instead of failing.
         trace_json = replace_lone_surrogates(
@@ -314,8 +326,9 @@ class DebugTraceStore:
             return []
 
     def _list(self) -> list[dict[str, Any]]:
-        entries = [dict(entry) for entry in self._listed_entries()]
-        entries.sort(key=lambda entry: entry.get("timestamp", ""), reverse=True)
+        # The last published capture wins a tie, just as it does in retention.
+        entries = [dict(entry) for entry in reversed(self._listed_entries())]
+        entries.sort(key=_capture_time, reverse=True)
         return entries
 
     def _read_trace(self, trace_path: Path, trace_id: str) -> dict[str, Any]:
@@ -402,14 +415,19 @@ class DebugTraceStore:
             return None
         except RecursionError as error:
             raise ValueError("Debug trace index exceeds the JSON decoder limit") from error
-        if not isinstance(data, list) or any(
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("trace_id"), str)
-            or _TRACE_ID_PATTERN.fullmatch(entry["trace_id"]) is None
-            or not isinstance(entry.get("timestamp"), str)
-            for entry in data
-        ):
+        if not isinstance(data, list):
             raise ValueError("Debug trace index has an invalid format")
+        seen: set[str] = set()
+        for entry in data:
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("trace_id"), str)
+                or _TRACE_ID_PATTERN.fullmatch(entry["trace_id"]) is None
+                or entry["trace_id"] in seen
+            ):
+                raise ValueError("Debug trace index has an invalid format")
+            seen.add(entry["trace_id"])
+            _capture_time(entry)
         return data
 
     def _write_index(self, entries: list[dict[str, Any]]) -> None:
@@ -430,7 +448,7 @@ class DebugTraceStore:
         if limit <= 0 or len(entries) <= limit:
             return entries
 
-        entries.sort(key=lambda entry: entry.get("timestamp", ""))
+        entries.sort(key=_capture_time)
         return entries[-limit:]
 
     def _remove_index_temporaries(self) -> None:

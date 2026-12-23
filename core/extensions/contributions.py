@@ -253,6 +253,9 @@ def parse_contribution(contribution_id: str, **fields: Any) -> ContributionDecla
     for key in ("action", "source"):
         value = spec.get(key)
         if value is None:
+            # Optional fields may be null in manifests. Dispatch expects each
+            # published action or source to be a validated object.
+            spec.pop(key, None)
             continue
         permitted = (
             {"operation", "params", "resource"}
@@ -272,7 +275,9 @@ def parse_contribution(contribution_id: str, **fields: Any) -> ContributionDecla
         if "resource" in value:
             _text(value["resource"], "source.resource", maximum=160)
     if spec["kind"] == "view":
-        if not isinstance(spec.get("page"), str) or not _ID.fullmatch(spec["page"]):
+        from core.extensions._declarations import _is_page_id
+
+        if not _is_page_id(spec.get("page")):
             raise ValueError("view contribution requires a local page id")
     elif "page" in spec:
         raise ValueError("only view contributions can name a page")

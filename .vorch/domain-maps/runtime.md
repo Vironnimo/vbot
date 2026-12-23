@@ -23,7 +23,7 @@ The server awaits `start_async()` so Channel construction and conversation recov
 - A pending Agent rename (Constraints) and interrupted archive operations settle before Channels and Cron start. Update verification defers archive recovery to the serving start (`archive.md` -> Recovery).
 - CommandDispatcher is ready before Cron and Channels start. Recovery installs accepted Accessor inputs before their tasks first run. Startup triggers, Auto-Resume and video recovery activate at server readiness (`activate_bootstrap`).
 - Extension Tools are applied **last**, after built-in and Sub-Agent Tools; SystemPromptManager follows them.
-- The serving lifespan starts outbound HTTP and token estimation prewarms after the ready hook freezes the heap. Standalone Runtime startup starts them after constructing the graph.
+- The serving lifespan starts outbound HTTP and token estimation prewarms after the ready hook freezes the heap. Standalone Runtime startup starts them after constructing the graph. `start_background()` ignores calls before readiness and once shutdown begins, so a delayed callback cannot restart the backup schedule.
 
 The performance monitor starts in every mode. Normal startup starts the Provider usage sampler, Recall indexing, archive retention (`archive.md`), Session space reclamation, Scratch sweeping and the Librarian (`automation/librarian.md`). The configuration backup schedule starts with the prewarms, checks every five minutes and checks again at shutdown (`database.md` -> Configuration backup).
 

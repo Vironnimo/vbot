@@ -43,6 +43,12 @@ one test Agent access. Check creating, editing and reading a file, withdrawing
 access during a Session, reopening from a notification and revoking the Device.
 Re-pairing should reuse the Computer and require fresh grants.
 
+With background access off, have a test proxy answer a native WebSocket
+upgrade with HTTP 503 and `Retry-After: 30`. Put the app in the background
+for a few seconds and return before the deadline. The link should reconnect
+automatically once the wait expires. If the app stays hidden instead, it
+should reconnect only when reopened.
+
 ## Google Play
 
 The application ID is `dev.vbot.android`. Before each new Play upload, increase

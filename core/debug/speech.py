@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from core.debug._privacy import PRIVATE_FILE_MODE, debug_directory_exists, ensure_debug_directory
-from core.debug.store import _TRACE_THREAD, _temporary_json_stem
+from core.debug.redaction import redact_error
+from core.debug.store import _TRACE_THREAD, _capture_time, _temporary_json_stem
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
 from core.utils.file_status import is_link_status, stat_or_none
@@ -75,9 +76,7 @@ class SpeechDebugCapture:
             "size_bytes": len(self.audio),
             "duration_ms": round((time.monotonic() - self.started) * 1000),
             "text": text,
-            "error": (
-                {"type": type(error).__name__, "message": str(error)} if error is not None else None
-            ),
+            "error": redact_error(error) if error is not None else None,
         }
         try:
             if not _TRACE_THREAD.hand_off(
@@ -162,7 +161,6 @@ class SpeechDebugStore:
             not isinstance(data, dict)
             or data.get("format_version") != 1
             or data.get("recording_id") != recording_id
-            or not isinstance(data.get("timestamp"), str)
             or not isinstance(data.get("media_type"), str)
             or _MEDIA_TYPE.fullmatch(data["media_type"]) is None
             or type(data.get("size_bytes")) is not int
@@ -171,6 +169,7 @@ class SpeechDebugStore:
             or not (data.get("error") is None or isinstance(data["error"], dict))
         ):
             raise ValueError("Invalid speech debug metadata")
+        _capture_time(data)
         return data
 
     def _list(self, *, inspection: bool = False) -> SpeechDebugListing:
@@ -193,7 +192,7 @@ class SpeechDebugStore:
                 _LOGGER.warning("Skipped unreadable speech debug metadata (count=%d)", unreadable)
             elif not unreadable and self._list_failures.ended("metadata"):
                 _LOGGER.info("Speech debug metadata readable again")
-        records.sort(key=lambda record: record["timestamp"], reverse=True)
+        records.sort(key=_capture_time, reverse=True)
         return SpeechDebugListing(records, unreadable)
 
     def _ensure_enabled(self) -> None:
@@ -223,6 +222,7 @@ class SpeechDebugStore:
         try:
             if not self._settings().get("enabled", False):
                 return
+            _capture_time(metadata)
             ensure_debug_directory(self._directory)
             self._check_directory()
             # Validate existing records before publishing or pruning anything.

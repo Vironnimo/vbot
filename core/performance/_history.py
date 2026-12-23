@@ -23,6 +23,7 @@ from typing import Any
 from core.performance._metrics import HistogramData
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+from core.utils.timestamps import parse_timestamp
 
 _LOGGER = get_logger("performance")
 _RETENTION_ERRORS = LoggedConditions()
@@ -104,7 +105,7 @@ def append_window(
     directory: Path, record: Mapping[str, Any], *, retention_days: int, max_bytes: int
 ) -> None:
     """Append one window line to its day file, then prune old and excess days."""
-    day = datetime.fromisoformat(record["ended_at"]).astimezone(UTC).date()
+    day = parse_timestamp(record["ended_at"]).date()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{day.isoformat()}{_FILE_SUFFIX}"
     line = json.dumps(record, separators=(",", ":"), ensure_ascii=False, sort_keys=True) + "\n"
@@ -230,11 +231,9 @@ def _day_files(directory: Path) -> list[tuple[date, Path]]:
 def _parse_window(line: bytes) -> tuple[datetime, datetime, dict[str, Any]] | None:
     try:
         record = json.loads(line.decode("utf-8"))
-        started_at = datetime.fromisoformat(record["started_at"])
-        ended_at = datetime.fromisoformat(record["ended_at"])
+        started_at = parse_timestamp(record["started_at"])
+        ended_at = parse_timestamp(record["ended_at"])
     except ValueError, TypeError, KeyError, RecursionError:
-        return None
-    if not isinstance(record, dict) or started_at.tzinfo is None or ended_at.tzinfo is None:
         return None
     if started_at > ended_at:
         record.update(_bounds(started_at, ended_at))

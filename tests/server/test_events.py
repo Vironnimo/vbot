@@ -303,15 +303,19 @@ async def _collect(events: AsyncGenerator[dict[str, Any]], count: int) -> list[A
 @pytest.mark.asyncio
 async def test_a_worker_thread_publish_wakes_the_waiting_subscriber_promptly() -> None:
     bus = ServerEventBus()
+
+    def publish() -> None:
+        scope = {"ids": ["first"]}
+        bus.publish(RESOURCE_CHANGED_EVENT, {"kind": "extensions", "scope": scope})
+        scope["ids"].append("later")
+
     with _foreign_loop_calls(asyncio.get_running_loop()) as foreign_calls:
         async with aclosing(bus.subscribe()) as events:
             consumer = asyncio.ensure_future(_collect(events, 1))
             # Let the subscriber register and block on its live queue.
             await asyncio.sleep(0.05)
             started = time.monotonic()
-            threads, errors = _run_threads(
-                [lambda: bus.publish(RUN_STARTED_SERVER_EVENT, {"run_id": "from-worker"})]
-            )
+            threads, errors = _run_threads([publish])
             done, _pending = await asyncio.wait({consumer}, timeout=5)
             elapsed = time.monotonic() - started
             for thread in threads:
@@ -322,8 +326,8 @@ async def test_a_worker_thread_publish_wakes_the_waiting_subscriber_promptly() -
     assert done, "the subscriber was not woken by the worker-thread publish"
 
     [event] = consumer.result()
-    assert event["type"] == RUN_STARTED_SERVER_EVENT
-    assert event["payload"] == {"run_id": "from-worker"}
+    assert event["type"] == RESOURCE_CHANGED_EVENT
+    assert event["payload"] == {"kind": "extensions", "scope": {"ids": ["first"]}}
     assert event["sequence"] == 1
     # The handoff wakes the idle loop instead of waiting for its next wake-up.
     assert elapsed < 2

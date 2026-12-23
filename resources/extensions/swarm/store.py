@@ -481,7 +481,7 @@ class SwarmStore:
         """
         unchanged = await self._database.read(
             lambda connection: _unchanged_automatic_delivery(
-                connection, swarm_id, participant_id, expected_epoch, boundary, wake_only
+                connection, swarm_id, participant_id, expected_epoch, boundary, wake_only, announce
             )
         )
         if unchanged is not None:

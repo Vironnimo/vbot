@@ -477,7 +477,12 @@ class TelegramChannelAdapter(ChannelAdapter):
     ) -> TelegramReceipt:
         receipt = await self._transport.perform(action, on_confirmed=on_confirmed)
         if not receipt.error and action.action in ("edit", "delete"):
-            self._recent_checklists.pop((str(action.chat_id), str(action.message_id)), None)
+            # A queued tap can still carry the old checklist after a replacement.
+            # Remember even an empty keyboard so the tap cannot restore it.
+            self._remember_checklist(
+                (str(action.chat_id), str(action.message_id)),
+                tuple(tuple(row) for row in action.buttons or ()),
+            )
         return receipt
 
     @override
@@ -871,7 +876,19 @@ class TelegramChannelAdapter(ChannelAdapter):
         prefix = data.partition(":")[0]
         snapshot = event.buttons
         recent = self._recent_checklists.get(key, snapshot)
-        if recent is not None and recent != snapshot and same_checklist(recent, snapshot):
+        has_items = any(
+            button.data.startswith(f"{CHECKLIST_PREFIX}:") for row in snapshot for button in row
+        )
+        if (
+            prefix in (CHECKLIST_PREFIX, RUN_TRIGGER_PREFIX)
+            and has_items
+            and recent is not None
+            and recent != snapshot
+        ):
+            if not same_checklist(recent, snapshot):
+                with contextlib.suppress(ChannelError):
+                    await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
+                return
             event = replace(event, buttons=recent)
 
         if prefix == RUN_TRIGGER_PREFIX:
@@ -912,11 +929,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             if close_keyboard:
                 # Done can be the first tap. Block an already queued item tap
                 # even when no previous edit created a cache entry.
-                if key in self._recent_checklists or any(
-                    button.data.startswith(f"{CHECKLIST_PREFIX}:")
-                    for row in snapshot
-                    for button in row
-                ):
+                if has_items:
                     self._remember_checklist(key, None)
                 with contextlib.suppress(ChannelError):
                     await responder.edit(buttons=[])

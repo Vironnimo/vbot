@@ -20,4 +20,6 @@ The map binds each Agent id to its persisted creation timestamp. The roster excl
 
 ## Cancellation
 
+Registry listeners run synchronously. A failure or cancellation raised by one listener cannot interrupt the lifecycle operation or suppress later listeners.
+
 Cancellation waits for an admitted registration or removal write to settle and publishes any completed change before propagating. A cancelled connection keeps its saved identity offline and closes any replaced connection. The `disconnected` event identifies the link that ended. Listeners reading the registry during that event already see the newly saved offline registration. The server's lifespan bridges registry lifecycle events to the shared event bus, including changes completed after request cancellation.

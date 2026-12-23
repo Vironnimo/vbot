@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import sys
@@ -217,7 +218,9 @@ class ServerEventBus:
         """
         if event_type not in ALLOWED_SERVER_EVENT_TYPES:
             raise ValueError(f"unsupported server event type: {event_type}")
-        payload = dict(payload or {})
+        # Snapshot nested values before handing off to the loop. Publishers
+        # may reuse them while replay and cached frames still refer to this event.
+        payload = copy.deepcopy(payload) if payload else {}
         loop = self._loop
         if loop is None or _running_loop() is loop:
             self._publish_on_loop(event_type, payload)

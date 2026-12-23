@@ -36,7 +36,11 @@ class VBotApplication : Application() {
         private set
     private val main = Handler(Looper.getMainLooper())
     private val reconnect = Runnable { connect() }
-    private val pauseLink = Runnable { if (activity == null && service == null) detach() }
+    private val pauseLink = Runnable {
+        // A failed link is already detached. Keep its retry timer so reopening
+        // during Retry-After cannot strand the app. connect() rechecks visibility.
+        if (activity == null && service == null && link != null) detach()
+    }
     private val changes = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             main.post {
@@ -123,7 +127,7 @@ class VBotApplication : Application() {
 
     internal fun serviceStopped() {
         service = null
-        if (activity == null) detach()
+        pauseLink.run()
         activity?.statusChanged()
     }
 

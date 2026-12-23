@@ -266,6 +266,11 @@ def test_listing_returns_complete_recordings_newest_first(
         (tmp_path / f"{recording_id}{TRACE_SUFFIX}").write_text("{}", encoding="utf-8")
     (tmp_path / f"perf_000000000003{SUMMARY_SUFFIX}").write_text("{broken", encoding="utf-8")
     _write_summary(tmp_path, "perf_000000000004", 4)
+    invalid = _write_summary(tmp_path, "perf_000000000006", 6)
+    invalid.write_text(
+        invalid.read_text(encoding="utf-8").replace("+00:00", "+01:72"), encoding="utf-8"
+    )
+    (tmp_path / f"perf_000000000006{TRACE_SUFFIX}").write_text("{}", encoding="utf-8")
     bad_summary = tmp_path / f"perf_000000000005{SUMMARY_SUFFIX}"
     bad_summary.write_text("decoder-limit", encoding="utf-8")
     load = json.loads

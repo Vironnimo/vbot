@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.channels import ChannelConfigError, ChecklistItem, checklist_keyboard
+from core.channels._telegram_actions import TelegramAction
 from core.channels.adapter import FileData, RunButtonBinding, bound_run_callback_data
 from core.channels.telegram import TELEGRAM_MESSAGE_LIMIT
 from core.extensions import (
@@ -207,6 +208,41 @@ async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
         chat_id=12345, message_id=779, reply_markup=None
     )
     assert bot.answer_callback_query.await_args.kwargs["show_alert"]
+    # A confirmed replacement also supersedes a checklist that was never toggled.
+    await adapter.perform(
+        TelegramAction(
+            action="edit",
+            chat_id=12345,
+            message_id=780,
+            buttons=[[InteractionButton("Next", "run:next")]],
+        ),
+        on_confirmed=AsyncMock(),
+    )
+    bot.edit_message_reply_markup.reset_mock()
+    run_tap.reset_mock()
+    for data in (milk, keyboard[2][0].data):
+        await adapter._handle_callback_query(
+            make_callback_update(
+                data=data, inline_keyboard=snapshot, callback_id=f"old-{data}", message_id=780
+            ),
+            None,
+        )
+        assert bot.answer_callback_query.await_args.kwargs["show_alert"]
+    run_tap.assert_not_awaited()
+    bot.edit_message_reply_markup.assert_not_awaited()
+    await adapter._handle_callback_query(
+        make_callback_update(
+            data="run:next",
+            inline_keyboard=[[SimpleNamespace(text="Next", callback_data="run:next")]],
+            callback_id="new",
+            message_id=780,
+        ),
+        None,
+    )
+    run_tap.assert_awaited_once()
+    bot.edit_message_reply_markup.assert_awaited_once_with(
+        chat_id=12345, message_id=780, reply_markup=None
+    )
     await adapter.stop()
 
 

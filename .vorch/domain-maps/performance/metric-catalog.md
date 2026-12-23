@@ -25,6 +25,8 @@ Tracks (one Perfetto process each, only inside a Recording; histograms ignore th
 
 ## External histograms and client reports
 
+Client histograms must have distinct bucket indexes, extremes in the first and last occupied buckets and a sum achievable after counting each extreme. Validation allows floating-point rounding in the browser's logarithms and running sum.
+
 - `merge_histogram(metric, histogram)` adds durations measured outside the process, already sorted into this module's buckets: `ExternalHistogram(count, total_ms, min_ms, max_ms, buckets)` maps a bucket index (`bucket_index`: 10% log steps from 0.01 ms to one hour, 0 for underflow, 208 for overflow) to its count and raises `ValueError` when the data cannot come from such observations. It has no track and no span.
 - Client-reported names are fixed server-side sets or derived from contract registries (`resource_changed` kinds, registered RPC methods, fixed page reasons), so a client cannot grow the metric set.
 - A client report lands at once: its histograms enter the snapshot, the current History Window and an active Recording when it arrives, even though they were measured over the minute before. Browser durations use the browser's clock and include its connection queue, so `webui.rpc` minus `rpc.<method>` approximates network and queueing time. The wave attribution is a time heuristic: an RPC the user started within 250 ms of an invalidation counts too, and overlapping invalidations credit only the latest one.
