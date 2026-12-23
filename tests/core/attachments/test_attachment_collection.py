@@ -211,7 +211,9 @@ async def test_retained_history_roots_keep_their_attachments(
             source.address,
             "input",
             request_hash="original",
-            payload={"content": f"Read {record.file_path}" if root.endswith("-path") else "queued"},
+            payload={}
+            if root == "queued-carrier"
+            else {"content": f"Read {record.file_path}" if root.endswith("-path") else "queued"},
             queue_id="queue",
             attachment_ids=(record.id,) if root in {"queued", "started"} else (),
             fallback_input=ChatMessage.user(record.file_path) if root == "queued-carrier" else None,
