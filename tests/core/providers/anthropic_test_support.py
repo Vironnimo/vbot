@@ -129,7 +129,7 @@ THINKING_BLOCK = {
     "signature": "opaque-current-turn",
 }
 
-CANONICAL_MESSAGES_WITH_TOOL_LOOP = [
+CANONICAL_MESSAGES_WITH_TOOL_LOOP: list[dict[str, Any]] = [
     {"role": "system", "model": f"anthropic/{MODEL_ID}", "content": "You are helpful."},
     {"role": "user", "content": "Weather?"},
     {

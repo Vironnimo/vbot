@@ -531,13 +531,22 @@ def test_zen_snapshot_serves_models_only_on_admitted_connections(
 
 
 @pytest.mark.parametrize("provider_id", ["anthropic", "opencode-zen"])
-def test_fable_5_2_uses_lowest_effort_and_omits_sampling(
-    registry: ModelRegistry, provider_id: str
+@pytest.mark.parametrize("model_id", ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
+def test_mandatory_claude_models_use_lowest_effort_and_omit_sampling(
+    registry: ModelRegistry, provider_id: str, model_id: str
 ) -> None:
-    wire = _wire_profile(registry, provider_id, "claude-fable-5-2")
+    model = registry.get(provider_id, model_id)
+    wire = _wire_profile(registry, provider_id, model_id)
 
     assert wire.protocol == "messages"
+    assert wire.reasoning.ladder == ("low", "medium", "high", "xhigh", "max")
     assert wire.reasoning.plan("none").effort_level == "low"
+    assert (model.context_window, model.max_output_tokens) == (1_000_000, 128_000)
+    assert model.capabilities.tools
+    assert set(model.capabilities.input_modalities) == {"text", "image", "pdf"}
+    if model_id != "claude-fable-5-2":
+        assert model.capabilities.json_mode
+        assert wire.reasoning.effort_updates
     for parameter in ("temperature", "top_p", "top_k"):
         assert wire.request.parameters[parameter].mode == "drop"
 

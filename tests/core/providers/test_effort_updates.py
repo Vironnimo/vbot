@@ -23,6 +23,7 @@ from core.providers.effort_updates import (
 )
 
 from . import anthropic_test_support as anthropic
+from . import opencode_zen_test_support as zen
 from . import wire_paths_test_support as paths
 
 _LEVELS = {"low": "low", "medium": "medium", "high": "high"}
@@ -120,7 +121,24 @@ def _wire_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "mid-conversation-output-config-2026-07-01",
                 id=model_id,
             )
-            for model_id in ("claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2")
+            for model_id in (
+                "claude-opus-5-5",
+                "claude-fable-5-2",
+                "claude-mythos-5-2",
+                "claude-opus-5-6",
+            )
+        ),
+        pytest.param(
+            replace(
+                paths.MESSAGES,
+                adapter=zen.zen_adapter,
+                url=zen.MESSAGES_URL,
+                model_id="claude-sonnet-5-6",
+            ),
+            {"role": "system", "content": [], "output_config": {"effort": "high"}},
+            ("output_config", "effort"),
+            "mid-conversation-output-config-2026-07-01",
+            id="zen-claude-sonnet-5-6",
         ),
         pytest.param(
             paths.PLATFORM,

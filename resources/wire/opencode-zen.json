@@ -244,6 +244,11 @@
       "note": "Zen forwards Messages to Anthropic, where these adaptive-only Models reject thinking type disabled (resources/wire/anthropic.json), so effort none sends no thinking field."
     },
     {
+      "when": {"ids": ["claude-opus-5-6", "claude-sonnet-5-6"]},
+      "set": {"reasoning": {"effort_updates": true}},
+      "note": "Zen lists per-message effort for both Claude 5.6 Models. Their Messages route accepted the update with a signed history on 2026-12-23."
+    },
+    {
       "when": {"ids": ["claude-haiku-5-5", "claude-fable-5-2"]},
       "set": {
         "request": {
@@ -283,6 +288,20 @@
         "date": "2026-10-03",
         "connections": ["api-key"],
         "evidence": "scripts/verify_wire_profile.py: send, stream, effort:none, effort:low, effort:medium, effort:high, effort:xhigh, sampling, tool_replay, replay, image"
+      }
+    },
+    "claude-opus-5-6": {
+      "verified": {
+        "date": "2026-12-23",
+        "connections": ["api-key"],
+        "evidence": "scripts/verify_wire_profile.py: send, stream, effort:low, effort:medium, effort:high, effort:xhigh, effort:max, effort:none, sampling, tool_replay, replay, image"
+      }
+    },
+    "claude-sonnet-5-6": {
+      "verified": {
+        "date": "2026-12-23",
+        "connections": ["api-key"],
+        "evidence": "scripts/verify_wire_profile.py: send, stream, effort:low, effort:medium, effort:high, effort:xhigh, effort:max, effort:none, sampling, tool_replay, replay, image"
       }
     },
     "claude-haiku-4-5": {

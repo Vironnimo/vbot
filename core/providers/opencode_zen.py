@@ -264,6 +264,12 @@ class OpenCodeZenAdapter(OpenCodeSessionRouting, OpenAIAdapter):
         return self.wire_profile(model_id).protocol
 
     @override
+    def effort_updates(self, model_id: str) -> bool:
+        if self.wire_profile(model_id).protocol == "messages":
+            return self._messages.effort_updates(model_id)
+        return super().effort_updates(model_id)
+
+    @override
     def estimate_request_input_tokens(
         self,
         messages: Sequence[Mapping[str, Any]],

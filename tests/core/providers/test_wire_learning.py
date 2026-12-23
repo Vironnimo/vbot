@@ -737,6 +737,44 @@ async def test_a_rejected_output_allowance_goes_out_again_within_the_stated_room
     assert [_sent(call.request, ("max_tokens",)) for call in route.calls] == expected
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.asyncio
+async def test_thinking_prefix_repair_is_local_to_the_rejected_request(streaming: bool) -> None:
+    path = replace(paths.MESSAGES, model_id="claude-sonnet-5-6")
+    if streaming:
+        path = path.streaming(
+            lambda: anthropic.sse_response(
+                anthropic.sse({"type": "message_delta", "delta": {"stop_reason": "end_turn"}})
+            )
+        )
+    rejection = _error("messages.1.content.0: The block is bound to a different conversation.")
+    messages = anthropic.CANONICAL_MESSAGES_WITH_TOOL_LOOP
+    kwargs = {"thinking_effort": "high", "tools": anthropic.SAMPLE_TOOLS}
+    async with path.adapter() as adapter:
+        with respx.mock, caller_owns_retries():
+            route = respx.post(path.url).mock(
+                side_effect=[_rejection(400, rejection), path.success(), path.success()]
+            )
+            await paths.request(adapter, path, kwargs, messages)
+            await paths.request(adapter, path, kwargs, messages)
+
+    first, retry, later = [request_json(call.request) for call in route.calls]
+    assert first == later
+    assert first["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert first["messages"][1]["content"][0] == anthropic.THINKING_BLOCK
+    assert retry == {
+        **first,
+        "thinking": {
+            **first["thinking"],
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        },
+    }
+    assert set(route.calls[1].request.headers["anthropic-beta"].split(",")) == {
+        "mid-conversation-output-config-2026-07-01",
+        "thinking-binding-controls-2026-08-01",
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_stated_window_without_a_count_halves_a_kept_output_allowance() -> None:
     path = replace(paths.CHAT, adapter=_near_window_ceiling_adapter)
@@ -809,6 +847,20 @@ async def test_a_stated_window_without_a_count_halves_a_kept_output_allowance() 
             ProviderError,
             1,
             id="effort-value-not-named",
+        ),
+        pytest.param(
+            replace(paths.MESSAGES, model_id="claude-opus-5-6"),
+            {
+                "thinking": {
+                    "type": "adaptive",
+                    "block_binding": {"prefix_mismatch_behavior": "error"},
+                }
+            },
+            400,
+            _error("The block is bound to a different conversation."),
+            ProviderError,
+            1,
+            id="explicit-binding-policy",
         ),
         pytest.param(
             paths.MESSAGES,
