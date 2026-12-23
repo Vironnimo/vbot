@@ -409,14 +409,13 @@ def plan_refresh(
             )
         if batch is None:  # Only a stale cursor yields no batch; a full read has none.
             continue
-        if (batch.cursor.generation_id, batch.cursor.history_revision) != version:
-            # The selection authorized this generation and history, not a
-            # replacement at the same address (which may be Recall-hidden).
-            # A later search or indexing pass will select its current version.
-            # Keep existing vectors for the next diff; candidate_refs rejects
-            # any index stamp that differs from the selected version.
-            continue
-        changes.append(_session_passages(session_id, previous, batch, incremental=incremental))
+        # The selection authorized only this generation and history. A replacement
+        # may be Recall-hidden. Keep its old vectors for the next diff until a
+        # later selection authorizes it (candidate_refs rejects stale stamps).
+        if (batch.cursor.generation_id, batch.cursor.history_revision) == version:
+            changes.append(_session_passages(session_id, previous, batch, incremental=incremental))
+        # Don't hold two Sessions' full histories while loading the next batch.
+        del batch
     if recheck_live and pruned:
         # Search selects its candidates before reading index stamps. Another
         # refresh may have added live Sessions after that selection.

@@ -320,7 +320,7 @@ def test_upload_limit_rejects_before_storing(tmp_path: Path) -> None:
 async def test_blocked_rolled_upload_leaves_other_transfers_and_http_workers_available(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    large = b"a" * (UPLOAD_READ_CHUNK_SIZE_BYTES + 1)
+    large = b"a" * UPLOAD_READ_CHUNK_SIZE_BYTES + b"last"
     store = AttachmentStore(tmp_path / "data", max_size_bytes=len(large))
     app = create_app(runtime=ServerStubRuntime(tmp_path / "data", attachment_store=store))
     loop = asyncio.get_running_loop()
@@ -365,6 +365,8 @@ async def test_blocked_rolled_upload_leaves_other_transfers_and_http_workers_ava
             release.set()
             result = await slow
         assert result.status_code == 200 and result.json()["size_bytes"] == len(large)
+        served = await client.get(f"/api/attachments/{result.json()['attachment_id']}")
+        assert served.content == large
 
 
 def test_attachment_ticket_can_only_publish_once_and_recovers_the_original_result(

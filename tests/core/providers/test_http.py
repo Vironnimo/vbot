@@ -696,8 +696,10 @@ async def test_iter_sse_events_keeps_unicode_line_separators_inside_json_data(
         b"\xbb",
         b"\xbf" + f"data: {payload}\r".encode(),
         *boundary,
-        b": keepalive\n",
-        b"data: [DONE]\n\n",
+        b":   keepalive\n",
+        b"data:  [DO",
+        b"N",
+        b"E]\n\n",
     )
 
     events = [event async for event in iter_sse_events(response)]

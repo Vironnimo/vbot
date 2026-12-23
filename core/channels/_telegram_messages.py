@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any, TypeGuard
 
 from core.channels._message_chunks import split_message
+from core.channels._message_chunks import utf16_length as _utf16_length
 from core.channels.config import ChannelConfigError
 
 TELEGRAM_MESSAGE_LIMIT = 4096
@@ -28,10 +29,6 @@ def _utf16_units(character: str) -> int:
     # Astral-plane characters encode as a UTF-16 surrogate pair (2 units); everything in
     # the Basic Multilingual Plane is a single unit. Telegram counts in these units.
     return 2 if ord(character) > 0xFFFF else 1
-
-
-def _utf16_length(text: str) -> int:
-    return sum(_utf16_units(character) for character in text)
 
 
 def _normalize_optional_message(message: str | None) -> str | None:

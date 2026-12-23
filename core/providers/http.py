@@ -1067,9 +1067,12 @@ class _StreamLineDecoder:
         if len(parts) == 1:
             self._partial.append(parts[0])
             return []
-        lines = ["".join(self._partial) + parts[0], *parts[1:-1]]
+        if self._partial:
+            self._partial.append(parts[0])
+            parts[0] = "".join(self._partial)
         self._partial = [parts[-1]] if parts[-1] else []
-        return lines
+        parts.pop()
+        return parts
 
     def flush(self) -> list[str]:
         remainder = "".join(self._partial)
@@ -1108,6 +1111,15 @@ async def iter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
         yield line
 
 
+_SSE_NON_SPACE = re.compile(r"[^ ]")
+
+
+def _sse_value(line: str, start: int) -> str:
+    """Skip ASCII spaces after the colon before slicing a potentially large value."""
+    first = _SSE_NON_SPACE.search(line, start)
+    return line[first.start() :] if first else ""
+
+
 async def iter_sse_events(response: httpx.Response) -> AsyncIterator[SSEEvent]:
     """Yield framed Server-Sent Event data payloads and transport comments.
 
@@ -1126,10 +1138,10 @@ async def iter_sse_events(response: httpx.Response) -> AsyncIterator[SSEEvent]:
                 data_parts = []
             continue
         if line.startswith(":"):
-            yield SSEEvent(comment=line[1:].lstrip(" "))
+            yield SSEEvent(comment=_sse_value(line, 1))
             continue
         if line.startswith("data:"):
-            data_parts.append(line[len("data:") :].lstrip(" "))
+            data_parts.append(_sse_value(line, len("data:")))
 
     if data_parts:
         yield SSEEvent(data="\n".join(data_parts))

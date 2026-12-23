@@ -899,8 +899,8 @@ def page(
 ) -> ArchiveEntryPage:
     """One page of entries, newest first, after ``cursor``.
 
-    A Project or Agent filter walks ``archive_entries_by_scope``, every other
-    page ``archive_entries_by_archived``.
+    Scope and kind filters have dedicated indexes alongside the global
+    archive order.
     """
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError("invalid archive page limit")
@@ -1082,8 +1082,10 @@ def identity_agent_entry_ids(connection: sqlite3.Connection, agent_id: str) -> t
 
 def newest_entry_id(connection: sqlite3.Connection, kind: str, subject_id: str) -> str | None:
     """The newest entry archiving ``subject_id`` as ``kind``, or ``None``."""
+    # Otherwise SQLite may walk every entry of this kind in date order for a missing subject.
     row = connection.execute(
-        "SELECT entry_id FROM archive_entries WHERE kind = ? AND subject_id = ? "
+        "SELECT entry_id FROM archive_entries INDEXED BY archive_entries_by_subject "
+        "WHERE kind = ? AND subject_id = ? "
         "ORDER BY archived_at DESC, entry_id DESC LIMIT 1",
         (kind, subject_id),
     ).fetchone()

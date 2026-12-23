@@ -393,6 +393,7 @@ async def test_send_errors_name_no_telegram_chat_id(
 def test_messages_split_by_telegram_utf16_length_without_breaking_characters() -> None:
     # "😀" is one code point but two UTF-16 units, so four units hold two of them.
     assert split_telegram_message("😀" * 8, max_chars=4) == ["😀😀"] * 4
+    assert split_telegram_message("a\ud800😀b\udc00", max_chars=4) == ["a\ud800😀", "b\udc00"]
     # An odd budget rounds down instead of cutting a surrogate pair in half.
     message = "a😀b😀c"
     chunks = split_telegram_message(message, max_chars=3)

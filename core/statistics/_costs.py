@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from core.models.pricing import TokenPricing
@@ -100,21 +100,11 @@ def _price_calls(
     records: str,
     changes: RollupChanges,
 ) -> None:
-    condition = " AND c.priced = 0" if only_unpriced else ""
-    cursor = connection.execute(
-        f"""
-        SELECT c.session_key, c.seq, r.run_id, c.priced, c.cost_json, c.reported_cost_usd,
-            c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_read_present,
-            c.cache_write_tokens, c.cache_write_present, c.reasoning_tokens,
-            c.reasoning_present, c.price_estimated
-        FROM {table} c
-        LEFT JOIN {records} r ON r.session_key = c.session_key AND r.seq = c.seq
-        WHERE c.model_key = ? AND c.retrospective = 1{condition}
-        """,
-        (model,),
+    rows = _pricing_rows(
+        connection, model, only_unpriced=only_unpriced, table=table, records=records
     )
     updates: list[tuple[Any, ...]] = []
-    for row in cursor.fetchall():
+    for row in rows:
         cost = PricingInputs(
             reported_cost_usd=row[5],
             input_tokens=row[6],
@@ -144,6 +134,34 @@ def _price_calls(
             _write_prices(connection, updates, table=table)
             updates = []
     _write_prices(connection, updates, table=table)
+
+
+def _pricing_rows(
+    connection: sqlite3.Connection, model: str, *, only_unpriced: bool, table: str, records: str
+) -> Iterator[tuple[Any, ...]]:
+    """Finish each SELECT before updates can remove rows from the unpriced index."""
+    condition = " AND c.priced = 0" if only_unpriced else ""
+    query = f"""
+        SELECT c.session_key, c.seq, r.run_id, c.priced, c.cost_json, c.reported_cost_usd,
+            c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_read_present,
+            c.cache_write_tokens, c.cache_write_present, c.reasoning_tokens,
+            c.reasoning_present, c.price_estimated
+        FROM {table} c
+        LEFT JOIN {records} r ON r.session_key = c.session_key AND r.seq = c.seq
+        WHERE c.model_key = ? AND c.retrospective = 1{condition}
+        """
+    after: tuple[int, ...] = ()
+    while True:
+        boundary = " AND (c.session_key, c.seq) > (?, ?)" if after else ""
+        rows = connection.execute(
+            query + boundary + " ORDER BY c.session_key, c.seq LIMIT ?",
+            (model, *after, _PRICING_BATCH),
+        ).fetchall()
+        yield from rows
+        if len(rows) < _PRICING_BATCH:
+            return
+        after = (rows[-1][0], rows[-1][1])
+        del rows
 
 
 def _write_prices(

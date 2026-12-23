@@ -207,9 +207,9 @@ class _LedgerRebuild:
     """Project a whole ledger into the emptied usage tables, one batch per page.
 
     A rebuild recomputes every aggregate, so it retains no prior contributions
-    and marks no Runs. Units and call sequences stay in memory instead of
-    being looked up per call, and sequences count up from 1 like the table's
-    own row ids. A call that changed while the pages were read comes back on
+    and marks no Runs. Units stay in memory, but a page looks up existing
+    sequences together by call id. New sequences count up from 1 like the
+    table's row ids. A call that changed while the pages were read comes back on
     a later page and replaces its stored rows, keeping its sequence, like the
     per-call path.
     """
@@ -218,19 +218,31 @@ class _LedgerRebuild:
         self._connection = connection
         # Unit address -> [unit key, current title].
         self._units: dict[tuple[str, ...], list[Any]] = {}
-        # Call id -> (sequence, unit key) of its stored rows.
-        self._calls: dict[str, tuple[int, int]] = {}
+        self._next_seq = 1
 
     def project(self, records: tuple[UsageRecord, ...]) -> None:
         connection = self._connection
+        prior_calls: dict[str, tuple[int, int]] = {}
+        if self._next_seq > 1 and records:
+            ids = tuple(record.id for record in records)
+            placeholders = ", ".join("?" for _ in ids)
+            prior_calls = {
+                call_id: (seq, unit_key)
+                for call_id, seq, unit_key in connection.execute(
+                    "SELECT call_id, seq, session_key FROM stat_usage_records "
+                    f"WHERE call_id IN ({placeholders})",
+                    ids,
+                )
+            }
         new_records: list[tuple[Any, ...]] = []
         calls: list[tuple[Any, ...]] = []
         for record in records:
             unit_key = self._unit_key(record)
             instant = timestamp_instant(record.timestamp)
-            prior = self._calls.get(record.id)
+            prior = prior_calls.get(record.id)
             if prior is None:
-                seq = len(self._calls) + 1
+                seq = self._next_seq
+                self._next_seq += 1
                 new_records.append((seq, *_record_values(record, unit_key, instant)))
             else:
                 # A page never repeats a call, so its earlier rows are stored.
@@ -240,7 +252,6 @@ class _LedgerRebuild:
                     (prior[1], seq),
                 )
                 connection.execute(_UPSERT_RECORD, _record_values(record, unit_key, instant))
-            self._calls[record.id] = (seq, unit_key)
             calls.extend(_call_rows(record, unit_key, seq, instant))
         connection.executemany(_INSERT_RECORD, new_records)
         connection.executemany(_INSERT_CALL, calls)
