@@ -16,6 +16,9 @@
   let status = $state('all');
   let provider = $state('');
   let visible = $derived(filterTraces(traces, query, status, provider));
+  const durationFormat = new Intl.NumberFormat(activeLocaleTag(), {
+    maximumFractionDigits: 1,
+  });
   let providers = $derived(
     [...new Set([provider, ...traces.map((trace) => trace.provider_id)])]
       .filter((item) => typeof item === 'string' && item)
@@ -51,9 +54,7 @@
     );
   }
   function duration(value) {
-    return value == null
-      ? '—'
-      : `${new Intl.NumberFormat(activeLocaleTag(), { maximumFractionDigits: 1 }).format(value / 1000)} s`;
+    return value == null ? '—' : `${durationFormat.format(value / 1000)} s`;
   }
 </script>
 
