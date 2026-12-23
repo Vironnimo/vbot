@@ -911,9 +911,8 @@ export function readLogFile(file, options = {}) {
   return rpc('log.read', { file }, options);
 }
 
-// Reads the page of entries that start before byte offset `before` (a result's
-// `next_before`); an older page has no stream cursor.
-export function readOlderLogEntries(file, before, options = {}) {
+// Anchor the offset to the file that supplied the newest page.
+export function readOlderLogEntries(file, before, { cursor, ...options } = {}) {
   requireNonEmptyString(
     file,
     'Log file must be a non-empty string',
@@ -921,7 +920,7 @@ export function readOlderLogEntries(file, before, options = {}) {
   );
   requirePositiveInteger(before, 'Log offset', 'log.read');
 
-  return rpc('log.read', { file, before }, options);
+  return rpc('log.read', { file, before, cursor }, options);
 }
 
 export function listClients(options = {}) {

@@ -787,6 +787,7 @@ describe('LogsView', () => {
     expect(readOlderLogEntriesMock).toHaveBeenCalledWith(
       '2026-05-11',
       newest.offset,
+      { cursor: 'cursor-older' },
     );
     expect(document.body.textContent).toContain(t('logs.olderError'));
 
@@ -797,6 +798,22 @@ describe('LogsView', () => {
     // The file start is shown: nothing older to load, no error left.
     expect(buttonByText(t('logs.loadOlder'))).toBeNull();
     expect(buttonByText(t('common.retry'))).toBeNull();
+
+    streamConnections[0].emitEvent({
+      file: '2026-05-11',
+      type: 'reset',
+      next_before: newest.offset,
+      cursor: 'cursor-replaced',
+      entries: [newest],
+    });
+    flushSync();
+    buttonByText(t('logs.loadOlder')).click();
+    await waitForCondition(() => logEntryMessages().includes('Older page'));
+    expect(readOlderLogEntriesMock).toHaveBeenLastCalledWith(
+      '2026-05-11',
+      newest.offset,
+      { cursor: 'cursor-replaced' },
+    );
 
     // A search with no hits still explains when older rows cannot be loaded.
     setSearch('never matches');

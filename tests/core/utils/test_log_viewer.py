@@ -740,6 +740,7 @@ async def test_subscribe_tails_only_the_open_entry_and_the_appended_bytes(
 async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
+    monkeypatch.setattr(log_reader_module, "LOG_PAGE_ENTRIES", 2)
     live = _LiveFile(tmp_path, monkeypatch, _text(_line(0, "Ready"), _line(1, "Serving")))
     stream = await live.subscribe()
 
@@ -775,13 +776,19 @@ async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
 
     try:
         event = await live.next_after(stream, rewrite)
+        expected = parse_log_entries(live.path.read_bytes().decode("utf-8"))
+        assert event["type"] == "reset"
+        assert event["entries"] == expected[-2:]
+        if len(expected) > 2:
+            older = await live.viewer.read_file(
+                live.path.name, before=event["next_before"], cursor=event["cursor"]
+            )
+            assert older["entries"] == expected[:-2]
+        else:
+            assert event["next_before"] is None
     finally:
         await stream.aclose()
         await live.viewer.aclose()
-
-    assert event["type"] == "reset"
-    assert event["next_before"] is None
-    assert event["entries"] == parse_log_entries(live.path.read_bytes().decode("utf-8"))
 
 
 @pytest.mark.asyncio

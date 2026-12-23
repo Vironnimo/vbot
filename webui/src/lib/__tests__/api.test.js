@@ -416,8 +416,9 @@ describe('RPC wrappers', () => {
     ],
     [
       'log.read',
-      (o) => api.readOlderLogEntries('2026-05-11', 4096, o),
-      { file: '2026-05-11', before: 4096 },
+      (o) =>
+        api.readOlderLogEntries('2026-05-11', 4096, { ...o, cursor: 'first' }),
+      { file: '2026-05-11', before: 4096, cursor: 'first' },
     ],
     [
       'chat.queue_list',

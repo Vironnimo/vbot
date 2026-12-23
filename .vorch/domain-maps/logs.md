@@ -18,7 +18,7 @@ The logs subsystem exposes server log files from `<data_dir>/logs/` for inspecti
   - `message: string`
   - `continuation: string` - multiline tail such as stack traces
   - `raw: string` - the source line(s) verbatim (continuation rows joined with `\n`), so an accessor can copy an entry exactly as written to the file; `message`/`level` are derived/normalized, `raw` is not
-- Live stream `reset`: `{ type: "reset", file: string, entries: ParsedLogEntry[], next_before: int | null }` - replaces the reader's entries with the newest page.
+- Live stream `reset`: `{ type: "reset", file: string, entries: ParsedLogEntry[], next_before: int | null, cursor?: string }` - replaces the reader's entries with the newest page and supplies its cursor when older pages exist.
 - Live stream `append`: `{ type: "append", file: string, from_offset: int, entries: ParsedLogEntry[] }` - the reader drops its entries with `offset >= from_offset` (the last entry, which was still open: a partial line or a traceback being written), then appends `entries`.
 - Live stream catalog event: `{ type: "catalog", file: string, files: string[], default_file: string | null }`
 - Server transport keepalive: `{ type: "heartbeat", timestamp: string }` after 25 seconds without a delivered frame. It has no file, cursor, entries, or sequence and must not change the log projection; it is not a `LogViewer.subscribe()` data event.
@@ -36,7 +36,7 @@ The logs subsystem exposes server log files from `<data_dir>/logs/` for inspecti
 - Server transport
   - `GET /ws/logs?file=<name>&cursor=<cursor>` - streams append/reset events for the selected file plus catalog events when the directory's daily file list changes; with a cursor it first replays what changed since that `log.read` (a `reset` with the newest page when the file no longer starts with what the read covered). Without a cursor the stream starts at the file's current end. Invalid file name, missing file or malformed cursor -> close code `1008`. When the file's watcher stops unexpectedly the stream ends and the socket closes with `1011`; the WebUI's reconnect then reads again and resubscribes to a fresh watcher. A stream file read that fails with another `OSError` (a share lock or virus scanner while the stream starts or resyncs) closes the socket with `1011` too and logs one WARNING without traceback.
 - WebUI
-  - `listLogs()` / `readLogFile()` / `readOlderLogEntries(file, before)` / `subscribeLogEvents()` in `webui/src/lib/api.js`
+  - `listLogs()` / `readLogFile()` / `readOlderLogEntries(file, before, { cursor })` / `subscribeLogEvents()` in `webui/src/lib/api.js`
   - `webui/src/lib/logsView.js` owns the bounded entry window (`logs/webui-tab.md`), paging, and client-side selection/filter/search/sort helpers
   - `webui/src/components/LogsView.svelte` renders the tab and reconnects its dedicated log stream using the latest read cursor
 
