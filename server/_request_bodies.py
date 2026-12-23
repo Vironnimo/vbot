@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable
+from io import SEEK_END, BytesIO
 from json import JSONDecodeError, loads
 from typing import Any, override
 
@@ -64,9 +65,20 @@ class _TransferUploadFile(UploadFile):
         else:
             await self._worker.run(self.file.seek, offset)
 
-    async def combine_reads(self, chunks: list[bytes]) -> bytes:
-        """Assemble a multi-chunk upload on its transfer worker."""
-        return await self._worker.run(b"".join, chunks)
+    async def read_into(self, buffer: BytesIO, size: int) -> int:
+        """Keep each disk read and the growing upload buffer on the transfer worker."""
+
+        def copy_chunk() -> int:
+            return buffer.write(self.file.read(size))
+
+        if self._in_memory:
+            return copy_chunk()
+        return await self._worker.run(copy_chunk)
+
+    async def finish_reads(self, buffer: BytesIO) -> bytes:
+        if self._in_memory:
+            return buffer.getvalue()
+        return await self._worker.run(buffer.getvalue)
 
     @override
     async def close(self) -> None:
@@ -204,27 +216,26 @@ async def until_disconnect[Result](request: Request, operation: Awaitable[Result
 
 
 async def _read_upload_file_with_limit(
-    file: UploadFile,
+    file: _TransferUploadFile,
     *,
     max_size_bytes: int,
     upload_kind: str,
 ) -> bytes:
-    chunks: list[bytes] = []
-    size_bytes = 0
-    while True:
+    # BytesIO can reuse the first bytes object unchanged for a single-chunk file.
+    buffer = BytesIO(await file.read(min(UPLOAD_READ_CHUNK_SIZE_BYTES, max_size_bytes + 1)))
+    size_bytes = buffer.seek(0, SEEK_END)
+    if not size_bytes:
+        return b""
+    while size_bytes <= max_size_bytes:
         read_size = min(UPLOAD_READ_CHUNK_SIZE_BYTES, max_size_bytes - size_bytes + 1)
-        chunk = await file.read(read_size)
-        if not chunk:
-            if len(chunks) > 1 and isinstance(file, _TransferUploadFile):
-                return await file.combine_reads(chunks)
-            return b"".join(chunks)
-        size_bytes += len(chunk)
-        if size_bytes > max_size_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"{upload_kind} size {size_bytes} exceeds limit {max_size_bytes}",
-            )
-        chunks.append(chunk)
+        copied = await file.read_into(buffer, read_size)
+        if not copied:
+            return await file.finish_reads(buffer)
+        size_bytes += copied
+    raise HTTPException(
+        status_code=413,
+        detail=f"{upload_kind} size {size_bytes} exceeds limit {max_size_bytes}",
+    )
 
 
 async def _parse_upload_file_with_limit(
@@ -232,7 +243,7 @@ async def _parse_upload_file_with_limit(
     *,
     max_size_bytes: int,
     upload_kind: str,
-) -> UploadFile:
+) -> _TransferUploadFile:
     content_type = request.headers.get("content-type", "")
     media_type = content_type.partition(";")[0].strip().casefold()
     if media_type != "multipart/form-data":
@@ -259,7 +270,7 @@ async def _parse_upload_file_with_limit(
         max_file_size_bytes=max_size_bytes,
         upload_kind=upload_kind,
     )
-    claimed: UploadFile | None = None
+    claimed: _TransferUploadFile | None = None
     try:
         try:
             form = await parser.parse()
