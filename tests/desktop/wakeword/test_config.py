@@ -380,13 +380,19 @@ def test_apply_changes_writes_global_and_profile_fields() -> None:
 
 def test_apply_changes_merges_sensitivities_and_phrase_actions() -> None:
     raw = {
-        "model_sensitivities": {"builtin/okay_nabu": 0.3, "builtin/hey_nabu": 0.6},
+        "model_sensitivities": {
+            "builtin/okay_nabu": 0.3,
+            "builtin/hey_nabu": 0.6,
+            " builtin/hey_nabu ": 0.7,
+        },
         "server_profiles": {
             SERVER: {
                 "target_agent_id": "main",
                 "phrase_actions": {
                     "builtin/okay_nabu": {"type": "live_voice", "mode": "start"},
+                    " builtin/okay_nabu": {"type": "live_voice", "mode": "toggle"},
                     "custom/deleted": {"type": "command"},
+                    "custom/deleted ": {"type": "command", "agent_id": "old"},
                     "builtin/hey_nabu": {"type": "command", "agent_id": "coder"},
                 },
             },
@@ -615,14 +621,14 @@ def test_set_enabled_is_strict_and_drops_the_retired_actions() -> None:
 def test_forget_model_drops_its_sensitivity_and_actions_in_every_profile() -> None:
     raw = {
         "active_model_ids": ["builtin/okay_nabu"],
-        "model_sensitivities": {"custom/1": 0.4, "builtin/okay_nabu": 0.6},
+        "model_sensitivities": {"custom/1": 0.4, "custom/1 ": 0.5, "builtin/okay_nabu": 0.6},
         "model_actions": {"custom/1": "command"},
         "server_profiles": {
             SERVER: {
                 "target_agent_id": "main",
                 "phrase_actions": {"custom/1": {"type": "live_voice", "mode": "start"}},
             },
-            "http://10.0.0.2:8420": {"phrase_actions": {"custom/1": {"type": "command"}}},
+            "http://10.0.0.2:8420": {"phrase_actions": {" custom/1": {"type": "command"}}},
             "http://10.0.0.3:8420": "malformed",
         },
         "unknown": 1,

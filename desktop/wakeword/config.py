@@ -57,7 +57,7 @@ it stays and is carried into the first profile a write creates.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -555,6 +555,7 @@ def apply_voice_changes(
         )
         stored = section.get(_KEY_MODEL_SENSITIVITIES)
         merged = dict(stored) if isinstance(stored, dict) else {}
+        _remove_model_entries(merged, sensitivities.keys())
         merged.update(sensitivities)
         section[_KEY_MODEL_SENSITIVITIES] = merged
 
@@ -578,11 +579,8 @@ def apply_voice_changes(
             updates = _validated_phrase_actions(changes[_CHANGE_PHRASE_ACTIONS], known_model_ids)
             stored_actions = profile.get(_PROFILE_KEY_PHRASE_ACTIONS)
             actions = dict(stored_actions) if isinstance(stored_actions, dict) else {}
-            for model_id, action in updates.items():
-                if action is None:
-                    actions.pop(model_id, None)
-                else:
-                    actions[model_id] = action
+            _remove_model_entries(actions, updates.keys())
+            actions.update({key: value for key, value in updates.items() if value is not None})
             profile[_PROFILE_KEY_PHRASE_ACTIONS] = actions
     return section
 
@@ -632,22 +630,22 @@ def forget_model(raw: object, model_id: str) -> dict[str, Any]:
     selected = parse_voice_config(section).selected_model_ids
     if model_id in selected:
         section["selected_model_ids"] = [item for item in selected if item != model_id]
-    sensitivities = section.get(_KEY_MODEL_SENSITIVITIES)
-    if isinstance(sensitivities, dict):
-        sensitivities.pop(model_id, None)
-    retired_actions = section.get(_KEY_RETIRED_MODEL_ACTIONS)
-    if isinstance(retired_actions, dict):
-        for key in [key for key in retired_actions if _non_empty_string(key) == model_id]:
-            del retired_actions[key]
+    _remove_model_entries(section.get(_KEY_MODEL_SENSITIVITIES), {model_id})
+    _remove_model_entries(section.get(_KEY_RETIRED_MODEL_ACTIONS), {model_id})
     profiles = section.get(_KEY_SERVER_PROFILES)
     if isinstance(profiles, dict):
         for profile in profiles.values():
-            actions = (
-                profile.get(_PROFILE_KEY_PHRASE_ACTIONS) if isinstance(profile, dict) else None
-            )
-            if isinstance(actions, dict):
-                actions.pop(model_id, None)
+            if isinstance(profile, dict):
+                _remove_model_entries(profile.get(_PROFILE_KEY_PHRASE_ACTIONS), {model_id})
     return section
+
+
+def _remove_model_entries(stored: object, model_ids: Set[str]) -> None:
+    """Remove every spelling that the reader treats as one of these model ids."""
+    if isinstance(stored, dict):
+        for key in list(stored):
+            if (model_id := _non_empty_string(key)) is not None and model_id in model_ids:
+                del stored[key]
 
 
 def _writable_section(raw: object) -> dict[str, Any]:
