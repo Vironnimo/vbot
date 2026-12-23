@@ -161,12 +161,15 @@ def effective_project_allowed_skills(
 
 def _effective_allowed_agents(scanned: AgentProfile, team: list[AgentProfile]) -> list[str]:
     """Materialize additional targets against the Team; self is always implicit."""
+    rules = scanned.agent_target_rules
+    if len(rules) == 1 and rules[0].pattern == "*" and not rules[0].allowed:
+        return []
     allowed: list[str] = []
     for member in team:
         if member.agent_id == scanned.agent_id or member.unavailable_reason:
             continue
         member_allowed = True
-        for rule in scanned.agent_target_rules:
+        for rule in rules:
             if fnmatchcase(member.agent_id, rule.pattern):
                 member_allowed = rule.allowed
         if member_allowed:
