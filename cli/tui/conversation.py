@@ -10,6 +10,7 @@ import asyncio
 import copy
 import json
 from collections import OrderedDict
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from textual.screen import ModalScreen
@@ -224,7 +225,12 @@ class ConversationController:
 
     def cache_history(self, view: Conversation) -> None:
         """Bound reconstructible Session content; drafts and navigation stay local."""
-        view.cache_bytes = len(json.dumps(view.items, ensure_ascii=False).encode("utf-8"))
+        # At each batch boundary, "][" costs the same two bytes as the JSON separator ", ".
+        encoder = json.JSONEncoder(ensure_ascii=False)
+        view.cache_bytes = sum(
+            len(encoder.encode(batch).encode("utf-8"))
+            for batch in batched(view.items, 8, strict=False)
+        ) or len(b"[]")
         self.history_cache[id(view)] = view
         self.history_cache.move_to_end(id(view))
         retained = sum(entry.cache_bytes for entry in self.history_cache.values())
