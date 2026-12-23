@@ -813,11 +813,12 @@ def test_history_sync_recovers_current_entries_after_a_skipped_revision(
 
 def test_unavailable_history_is_not_restarted_as_an_empty_log(
     service: MemoryService,
-    workspace: Path,
+    tmp_path: Path,
     agents_root: Path,
     deny_access: Callable[[Path], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    workspace = tmp_path / "elsewhere"
     service.add_entry(workspace, "agent", "First fact.", writer=_TOOL)
     history_file = agents_root / "coder" / "memory-history.jsonl"
     original = history_file.read_bytes()
@@ -835,6 +836,19 @@ def test_unavailable_history_is_not_restarted_as_an_empty_log(
         (2, "external"),
     ]
     assert service.entries_at(workspace, "coder")["agent"] == ["First fact.", "Second fact."]
+
+    # A readable Workspace can outlive an outage of the owner's directory.
+    # Its unchanged file must remain editable when the history comes back.
+    deny_access(agents_root)
+    _, version = service.list_entries_with_version(workspace, "agent", "coder")
+    monkeypatch.undo()
+    changed = service.replace_entry(
+        workspace, "agent", 1, "Updated fact.", writer=_RPC, expected_scope_version=version
+    )
+    assert changed.revision == 3
+    with pytest.raises(MemoryError):
+        service.remove_entry(workspace, "agent", 1, writer=_RPC, expected_scope_version=version)
+    assert service.list_entries(workspace, "agent")[0].content == "Updated fact."
 
 
 @pytest.mark.parametrize(

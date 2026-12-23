@@ -1055,7 +1055,7 @@ class CalendarService(CalendarProjection):
                 if (
                     event is None
                     or (event.id in events) != (witness is not None)
-                    or has_retained_id(self._invalid_event_entries, event.id)
+                    or (witness is None and has_retained_id(self._invalid_event_entries, event.id))
                 ):
                     raise CalendarStorageError(
                         "Invalid pending Calendar event; repair the Calendar catalog"
@@ -1072,15 +1072,14 @@ class CalendarService(CalendarProjection):
                         self._event_jobs.has_persisted_event_binding(event.id, witness["id"])
                         == witness["present"]
                     )
-                payload = self._events_payload(events)
                 if bound:
-                    # Keep unknown fields when the prepared event moves into the catalog.
-                    payload = [
-                        row
-                        for row in payload
-                        if not isinstance(row, dict) or row.get("id") != event.id
-                    ]
-                    payload.append(pending)
+                    # Replace only the effective event. Keep the raw pending record
+                    # (including unknown fields) ahead of any rejected duplicates.
+                    unchanged = {key: item for key, item in events.items() if key != event.id}
+                    payload = self._events_payload(unchanged)
+                    payload.insert(len(unchanged), pending)
+                else:
+                    payload = self._events_payload(events)
                 try:
                     self._write_events(payload, False)
                 except CalendarSyncError as error:

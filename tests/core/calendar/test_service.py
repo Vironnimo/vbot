@@ -840,8 +840,9 @@ class TestPersistence:
         with pytest.raises(CalendarValidationError):
             await calendar.update_occurrence(february.id, end=march.end)
 
+    @pytest.mark.parametrize("job_saved", [False, True])
     def test_duplicate_ids_keep_both_records_until_the_conflict_is_repaired(
-        self, tmp_path: Path
+        self, tmp_path: Path, job_saved: bool
     ) -> None:
         service = CalendarService(tmp_path, tz="UTC")
         event = service.create_event(title="Original", start="2030-01-01")
@@ -863,6 +864,19 @@ class TestPersistence:
         asyncio.run(service.update_event(event.id, description="New description"))
         with pytest.raises(CalendarStorageError):
             asyncio.run(service.delete_event(event.id))
+
+        # A joint edit of the effective event and its notifications was interrupted.
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["pending_event"] = {**service.get_event(event.id).to_dict(), "title": "Edited"}
+        raw["pending_job_change"] = {"id": "job_1", "present": True}
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        jobs = Mock()
+        jobs.has_persisted_event_binding.return_value = job_saved
+        service = CalendarService(tmp_path, tz="UTC")
+        service.bind_event_jobs(jobs)
+        expected = "Edited" if job_saved else "Original"
+        assert service.get_event(event.id).title == expected
+        assert CalendarService(tmp_path, tz="UTC").get_event(event.id).title == expected
         kept = [
             item
             for item in json.loads(path.read_text(encoding="utf-8"))["events"]

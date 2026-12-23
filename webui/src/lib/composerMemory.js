@@ -305,7 +305,7 @@ function withPendingAttachments(base) {
       merged = change.keys(merged);
       continue;
     }
-    const { sessionKey, removed, added } = change;
+    const { sessionKey, removed, added, order } = change;
     const current = Array.isArray(merged[sessionKey])
       ? merged[sessionKey].filter(isStoredAttachment)
       : [];
@@ -316,8 +316,17 @@ function withPendingAttachments(base) {
       const index = next.findIndex(
         (entry) => entry.attachment_id === attachment.attachment_id,
       );
-      if (index < 0) next.push(attachment);
-      else next[index] = attachment;
+      if (index >= 0) {
+        next[index] = attachment;
+        continue;
+      }
+      // Uploads can finish out of order. Use surviving neighbours as
+      // anchors without bringing back anything removed by another tab.
+      const position = order.get(attachment.attachment_id);
+      const before = next.findIndex(
+        (entry) => order.get(entry.attachment_id) > position,
+      );
+      next.splice(before < 0 ? next.length : before, 0, attachment);
     }
     delete merged[sessionKey];
     if (next.length > 0) merged[sessionKey] = next;
@@ -552,6 +561,7 @@ export function setPendingAttachments(sessionKey, values) {
   }
   pendingAttachmentChanges.push({
     sessionKey,
+    order: new Map(next.map((entry, index) => [entry.attachment_id, index])),
     removed: previous
       .filter(
         (attachment) =>

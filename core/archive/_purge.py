@@ -241,9 +241,10 @@ def _purge_claimed(
             prune_empty_parents(services, path)
         if entry.kind == ARCHIVE_KIND_AGENT:
             for agent_id in (entry.subject_id, *private_agent_ids(entry)):
-                if holds_agent_id_grants(services, entry, agent_id):
-                    # Kept for a restore that can no longer happen.
-                    services.release_agent_secrets(agent_id)
+                with services.agents.lifecycle_guard():
+                    if holds_agent_id_grants(services, entry, agent_id):
+                        # Kept for a restore that can no longer happen.
+                        services.release_agent_secrets(agent_id)
         ledger.finish_purge(entry.entry_key)
     except _StoppedError:
         _LOGGER.debug("Archive entry purge stopped; it continues later (entry=%s)", entry.entry_id)

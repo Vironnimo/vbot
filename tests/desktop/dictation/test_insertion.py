@@ -105,7 +105,15 @@ def _inserter(
 
 @pytest.mark.parametrize(
     "copied_at",
-    ["never", "initially-empty", "while-waiting", "after-paste", "while-opening-for-restore"],
+    [
+        "never",
+        "initially-empty",
+        "while-waiting",
+        "after-paste",
+        "while-opening-for-restore",
+        "two-pastes-no-copy",
+        "between-pastes",
+    ],
 )
 def test_a_paste_restores_the_previous_text_unless_something_new_was_copied(
     copied_at: str, monkeypatch: pytest.MonkeyPatch
@@ -127,19 +135,23 @@ def test_a_paste_restores_the_previous_text_unless_something_new_was_copied(
 
         monkeypatch.setattr(host, "write_clipboard_text", copy_before_restore)
 
-    assert (
-        _inserter(host, scheduler, on_wait=copy_during_wait).insert(
-            "Hallo Welt", TARGET, cancel=threading.Event()
-        )
-        == INSERT_PASTED
-    )
+    inserter = _inserter(host, scheduler, on_wait=copy_during_wait)
+    assert inserter.insert("Hallo Welt", TARGET, cancel=threading.Event()) == INSERT_PASTED
     assert host.events == ["paste:Hallo Welt"]
-    if copied_at == "after-paste":
+    if copied_at in {"after-paste", "between-pastes"}:
         host.write_clipboard_text("copied by the user")
+    if copied_at in {"two-pastes-no-copy", "between-pastes"}:
+        assert inserter.insert("Second", TARGET, cancel=threading.Event()) == INSERT_PASTED
+        assert host.events == ["paste:Hallo Welt", "paste:Second"]
+        _, first_restore = scheduler.pending.pop(0)
+        first_restore()
+        assert host.clipboard == "Second"
     scheduler.run()
 
     assert host.clipboard == (
-        previous if copied_at in {"never", "initially-empty"} else "copied by the user"
+        previous
+        if copied_at in {"never", "initially-empty", "two-pastes-no-copy"}
+        else "copied by the user"
     )
 
 

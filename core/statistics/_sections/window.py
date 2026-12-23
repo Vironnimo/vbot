@@ -41,6 +41,15 @@ class StatisticsWindowBoundsError(ValueError):
     """The requested time window cannot be represented by a Statistics report."""
 
 
+def _in_zone(value: datetime, zone: tzinfo) -> datetime:
+    try:
+        return value.astimezone(zone)
+    except OverflowError as error:
+        raise StatisticsWindowBoundsError(
+            "The requested time is outside the range supported in this timezone"
+        ) from error
+
+
 def floor_hour(value: datetime) -> datetime:
     """Return the start of the UTC hour containing an aware ``value``."""
     return value.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
@@ -99,17 +108,22 @@ class ReportWindow:
         measurement_period: bool = False,
     ) -> ReportWindow:
         """Align requested bounds to hours; ``since`` after ``until`` raises ``ValueError``."""
-        since = since.astimezone(UTC) if since is not None else None
-        until = until.astimezone(UTC) if until is not None else None
+        since = _in_zone(since, UTC) if since is not None else None
+        until = _in_zone(until, UTC) if until is not None else None
         if since is not None and until is not None and since > until:
             raise ValueError("since must not be after until")
-        return cls(
+        window = cls(
             since=since if measurement_period or since is None else floor_hour(since),
             until=None if until is None else ceil_hour(until),
             zone=zone_for(timezone),
             now=now,
             measurement_period=measurement_period,
         )
+        # Even reports without local day buckets expose both aligned bounds.
+        for bound in (window.since, window.until):
+            if bound is not None:
+                _in_zone(bound, window.zone)
+        return window
 
     @property
     def instants(self) -> tuple[int, int]:
@@ -197,12 +211,7 @@ class LocalCalendar:
         """Return the local ISO date and local hour of day at the start of ``hour``."""
         cached = self._hours.get(hour)
         if cached is None:
-            try:
-                moment = hour_start(hour).astimezone(self._zone)
-            except OverflowError as error:
-                raise StatisticsWindowBoundsError(
-                    "The requested hour is outside the range supported in this timezone"
-                ) from error
+            moment = _in_zone(hour_start(hour), self._zone)
             cached = (moment.date().isoformat(), moment.hour)
             self._hours[hour] = cached
         return cached

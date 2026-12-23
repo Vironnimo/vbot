@@ -406,8 +406,8 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
     await manager.aclose()
 
 
-@pytest.mark.parametrize("self_cancel", [False, True])
-async def test_cancel_keeps_session_owned_until_async_cleanup_finishes(self_cancel: bool) -> None:
+@pytest.mark.parametrize("mode", ["external", "self", "tool", "stop_during_tool_cleanup"])
+async def test_cancel_keeps_session_owned_until_async_cleanup_finishes(mode: str) -> None:
     manager = ChatRunManager()
     first_started = asyncio.Event()
     cleanup_started = asyncio.Event()
@@ -419,9 +419,14 @@ async def test_cancel_keeps_session_owned_until_async_cleanup_finishes(self_canc
         await cleanup_release.wait()
 
     async def first_executor(run: Run) -> str:
-        run.add_cancel_callback(cleanup)
         first_started.set()
-        if self_cancel:
+        if mode in {"tool", "stop_during_tool_cleanup"}:
+            run.register_tool_cancel("tool", cleanup)
+            assert run.cancel_tool_call("tool")
+            run.clear_tool_cancel("tool")
+            return "done"
+        run.add_cancel_callback(cleanup)
+        if mode == "self":
             run.request_cancel()
             return "cancelled"
         await asyncio.Event().wait()
@@ -442,15 +447,23 @@ async def test_cancel_keeps_session_owned_until_async_cleanup_finishes(self_canc
     )
 
     await first_started.wait()
-    cancelling = asyncio.create_task(manager.cancel(first.id, reason="user"))
+    if mode == "external":
+        first.request_cancel(reason="user")
     await cleanup_started.wait()
+    if mode == "stop_during_tool_cleanup":
+        first.request_cancel(reason="user")
     await asyncio.sleep(0)
 
     assert not second_started.is_set()
     assert not queued.future.done()
+    assert first.status == RunStatus.RUNNING
 
     cleanup_release.set()
-    assert await cancelling is first
+    if mode == "tool":
+        assert await first.wait() == "done"
+    else:
+        with pytest.raises(RunCancelledError):
+            await first.wait()
     second = await queued.future
     assert await second.wait() == "second"
     assert second_started.is_set()

@@ -1,6 +1,10 @@
 import { onDestroy, untrack } from 'svelte';
 import { createDebouncedAutosave, useAutosaveContext } from '$lib/autosave.js';
-import { listModels, updateSettings } from '$lib/api.js';
+import { getSettings, listModels, updateSettings } from '$lib/api.js';
+import {
+  InterruptedSettingsSave,
+  interruptedWrite,
+} from '$lib/settingsSave.js';
 import { t } from '$lib/i18n.js';
 import { isChatModel } from '$lib/modelSelection.js';
 
@@ -18,6 +22,7 @@ export function createLocalProviderModels(context) {
 
   let localContextBusy = $state(false);
   let baselines = $state({});
+  let writing = $state.raw(null);
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
     getSnapshot: () => ({ ...localContextDrafts }),
@@ -41,12 +46,18 @@ export function createLocalProviderModels(context) {
   );
 
   let localModelsByProvider = $derived(groupLocalModelsByProvider(localModels));
-  $effect(() => {
-    void localContextWindows;
+  $effect.pre(() => {
+    const windows = localContextWindows;
     untrack(() => {
-      if (localContextBusy) return;
       for (const [id, raw] of Object.entries(localContextDrafts)) {
-        if (normalized(raw) === baselines[id]) delete localContextDrafts[id];
+        // Even an edit back to the former limit belongs to the user while
+        // the submitted value is awaiting confirmation.
+        if (
+          !Object.hasOwn(writing ?? {}, id) &&
+          normalized(raw) === baselines[id]
+        )
+          delete localContextDrafts[id];
+        baselines[id] = windows[id] ?? null;
       }
     });
   });
@@ -115,9 +126,10 @@ export function createLocalProviderModels(context) {
   function hasChanges() {
     return (
       !disposed &&
-      Object.entries(localContextDrafts).some(
-        ([id, raw]) => normalized(raw) !== baselines[id],
-      )
+      (writing !== null ||
+        Object.entries(localContextDrafts).some(
+          ([id, raw]) => normalized(raw) !== baselines[id],
+        ))
     );
   }
 
@@ -139,20 +151,20 @@ export function createLocalProviderModels(context) {
     }
     if (!Object.keys(values).length) return true;
     localContextBusy = true;
-    try {
-      const saved = await updateSettings({
-        local_models: { context_windows: values },
-      });
-      if (disposed) return true;
-      // A successful write acknowledges only the submitted Model ids. Refreshing
-      // the catalog is independent of saving their limits.
+    writing = submitted;
+
+    function accept(saved, confirmed) {
+      // Both a reply and a recovery read own only the submitted Model ids.
       const windows = { ...localContextWindows };
-      for (const id of Object.keys(values)) {
+      for (const [id, raw] of Object.entries(submitted)) {
         const limit = saved.local_models.context_windows[id] ?? null;
         baselines[id] = limit;
         if (limit === null) delete windows[id];
         else windows[id] = limit;
+        if (confirmed && localContextDrafts[id] === raw)
+          delete localContextDrafts[id];
       }
+      writing = null;
       context.onCommitProviderSettings(
         {
           ...context.settings,
@@ -164,10 +176,14 @@ export function createLocalProviderModels(context) {
         saved,
       );
       context.onError('');
-      for (const [id, raw] of Object.entries(submitted)) {
-        if (localContextDrafts[id] === raw) delete localContextDrafts[id];
-      }
       void loadLocalModels();
+    }
+
+    try {
+      const saved = await updateSettings({
+        local_models: { context_windows: values },
+      });
+      if (!disposed) accept(saved, true);
       return true;
     } catch (error) {
       if (!disposed) {
@@ -175,7 +191,15 @@ export function createLocalProviderModels(context) {
           title: error?.message || String(error),
           variant: 'error',
         });
+        if (interruptedWrite(error))
+          throw new InterruptedSettingsSave(error, async () => {
+            const saved = await getSettings();
+            if (disposed) return false;
+            accept(saved, false);
+            return hasChanges();
+          });
       }
+      writing = null;
       return false;
     } finally {
       localContextBusy = false;

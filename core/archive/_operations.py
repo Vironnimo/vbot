@@ -157,7 +157,9 @@ def holds_agent_id_grants(services: ArchiveServices, entry: ArchiveEntry, agent_
     name; so they are the archived Agent's unless a live Agent has its id again
     or another entry archived an Agent of that id, which keep them.
     """
-    if services.agents.exists(agent_id):
+    # An unreadable configuration does not make a replacement's grants ours.
+    # Callers hold the Agent lifecycle guard through the grant change.
+    if has_id_entry(services.data_dir / "agents", agent_id):
         return False
     others = services.sessions.archive_ledger.agent_entry_ids(agent_id)
     return all(other == entry.entry_id for other in others)
@@ -308,15 +310,15 @@ def cleanup_agent(services: ArchiveServices, entry: ArchiveEntry) -> tuple[str, 
         merged = [*recorded, *(grant for grant in grants if grant.get("agent_id") not in known)]
         ledger.update_facts(entry.entry_key, {"grants": merged})
 
-    policy_agent_ids = (
-        list(services.agents.remove_delegation_grants(entry.subject_id, record))
-        if not services.agents.exists(entry.subject_id)
-        else []
-    )
-    for member_id in members:
-        if not services.agents.exists(member_id):
+    policy_agent_ids: list[str] = []
+    for agent_id in (entry.subject_id, *members):
+        with services.agents.lifecycle_guard():
+            if has_id_entry(services.data_dir / "agents", agent_id):
+                continue
             policy_agent_ids.extend(
-                services.agents.remove_delegation_grants(member_id, lambda _grants: None)
+                services.agents.remove_delegation_grants(
+                    agent_id, record if agent_id == entry.subject_id else lambda _grants: None
+                )
             )
     try:
         # Reading the roster drops the archived id from the stored order.

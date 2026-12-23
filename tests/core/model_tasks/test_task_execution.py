@@ -468,11 +468,15 @@ async def test_fallback_never_replays_an_unsafe_or_unrelated_failure(failure):
 
 @pytest.mark.asyncio
 async def test_unusable_and_incompatible_candidates_do_not_block_later_candidates(monkeypatch):
+    from core.model_tasks import task_execution
     from core.model_tasks.task_execution import TaskCandidateMismatchError
+    from core.providers.errors import ProviderError, ProviderRateLimitError
 
+    now = 0
+    monkeypatch.setattr(task_execution, "_clock", lambda: now)
     bindings = tuple(
         TaskModelBinding("image_generation", f"local/{name}")
-        for name in ("missing", "incompatible", "ready")
+        for name in ("missing", "incompatible", "ready", "last")
     )
     primary = TaskModelBinding("image_generation", bindings[0].target, {}, bindings[1:])
     service = _StubModelTasks(primary)
@@ -488,10 +492,43 @@ async def test_unusable_and_incompatible_candidates_do_not_block_later_candidate
 
     async def execute(attempt):
         calls.append(attempt.target.local_id)
-        if attempt.target.local_id == "incompatible":
+        if attempt.target.local_id == "incompatible" and now != 0:
             raise TaskCandidateMismatchError(ValueError("unsupported size"))
+        if now in {0, 60}:
+            error = ProviderError("quota", retryable=False)
+            error.status_code = 429
+            if now == 0 and attempt.target.local_id in {"ready", "last"}:
+                error.retry_after = 60
+            raise error
         return "image"
 
+    with pytest.raises(ProviderError) as failed:
+        await resolver.execute("image_generation", execute)
+    assert failed.value.attempts_made == 3
+    calls.clear()
+    # All candidates are cooling down. Skip the missing one in preflight
+    # and the incompatible one on execution without bypassing a Provider wait.
+    assert resolver.resolve("image_generation")[2].local_id == "incompatible"
+    now = 1
+    with pytest.raises(ProviderRateLimitError) as blocked:
+        await resolver.execute("image_generation", execute)
+    assert blocked.value.retry_after == 59
+    assert blocked.value.attempts_made == 0
+    assert calls == ["incompatible"]
+    # Only one eligible route may actually be probed.
+    calls.clear()
+    now = 60
+    with pytest.raises(ProviderError) as probed:
+        await resolver.execute("image_generation", execute)
+    assert probed.value.attempts_made == 1
+    assert calls == ["incompatible", "ready"]
+    calls.clear()
+    now = 61
+    assert await resolver.execute("image_generation", execute) == "image"
+    assert calls == ["incompatible", "last"]
+    # Once every cooldown expires, normal fallback order applies again.
+    calls.clear()
+    now = 4000
     assert await resolver.execute("image_generation", execute) == "image"
     assert calls == ["incompatible", "ready"]
     assert resolver.resolve("image_generation")[2].local_id == "incompatible"

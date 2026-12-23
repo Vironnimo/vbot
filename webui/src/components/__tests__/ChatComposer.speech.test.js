@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { t } from '../../lib/i18n.js';
 import { notifyServerReady } from '../../lib/connectionState.js';
+import { renameComposerAgent } from '../../lib/composerMemory.js';
 
 import {
   buttonLabelled,
@@ -203,7 +204,7 @@ describe('ChatComposer speech input', () => {
     },
   );
 
-  it.each(['resume', 'discard', 'return to draft'])(
+  it.each(['resume', 'discard', 'return to draft', 'Agent rename'])(
     'retains the recorded take after a disconnect until %s',
     async (action) => {
       const recorder = recorderFixture();
@@ -213,7 +214,8 @@ describe('ChatComposer speech input', () => {
           Object.assign(new Error('offline'), { code: 'network_error' }),
         )
         .mockResolvedValue({ text: 'recovered transcript' });
-      composer.mount({ draftKey: 'a::s' });
+      const props = reactiveProps({ draftKey: 'a::s' });
+      composer.mount(props);
       await record();
       await settle(4);
       const card = [...document.querySelectorAll('[role=status]')].find(
@@ -235,6 +237,11 @@ describe('ChatComposer speech input', () => {
         await composer.unmount();
         composer.mount({ draftKey: 'a::s' });
       }
+      if (action === 'Agent rename') {
+        renameComposerAgent('a', 'b');
+        props.draftKey = 'b::s';
+        await settle();
+      }
       notifyServerReady();
       await settle(4);
       expect(createAudioRecorder).toHaveBeenCalledOnce();
@@ -252,6 +259,11 @@ describe('ChatComposer speech input', () => {
       expect(composerInput().value).toBe(
         action === 'discard' ? '' : 'recovered transcript',
       );
+      if (action === 'Agent rename') {
+        props.draftKey = 'a::s';
+        await settle();
+        expect(composerInput().value).toBe('');
+      }
     },
   );
 

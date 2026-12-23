@@ -261,15 +261,16 @@ class CronExecution:
                 ):
                     return CronRunOutcome(succeeded=False, admitted=admitted)
 
-                if (
-                    owed is not None
-                    and latest.schedule_type == "cron"
-                    and change is None
-                    and self._owner._timezone != scheduled_zone
-                ):
-                    owed = _schedule.owed_fire(self._owner._timezone, _timing._utc_now(), latest)
-                    if owed is None:
-                        return CronRunOutcome(succeeded=False, admitted=admitted)
+                attempt_at = _timing._utc_now()
+                if owed is not None and change is None:
+                    # The clock can step back while capacity is full. Recording
+                    # an attempt before its tick would leave that tick owed again.
+                    if attempt_at < owed.due_at:
+                        return CronRunOutcome(succeeded=False, admitted=False, retry_admission=True)
+                    if latest.schedule_type == "cron" and self._owner._timezone != scheduled_zone:
+                        owed = _schedule.owed_fire(self._owner._timezone, attempt_at, latest)
+                        if owed is None:
+                            return CronRunOutcome(succeeded=False, admitted=False)
                 if event_due is not None:
                     before_claim = self._owner._clone_job(latest)
                     prepared = await self._owner._scheduler._prepare_event_fire(latest)
@@ -279,7 +280,7 @@ class CronExecution:
                     event_claim = before_claim, self._owner._clone_job(latest)
                     owed = _schedule.OwedFire(due_at=event_due.due_at)
                 else:
-                    latest.last_attempt_at = _timing._utc_now_iso()
+                    latest.last_attempt_at = attempt_at.isoformat()
                     latest.last_error = None
                     self._owner._jobs[latest.id] = latest
                     await self._save_jobs_after_fire(latest.id)

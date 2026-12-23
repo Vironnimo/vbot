@@ -799,7 +799,7 @@ def _sniff_legacy_office_media_type(data: bytes, filename: str) -> str | None:
     if not data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
         return None
 
-    extension = Path(filename).suffix.lower()
+    extension = Path(filename.rstrip(". ")).suffix.lower()
     if extension in {".doc", ".dot"}:
         return "application/msword"
     if extension in {".xls", ".xlt", ".xla"}:

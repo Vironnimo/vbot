@@ -73,7 +73,15 @@ def open_raster(data: bytes) -> ImageFile.ImageFile:
 
     if data[4:8] == b"ftyp" and sniff_media_type(data, "") in {"image/heic", "image/heif"}:
         _register_heif()
-    return Image.open(io.BytesIO(data))
+    image = Image.open(io.BytesIO(data))
+    if image.format == "PNG" and image.mode == "L" and data[24] in (2, 4):
+        # Pillow expands packed grayscale pixels to 8 bits but leaves the
+        # transparent sample in the original IHDR bit depth.
+        key = image.info.get("transparency")
+        maximum = (1 << data[24]) - 1
+        if isinstance(key, int) and 0 < key <= maximum:
+            image.info["transparency"] = key * 255 // maximum
+    return image
 
 
 def raster_dimensions(data: bytes, *, reject_large_header: bool = False) -> tuple[int, int] | None:

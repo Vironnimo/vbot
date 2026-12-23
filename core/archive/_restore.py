@@ -938,14 +938,28 @@ def _plan_agent(
 
 def _plan_root(services: ArchiveServices, agent: Agent, findings: _Findings) -> str | None:
     root = agent.root_project_id
-    if root is not None and not services.projects.exists(root):
+    if root is None or services.projects.exists(root):
+        return root
+    # ProjectStore.exists also rejects invalid and unreadable configurations.
+    # Only a genuinely absent Anchor permits dropping the Default Project.
+    try:
+        missing = not has_id_entry(services.data_dir / "projects", root)
+    except OSError:
+        missing = False
+    if missing:
         findings.warn(
             "root_project_missing",
             f"Project {root} does not exist; the Agent is restored without it",
             project_id=root,
         )
-        root = None
-    return root
+    else:
+        findings.block(
+            "root_project_unavailable",
+            f"vBot cannot read the configuration of Default Project {root}. "
+            "Check the file and its permissions, then restore the Agent again.",
+            project_id=root,
+        )
+    return None
 
 
 def _workspace_unavailable(workspace: Path, findings: _Findings) -> None:

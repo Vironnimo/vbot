@@ -285,6 +285,40 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
 
 
 @pytest.mark.asyncio
+async def test_draft_file_suggestions_follow_the_changed_default_project() -> None:
+    class ProjectServer(Server):
+        project = "one"
+
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "agent.list":
+                return {"agents": [{"id": "main", "root_project_id": self.project}]}
+            if method == "files.list":
+                assert params is not None
+                project = params["working_project_id"]
+                return {"root": f"/{project}", "files": [f"{project}.txt"]}
+            return await super().rpc(method, params)
+
+    server = ProjectServer()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#composer", TextArea).insert("look at @")
+        await pilot.pause()
+        assert [item.value for item in app.suggestions.state.suggestions] == ["one.txt"]
+
+        server.project = "two"
+        await server.bus.put({"type": "resource_changed", "payload": {"kind": "agents"}})
+        await pilot.pause()
+        await app.navigation.refresh_scheduled()
+        await pilot.pause()
+        assert [item.value for item in app.suggestions.state.suggestions] == ["two.txt"]
+        await pilot.press("enter")
+        assert app.conversation is not None
+        assert app.conversation.mention_roots == {"two.txt": "/two"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("read_state", ["cached", "pending"])
 @pytest.mark.parametrize("invalidation", ["models", "reconnect"])
 async def test_the_model_argument_offers_models_and_choosing_one_sends_the_command(

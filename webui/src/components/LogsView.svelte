@@ -439,7 +439,9 @@
     }
 
     try {
-      const result = await readOlderLogEntries(request.file, request.before);
+      const result = await readOlderLogEntries(request.file, request.before, {
+        cursor: request.cursor,
+      });
       if (!destroyed) {
         prependOlderLogEntries(viewState, request, result);
       }

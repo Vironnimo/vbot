@@ -88,13 +88,17 @@ TOOL_RUN = [
     event(
         4,
         "tool_call_started",
-        {"tool_call": {"id": "call-1", "name": "read_file", "arguments": {"path": "README.md"}}},
+        {
+            "assistant_message_id": "first",
+            "tool_call": {"id": "call-1", "name": "read_file", "arguments": {"path": "README.md"}},
+        },
     ),
     event(
         5,
         "tool_call_result",
         {
             "tool_call": {"id": "call-1", "name": "read_file"},
+            "assistant_message_id": "first",
             "result": {"ok": True, "data": {"content": "# vBot"}},
         },
     ),
@@ -655,11 +659,29 @@ def test_chat_json_reports_the_run_as_one_object(
     reply_run(rpc, "s-new")
     run_stream.connection(
         *TOOL_RUN[:4],
-        text_delta(7, "The answer."),
-        answer(8, "The answer."),
-        {**TOOL_RUN[-2], "sequence": 9},
-        *([answer(10, " [SILENT] ")] if silent else []),
-        completed(11 if silent else 10),
+        # Another Model step can reuse the call id for a different Tool.
+        event(
+            7,
+            "tool_call_started",
+            {
+                "assistant_message_id": "second",
+                "tool_call": {"id": "call-1", "name": "search", "arguments": {"query": "vBot"}},
+            },
+        ),
+        event(
+            8,
+            "tool_call_result",
+            {
+                "assistant_message_id": "second",
+                "tool_call": {"id": "call-1", "name": "search"},
+                "result": {"ok": True, "data": {"matches": 2}},
+            },
+        ),
+        text_delta(9, "The answer."),
+        answer(10, "The answer."),
+        {**TOOL_RUN[-2], "sequence": 11},
+        *([answer(12, " [SILENT] ")] if silent else []),
+        completed(13 if silent else 12),
     )
 
     code, out, _err = run_cli("chat", "--json", "--model", MODEL, "What is vBot?")
@@ -682,7 +704,15 @@ def test_chat_json_reports_the_run_as_one_object(
                 "is_error": False,
                 "error": None,
                 "result_preview": '{"content":"# vBot"}',
-            }
+            },
+            {
+                "id": "call-1",
+                "name": "search",
+                "arguments": {"query": "vBot"},
+                "is_error": False,
+                "error": None,
+                "result_preview": '{"matches":2}',
+            },
         ],
         "usage": {"input_tokens": 150, "output_tokens": 30},
         "duration_ms": 1234,

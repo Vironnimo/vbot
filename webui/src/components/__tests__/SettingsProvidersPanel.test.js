@@ -284,6 +284,16 @@ describe('SettingsProvidersPanel', () => {
       };
       edit('8192');
       await vi.advanceTimersByTimeAsync(800);
+      // A second window sets a limit while the user is typing. Clearing
+      // the field now removes that limit, even though it started empty.
+      props.settings = {
+        ...settings,
+        local_models: { context_windows: { [modelId]: 4096 } },
+      };
+      flushSync();
+      expect(input.value).toBe('8192');
+      edit('');
+      expect(coordinator.hasPending()).toBe(true);
       edit('16384');
       await vi.advanceTimersByTimeAsync(800);
       expect(writes).toHaveLength(0);
@@ -333,6 +343,71 @@ describe('SettingsProvidersPanel', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([true, false])(
+    'reconciles a reverted local Context limit after a lost reply (committed: %s)',
+    async (committed) => {
+      const { modelId, model, settings } = localProvider();
+      const response = Promise.withResolvers();
+      const writes = [];
+      const saved = {
+        ...settings,
+        local_models: { context_windows: { [modelId]: 8192 } },
+      };
+      rpcMock.mockImplementation((method, params) => {
+        if (method === 'model.list') return { models: [model] };
+        if (method === 'settings.get') return committed ? saved : settings;
+        if (method === 'settings.update') {
+          writes.push(params.local_models.context_windows);
+          return writes.length === 1 ? response.promise : settings;
+        }
+        return {};
+      });
+      const props = reactiveProps({
+        settings,
+        visible: true,
+        onCommitProviderSettings: (next) => (props.settings = next),
+      });
+      const coordinator = createAutosaveCoordinator();
+      mountedComponent = mount(AutosaveContextHost, {
+        target: document.body,
+        props: {
+          component: SettingsProvidersPanel,
+          componentProps: props,
+          coordinator,
+        },
+      });
+      await waitForCondition(() =>
+        document.querySelector('.s-local-context-input'),
+      );
+      const input = document.querySelector('.s-local-context-input');
+      const edit = (raw) => {
+        input.value = raw;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+      };
+      edit('8192');
+      document.querySelector('.save-status button').click();
+      const initial = coordinator.flushPending();
+      edit('');
+      response.reject(
+        Object.assign(new Error('offline'), { code: 'network_error' }),
+      );
+      expect(await initial).toBe(false);
+      if (committed) props.settings = saved;
+      flushSync();
+      expect(input.value).toBe('');
+      expect(coordinator.hasPending()).toBe(true);
+
+      expect(await coordinator.flushPending()).toBe(true);
+      expect(writes).toEqual([
+        { [modelId]: 8192 },
+        ...(committed ? [{ [modelId]: null }] : []),
+      ]);
+      expect(props.settings.local_models.context_windows).toEqual({});
+      expect(coordinator.hasPending()).toBe(false);
+    },
+  );
 
   it.each(['success', 'failure'])(
     'settles a released local Context save after unmount without updating the next view (%s)',

@@ -436,8 +436,15 @@ def _check_first_occurrence(rule: rrulebase, parts: dict[str, str], start: datet
     if first is None:
         raise CalendarValidationError("rrule produces no occurrence")
     first = first.replace(year=first.year - shift)
-    if "UNTIL" in parts and rule.after(first, inc=True) is None:
+    # The Gregorian probe ignores exact instants. A later local key can
+    # precede the selected start across a gap or a second-fold anchor.
+    if first == start and "UNTIL" not in parts:
+        return
+    if rule.after(first, inc=True) is not None:
+        return
+    if "UNTIL" in parts:
         raise CalendarValidationError("rrule UNTIL ends the repetition before its first occurrence")
+    raise CalendarValidationError("rrule produces no occurrence")
 
 
 __all__ = [

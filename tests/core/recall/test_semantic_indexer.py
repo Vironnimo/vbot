@@ -14,7 +14,7 @@ from typing import Any, override
 import pytest
 
 from core.chat import ChatMessage
-from core.database import DatabaseCorruptError
+from core.database import DatabaseCorruptError, DatabaseUnavailableError
 from core.model_tasks import (
     EmbeddingConfigurationError,
     EmbeddingExecutionError,
@@ -873,10 +873,20 @@ async def test_an_inflight_failure_cannot_change_a_new_pass(
 
 
 async def test_rebuild_records_completion_for_an_empty_index(
-    index: PassageIndex, sessions: ChatSessionManager
+    index: PassageIndex,
+    sessions: ChatSessionManager,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     indexer = _indexer(index, sessions, _Embeddings())
     await indexer.run_pass()
+    assert (await indexer.status()).last_completed_at == _at(0)
+    deny_access(index.path)
+    with pytest.raises(DatabaseUnavailableError):
+        await indexer.rebuild()
+    with pytest.raises(DatabaseUnavailableError):
+        await indexer.status()
+    monkeypatch.undo()
     assert (await indexer.status()).last_completed_at == _at(0)
     await indexer.rebuild()
     assert (await indexer.status()).last_completed_at is None

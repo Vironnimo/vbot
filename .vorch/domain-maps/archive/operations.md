@@ -26,6 +26,8 @@ Restoring an Agent under a different id must be able to retarget confirmed Skill
 
 Restoring an SSH Project or an Identity Agent group with an SSH Default Project requires the same authority as assigning that location. The restore checks every retained Default Project, including those of Private Agents, before committing the group.
 
+Only a missing Project Anchor permits restoring an Agent without its Default Project (`root_project_missing`). An unreadable or invalid configuration or an inaccessible Anchor listing blocks the restore with `root_project_unavailable`, keeping the archived association for a retry.
+
 Every private member payload, Workspace and default Project is checked like the owner's. `private_agent_id_taken` blocks the whole restore even with another owner id; members cannot be renamed during a restore. A new owner id retargets private placement but leaves the members' own ids, Sessions and Agent Secret grants in place. Channel routing is stripped only from Sessions whose addresses actually change. `SessionArchiveLedger.agent_entry_ids` finds both standalone Agent entries and group entries holding an Agent tree, so a separately archived member Session points to its group when its Agent is missing.
 
 A Private Agent restored alone keeps its original binding: a unique Chat Agent with that creation identity reconnects it after an owner rename. Without that proof it returns orphaned and warns `private_owner_missing`; a replacement with the old owner's id never inherits it.

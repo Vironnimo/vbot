@@ -38,6 +38,7 @@ from typing import Any
 from core.database import (
     DatabaseError,
     DatabaseSpec,
+    DatabaseUnavailableError,
     DisposableDatabase,
     projection_failure,
 )
@@ -52,6 +53,7 @@ from core.sessions import (
     SessionStoreCorruptError,
 )
 from core.sessions.search_content import folded_index_override
+from core.utils.file_status import exists_strict
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
@@ -804,7 +806,10 @@ class PassageCatalog:
 
     async def exists(self) -> bool:
         """Check the index file without opening or creating a database."""
-        return await self._database.run_async(self.path.exists)
+        try:
+            return await self._database.run_async(exists_strict, self.path)
+        except OSError as error:
+            raise DatabaseUnavailableError("recall_index: cannot check the index file") from error
 
     async def read[T](self, operation: Callable[[sqlite3.Connection], T]) -> T:
         database = await self._database.get_async()

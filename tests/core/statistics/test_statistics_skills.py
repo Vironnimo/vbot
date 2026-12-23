@@ -233,14 +233,14 @@ def test_window_filters_offers_by_session_start_and_activations_by_note_time() -
     assert section.never_used_skills == 2
 
 
-def test_a_non_canonical_session_timestamp_is_bad_data() -> None:
+@pytest.mark.parametrize("created_at", [BASE.isoformat(), "2026-02-31T12:00:00.000000Z"])
+def test_a_non_canonical_session_timestamp_is_bad_data(created_at: str) -> None:
     accumulator = SkillUsageAccumulator(since=BASE + timedelta(seconds=100), until=None)
 
-    # Sessions store canonical timestamps only; an offset form is never guessed.
     with pytest.raises(ValueError, match="canonical"):
         accumulator.observe_session(
             display_key="main",
-            created_at=BASE.isoformat(),
+            created_at=created_at,
             offered_names=["deploy"],
             activations=[],
         )
@@ -374,8 +374,14 @@ def test_report_joins_seen_skills_and_activation_notes_per_agent_key(
 def test_report_window_filters_offers_by_session_start_and_activations_by_note_time(
     manager: ChatSessionManager, statistics: StatisticsFactory
 ) -> None:
-    # The Session starts now, after the window; its activation note lies inside it.
-    _offer_session(manager, "main", ("deploy",), [_skill_note("deploy", BASE)])
+    # The Session starts after the window. Repeated activations inside it
+    # contribute both timestamps while still counting as one Session.
+    _offer_session(
+        manager,
+        "main",
+        ("deploy",),
+        [_skill_note("deploy", BASE + timedelta(seconds=s)) for s in (0, 30, 3600)],
+    )
     inventory = _FakeInventory(global_skills=[("deploy", "bundled")])
 
     report = statistics(skill_inventory=inventory).report(
@@ -384,6 +390,7 @@ def test_report_window_filters_offers_by_session_start_and_activations_by_note_t
 
     [deploy] = report["skills"]["skills"]
     assert (deploy["offered_sessions"], deploy["activated_sessions"]) == (0, 1)
+    assert (deploy["first_activated"], deploy["last_activated"]) == (_iso(0), _iso(30))
     assert deploy["usage_rate"] is None
 
 

@@ -294,12 +294,22 @@ def _reset_event(file_name: str, entries: list[JsonObject], next_before: int | N
     return {"type": RESET_EVENT, "file": file_name, "entries": entries, "next_before": next_before}
 
 
+def _page_with_cursor(
+    handle: BinaryIO, stat: os.stat_result, file_name: str, end: int
+) -> tuple[_Page, str]:
+    page = _read_page(handle, end, LOG_PAGE_ENTRIES, cursor_window_size=_CURSOR_WINDOW_BYTES)
+    return page, f"v1.{end}.{_cursor_digest(file_name, stat, page.cursor_window)}"
+
+
 def _newest_page(
-    handle: BinaryIO, stat: os.stat_result, file_name: str
+    handle: BinaryIO, stat: os.stat_result, file_name: str, *, end: int | None = None
 ) -> tuple[_LogTail, JsonObject]:
-    page = _read_page(handle, stat.st_size, LOG_PAGE_ENTRIES)
-    tail = _tail_at(stat, page.open_entry)
-    return tail, _reset_event(file_name, page.entries, page.next_before)
+    size = stat.st_size if end is None else end
+    page, cursor = _page_with_cursor(handle, stat, file_name, size)
+    event = _reset_event(file_name, page.entries, page.next_before)
+    if page.next_before is not None:
+        event["cursor"] = cursor
+    return _tail_at(stat, page.open_entry, size=size), event
 
 
 def _advance_open(
@@ -351,8 +361,7 @@ def _advance_open(
     if len(entries) > LOG_PAGE_ENTRIES:
         # More than a page arrived at once: the newest page replaces the reader's
         # entries instead of an unbounded append.
-        page = entries[len(entries) - LOG_PAGE_ENTRIES :]
-        return next_tail, _reset_event(file_name, page, page[0]["offset"])
+        return _newest_page(handle, stat, file_name)
     return next_tail, {
         "type": APPEND_EVENT,
         "file": file_name,
@@ -470,9 +479,8 @@ def _resync_event(file_path: Path, file_name: str, tail: _LogTail) -> JsonObject
         return _reset_event(file_name, [], None)
     with handle:
         # A file that changed since is reset again by the watcher's next event.
-        end = min(tail.size, os.fstat(handle.fileno()).st_size)
-        page = _read_page(handle, end, LOG_PAGE_ENTRIES)
-    return _reset_event(file_name, page.entries, page.next_before)
+        stat = os.fstat(handle.fileno())
+        return _newest_page(handle, stat, file_name, end=min(tail.size, stat.st_size))[1]
 
 
 def _directory_stamp(directories: tuple[Path, ...]) -> tuple[int | None, ...]:
@@ -546,11 +554,8 @@ class LogReader:
         file_path = self.resolve_existing_file(file_name)
         with file_path.open("rb") as handle:
             stat = os.fstat(handle.fileno())
-            size = stat.st_size
-            page = _read_page(
-                handle, size, LOG_PAGE_ENTRIES, cursor_window_size=_CURSOR_WINDOW_BYTES
-            )
-        return file_name, page, f"v1.{size}.{_cursor_digest(file_name, stat, page.cursor_window)}"
+            page, cursor = _page_with_cursor(handle, stat, file_name, stat.st_size)
+        return file_name, page, cursor
 
     def read_older(self, file_name: str, before: int, cursor: str | None) -> tuple[str, _Page]:
         if isinstance(before, bool) or not isinstance(before, int) or before <= 0:

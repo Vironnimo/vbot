@@ -40,6 +40,10 @@ def _identified_rows(value: object, key: str) -> list[JsonObject]:
     ]
 
 
+def _default_projects(agents: list[JsonObject]) -> dict[str, str | None]:
+    return {row["id"]: row["root_project_id"] for row in agents if "root_project_id" in row}
+
+
 class ConversationController:
     """Reconcile server reads with the selected conversation without replaying writes."""
 
@@ -141,6 +145,7 @@ class ConversationController:
         self.roster_loaded = False
 
     def _replace_roster(self, agents: JsonObject, projects: JsonObject) -> None:
+        previous_agents = self.agents
         self.agents = _identified_rows(agents.get("agents"), "id")
         self.projects = []
         self.roster = []
@@ -163,6 +168,10 @@ class ConversationController:
                     self.roster.append(
                         (f"{member.get('display_name', member['agent_id'])} · {address}", address)
                     )
+        # A resource event can reload file suggestions against the previous
+        # default Project before this roster read completes.
+        if _default_projects(previous_agents) != _default_projects(self.agents):
+            self.app.suggestions.invalidate()
         self.app._header()
 
     def save_view(self) -> None:

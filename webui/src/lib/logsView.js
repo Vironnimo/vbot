@@ -58,6 +58,8 @@ export function createLogsViewState() {
     generation: 0,
     // Byte offset older entries are read before, or null at the file start.
     nextBefore: null,
+    // The newest read or stream reset identifies the file for all older pages.
+    pageCursor: undefined,
     // Visible entries at or after this byte offset are mounted.
     renderFrom: 0,
     loadingOlder: false,
@@ -95,6 +97,7 @@ export function selectLogFile(state, file) {
   const selectedFile = typeof file === 'string' ? file : '';
   if (selectedFile !== state.selectedFile) {
     state.selectedFile = selectedFile;
+    state.pageCursor = undefined;
     resetWindow(state, [], null, { preserveLevel: Boolean(selectedFile) });
   }
   return state.selectedFile;
@@ -108,6 +111,7 @@ export function replaceLogEntries(state, result) {
     preserveLevel: state.entryWindow.file === state.selectedFile,
   });
   state.entryWindow.file = state.selectedFile;
+  state.pageCursor = result?.cursor;
   state.loadError = '';
 }
 
@@ -170,6 +174,7 @@ export function startOlderLogEntriesLoad(state) {
     id: state.olderRequest,
     file: state.selectedFile,
     before: state.nextBefore,
+    cursor: state.pageCursor,
   };
 }
 

@@ -1019,7 +1019,7 @@ class _RunTimeline:
         self.terminal: JsonObject | None = None
         self.status: str | None = None
         self.message = ""
-        self.tool_calls: dict[str, JsonObject] = {}
+        self.tool_calls: dict[tuple[str | None, str | int], JsonObject] = {}
         self.usage: dict[str, int] = {}
         self.error_text: str | None = None
         self._answer_model: str | None = None
@@ -1142,19 +1142,13 @@ class _RunTimeline:
         self.end_text_line()
 
     def _tool_call_started(self, payload: JsonObject) -> None:
-        call = payload.get("tool_call")
-        call = call if isinstance(call, dict) else {}
-        entry = self._tool_entry(call)
-        arguments = call.get("arguments")
-        if isinstance(arguments, dict):
-            entry["arguments"] = arguments
+        entry = self._tool_entry(payload)
         summary = _argument_summary(entry["arguments"], payload.get("display"))
         name = entry["name"]
         self._progress("info", f"Tool {name}: {summary}" if summary else f"Tool {name}")
 
     def _tool_call_result(self, payload: JsonObject) -> None:
-        call = payload.get("tool_call")
-        entry = self._tool_entry(call if isinstance(call, dict) else {})
+        entry = self._tool_entry(payload)
         result = payload.get("result")
         result = result if isinstance(result, dict) else {}
         if result.get("ok") is True:
@@ -1171,16 +1165,19 @@ class _RunTimeline:
             "warning", f"Tool {entry['name']} failed: {error.get('code')}: {error.get('message')}"
         )
 
-    def _tool_entry(self, call: JsonObject) -> JsonObject:
+    def _tool_entry(self, payload: JsonObject) -> JsonObject:
+        call = payload.get("tool_call")
+        call = call if isinstance(call, dict) else {}
         call_id = call.get("id")
-        key = call_id if isinstance(call_id, str) and call_id else f"#{len(self.tool_calls)}"
+        # A Provider may reuse an id in a later Model step of the same Run.
+        key = (_text(payload.get("assistant_message_id")), _text(call_id) or len(self.tool_calls))
         name = call.get("name")
         return self.tool_calls.setdefault(
             key,
             {
                 "id": call_id if isinstance(call_id, str) else None,
                 "name": name if isinstance(name, str) else "?",
-                "arguments": {},
+                "arguments": _object_or_none(call.get("arguments")) or {},
                 "is_error": False,
                 "error": None,
                 "result_preview": None,

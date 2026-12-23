@@ -485,12 +485,17 @@ async def test_target_switch_and_alpha_preservation():
                 assert all(channel > 150 for channel in converted.getpixel((0, 0)))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "keyed"),
-    [("1", False), ("P", False), ("1", True), ("L", True), ("P", True), ("RGB", True)],
-)
-async def test_resize_filters_palette_and_one_bit_colors_and_preserves_keyed_alpha(mode, keyed):
+def _two_tone_png(mode, keyed):
+    if mode in {"L;2", "L;4"}:
+        # Two packed samples: transparent gray (1) and opaque white (3 or 15).
+        depth, row = (2, b"\x70") if mode == "L;2" else (4, b"\x1f")
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, depth, 0, 0, 0, 0))
+            + _png_chunk(b"tRNS", b"\x00\x01")
+            + _png_chunk(b"IDAT", zlib.compress(b"\x00" + row))
+            + _png_chunk(b"IEND", b"")
+        )
     image = Image.new(mode, (8, 8))
     if mode == "P":
         image.putpalette([0, 0, 0, 255, 255, 255])
@@ -499,9 +504,28 @@ async def test_resize_filters_palette_and_one_bit_colors_and_preserves_keyed_alp
     image.putdata([white if (x + y) % 2 else black for y in range(8) for x in range(8)])
     source = io.BytesIO()
     image.save(source, format="PNG", **({"transparency": black} if keyed else {}))
+    return source.getvalue()
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "keyed"),
+    [
+        ("1", False),
+        ("P", False),
+        ("1", True),
+        ("L;2", True),
+        ("L;4", True),
+        ("L", True),
+        ("P", True),
+        ("RGB", True),
+    ],
+)
+async def test_resize_filters_palette_and_one_bit_colors_and_preserves_keyed_alpha(mode, keyed):
     result = await ImageConverter().convert(
-        source.getvalue(), "image/png", ImageTarget(frozenset({"image/png"}), max_dimension=1)
+        _two_tone_png(mode, keyed),
+        "image/png",
+        ImageTarget(frozenset({"image/png"}), max_dimension=1),
     )
 
     with Image.open(io.BytesIO(result.data)) as converted:
