@@ -429,7 +429,7 @@ describe('calendar event form', () => {
   });
 });
 
-it('preserves an exact overlap interval while editing other fields', () => {
+it('preserves a positive overlap interval when editing and moving it', () => {
   const stored = event({
     start: '2026-10-25T02:45:00',
     end: '2026-10-25T03:15:00',
@@ -444,6 +444,14 @@ it('preserves an exact overlap interval while editing other fields', () => {
     eventFormPayload({ ...values, title: 'Updated' }, { baseline: values }),
   ).toEqual({ title: 'Updated' });
   expect(eventFormProblem({ ...values, end_time: '01:00' })).toBe('end');
+  const edited = { ...values, end_time: '02:20' };
+  expect(eventFormProblem(edited, { baseline: values })).toBe('');
+  expect(eventFormPayload(edited, { baseline: values })).toEqual({
+    start: '2026-10-25T00:45:00+00:00',
+    end: '2026-10-25T01:20:00.000Z',
+  });
+  moveEventStart(edited, { start_date: '2026-10-26' });
+  expect(edited).toMatchObject({ end_date: '2026-10-26', end_time: '03:20' });
   moveEventStart(values, { start_date: '2026-10-26' });
   expect(values).toMatchObject({ end_date: '2026-10-26', end_time: '03:15' });
   expect(eventFormProblem(values)).toBe('');
@@ -459,6 +467,7 @@ it('keeps an unchanged exact endpoint when only the other time is edited', () =>
   });
   const baseline = eventFormValues(stored, 'Asia/Tokyo');
   expect(baseline.start_time).toBe('02:30');
+  expect(eventFormProblem({ ...baseline, end_time: '02:15' })).toBe('end');
   expect(
     eventFormPayload({ ...baseline, end_time: '02:45' }, { baseline }),
   ).toEqual({
