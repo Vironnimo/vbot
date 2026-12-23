@@ -81,7 +81,7 @@ def cli_parser(
 ) -> argparse.ArgumentParser:
     """Reuse a parser for comparisons of valid commands within one test."""
     tree = deepcopy(_cli_parser_template())
-    monkeypatch.setattr(parser, "build_parser", lambda: tree)
+    monkeypatch.setattr(parser, "_build_parser", lambda area: tree)
     return tree
 
 
@@ -105,11 +105,8 @@ def _cli_parser_template() -> Callable[[], argparse.ArgumentParser]:
 def run_cli(
     instance: ServerInstance,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    _cli_parser_template: Callable[[], argparse.ArgumentParser],
 ) -> RunCli:
     """Run one ``vbot`` command line against ``instance`` and return (exit code, out, err)."""
-    monkeypatch.setattr(parser, "build_parser", lambda: deepcopy(_cli_parser_template()))
 
     def run(*argv: str) -> tuple[int, str, str]:
         capsys.readouterr()

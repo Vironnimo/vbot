@@ -69,9 +69,13 @@ def add_list_paging(parser: argparse.ArgumentParser) -> None:
     def children(node: argparse.ArgumentParser) -> Mapping[str, argparse.ArgumentParser]:
         return next(a.choices for a in node._actions if isinstance(a, argparse._SubParsersAction))
 
+    areas = children(parser)
     for path in CATALOG_PATHS:
-        leaf = parser
-        for word in path.split():
+        area, *commands = path.split()
+        if area not in areas:
+            continue
+        leaf = areas[area]
+        for word in commands:
             leaf = children(leaf)[word]
         if "--limit" not in leaf._option_string_actions:
             leaf.add_argument(

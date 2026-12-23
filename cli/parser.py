@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from difflib import get_close_matches
 from typing import NoReturn, override
 
@@ -174,9 +174,59 @@ class _CliParser(argparse.ArgumentParser):
             raise argparse.ArgumentError(action, error.message + hint) from None
 
 
+_AREA_BUILDERS: dict[str, Callable[[argparse._SubParsersAction[argparse.ArgumentParser]], None]] = {
+    "server": _add_server_parsers,
+    "desktop": _add_desktop_parsers,
+    "wakeword": _add_wakeword_parsers,
+    "home": _add_home_parser,
+    "update": _add_update_parsers,
+    "rollback": _add_update_parsers,
+    "application": _add_application_parsers,
+    "uninstall": _add_uninstall_parser,
+    "autostart": _add_autostart_parsers,
+    "agent": _add_agent_parsers,
+    "project": _add_project_parsers,
+    "session": _add_session_parsers,
+    "archive": _add_archive_parsers,
+    "chat": _add_chat_parser,
+    "tui": _add_tui_parser,
+    "setup": add_setup_parser,
+    "service": add_service_parser,
+    "data-store": _add_data_store_parsers,
+    "external": add_external_parsers,
+    "agent-secrets": _add_agent_secrets_parsers,
+    "approvals": _add_approval_parsers,
+    "permission-profiles": add_permission_profile_parsers,
+    "channel": _add_channel_parsers,
+    "tool": _add_tool_parsers,
+    "prompt": _add_prompt_parsers,
+    "log": _add_log_parsers,
+    "provider": _add_provider_parsers,
+    "model": _add_model_parsers,
+    "task-model": _add_task_model_parsers,
+    "skill": _add_skill_parsers,
+    "memory": _add_memory_parsers,
+    "librarian": _add_librarian_parsers,
+    "extensions": _add_extensions_parsers,
+    "automation": _add_cron_parsers,
+    "devices": _add_devices_parsers,
+    "statistics": _add_statistics_parsers,
+    "config": _add_config_parsers,
+    "debug": _add_debug_parsers,
+    "performance": _add_performance_parsers,
+    "activity": add_background_status_parsers,
+    "recall": add_background_status_parsers,
+    "doctor": _add_doctor_parsers,
+}
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the complete discoverable command tree without executing commands."""
 
+    return _build_parser(None)
+
+
+def _build_parser(area: str | None) -> argparse.ArgumentParser:
     parser: argparse.ArgumentParser = _CliParser(
         prog="vbot",
         description=(
@@ -197,46 +247,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     subparsers = parser.add_subparsers(dest="area", required=True, title="areas", metavar="<area>")
-    _add_server_parsers(subparsers)
-    _add_desktop_parsers(subparsers)
-    _add_wakeword_parsers(subparsers)
-    _add_home_parser(subparsers)
-    _add_update_parsers(subparsers)
-    _add_application_parsers(subparsers)
-    _add_uninstall_parser(subparsers)
-    _add_autostart_parsers(subparsers)
-    _add_agent_parsers(subparsers)
-    _add_project_parsers(subparsers)
-    _add_session_parsers(subparsers)
-    _add_archive_parsers(subparsers)
-    _add_chat_parser(subparsers)
-    _add_tui_parser(subparsers)
-    add_setup_parser(subparsers)
-    add_service_parser(subparsers)
-    _add_data_store_parsers(subparsers)
-    add_external_parsers(subparsers)
-    _add_agent_secrets_parsers(subparsers)
-    _add_approval_parsers(subparsers)
-    add_permission_profile_parsers(subparsers)
-    _add_channel_parsers(subparsers)
-    _add_tool_parsers(subparsers)
-    _add_prompt_parsers(subparsers)
-    _add_log_parsers(subparsers)
-    _add_provider_parsers(subparsers)
-    _add_model_parsers(subparsers)
-    _add_task_model_parsers(subparsers)
-    _add_skill_parsers(subparsers)
-    _add_memory_parsers(subparsers)
-    _add_librarian_parsers(subparsers)
-    _add_extensions_parsers(subparsers)
-    _add_cron_parsers(subparsers)
-    _add_devices_parsers(subparsers)
-    _add_statistics_parsers(subparsers)
-    _add_config_parsers(subparsers)
-    _add_debug_parsers(subparsers)
-    _add_performance_parsers(subparsers)
-    add_background_status_parsers(subparsers)
-    _add_doctor_parsers(subparsers)
+    builder = _AREA_BUILDERS.get(area) if area is not None else None
+    if builder is None:
+        # Root help and unknown areas need every command for discovery and suggestions.
+        # Some builders register two areas (update/rollback and activity/recall).
+        for register in dict.fromkeys(_AREA_BUILDERS.values()):
+            register(subparsers)
+    else:
+        builder(subparsers)
     help_parser = subparsers.add_parser("help", help="Show help for any command path")
     help_parser.add_argument("path", nargs="*", help="Command path, e.g. skill create")
     add_list_paging(parser)
@@ -300,7 +318,6 @@ def _json_in_options(parser: argparse.ArgumentParser, operands: list[str]) -> bo
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse vBot CLI arguments without prompting for input."""
-    parser = build_parser()
     tokens = list(sys.argv[1:] if argv is None else argv)
     root_output, root_target, root_error = _take_root_options(tokens)
     help_request = bool(tokens and tokens[0] == "help")
@@ -309,6 +326,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if tokens and tokens[0] in AREA_ALIASES:
         tokens[0] = AREA_ALIASES[tokens[0]]
     _normalize_extension_operation(tokens)
+    parser = _build_parser(tokens[0] if tokens else None)
     path, command_end = _select_command(parser, tokens, root_target)
     selected = path[-1]
     machine_errors = "--json" in root_target or _json_in_options(selected, tokens[command_end:])
