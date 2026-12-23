@@ -6,7 +6,7 @@ Socket-level bounds of `/ws/computers`, native capability ids and catalogs, and 
 
 Only the currently connected instance for an id receives requests. Both peers bound individual socket writes to 15 seconds. A stalled writer loses its connection, just as on disconnect: pending requests fail and late results belong only to the original connection. Replacing a connection cancels its I/O before closing it. Native capability events must name a capability that connection advertised; the registry supplies the trusted Computer and instance identity, and reserves `connected`/`disconnected`/`removed` for its own lifecycle.
 
-The registry queues a call's compact JSON text together with its request id. Admission still enforces the limit on the spaced, ASCII-escaped form. The socket uses the id to skip calls that are no longer pending before sending the queued text.
+The registry queues a call's compact JSON text together with its request id. Unpaired UTF-16 code units travel as JSON escapes so the text frame remains valid UTF-8. Admission still enforces the limit on the spaced, ASCII-escaped form. The socket uses the id to skip calls that are no longer pending before sending the queued text.
 
 Only a paired Android Device can send `hello.platform = "android"` and it can register only that platform (`access/accessor-contracts.md`). Phones use protocol 1 with the same registration key, `registered_id` and bounded request transport. The live offer accepts an empty list or a subset of `extension:android:files`, `extension:android:calendar` and `extension:android:contacts`. Dropping an offer withdraws that capability's pending calls. Phones cannot publish capability events and `phone_agents_changed` is reserved for the registry.
 

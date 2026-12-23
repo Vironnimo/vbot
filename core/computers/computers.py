@@ -706,6 +706,10 @@ class ComputerRegistry:
                 "computer_request_too_large",
                 "The computer request is too large. Nothing was sent; split it into smaller calls.",
             )
+        if not frame.isascii():
+            # JSON escapes preserve lone UTF-16 units that cannot travel in
+            # WebSocket text. Keep all other characters in their compact form.
+            frame = frame.encode("utf-8", "backslashreplace").decode("utf-8")
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         connection.pending[request_id] = future
         if phone_agent is not None:

@@ -559,13 +559,14 @@ async def test_calls_are_correlated_to_their_connection_and_never_replayed() -> 
     registry = ComputerRegistry()
     connection = await registry.connect(hello(), actor="host")
     other = await registry.connect(hello("pc_other", name="Other"), actor="host")
-    call = asyncio.create_task(
-        registry.call(connection.info.id, "terminal", "write", {"text": "test"})
-    )
+    params = {"text": "test\ud800"}
+    call = asyncio.create_task(registry.call(connection.info.id, "terminal", "write", params))
     sent = await connection.outgoing.get()
     assert sent is not None
     request_id, frame = sent
-    assert json.loads(frame)["id"] == request_id
+    request = json.loads(frame.encode("utf-8"))
+    assert request["id"] == request_id
+    assert request["params"] == params
     registry.receive(
         connection,
         {"type": "capabilities", "capabilities": ["terminal", "extension:office:printer"]},
