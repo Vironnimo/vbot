@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import cast
 
@@ -313,6 +313,30 @@ def effective_compaction_messages(
     return project_compaction_messages(
         messages[:checkpoint_index], projection, messages[checkpoint_index + 1 :]
     )
+
+
+def iter_effective_notes(
+    messages: Sequence[_records.ChatMessage],
+) -> Iterator[_records.ChatMessage]:
+    """Yield visible notes newest first from a validated Session snapshot.
+
+    Restoring an unconsumed Tool batch can only add or replace Assistant and
+    Tool messages. Notes come solely from the tail and the latest Projection.
+    """
+    for message in reversed(messages):
+        if message.programmatic:
+            continue
+        if message.role == "note":
+            yield message
+        elif message.role == "compaction_checkpoint":
+            if message.projection is None:
+                raise ChatMessageValidationError("compaction checkpoints require a projection")
+            for entry in reversed(message.projection):
+                if entry["role"] == "note":
+                    note = _checkpoint_projection_message(entry)
+                    if not note.programmatic:
+                        yield note
+            return
 
 
 def _checkpoint_projection_message(entry: _records.JsonObject) -> _records.ChatMessage:

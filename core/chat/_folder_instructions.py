@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from core.chat._message_history import effective_compaction_messages
+from core.chat._message_history import iter_effective_notes
 from core.chat.messages import ChatMessage
 from core.permissions import PermissionBoundary
 from core.projects import FolderInstructions
@@ -120,7 +120,7 @@ def folder_instruction_notes(
     """
     seen = {
         note.file
-        for message in effective_compaction_messages(session_messages)
+        for message in iter_effective_notes(session_messages)
         if (note := folder_instructions_from_note(message)) is not None
     }
     if isinstance(finder, SshFolderInstructions):

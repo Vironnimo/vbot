@@ -6,7 +6,7 @@ from collections.abc import Collection
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from core.chat._message_history import effective_compaction_messages
+from core.chat._message_history import effective_compaction_messages, iter_effective_notes
 from core.chat.messages import ChatMessage
 from core.runs import RunKind
 from core.sessions import SESSION_GOAL_NOTE_PREFIX
@@ -37,12 +37,11 @@ def history_for_scratch_announcement(
     messages: list[ChatMessage], current_note_id: object
 ) -> list[ChatMessage] | None:
     """Return the Model's projected history when it needs a new folder announcement."""
-    effective = effective_compaction_messages(messages)
     if current_note_id is not None and any(
-        message.role == "note" and message.id == current_note_id for message in effective
+        note.id == current_note_id for note in iter_effective_notes(messages)
     ):
         return None
-    return effective
+    return effective_compaction_messages(messages)
 
 
 def scratch_note(folder: ScratchFolder) -> ChatMessage:
