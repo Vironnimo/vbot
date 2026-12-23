@@ -392,12 +392,12 @@ def test_register_api_reads_a_config_snapshot_live_config_and_credentials() -> N
     assert wired.config == {"url": "http://snapshot"}
     assert wired.resolve_credential("HASS_TOKEN") == "value-for-HASS_TOKEN"
 
-    standalone = ExtensionAPI(
-        "ext", ExtensionDeclarations(), config={"url": "http://snapshot"}, logger=None
-    )
+    source = {"servers": [{"url": "http://snapshot"}]}
+    standalone = ExtensionAPI("ext", ExtensionDeclarations(), config=source, logger=None)
+    source["servers"].clear()
     snapshot = standalone.get_config()
-    assert snapshot == {"url": "http://snapshot"}
-    assert snapshot is not standalone.config
+    snapshot["servers"][0]["url"] = "http://edited"
+    assert standalone.get_config() == standalone.config == {"servers": [{"url": "http://snapshot"}]}
     assert standalone.resolve_credential("HASS_TOKEN") == ""
 
 

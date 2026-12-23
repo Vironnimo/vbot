@@ -78,7 +78,7 @@ class ExtensionAPI:
     ) -> None:
         self._extension_name = extension_name
         self._declarations = declarations
-        self.config = config
+        self.config = deepcopy(config)
         self.logger = logger
         self._config_provider = config_provider
         self._credential_resolver = credential_resolver
@@ -158,7 +158,7 @@ class ExtensionAPI:
         back to a copy of the snapshot when no live provider is wired.
         """
         if self._config_provider is None:
-            return dict(self.config)
+            return deepcopy(self.config)
         return self._config_provider()
 
     def on_config_change(self, handler: Callable[[dict[str, Any], dict[str, Any]], Any]) -> None:
