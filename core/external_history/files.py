@@ -24,9 +24,14 @@ MAX_SOURCE_BYTES = 256 * 1024 * 1024
 
 def read_source_bytes(path: Path, *, size_error: str) -> bytes:
     with path.open("rb") as stream:
-        if os.fstat(stream.fileno()).st_size > MAX_SOURCE_BYTES:
+        size = os.fstat(stream.fileno()).st_size
+        if size > MAX_SOURCE_BYTES:
             raise ExternalHistoryError(size_error)
-        content = stream.read(MAX_SOURCE_BYTES + 1)
+        # A buffered read can allocate the entire requested size up front.
+        # Probe one byte past the reported end in case the source grew.
+        content = stream.read(size + 1)
+        if size < len(content) <= MAX_SOURCE_BYTES:
+            content += stream.read(MAX_SOURCE_BYTES + 1 - len(content))
     if len(content) > MAX_SOURCE_BYTES:
         raise ExternalHistoryError(size_error)
     return content

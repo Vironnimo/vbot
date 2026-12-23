@@ -8,6 +8,7 @@ most recently active first, capped at ``TOP_EXTENSION_GROUPS``.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from core.statistics._extensions import (
@@ -207,12 +208,19 @@ def _last_activity(
                 (session_key, low, high),
             )
         participants[session_key].seen(max_instant)
-    for session_key, max_instant in context.query(
-        f"SELECT t.session_key, MAX(t.instant) FROM {context.sessions_table} s "
-        "CROSS JOIN stat_tools t ON t.session_key = s.session_key "
-        f"WHERE {context.instant_condition('t.instant')} GROUP BY t.session_key"
-    ):
-        if session_key in participants:
+    # An empty window needs only one time-index lookup. Otherwise seek the
+    # last Tool start per participant instead of grouping all Sessions' calls.
+    tool_window = context.instant_condition("t.instant")
+    if context.scalar(f"SELECT EXISTS(SELECT 1 FROM stat_tools t WHERE {tool_window})"):
+        for session_key, max_instant in context.query(
+            f"""
+            SELECT p.value, (
+                SELECT MAX(t.instant) FROM stat_tools t
+                WHERE t.session_key = p.value AND {tool_window}
+            ) FROM json_each(?) p
+            """,
+            (json.dumps(list(participants)),),
+        ):
             participants[session_key].seen(max_instant)
     for address, max_instant in context.query(
         f"""

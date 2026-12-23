@@ -478,7 +478,7 @@ class ProviderCredentialResolver:
         for source, mapping in sources:
             # Canonical uppercase suffixes sort before their case aliases.
             # The same source's winner must not depend on insertion order.
-            for env_key in sorted(mapping):
+            for env_key in sorted(key for key in mapping if key.startswith(base_key)):
                 account_id = account_id_from_credential_key(base_key, env_key)
                 if account_id is None or account_id in accounts:
                     continue

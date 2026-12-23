@@ -227,10 +227,14 @@ class FactoryExtension:
                 ).fetchone()
                 or (
                     c.execute(
-                        "SELECT 1 FROM factory_job_runs j WHERE j.factory_id=? AND "
-                        "(j.state='running' OR EXISTS (SELECT 1 FROM factory_job_attempts a "
-                        "WHERE a.job_run_id=j.id AND a.phase='closing')) LIMIT 1",
-                        (factory_id,),
+                        # Search the running and closing indexes independently instead of
+                        # checking every historical Job Run for a closing attempt.
+                        "SELECT 1 FROM factory_job_runs WHERE factory_id=? AND state='running' "
+                        "UNION ALL "
+                        "SELECT 1 FROM factory_job_attempts a "
+                        "JOIN factory_job_runs j ON j.id=a.job_run_id "
+                        "WHERE a.phase='closing' AND j.factory_id=? LIMIT 1",
+                        (factory_id, factory_id),
                     ).fetchone()
                 )
             )

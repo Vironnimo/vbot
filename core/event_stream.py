@@ -14,12 +14,15 @@ from typing import overload
 def retained_event_size(value: object) -> int:
     """Conservative retained Python payload size, including Unicode storage."""
     size = sys.getsizeof(value)
+    if type(value) is str:
+        return size
     if isinstance(value, dict):
-        size += sum(
-            retained_event_size(key) + retained_event_size(item) for key, item in value.items()
-        )
+        for key, item in value.items():
+            size += sys.getsizeof(key) if type(key) is str else retained_event_size(key)
+            size += retained_event_size(item)
     elif isinstance(value, (list, tuple)):
-        size += sum(retained_event_size(item) for item in value)
+        for item in value:
+            size += retained_event_size(item)
     return size
 
 

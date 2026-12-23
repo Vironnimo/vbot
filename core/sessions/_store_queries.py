@@ -604,6 +604,7 @@ def list_summaries_page(
     if scopes is not None and not normalized_scopes:
         return lambda: SessionListPage(sessions=(), next_cursor=None, total_count=0)
     scope_sql = "1"
+    count_scope_sql: str | None = None
     scope_params: list[Any] = []
     if len(normalized_scopes) == 1:
         scope_sql = "s.project_id = ? AND s.agent_id = ?"
@@ -611,18 +612,25 @@ def list_summaries_page(
     elif normalized_scopes:
         # Bind one set instead of an OR per Agent (SQLite's expression depth is
         # bounded). Unary + keeps the page on the global activity or pin index.
-        scope_sql = (
-            "(+s.project_id, +s.agent_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"
-        )
+        # Counting needs no ordering and can seek directly to each Agent.
+        membership = " IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"
+        scope_sql = "(+s.project_id, +s.agent_id)" + membership
+        count_scope_sql = "(s.project_id, s.agent_id)" + membership
         scope_params.append(json.dumps(normalized_scopes))
     visibility_sql, visibility_params = _visibility_sql(filters)
     parent_sql, parent_params = _parent_filter_sql(connection, filters.parent)
     live_scope_sql = f"s.state = 'live' AND {scope_sql}{parent_sql}"
     scope_params.extend(parent_params)
+    listing_sql = f" AND {visibility_sql}{_unpinned_sql(filters)}"
     rows, total, has_more = _ordered_page(
         connection,
-        f"{live_scope_sql} AND {visibility_sql}{_unpinned_sql(filters)}",
+        live_scope_sql + listing_sql,
         [*scope_params, *visibility_params],
+        count_where=(
+            f"s.state = 'live' AND {count_scope_sql}{parent_sql}{listing_sql}"
+            if count_scope_sql is not None
+            else None
+        ),
         limit=limit,
         cursor=cursor,
     )
@@ -683,11 +691,12 @@ def _ordered_page(
     limit: int,
     cursor: SessionListCursor | None,
     pinned: bool = False,
+    count_where: str | None = None,
 ) -> tuple[list[sqlite3.Row], int, bool]:
     """Page one order independently, counting it even if its cursor is exhausted."""
     total = int(
         connection.execute(
-            f"SELECT COUNT(*) FROM sessions AS s WHERE {base_where}", base_params
+            f"SELECT COUNT(*) FROM sessions AS s WHERE {count_where or base_where}", base_params
         ).fetchone()[0]
     )
     column = "s.pinned_at" if pinned else "s.last_activity_at"
@@ -698,9 +707,10 @@ def _ordered_page(
         if position is None:
             return [], total, False
         timestamp, address = position
+        # Seek to the cursor timestamp before resolving ties by address.
         page_where = (
-            f" AND ({column} < ? OR ({column} = ? AND "
-            "(s.project_id, s.agent_id, s.session_id) > (?, ?, ?)))"
+            f" AND {column} <= ? AND ({column} < ? OR "
+            "(s.project_id, s.agent_id, s.session_id) > (?, ?, ?))"
         )
         page_params.extend((timestamp, timestamp, *_store_values._scope(address)))
     fetched = connection.execute(

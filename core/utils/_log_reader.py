@@ -238,6 +238,18 @@ def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: in
         # its lines up to the first header continue an entry that starts earlier.
         newline = data.find(b"\n") if read_start > 0 else -1
         region_start = read_start + newline + 1
+        if limit == 0:
+            # A visible header on the last line completely determines the tail.
+            # Without a known line start, or for continuations and hidden rows,
+            # parse the range normally to preserve paging and cursor semantics.
+            last_line = data.rfind(b"\n", 0, -1) + 1
+            if last_line:
+                parsed = _parse_lines(
+                    data[last_line:], read_start + last_line, skip_leading_fragment=True
+                )
+                if parsed and parsed[0].visible:
+                    visible = [parsed[0].fields]
+                    break
         parsed = (
             []
             if read_start > 0 and newline < 0

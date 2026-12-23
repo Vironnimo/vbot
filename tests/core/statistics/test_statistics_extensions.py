@@ -160,6 +160,10 @@ def test_windowed_report_keeps_only_groups_with_in_window_activity(
     activity = extension["groups"][0]["activity"]
     assert activity["tool_calls"] == 1
     assert activity["last_activity"] == format_canonical_timestamp(started_at)
+    empty = service.report(
+        since=BASE + timedelta(hours=1), until=BASE + timedelta(hours=2), sections=["extensions"]
+    )
+    assert empty["extensions"]["extensions"] == []
 
 
 def test_deleted_group_leaves_the_report(

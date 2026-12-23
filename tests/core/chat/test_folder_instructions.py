@@ -39,10 +39,15 @@ def test_a_compaction_makes_shown_folder_instructions_due_again(tmp_path: Path) 
 
     [note] = notes([])
     assert notes([note]) == []
+    retained = ChatMessage.compaction_checkpoint(
+        summary="Retained", projection=[note], compacted_token_count=5
+    )
+    assert notes([retained]) == []
     checkpoint = ChatMessage.compaction_checkpoint(
         summary="Summary", projection=[], compacted_token_count=10
     )
-    assert [again.content for again in notes([note, checkpoint])] == [note.content]
+    assert [again.content for again in notes([note, retained, checkpoint])] == [note.content]
+    assert notes([retained, checkpoint, note]) == []
 
     # The note renders as a System Reminder; a malformed one is left out.
     malformed = ChatMessage.note(FOLDER_INSTRUCTIONS_NOTE_PREFIX + "{")
