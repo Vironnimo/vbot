@@ -17,14 +17,13 @@ import json
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from itertools import accumulate
+from itertools import accumulate, chain, repeat
 from typing import IO, Any, Protocol, override
 
 from core.tools._command_decoding import CommandOutputDecoder, add_line_range
 from core.tools._ssh_files import FileTarget
 from core.tools.arguments import (
     LINE_NUMBER_GUTTER_SEPARATOR,
-    TEXT_LINE_BREAK,
     optional_int,
     split_text_lines,
 )
@@ -594,21 +593,20 @@ def finalize_limited_text(
 
 def _split_stream_fragments(
     text: str, *, final: bool = False
-) -> tuple[list[tuple[str, bool]], str]:
+) -> tuple[Iterable[tuple[str, bool]], str]:
     """Split a bounded decoded chunk into line fragments without retaining a long line."""
     held_carriage_return = ""
     if not final and text.endswith("\r"):
         text = text[:-1]
         held_carriage_return = "\r"
 
-    fragments: list[tuple[str, bool]] = []
-    start = 0
-    for match in TEXT_LINE_BREAK.finditer(text):
-        fragments.append((text[start : match.end()], True))
-        start = match.end()
-    if start < len(text):
-        fragments.append((text[start:], False))
-    return fragments, held_carriage_return
+    # Only the last fragment can be incomplete. Pair flags as the reader
+    # consumes lines so a short page does not allocate a tuple per input line.
+    lines = split_text_lines(text, keepends=True)
+    if lines and not lines[-1].endswith(("\r", "\n")):
+        tail = lines.pop()
+        return chain(zip(lines, repeat(True)), ((tail, False),)), held_carriage_return
+    return zip(lines, repeat(True)), held_carriage_return
 
 
 def render_text_path(
