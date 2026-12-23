@@ -66,7 +66,9 @@ def unselected_names(
     arguments = ["--debug", "--max-depth=1", "--", *walked]
     levels = {root.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1)}
     base = root.joinpath(*parts)
-    children = {base / name: name for name in names}
+    # Match direct entry names with pathlib's case semantics, preserving the
+    # spelling from the directory listing without building a Path per entry.
+    windows_names = {name.lower(): name for name in names} if sys.platform == "win32" else None
     ignored: set[str] = set()
     records = _walk(binary, root, arguments, timeout=timeout, debug=True)
     with contextlib.closing(records):
@@ -74,7 +76,12 @@ def unselected_names(
             path = root / os.fsdecode(record)
             if path in levels:
                 return names
-            if name := children.get(path):
+            if path.parent != base:
+                continue
+            name = path.name
+            if windows_names is not None:
+                name = windows_names.get(name.lower(), "")
+            if name in names:
                 ignored.add(name)
     return ignored
 
