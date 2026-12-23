@@ -175,6 +175,7 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
                     supported=True if efforts else None,
                     control="levels" if efforts else None,
                     levels=efforts,
+                    mandatory=bool(efforts) and raw.get("supportsThinkingOff") is False,
                 ),
                 input_modalities=("text", "image", "pdf"),
                 output_modalities=("text",),

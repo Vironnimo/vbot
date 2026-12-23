@@ -124,6 +124,7 @@ def login_info(info: Any) -> JsonObject:
                 "displayName",
                 "description",
                 "supportedEffortLevels",
+                "supportsThinkingOff",
                 "resolvedModel",
                 "contextWindow",
             )

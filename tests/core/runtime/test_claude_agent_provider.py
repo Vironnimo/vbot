@@ -29,6 +29,7 @@ READY = {
             "value": "opus",
             "displayName": "Subscription Opus",
             "supportedEffortLevels": ["low", "high"],
+            "supportsThinkingOff": False,
             "contextWindow": 1_000_000,
         },
     ],
@@ -155,6 +156,7 @@ async def test_native_catalog_requires_opt_in_then_publishes_only_to_the_instanc
 
     assert notifications == [True]
     adapter = runtime.get_adapter(ConnectionRef(PROVIDER, CONNECTION))
+    assert adapter.describe_reasoning_render("opus", "none").effort_level == "low"
     await adapter.aclose()
     with pytest.raises(ConfigError):
         runtime.get_adapter(ConnectionRef(PROVIDER, CONNECTION + ":work"))

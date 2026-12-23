@@ -397,6 +397,8 @@ The WebUI is the recommended place to manage Connections and Accounts because it
 
 For a Claude subscription, choose **Claude Agent** and sign in to Claude Code on the computer running the vBot server, under the same operating-system account. On a local Windows installation, vBot Desktop can open Claude Code's sign-in window. In a browser or on a remote installation, run the command shown in the Provider settings on the server. Claude Code opens Anthropic's login in your browser. Claude Code decides how each request is paid: through your subscription, through extra usage when you enabled it and reach a limit, or through an API key configured for Claude Code. The usage statistics show which one paid for each call.
 
+Claude Agent lists the Models that Claude Code offers to your account. If a new Model is missing, run `claude update` on the server, then `vbot model refresh claude-agent`. Existing Agents keep their selected Model versions.
+
 vBot warns you when Claude Code reports that your login is nearing its expiry. Renew from the notification or the Provider settings. An affected chat also offers the login action when Claude Code requires a new sign-in. You can check the connection and its latest expected expiry from a terminal with `vbot provider connection status claude-agent`.
 
 <details>

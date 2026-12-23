@@ -877,25 +877,37 @@ def test_every_native_login_is_ready_and_only_subscriptions_are_marked(
 def test_native_model_aliases_become_their_exact_resolved_models() -> None:
     result = login_info(
         {
-            "claude_code_version": "2.1.257",
+            "claude_code_version": "2.1.357",
             "account": {"tokenSource": "oauth", "subscriptionType": "max"},
             "models": [
-                {"value": "default", "resolvedModel": "claude-opus-5-5"},
-                {"value": "opus", "displayName": "Opus 5.5", "resolvedModel": "claude-opus-5-5"},
-                {"value": "claude-opus-5", "displayName": "Opus 5"},
+                {"value": "default", "resolvedModel": "claude-opus-5-6"},
                 {
-                    "value": "claude-opus-5-5",
-                    "resolvedModel": "claude-opus-5-5",
+                    "value": "opus",
+                    "displayName": "Opus 5.6",
+                    "resolvedModel": "claude-opus-5-6",
+                    "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+                    "supportsThinkingOff": False,
+                },
+                {
+                    "value": "claude-opus-5",
+                    "displayName": "Opus 5",
+                    "supportedEffortLevels": ["low", "high"],
+                    "supportsThinkingOff": True,
+                },
+                {
+                    "value": "claude-opus-5-6",
+                    "resolvedModel": "claude-opus-5-6",
                     "contextWindow": 1_000_000,
                 },
             ],
         }
     )
-    assert [model["value"] for model in result["models"]] == ["claude-opus-5-5", "claude-opus-5"]
-    assert result["models"][0]["displayName"] == "Opus 5.5"
-    assert result["models"][0]["contextWindow"] == 1_000_000
-    catalog = ClaudeAgentAdapter.normalize_catalog_entry(result["models"][0])
-    assert (catalog.model_id, catalog.name) == ("claude-opus-5-5", "Opus 5.5")
+    latest, older = map(ClaudeAgentAdapter.normalize_catalog_entry, result["models"])
+    assert (latest.model_id, latest.name) == ("claude-opus-5-6", "Opus 5.6")
+    assert latest.context_window == 1_000_000
+    assert latest.capabilities.reasoning.mandatory
+    assert older.model_id == "claude-opus-5"
+    assert not older.capabilities.reasoning.mandatory
 
 
 def test_context_estimator_reserves_media_instead_of_counting_base64(

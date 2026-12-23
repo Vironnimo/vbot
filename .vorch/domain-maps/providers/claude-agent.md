@@ -16,6 +16,8 @@ The local Windows Desktop can start the official interactive login through its o
 
 The Provider is instance-scoped. SDK Model ids and capabilities belong only in this installation's generated catalog, never in the shipped Model DB. Claude Code lists its newest generation only under moving aliases such as `opus`; each listed entry is published under its `resolvedModel` id (for example `claude-opus-5-5`), merged with a pinned entry of the same id, so vBot ids name exact Models and an alias moving to a new generation adds a Model instead of silently changing a configured one. Native discovery feeds `discovery.refresh_models(raw_models=...)` so ordinary admission, Connection tagging, staged publication and in-place reload still apply. Unknown limits remain unknown. A failed discovery preserves the last catalog. Capacity contention reports `busy`, preserves prior readiness/reachability, and defers catalog publication; it is not an authentication failure. A probe and its staged publication cannot outlive a replaced native registry or a disabled Connection. Changed catalogs notify Model subscribers even when discovery began through a login-status check.
 
+For Models with an effort ladder, an explicit `supportsThinkingOff: false` makes Reasoning mandatory. The shared wire profile maps `none` to the lowest available effort. Older programs that omit this field retain their previous behavior. [Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config) is required for Opus and Sonnet 5.6. Updating vBot does not update the server's Claude Code executable.
+
 ## Request and process ownership
 
 Steps never run `claude auth status`; it cost about 1.3 seconds per call on Windows with Claude Code 2.1.336. A process's billing route comes from SDK initialization and can change during a request, for example to a saved Console profile when the subscription login ends; Claude Code controls that selection. Status checks use `claude auth status`. A Claude OAuth login without a subscription type leaves the route unknown, including for a setup token, and that check asks the SDK. Concurrent checks in one registry for the same executable share a check that starts after each caller requests it.
@@ -72,6 +74,8 @@ vBot owns durable history. A matching live process takes precedence, then a [nat
 The Provider adds no Agent-facing continuation text. Claude Code 2.1.248 can insert its own continuation sentence when loading Tool Results.
 
 ## Evidence and verification limits
+
+On 2026-12-23 Claude Code 2.1.357 resolved `opus` and `sonnet` to their exact 5.6 ids with a 1,000,000-token Context and five effort levels from `low` to `max`. With SDK 0.2.193 both answered a short vBot Adapter request billed to the subscription. The requested `none` resolved to `low`. This check did not exercise Tools or history restore.
 
 Integration design was checked against OpenCode `v2.2.6` (`specs/v2/claude-agent-provider.md` and its Provider implementation) and Python Agent SDK `0.2.179`, read 2026-11-07. Anthropic documents custom System Prompts and in-process MCP, plus end-user authentication to the unmodified Claude Code binary inside other products. OpenCode's own approval does not establish a separate vBot-specific approval.
 
