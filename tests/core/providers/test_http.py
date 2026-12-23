@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import sys
 import threading
 import traceback
 import zlib
@@ -157,10 +158,18 @@ def test_valid_json_decodes_from_stream_data_and_response_bodies() -> None:
     assert decode_response_json(_json_response(b'{"id":"1"}'), "Stub provider") == {"id": "1"}
 
 
+def _stream_integer_beyond_limit() -> Any:
+    limit = sys.get_int_max_str_digits()
+    if not limit:
+        pytest.skip("Interpreter integer string limit is disabled")
+    return parse_sse_json_data('{"id":' + "9" * (limit + 1) + "}", context="Stub provider")
+
+
 @pytest.mark.parametrize(
     ("decode", "cause"),
     [
         (lambda: parse_sse_json_data('{"id":\n', context="Stub provider"), json.JSONDecodeError),
+        (_stream_integer_beyond_limit, ValueError),
         (
             lambda: decode_response_json(_json_response(b'{"id":\n'), "Stub provider"),
             json.JSONDecodeError,
@@ -171,7 +180,13 @@ def test_valid_json_decodes_from_stream_data_and_response_bodies() -> None:
             UnicodeDecodeError,
         ),
     ],
-    ids=["malformed-stream-data", "malformed-response", "non-object-response", "invalid-encoding"],
+    ids=[
+        "malformed-stream-data",
+        "stream-integer-limit",
+        "malformed-response",
+        "non-object-response",
+        "invalid-encoding",
+    ],
 )
 def test_unusable_provider_json_is_a_fatal_error_naming_the_provider(
     decode: Callable[[], Any], cause: type

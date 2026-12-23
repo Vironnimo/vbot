@@ -1147,9 +1147,10 @@ def parse_sse_json_data(data: str, *, context: str) -> Any:
     """Parse one SSE data payload and classify malformed JSON as provider error."""
     try:
         return json.loads(data)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
+        detail = exc.msg if isinstance(exc, json.JSONDecodeError) else "decoder limit exceeded"
         raise ProviderError(
-            f"{context} sent malformed JSON in stream: {exc.msg}",
+            f"{context} sent malformed JSON in stream: {detail}",
             retryable=False,
         ) from exc
 
@@ -1165,7 +1166,7 @@ def decode_response_json(response: httpx.Response, context: str) -> dict[str, An
     """
     try:
         decoded = response.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ProviderError(
             f"{context} sent malformed JSON in response: {exc}",
             retryable=False,
