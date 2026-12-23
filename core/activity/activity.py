@@ -782,7 +782,7 @@ class SessionActivity:
         for callback in list(self._callbacks):
             try:
                 callback(address, state, finished)
-            except Exception:
+            except Exception, asyncio.CancelledError:
                 _LOGGER.warning("A Session activity callback failed", exc_info=True)
 
     # Sub-Agent links

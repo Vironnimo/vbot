@@ -418,6 +418,14 @@ async def test_queued_input_contributes_until_it_leaves_the_queue(
 async def test_a_parent_waits_for_sub_agents_answering_it_until_their_answers_arrive(
     world: _World,
 ) -> None:
+    # A cancelled observer must not interrupt propagation up the tree.
+    def cancelled_observer(
+        address: SessionAddress, state: SessionActivityState, _finished: FinishedWork | None
+    ) -> None:
+        if address == GRANDCHILD and state.state == "working":
+            raise asyncio.CancelledError
+
+    world.activity.add_changed_callback(cancelled_observer)
     world.subagents.link(CHILD, PARENT, "parent")
     world.subagents.link(GRANDCHILD, CHILD, "parent")
     world.subagents.link(DIRECT, PARENT, "user")
