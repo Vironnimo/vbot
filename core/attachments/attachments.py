@@ -59,7 +59,6 @@ if TYPE_CHECKING:
 _STORE_WORKERS = OwnerWorkerPools[object](name="attachments", max_workers=1)
 
 _OOXML_PREFIX = "application/vnd.openxmlformats-officedocument."
-_OOXML_WILDCARD = "application/vnd.openxmlformats-officedocument.*"
 # Bound the OOXML manifest separately from the compressed upload size. Only
 # stored/DEFLATE entries are admitted below, where ZipExtFile bounds decoded bytes.
 _MAX_OOXML_CONTENT_TYPES_BYTES = 1_048_576
@@ -73,24 +72,6 @@ _OOXML_MAIN_MEDIA_TYPES = {
         "presentationml.presentation",
     )
 }
-_MIME_ALLOWLIST = frozenset(
-    {
-        "image/jpeg",
-        "image/png",
-        "image/gif",
-        "image/webp",
-        "image/bmp",
-        "image/tiff",
-        "image/avif",
-        "image/heic",
-        "image/heif",
-        "application/pdf",
-        _OOXML_WILDCARD,
-        "application/msword",
-        "application/vnd.ms-excel",
-        "application/vnd.ms-powerpoint",
-    }
-)
 _CANONICAL_EXTENSION_BY_MEDIA_TYPE = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
@@ -143,7 +124,7 @@ class AttachmentTooLargeError(AttachmentError):
 
 
 class AttachmentTypeNotAllowedError(AttachmentError):
-    """Raised when a file's sniffed MIME type is outside the allowlist."""
+    """Raised when a caller requires a recognized type for an opaque binary."""
 
 
 def validate_attachment_metadata_data(
@@ -267,12 +248,14 @@ class AttachmentStore:
                 f"Attachment size {reported_size_bytes} exceeds limit {self._max_size_bytes}"
             )
 
-    def store(self, filename: str, data: bytes) -> AttachmentRecord:
-        """Store an incoming attachment subject to the upload allowlist."""
+    def store(
+        self, filename: str, data: bytes, *, require_known_type: bool = False
+    ) -> AttachmentRecord:
+        """Store any upload. Extension results can require a recognized content type."""
 
         self.ensure_within_limit(len(data))
         media_type = _sniff_mime(data, filename)
-        if not _is_allowed_mime(media_type):
+        if require_known_type and media_type == "application/octet-stream":
             raise AttachmentTypeNotAllowedError(f"Attachment type not allowed: {media_type}")
         canonical_extension = canonical_extension_for_media_type(media_type)
         stored_filename = _filename_with_extension(
@@ -281,7 +264,7 @@ class AttachmentStore:
         return self._publish(stored_filename, data, media_type)
 
     def store_output(self, filename: str, data: bytes) -> AttachmentRecord:
-        """Save an Assistant output verbatim, including download-only binary formats."""
+        """Save an Assistant output verbatim, preserving its display basename."""
 
         self.ensure_within_limit(len(data))
         if (
@@ -291,9 +274,6 @@ class AttachmentStore:
         ):
             raise AttachmentError("Output filename must be a basename")
         media_type = _sniff_mime(data, filename)
-        # A binary file (including an empty ZIP) can consist entirely of UTF-8 bytes.
-        if media_type == "text/plain" and b"\x00" in data:
-            media_type = "application/octet-stream"
         return self._publish(replace_lone_surrogates(filename), data, media_type)
 
     def _publish(self, stored_filename: str, data: bytes, media_type: str) -> AttachmentRecord:
@@ -553,14 +533,14 @@ def sniff_media_type(data: bytes, filename: str) -> str:
 
     Public wrapper over the internal magic-bytes sniffer so callers (notably the
     ``read`` tool) can classify a file as image/audio/video/text before deciding
-    whether to promote it to an attachment. Does not touch disk or the allowlist.
+    whether to promote it to an attachment. Does not touch disk.
     """
 
     return _sniff_mime(data, filename)
 
 
 def _sniff_mime(data: bytes, filename: str) -> str:
-    """Detect one allowed MIME type using a bounded magic-bytes strategy."""
+    """Identify known formats by their bytes and keep unknown binaries opaque."""
 
     if data.startswith(b"BM") and len(data) >= 26 and data[6:10] == b"\x00" * 4:
         header_size = int.from_bytes(data[14:18], "little")
@@ -586,7 +566,7 @@ def _sniff_mime(data: bytes, filename: str) -> str:
         riff_format = data[8:12]
         # A large RIFF stream can have a printable size. Also look for binary
         # data before treating text such as "RIFF vs WAVE" as a recording.
-        if b"\x00" not in data[:64] and _is_utf8_text(data):
+        if _is_utf8_text(data):
             return "text/plain"
         if riff_format == b"WEBP":
             return "image/webp"
@@ -810,6 +790,9 @@ def _sniff_legacy_office_media_type(data: bytes, filename: str) -> str | None:
 
 
 def _is_utf8_text(data: bytes) -> bool:
+    # Even an empty ZIP is valid UTF-8. Keep NUL-bearing binaries out of inline text.
+    if b"\x00" in data:
+        return False
     if data.isascii():
         return True
     chunk_bytes = 64 * 1024
@@ -828,14 +811,6 @@ def _is_utf8_text(data: bytes) -> bool:
     except UnicodeDecodeError:
         return False
     return True
-
-
-def _is_allowed_mime(media_type: str) -> bool:
-    if media_type.startswith(("text/", "audio/", "video/")):
-        return True
-    if media_type.startswith(_OOXML_PREFIX):
-        return True
-    return media_type in _MIME_ALLOWLIST
 
 
 def _metadata_body(record: AttachmentRecord) -> JsonObject:

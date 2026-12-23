@@ -11,7 +11,6 @@ from core.attachments.attachments import (
     AttachmentNotFoundError,
     AttachmentStore,
     AttachmentTooLargeError,
-    AttachmentTypeNotAllowedError,
 )
 from core.skills import SKILL_ARCHIVE_MAX_BYTES
 from core.utils.file_status import file_revision
@@ -94,8 +93,6 @@ def register_upload_routes(app: FastAPIType) -> None:
                 record = await attachment_store.store_async(filename, data)
             except AttachmentTooLargeError as exc:
                 raise HTTPException(status_code=413, detail=str(exc)) from exc
-            except AttachmentTypeNotAllowedError as exc:
-                raise HTTPException(status_code=415, detail=str(exc)) from exc
             return {
                 "attachment_id": record.id,
                 "filename": record.filename,
@@ -137,7 +134,11 @@ def register_upload_routes(app: FastAPIType) -> None:
                 variant,
             )
             etag = '"' + hashlib.sha256(repr(revision).encode()).hexdigest() + '"'
-            headers = {"Cache-Control": _REVALIDATE, "ETag": etag}
+            headers = {
+                "Cache-Control": _REVALIDATE,
+                "ETag": etag,
+                "X-Content-Type-Options": "nosniff",
+            }
             requested_tags = requested_etags(request)
             if etag in requested_tags:
                 return Response(status_code=304, headers=headers)
@@ -173,7 +174,9 @@ def register_upload_routes(app: FastAPIType) -> None:
             filename=record.filename,
             stat_result=status,
             headers=headers,
-            content_disposition_type="inline",
+            content_disposition_type=(
+                "attachment" if record.media_type == "application/octet-stream" else "inline"
+            ),
         )
 
 

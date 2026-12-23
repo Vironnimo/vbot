@@ -42,9 +42,11 @@ class _RecordingAttachmentStore(AttachmentStore):
         self.reads_on_event_loop: list[bool] = []
 
     @override
-    def store(self, filename: str, data: bytes) -> Any:
+    def store(
+        self, filename: str, data: bytes, *, require_known_type: bool = False
+    ) -> AttachmentRecord:
         self.stored.append(filename)
-        return super().store(filename, data)
+        return super().store(filename, data, require_known_type=require_known_type)
 
     @override
     def _get_record(
@@ -61,7 +63,7 @@ class _RecordingAttachmentStore(AttachmentStore):
         )
 
 
-def test_upload_returns_metadata_serves_the_original_and_blocks_executables(
+def test_upload_returns_sniffed_metadata_and_serves_original_bytes(
     tmp_path: Path,
 ) -> None:
     text = b"hello from text file\nsecond line"
@@ -71,9 +73,10 @@ def test_upload_returns_metadata_serves_the_original_and_blocks_executables(
     with _client(tmp_path, store) as client:
         photo = client.post("/api/upload", files={"file": ("photo.jpg", _JPEG, "image/jpeg")})
         note = client.post("/api/upload", files={"file": ("note.txt", text, "text/plain")})
-        blocked = client.post(
-            "/api/upload", files={"file": ("payload.exe", executable, "application/octet-stream")}
+        binary = client.post(
+            "/api/upload", files={"file": ("payload.exe", executable, "image/jpeg")}
         )
+        downloaded = client.get(f"/api/attachments/{binary.json()['attachment_id']}")
         served = client.get(f"/api/attachments/{photo.json()['attachment_id']}")
         unknown = client.get("/api/attachments/missing")
 
@@ -92,8 +95,12 @@ def test_upload_returns_metadata_serves_the_original_and_blocks_executables(
     assert served.headers["content-disposition"] == 'inline; filename="photo.jpg"'
     assert served.content == _JPEG
     assert unknown.status_code == 404
-    assert blocked.status_code == 415
-    assert store.reads_on_event_loop == [False, False]
+    assert binary.json()["media_type"] == "application/octet-stream"
+    assert downloaded.headers["content-type"] == "application/octet-stream"
+    assert downloaded.headers["content-disposition"] == 'attachment; filename="payload.exe"'
+    assert downloaded.headers["x-content-type-options"] == "nosniff"
+    assert downloaded.content == executable
+    assert store.reads_on_event_loop == [False, False, False]
 
 
 @pytest.mark.parametrize("media_type", ["image/png", "image/jpeg"])

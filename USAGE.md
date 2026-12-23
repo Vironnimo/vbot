@@ -878,7 +878,7 @@ vbot archive purge --all --kind session --agent coder --yes
 
 One Session admits one active Run. New messages sent while it is busy enter its Queue and execute in order; WebUI and Channels surface queued state. Cancellation is cooperative and stops further model or Tool progression as quickly as possible, but already-running external work may not be hard-abortable.
 
-The composer accepts plain text, uploaded attachments, `@` file mentions, Built-in Commands, and Skill triggers. Image, audio, video, and text/file inputs are normalized into content blocks; Provider adapters receive only formats they support. Audio transcription is cached on the attachment after its first successful transcription.
+The composer accepts plain text, uploaded attachments, `@` file mentions, Built-in Commands, and Skill triggers. The WebUI and Channels accept any attachment type within the configured file size limit and the platform's own limits. Agents can use their permitted Tools to work with original files, including ZIP archives. Uploading an archive does not extract or run its contents. Provider adapters receive only formats they support. Audio transcription is cached on the attachment after its first successful transcription.
 
 To switch Models mid-conversation, choose a Model below the message box or send `/model provider/model`. The next Run uses that Model with the existing history. An active Run keeps its Model, including for a Steer. A message still waiting in the Queue picks up the change when its own Run starts.
 

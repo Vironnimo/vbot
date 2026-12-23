@@ -253,21 +253,26 @@ def _extract_caption(message: Any, *, include_links: bool = False) -> str | None
     return caption or None
 
 
-def _telegram_message_has_media(message: Any) -> bool:
+def _telegram_attachment(message: Any) -> tuple[object, str] | None:
+    """Select a file and display name. Its downloaded bytes determine the block type."""
     photos = getattr(message, "photo", None)
-    if isinstance(photos, (list, tuple)) and bool(photos):
-        return True
-    return any(
-        getattr(message, attribute_name, None) is not None
-        for attribute_name in (
-            "document",
-            "voice",
-            "audio",
-            "video",
-            "video_note",
-            "animation",
-        )
-    )
+    if isinstance(photos, (list, tuple)) and photos:
+        return photos[-1], _media_filename(photos[-1], "telegram-photo", ".jpg")
+
+    # Telegram also supplies animations as documents. Prefer the animation metadata.
+    for field, extension in (
+        ("voice", ".ogg"),
+        ("audio", ""),
+        ("video", ".mp4"),
+        ("video_note", ".mp4"),
+        ("animation", ".mp4"),
+        ("document", ""),
+    ):
+        media = getattr(message, field, None)
+        if media is not None:
+            prefix = "telegram-" + field.replace("_", "-")
+            return media, _media_filename(media, prefix, extension)
+    return None
 
 
 def _telegram_message_author(message: Any) -> tuple[str, str | None] | None:
@@ -294,23 +299,6 @@ def _telegram_message_author(message: Any) -> tuple[str, str | None] | None:
     return str(sender_chat_id), display_name
 
 
-def _default_photo_filename(file_unique_id: object) -> str:
-    if isinstance(file_unique_id, str) and file_unique_id.strip():
-        return f"telegram-photo-{file_unique_id.strip()}.jpg"
-    return "telegram-photo.jpg"
-
-
-def _default_document_filename(document: Any) -> str:
-    filename = getattr(document, "file_name", None)
-    if isinstance(filename, str) and filename.strip():
-        return filename.strip()
-
-    file_unique_id = getattr(document, "file_unique_id", None)
-    if isinstance(file_unique_id, str) and file_unique_id.strip():
-        return f"telegram-document-{file_unique_id.strip()}"
-    return "telegram-document"
-
-
 def _media_filename(media_object: Any, prefix: str, extension: str) -> str:
     filename = getattr(media_object, "file_name", None)
     if isinstance(filename, str) and filename.strip():
@@ -320,28 +308,6 @@ def _media_filename(media_object: Any, prefix: str, extension: str) -> str:
     if isinstance(file_unique_id, str) and file_unique_id.strip():
         return f"{prefix}-{file_unique_id.strip()}{extension}"
     return f"{prefix}{extension}"
-
-
-def _default_voice_filename(voice: Any) -> str:
-    return _media_filename(voice, "telegram-voice", ".ogg")
-
-
-def _default_audio_filename(audio: Any) -> str:
-    return _media_filename(audio, "telegram-audio", "")
-
-
-def _default_video_filename(video: Any) -> str:
-    return _media_filename(video, "telegram-video", ".mp4")
-
-
-def _default_video_note_filename(video_note: Any) -> str:
-    return _media_filename(video_note, "telegram-video-note", ".mp4")
-
-
-def _default_animation_filename(animation: Any) -> str:
-    # Telegram converts GIFs to MP4 animations; a real GIF still sniffs as image/gif
-    # in the attachment store regardless of this fallback extension.
-    return _media_filename(animation, "telegram-animation", ".mp4")
 
 
 def _is_image_media_type(media_type: str) -> bool:

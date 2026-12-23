@@ -202,7 +202,7 @@ class Runtime(RuntimeServiceGraph):
                     resolve_agent=self.agent_resolver.resolve_agent,
                     resolve_tool_agent=self._extension_tool_agent,
                     resolve_tool_agent_async=self._extension_tool_agent_async,
-                    store_attachment=self.attachment_store.store,
+                    store_attachment=partial(self.attachment_store.store, require_known_type=True),
                     resolve_credential=self.resolve_environment_credential,
                     set_credential=partial(_settings.set_extension_credential, self),
                     set_credential_async=partial(_settings.set_extension_credential_async, self),

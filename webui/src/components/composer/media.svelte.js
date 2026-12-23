@@ -28,9 +28,6 @@ import {
 
 export function createComposerMedia(context) {
   const ownerGeneration = currentMediaGeneration();
-  const ATTACHMENT_ACCEPT =
-    'image/*,audio/*,video/*,text/*,application/pdf,application/msword,application/vnd.ms-excel,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation';
-
   const EPHEMERAL_ATTACHMENT_SCOPE = '__composer__';
 
   let fileInputElement = $state(null);
@@ -661,12 +658,12 @@ export function createComposerMedia(context) {
 
   const handlePaste = async (event) => {
     const clipboardItems = Array.from(event.clipboardData?.items ?? []);
-    const pastedImageFiles = clipboardItems
-      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    const pastedFiles = clipboardItems
+      .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter(Boolean)
       .map((file) => {
-        if (typeof file.name === 'string' && file.name.trim().length > 0) {
+        if (!file.type?.startsWith('image/') || file.name?.trim()) {
           return file;
         }
         return new File([file], buildPastedImageFileName(), {
@@ -675,12 +672,12 @@ export function createComposerMedia(context) {
         });
       });
 
-    if (pastedImageFiles.length === 0) {
+    if (pastedFiles.length === 0) {
       return;
     }
 
     event.preventDefault();
-    await _handleFiles(pastedImageFiles);
+    await _handleFiles(pastedFiles);
   };
 
   const handleDragOver = (event) => {
@@ -743,9 +740,6 @@ export function createComposerMedia(context) {
     discardRecording() {
       cancelActiveRecording();
       restoreMedia(context.draftKey);
-    },
-    get ATTACHMENT_ACCEPT() {
-      return ATTACHMENT_ACCEPT;
     },
     get fileInputElement() {
       return fileInputElement;

@@ -1302,9 +1302,6 @@ def _original_presentation(handle: VerifiedFile, *, filename: str | None = None)
                 probe = probe[: exc.start]
     name = filename or resolved.name
     media_type = sniff_media_type(probe, name)
-    if media_type == "text/plain" and b"\0" in probe:
-        media_type = "application/octet-stream"
-    # The storage sniffer intentionally labels all UTF-8 source as plain text.
     # Refine only verified text here; never let a suffix override binary magic.
     media_type = _document_type(name, media_type)
     return DeliveredFile(

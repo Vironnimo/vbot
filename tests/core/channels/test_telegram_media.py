@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -51,6 +53,13 @@ _SETTLE_WINDOW = telegram_inbound._FORWARD_COMMENT_SETTLE_SECONDS
 
 def _media(file_unique_id: str = "vu-1", **fields: Any) -> SimpleNamespace:
     return SimpleNamespace(file_id="media-1", file_unique_id=file_unique_id, **fields)
+
+
+def _zip_bytes() -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("hello.txt"), b"hello")
+    return stream.getvalue()
 
 
 def _run_contents(trigger: AsyncMock) -> list[Any]:
@@ -130,6 +139,22 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
             "report.pdf",
         ),
         (
+            {"document": _media(file_name="archive.zip")},
+            _zip_bytes(),
+            "media-1",
+            FileBlock,
+            "application/octet-stream",
+            "archive.zip",
+        ),
+        (
+            {"audio": _media(file_name="song.dsf")},
+            b"DSD\x20\x1c\x00\x00\x00",
+            "media-1",
+            FileBlock,
+            "application/octet-stream",
+            "song.dsf",
+        ),
+        (
             # A document is classified by its content: an MP3 sent as a file is audio.
             {"document": _media(file_name="song.mp3")},
             b"ID3\x04\x00\x00\x00\x00\x00\x00",
@@ -147,6 +172,8 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
         "video-note",
         "animation",
         "pdf-document",
+        "zip-document",
+        "unknown-audio",
         "audio-document",
     ],
 )
@@ -185,7 +212,9 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     assert caption == TextBlock(type="text", text="\U0001f4d8 [check this](https://east.test)")
     assert isinstance(block, block_type)
     assert (block.media_type, block.filename) == (media_type, filename)
-    assert store.get(block.attachment_id).media_type == media_type
+    record = store.get(block.attachment_id)
+    assert record.media_type == media_type
+    assert Path(record.file_path).read_bytes() == payload
     await adapter.stop()
 
 
@@ -277,14 +306,8 @@ async def test_a_group_text_upload_with_a_key_is_refused_before_storage(
             content._MEDIA_DOWNLOAD_FAILED_REPLY,
         ),
         ("oversized", {"photo": photo("u1")}, 1, content._FILE_TOO_LARGE_REPLY),
-        (
-            "unsupported-type",
-            {"document": _media(file_name="archive.zip")},
-            1,
-            content._UNSUPPORTED_FILE_REPLY,
-        ),
     ],
-    ids=["transient-network-error", "persistent-network-error", "oversized", "unsupported-type"],
+    ids=["transient-network-error", "persistent-network-error", "oversized"],
 )
 async def test_a_failed_download_is_retried_or_explained_to_the_sender(
     tmp_path: Path,
@@ -312,8 +335,6 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
                 download_as_bytearray=AsyncMock(side_effect=AssertionError("body fetched")),
             )
         ],
-        # No known signature and not text: the store refuses the type.
-        "unsupported-type": [telegram_file(b"\xff\xfe\xfdbinary")],
     }[row]
 
     await adapter._handle_inbound_media(make_media_update(**media), None)
