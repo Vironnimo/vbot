@@ -12,7 +12,7 @@ Server selection lives **inside the window**: a shell-owned native Connection sc
 
 A server in the Access Mode `authenticated` needs a sign-in (`desktop/access.py`): the own server's local access token over loopback, or the device token of a paired `https://` server; the window opens a login ticket natively (`desktop/sign-in.md`).
 
-pywebview disables its renderer's default right-click menu outside Debug Mode, so the connected WebUI supplies a capability-gated Desktop context menu (`webui/app-shell.md` -> Desktop context menu) instead of enabling the whole debug surface; `desktop/system_actions.py` owns the thread-safe native clipboard and default-browser boundary.
+pywebview disables its renderer's default right-click menu outside Debug Mode, so the connected WebUI supplies a capability-gated Desktop context menu (`webui/app-shell.md` -> Desktop context menu). `desktop/system_actions.py` owns the native clipboard, default browser and Explorer file selection.
 
 Desktop Voice (`desktop/wakeword/`) and Desktop dictation (`desktop/dictation/`) share the speech core (`desktop/speech/`); the active server transcribes. Live voice (`model_tasks/live.md`) runs in the loaded WebUI page; the Desktop supports it without owning the call.
 
@@ -86,7 +86,7 @@ Read these only when your task matches - not by default.
 
 - Sharing this computer, adding a native capability, transport reconnects, local grants or app-owned execution cleanup -> `desktop/computer-sharing.md`
 - Launch target and wait, probing and its outcomes, the Connection screen, `ConnectionController`, remembered servers, server switches -> `desktop/connection.md`
-- Window startup order, single instance and launch request handoff, size, zoom, taskbar badge, DPI, native clipboard/browser actions, icons, settings store mechanics, the Desktop's log files -> `desktop/window.md`
+- Window startup order, single instance and launch request handoff, size, zoom, taskbar badge, DPI, native clipboard/browser actions, Explorer file selection, icons, settings store mechanics, the Desktop's log files -> `desktop/window.md`
 - Adding or changing a bridge method, capability, page-policy gate or confirmation, bridge error, or page push -> `desktop/bridge.md`
 - Desktop Voice or the speech core (file ownership, pipeline, threads and locks, stored `wakeword` settings, status and events, commands, server client, microphones and capture, echo cancellation, audio ducking, models, calibration, mock mode, audio and ML dependencies) -> `desktop/voice.md`
 - Live voice from the Desktop (phrase action, global shortcut, Live requests, the Live hold, WebView2 secure origins, autoplay, microphone permission) -> `desktop/live-voice.md`

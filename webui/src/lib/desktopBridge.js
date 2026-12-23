@@ -38,6 +38,7 @@ const DISABLED_DESKTOP_CAPABILITIES = Object.freeze({
   restart: false,
   computerSharing: false,
   claudeCodeLogin: false,
+  showInExplorer: false,
   secureOrigins: Object.freeze([]),
 });
 
@@ -218,6 +219,9 @@ export async function getDesktopCapabilities() {
     claudeCodeLogin:
       caps?.claudeCodeLogin === true &&
       typeof window.pywebview.api.startClaudeCodeLogin === 'function',
+    showInExplorer:
+      caps?.showInExplorer === true &&
+      typeof window.pywebview.api.showInExplorer === 'function',
     secureOrigins: Array.isArray(caps?.secureOrigins)
       ? caps.secureOrigins.filter((origin) => typeof origin === 'string')
       : [],
@@ -371,6 +375,11 @@ export async function getDesktopClipboardText() {
 /** Open an absolute HTTP(S) URL in the Desktop host's default browser. */
 export async function openDesktopExternalUrl(url) {
   return callBridge('openExternalUrl', url);
+}
+
+/** Select the current local file in Windows Explorer without launching it. */
+export async function showInExplorer(path) {
+  return callBridge('showInExplorer', path);
 }
 
 /** Return Desktop-local remembered servers, including the active marker. */

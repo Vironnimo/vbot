@@ -143,6 +143,7 @@ def test_pywebview_sees_only_the_bridge_methods() -> None:
         "setClipboardText",
         "getClipboardText",
         "openExternalUrl",
+        "showInExplorer",
         "startClaudeCodeLogin",
         "getLiveHotkey",
         "setLiveHotkey",
@@ -399,6 +400,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
         "voiceApi": 4,
         "serverSelection": True,
         "contextMenu": True,
+        "showInExplorer": False,
         "microphone": True,
         "audioDucking": False,
         "liveHotkey": available,
@@ -469,6 +471,43 @@ def test_system_actions_validate_and_delegate() -> None:
     assert bridge.openExternalUrl("https://example.com/path?q=1") == {"opened": True}
     assert copied == ["copy me"]
     assert opened == ["https://example.com/path?q=1"]
+
+
+def test_explorer_only_accepts_the_current_windows_installation_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = "http://127.0.0.1:8420"
+    data_dir = tmp_path / "data"
+    access = build_access(FakeAccessServer(), tmp_path, server_data_dir=data_dir)
+    permissions = PagePermissions(
+        page_url=lambda: origin, own_server=access.is_installation_server, confirm=lambda *_: True
+    )
+    permissions.page_loaded()
+    actions = Mock(spec=DesktopSystemActions)
+    bridge, _ = _bridge(permissions=permissions, system_actions=actions)
+    path = r"C:\clips\Willkommen.mp4"
+
+    def refused() -> None:
+        assert bridge.getDesktopCapabilities()["showInExplorer"] is False
+        with pytest.raises(BridgeError, match="^show_in_explorer_unavailable$"):
+            bridge.showInExplorer(path)
+
+    monkeypatch.setattr(desktop_page_permissions, "sys", SimpleNamespace(platform="win32"))
+    refused()  # Loopback alone cannot establish which computer owns this file.
+    write_local_token(data_dir, 8420)
+    with permissions.document(origin, lambda: False):
+        refused()
+    remote = "https://other.example"
+    with permissions.document(remote, lambda: True, page_url=lambda: remote):
+        refused()
+    actions.show_in_explorer.assert_not_called()
+
+    assert bridge.getDesktopCapabilities()["showInExplorer"] is True
+    assert bridge.showInExplorer(path) == {"opened": True}
+    assert actions.show_in_explorer.call_args.args == (path,)
+    actions.show_in_explorer.side_effect = OSError(path)
+    with pytest.raises(BridgeError, match="^show_in_explorer_failed$"):
+        bridge.showInExplorer(path)
 
 
 @pytest.mark.parametrize("action", ["copy", "listen"])

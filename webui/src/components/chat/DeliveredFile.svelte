@@ -1,5 +1,6 @@
 <script>
   import { getContext } from 'svelte';
+  import { showInExplorer } from '$lib/desktopBridge.js';
   import { t } from '$lib/i18n.js';
   import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { mountHold } from '$lib/mountHold.js';
@@ -7,6 +8,7 @@
   import AudioPlayer from '../ui/AudioPlayer.svelte';
   import Button from '../ui/Button.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
+  import CopyButton from '../ui/CopyButton.svelte';
   import { contextMenuAnchor, isContextMenuKey } from '../ui/contextMenu.js';
   import {
     copyFileText,
@@ -16,6 +18,7 @@
 
   let { file, label, card } = $props();
   const chat = getContext('chatFiles');
+  const desktopCapabilities = getContext('desktopCapabilities');
   const hold = mountHold();
   let menu = $state.raw(null);
   let failed = $state(false);
@@ -31,6 +34,11 @@
     media ? chat?.showMedia : sidePreview && chat?.onPreviewFile,
   );
   const path = $derived(file.attachment ? '' : file.path);
+  const canReveal = $derived(
+    !file.remote &&
+      /^[a-z]:\\/i.test(path) &&
+      desktopCapabilities?.()?.showInExplorer === true,
+  );
   const suffix = $derived(file.line ? '#L' + file.line : '');
   const name = $derived(file.filename + suffix);
   const status = $derived(
@@ -72,6 +80,17 @@
   function browser() {
     openFile(file, chat?.onToast);
   }
+  async function reveal() {
+    if (!canReveal) return;
+    try {
+      await showInExplorer(path);
+    } catch {
+      chat?.onToast?.({
+        title: t('chat.fileLink.explorerFailed'),
+        variant: 'error',
+      });
+    }
+  }
   function showPreview() {
     video?.pause();
     audio?.pause();
@@ -112,6 +131,12 @@
       label: t('preview.download'),
       onSelect: download,
     });
+    if (canReveal)
+      items.push({
+        id: 'explorer',
+        label: t('chat.fileLink.showInExplorer'),
+        onSelect: reveal,
+      });
     function copy(id, label, value, isPath = false) {
       items.push({
         id,
@@ -245,6 +270,36 @@
       </svg>
     </Button>
   </span>
+  {#if path && (card || player)}
+    <span class="file-location">
+      <bdi dir="ltr">{path}</bdi>
+      {#if canReveal}
+        <Button
+          variant="tertiary"
+          icon
+          ariaLabel={t('chat.fileLink.showInExplorer')}
+          tooltip={t('chat.fileLink.showInExplorer')}
+          onClick={reveal}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"
+            />
+          </svg>
+        </Button>
+      {/if}
+      <CopyButton
+        text={path}
+        label={t('files.copyPath')}
+        copiedLabel={t('files.pathCopied')}
+        onCopyError={() =>
+          chat?.onToast?.({
+            title: t('files.pathCopyFailed'),
+            variant: 'error',
+          })}
+      />
+    </span>
+  {/if}
 </span>
 <ContextMenu {menu} onClose={() => (menu = null)} />
 
@@ -264,11 +319,26 @@
   .file-link.player {
     width: min(100%, 520px);
   }
-  .card .file-row {
+  .card .file-row,
+  .file-location {
     display: flex;
     gap: 4px;
     align-items: center;
     padding-left: 6px;
+  }
+  .file-location {
+    color: var(--text-med);
+    padding-top: 4px;
+    border-top: 1px solid var(--border-2);
+  }
+  .file-location bdi {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: var(--fs-mono-xs);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
   .card .title {
     flex: 1;

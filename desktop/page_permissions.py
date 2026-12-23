@@ -8,6 +8,7 @@ bridge call the document credential binds this policy to the invoking page.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import unicodedata
 from collections.abc import Callable, Iterator
@@ -285,6 +286,13 @@ class PagePermissions:
             "Copy to the clipboard",
             "{page} asks to replace the text on your clipboard. Allow this copy?",
         )
+
+    def may_show_in_explorer(self) -> bool:
+        """Only the installation server's current page can refer to files on this PC."""
+        if sys.platform != "win32":
+            return False
+        origin = self._page_origin()
+        return origin is not None and self._own_server(origin) and self.document_is_current()
 
     def enable_voice(self) -> None:
         """Approve starting native Voice listening for this loaded page."""
