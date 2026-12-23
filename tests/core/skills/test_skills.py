@@ -504,6 +504,8 @@ def test_shadowed_skill_checks_dependencies_against_the_active_package(tmp_path:
     registry = SkillRegistry.load(active)
     alternative = SkillRegistry.load(shadowed).get("compile")
 
+    assert registry.availability_for("compile", []).state == "available"
+    assert registry.availability_for_package(alternative, []).state == "unavailable"
     assert registry.availability_for_package(alternative).state == "available"
 
 
