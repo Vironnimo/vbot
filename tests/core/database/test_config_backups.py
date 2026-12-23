@@ -156,6 +156,16 @@ def test_a_damaged_json_document_is_marked_and_never_restored(
 
     assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
 
+    # A backup made with different decoder limits can lack the damage marker.
+    manifest = config_backup_root(data_dir) / "backups" / f"{damaged}.json"
+    payload = json.loads(manifest.read_bytes())
+    del payload["files"]["settings.json"]["damaged"]
+    manifest.write_bytes(json.dumps(payload).encode())
+    with pytest.raises(ValueError, match="damaged"):
+        restore_config_backup(data_dir, damaged, paths=["settings.json"], check_only=True)
+    assert restore_config_backup(data_dir, damaged).skipped.keys() == {"settings.json"}
+    assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
+
 
 @pytest.mark.parametrize(
     "content",
@@ -460,6 +470,37 @@ def test_restoring_a_whole_backup_leaves_newer_files_and_vanished_or_linked_fold
     [secret_write] = protected
     assert secret_write.parent == data_dir and secret_write.name.startswith(".secrets.json.")
     assert "old" in _read(data_dir, "secrets.json")
+
+
+def test_a_restore_never_writes_two_missing_files_to_one_destination(data_dir: Path) -> None:
+    lower, upper = "prompts/note.md", "prompts/NOTE.md"
+    first = _write(data_dir, lower, "one")
+    second = _write(data_dir, "prompts/other.md", "two")
+    backup_id = _backup(data_dir)
+    # Simulate a backup captured on a case-sensitive filesystem.
+    manifest = config_backup_root(data_dir) / "backups" / f"{backup_id}.json"
+    payload = json.loads(manifest.read_bytes())
+    payload["files"][upper] = payload["files"].pop("prompts/other.md")
+    manifest.write_bytes(json.dumps(payload).encode())
+    first.unlink()
+    second.unlink()
+
+    if os.name != "nt":
+        restored = restore_config_backup(data_dir, backup_id)
+        assert set(restored.restored) == {lower, upper}
+        assert (_read(data_dir, lower), _read(data_dir, upper)) == ("one", "two")
+        return
+
+    for check_only in (True, False):
+        with pytest.raises(ValueError, match="same destination"):
+            restore_config_backup(data_dir, backup_id, paths=[lower, upper], check_only=check_only)
+        plan = restore_config_backup(data_dir, backup_id, check_only=check_only)
+        assert set(plan.skipped) == {lower, upper}
+        assert not plan.restored and plan.before_restore is None
+        assert not first.exists() and read_maintenance(data_dir) is None
+
+    assert restore_config_backup(data_dir, backup_id, paths=[upper]).restored == (upper,)
+    assert _read(data_dir, upper) == "two"
 
 
 def test_a_restore_verifies_every_copy_before_it_changes_anything(data_dir: Path) -> None:
