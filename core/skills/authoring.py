@@ -73,7 +73,7 @@ from core.skills._history import (
     SkillRevision,
 )
 from core.skills._installation import SkillInstallResult, install_package
-from core.skills._packages import PackageError
+from core.skills._packages import PackageError, excluded
 from core.skills._restore_journal import require_idle
 from core.skills._revert import _is_entry_name, is_revertible_name
 from core.skills._revert_journal import require_revert_idle
@@ -289,7 +289,11 @@ class SkillAuthoringService:
                     _reject_redirect(base)
                 except SkillAuthoringError, OSError:
                     continue
-                yield from sorted(root / file for root, _, files in base.walk() for file in files)
+                resources: list[Path] = []
+                for root, subdirs, files in base.walk():
+                    subdirs[:] = [name for name in subdirs if not excluded(name)]
+                    resources.extend(root / name for name in files if not excluded(name))
+                yield from sorted(resources)
 
         for path in paths():
             relative = path.relative_to(package).as_posix()
@@ -796,6 +800,7 @@ class SkillAuthoringService:
             candidate == skill_dir_resolved
             or candidate.parent == skill_dir_resolved
             or not _is_within(candidate, skill_dir_resolved)
+            or excluded(candidate.relative_to(skill_dir_resolved).as_posix())
         ):
             raise SkillAuthoringError(f"Illegal support file path: {relative_path}")
         return candidate

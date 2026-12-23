@@ -500,6 +500,17 @@ def test_support_files_are_written_and_removed_under_resource_directories(
     service.write_file(root, "demo", f"{directory}/file.txt", "content\n", writer=AGENT)
     assert resource.read_text(encoding="utf-8") == "content\n"
 
+    generated = resource.parent / "__pycache__" / "generated.txt"
+    generated.parent.mkdir()
+    generated.write_bytes(b"outside")
+    with service.exclusive():
+        assert list(service.iter_text_files(root, "demo")) == [
+            (f"{directory}/file.txt", "content\n")
+        ]
+    with pytest.raises(SkillAuthoringError):
+        service.remove_file(root, "demo", f"{directory}/__pycache__/generated.txt", writer=AGENT)
+    assert generated.read_bytes() == b"outside"
+
     service.remove_file(root, "demo", f"{directory}/file.txt", writer=AGENT)
     assert not resource.exists()
 
@@ -609,6 +620,10 @@ def test_rejects_illegal_skill_names(
         "scripts/../SKILL.md",
         "SKILL.md",
         "other/data.txt",
+        # Files skipped by package reads and history cannot be authored.
+        "scripts/__pycache__/demo.py",
+        "assets/.Git/config",
+        "references/.vbot-install.json",
         # New names Windows cannot store are refused on every platform.
         "scripts/nul.py",
         "assets/con/x.txt",
