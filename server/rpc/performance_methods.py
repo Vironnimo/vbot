@@ -35,6 +35,7 @@ from core.performance import (
     count,
     merge_histogram,
 )
+from core.utils.timestamps import parse_timestamp
 from server.events import ALLOWED_RESOURCE_KINDS
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
@@ -147,15 +148,12 @@ def _optional_timestamp(params: JsonObject, key: str) -> datetime | None:
     if value is None:
         return None
     try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        parsed = None
-    if parsed is None or parsed.tzinfo is None:
+        return parse_timestamp(value)
+    except ValueError as exc:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
             f"params.{key} must be an ISO 8601 timestamp with a time zone offset",
-        )
-    return parsed
+        ) from exc
 
 
 class _ReportLimiter:

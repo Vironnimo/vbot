@@ -24,6 +24,7 @@ from core.utils.file_status import exists_strict
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
+from core.utils.timestamps import parse_timestamp
 
 _LOGGER = get_logger("performance")
 
@@ -464,31 +465,19 @@ def _read_summary(path: Path, recording_id: str) -> tuple[datetime, dict[str, An
     """Return a summary's start instant and list entry, or ``None`` when unreadable."""
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            isinstance(document, dict)
+            and document.get("recording_id") == recording_id
+            and all(name in document for name in _SUMMARY_FIELDS)
+        ):
+            started_at = parse_timestamp(document["started_at"])
+            return started_at, {name: document[name] for name in _SUMMARY_FIELDS}
     except OSError, ValueError, RecursionError:
-        document = None
-    started_at = None
-    if (
-        isinstance(document, dict)
-        and document.get("recording_id") == recording_id
-        and all(name in document for name in _SUMMARY_FIELDS)
-    ):
-        started_at = _parse_instant(document["started_at"])
-    if started_at is None:
-        _LOGGER.warning(
-            "Skipped an unreadable performance recording summary (recording=%s)", recording_id
-        )
-        return None
-    return started_at, {name: document[name] for name in _SUMMARY_FIELDS}
-
-
-def _parse_instant(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
+        pass
+    _LOGGER.warning(
+        "Skipped an unreadable performance recording summary (recording=%s)", recording_id
+    )
+    return None
 
 
 def _recording_id_for(name: str) -> str | None:

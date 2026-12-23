@@ -199,7 +199,7 @@ async def test_history_reads_stored_windows_in_a_time_range(service: Performance
         service,
         "performance.history",
         since="2026-09-28T10:00:00+02:00",
-        until="2026-09-28T08:00:00Z",
+        until="2026-09-28T08:00:00z",
         limit=10,
         names=["gc.gen2"],
     )
@@ -316,6 +316,8 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         ("performance.heap", {"top": 101}),
         ("performance.heap", {"depth": 2}),
         ("performance.history", {"since": "2026-09-28T10:00:00"}),
+        ("performance.history", {"since": "2026-09-28T10:00:00+01:72"}),
+        ("performance.history", {"since": "0001-01-01T00:00:00+03:00"}),
         ("performance.history", {"until": "yesterday"}),
         (
             "performance.history",
