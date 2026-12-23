@@ -38,6 +38,8 @@ def test_every_aware_form_normalizes_to_one_fixed_width_text(value: str | dateti
         "",
         "2026-07-01T12:00:00",
         "2026-07-01Z",
+        "2026-05-01T00:30:00+00:72",
+        "2026-05-01T00:30:00-110060",
         "not a time",
         datetime(2026, 7, 1, 12),
         "0001-01-01T00:00:00+01:00",

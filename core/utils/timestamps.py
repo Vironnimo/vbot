@@ -28,10 +28,11 @@ def named_timezone(name: str) -> tzinfo:
 def parse_schedule_datetime(text: str) -> datetime:
     """Read a local or offset date-time without carrying invalid offset fields."""
     parsed = datetime.fromisoformat(text)
-    # fromisoformat accepts +05:75 as +06:15. Keep the user's wall time
-    # and offset intact until the scheduling service resolves the instant.
+    # fromisoformat accepts +05:75 as +06:15. Check the original fields
+    # before normalizing to UTC. Stored timestamps always end in Z.
     if (
         parsed.tzinfo is not None
+        and not text.endswith("Z")
         and (match := _OFFSET_FIELDS.search(text))
         and any(int(part) >= 60 for part in match.groups(default="0"))
     ):
@@ -59,7 +60,7 @@ def parse_timestamp(value: str) -> datetime:
         raise ValueError("timestamp must be a non-empty ISO 8601 string")
     text = value[:-1] + "Z" if value.endswith("z") else value
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = parse_schedule_datetime(text)
     except ValueError as exc:
         raise ValueError(f"invalid ISO 8601 timestamp: {value!r}") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
