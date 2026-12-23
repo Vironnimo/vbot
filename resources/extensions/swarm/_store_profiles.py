@@ -501,11 +501,11 @@ def _list_swarms(db: SwarmDatabase, cursor: str | None, limit: int) -> Page:
             offset = 0
         rows = connection.execute(
             "SELECT s.id,s.state,s.created_at,substr(s.prompt,1,120) AS title,"
-            "json_extract(s.profile_snapshot,'$.name') AS name,COUNT(p.id) AS participant_count,"
+            "json_extract(s.profile_snapshot,'$.name') AS name,"
+            "(SELECT COUNT(*) FROM participants p WHERE p.swarm_id=s.id) AS participant_count,"
             "ss.revision AS settings_revision "
             "FROM swarms s JOIN swarm_settings ss ON ss.swarm_id=s.id "
-            "LEFT JOIN participants p ON p.swarm_id=s.id WHERE s.rowid<=? "
-            "GROUP BY s.id ORDER BY s.rowid DESC LIMIT ? OFFSET ?",
+            "WHERE s.rowid<=? ORDER BY s.rowid DESC LIMIT ? OFFSET ?",
             (high_water, limit + 1, offset),
         ).fetchall()
         entries = [
