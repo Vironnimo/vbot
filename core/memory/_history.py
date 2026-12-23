@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from core.memory._revision_links import MemoryRevisionLinks
+from core.utils.file_status import is_dir_strict
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
@@ -304,9 +305,14 @@ class MemoryHistory:
 
     def _path(self, agent_id: str | None) -> Path | None:
         agent_dir = self._owner_dir(agent_id)
-        return (
-            agent_dir / HISTORY_FILE_NAME if agent_dir is not None and agent_dir.is_dir() else None
-        )
+        if agent_dir is None:
+            return None
+        try:
+            return agent_dir / HISTORY_FILE_NAME if is_dir_strict(agent_dir) else None
+        except OSError as exc:
+            from core.memory.memory import MemoryError
+
+            raise MemoryError(f"failed to check Memory history in {agent_dir}: {exc}") from exc
 
     @classmethod
     def _lock(cls, path: Path) -> threading.RLock:
