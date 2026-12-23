@@ -851,7 +851,9 @@ class TaskModelService:
                     facts = (
                         _decision_target_facts(decision)
                         if decision is not None
-                        else _target_facts(task_type, model.model_id, model=model)
+                        else _target_facts(
+                            task_type, model.model_id, model=model, connection_id=connection.id
+                        )
                     )
                     if model_has_zdr(provider, model.metadata):
                         facts["zdr"] = True
@@ -931,6 +933,7 @@ def _target_facts(
     model_id: str,
     *,
     model: Any | None = None,
+    connection_id: str = "",
     engine_limit: int | None = None,
 ) -> JsonObject:
     """Return the selection facts accessors show for one target of *task_type*.
@@ -954,6 +957,6 @@ def _target_facts(
         "note": profile.note,
         "max_input_tokens": engine_limit
         or profile.max_input_tokens
-        or getattr(model, "context_window", None),
+        or (model.context_window_for(connection_id) if model is not None else None),
         "input_price_per_million": 0.0 if model is None else price,
     }

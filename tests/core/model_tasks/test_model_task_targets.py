@@ -603,7 +603,10 @@ def test_embedding_targets_carry_selection_facts() -> None:
     )
     on_machine.metadata = {"ollama": {"local": True}}
     on_machine.pricing = None
-    unprofiled = _model("example/embed-x", (TASK_TEXT_EMBEDDING,), name="Embed X")
+    unprofiled = _model("embed-x", (TASK_TEXT_EMBEDDING,), name="Embed X", provider_id="example")
+    unprofiled.context_window_for = lambda connection: (
+        256000 if connection == "oauth" else unprofiled.context_window
+    )
     unprofiled.metadata = {}
     unprofiled.pricing = None
     service = TaskModelService(
@@ -611,10 +614,11 @@ def test_embedding_targets_carry_selection_facts() -> None:
             [
                 _provider("openrouter", "OpenRouter", [("api-key", "API Key")]),
                 _provider("ollama", "Ollama", [("local", "Local")]),
+                _provider("example", "Example", [("api-key", "API Key"), ("oauth", "OAuth")]),
             ]
         ),
         _Models([hosted, on_machine, unprofiled, _model("openai/whisper", (TASK_SPEECH_TO_TEXT,))]),
-        _Credentials({"openrouter:api-key", "ollama:local"}),
+        _Credentials({"openrouter:api-key", "ollama:local", "example:api-key", "example:oauth"}),
         _Storage(),
         local_targets=LocalTaskTargetRegistry(
             [
@@ -647,8 +651,9 @@ def test_embedding_targets_carry_selection_facts() -> None:
         "local/granite-embedding-r2": (True, True, 1, 2048, 0.0, True),
         "ollama/nomic-embed-text:latest::local": (True, False, None, 8192, None, True),
         "openrouter/qwen/qwen3-embedding-8b::api-key": (False, True, 4, 32768, 0.01, True),
-        # An unprofiled Model keeps its catalog context window and has no curated facts.
-        "openrouter/example/embed-x::api-key": (False, None, None, 128000, None, False),
+        # An unprofiled Model uses the catalog window for each offered Connection.
+        "example/embed-x::api-key": (False, None, None, 128000, None, False),
+        "example/embed-x::oauth": (False, None, None, 256000, None, False),
     }
     # Other task types carry no facts yet.
     assert [target.to_dict()["facts"] for target in service.list_targets(TASK_SPEECH_TO_TEXT)] == [
