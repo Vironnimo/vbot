@@ -242,12 +242,15 @@ def test_website_preview_serves_the_site_under_an_opaque_origin_capability(
     (site / "style.css").write_bytes(stylesheet)
     (site / "main.mjs").write_text("export const value = 7;")
     (site / "sub").mkdir()
-    (site / "sub" / "index.html").write_text("<h1>Subpage</h1>")
+    subpage_path = site / "sub" / "index.html"
+    subpage_path.write_text("<h1>Subpage</h1>")
     app = create_app(runtime=cast(Any, StubRuntime(tmp_path / "data", StubAdapter())))
     null_origin = {"Origin": "null"}
 
     with TestClient(app) as client:
         delivery = cast(Any, client.app).state.file_delivery
+        # A copied file can have distinct creation, modification and change times.
+        os.utime(subpage_path, (1_700_000_000, 1_700_000_000))
         url = _only_file_url(delivery.project_message(_assistant_payload(entry))["content"])
         preview = client.post(
             "/api/rpc", json={"method": "file.preview_open", "params": {"source": url}}

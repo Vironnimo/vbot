@@ -947,7 +947,13 @@ class FileDelivery:
         try:
             observed = self.preview_revision(token)
             current = stat_or_none(handle.path, follow_symlinks=False)
-            if current is not None and file_revision(current) == file_revision(handle.status):
+            # Windows stat and fstat can give different meanings to ctime.
+            # Check the path's identity, then compare revisions on the same handle.
+            if (
+                current is not None
+                and os.path.samestat(current, handle.status)
+                and file_revision(os.fstat(handle.stream.fileno())) == file_revision(handle.status)
+            ):
                 revision = observed
         except OSError, ValueError:
             # Keep serving the verified bytes while the revision is unavailable.
