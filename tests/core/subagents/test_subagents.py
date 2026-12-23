@@ -1443,10 +1443,21 @@ async def test_cancel_stops_the_whole_tree_before_waiting_for_cleanup(
     assert again["data"]["status"] == "idle"
 
 
-@pytest.mark.parametrize("user_stop", [False, True], ids=["cancel-tool", "stop-all"])
+@pytest.mark.parametrize("stop", ["cancel-tool", "stop-all", "discard-failure"])
 async def test_a_tree_stop_silences_a_terminal_run_still_forwarding(
-    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, user_stop: bool
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
+    child = await harness.spawn("child")
+    await harness.settle()
+    harness.triggers.notices.clear()
+    address = harness.subagent_session(child["id"])
+    session = await harness.sessions.get_async(address)
+
+    async def answer(run: Run) -> ChatMessage:
+        message = ChatMessage.assistant(model="fixture", content="Done.")
+        await session.for_run(run.id).append_many_async([message])
+        return message
+
     entered, release = asyncio.Event(), asyncio.Event()
     forwarding = harness.coordinator._forwarding  # noqa: SLF001
     siblings = forwarding._siblings_text  # noqa: SLF001
@@ -1457,21 +1468,42 @@ async def test_a_tree_stop_silences_a_terminal_run_still_forwarding(
         return await siblings(link, run_id)
 
     monkeypatch.setattr(forwarding, "_siblings_text", held_siblings)
-    child = await harness.spawn("child")
     try:
-        await asyncio.wait_for(entered.wait(), timeout=1)
+        # An automatic continuation may have no generation precondition.
+        for _ in range(2 if stop == "discard-failure" else 1):
+            entered.clear()
+            await harness.manager.start(
+                address, answer, admission=RunAdmission(run_kind=RunKind.SYSTEM)
+            )
+            await asyncio.wait_for(entered.wait(), timeout=1)
+        pending = harness.sessions.pending_subagent_answers()
+        assert len(pending) == (2 if stop == "discard-failure" else 1)
         assert not harness.manager.active_runs()
-        assert forwarding.pending(harness.subagent_session(child["id"]))
+        assert forwarding.pending(address)
         assert await harness.coordinator.work_snapshot(harness.parent) == {
             "run_active": False,
             "background_work_running": True,
         }
-        if user_stop:
+        if stop == "discard-failure":
+            discard = harness.sessions.discard_subagent_answer
+
+            def fail_first(generation_id: str, run_id: str) -> None:
+                if run_id == pending[0].run_id:
+                    raise OSError("first discard failed")
+                discard(generation_id, run_id)
+
+            monkeypatch.setattr(harness.sessions, "discard_subagent_answer", fail_first)
+            with pytest.raises(OSError, match="first discard failed"):
+                await harness.coordinator.stop_tree(harness.parent)
+        elif stop == "stop-all":
             assert await harness.coordinator.stop_tree(harness.parent) == 1
         else:
             result = await harness.background_tasks({"action": "stop", "id": child["id"]})
             assert result["data"]["status"] == "stopped"
-        assert not forwarding.pending(harness.subagent_session(child["id"]))
+        assert harness.sessions.pending_subagent_answers() == (
+            pending[:1] if stop == "discard-failure" else []
+        )
+        assert not forwarding.pending(address)
         assert not (await harness.coordinator.work_snapshot(harness.parent))[
             "background_work_running"
         ]
@@ -1500,9 +1532,9 @@ async def test_stop_does_not_retain_a_forwarding_signal_for_an_unfollowed_run(
     assert run.id not in harness.coordinator._forwarding._silenced  # noqa: SLF001
 
 
-@pytest.mark.parametrize("user_stop", [False, True], ids=["cancel-tool", "stop-all"])
+@pytest.mark.parametrize("stop", ["cancel-tool", "stop-all", "report-failure"])
 async def test_a_tree_stop_stops_its_background_commands_without_delivery(
-    harness: SubAgentHarness, commands: CommandHarness, user_stop: bool
+    harness: SubAgentHarness, commands: CommandHarness, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     child = await harness.spawn("child")
     await harness.settle()
@@ -1513,13 +1545,19 @@ async def test_a_tree_stop_stops_its_background_commands_without_delivery(
     commands.launcher.processes[-1].exit(0)
     await commands.finish(ended)
 
-    if user_stop:
+    if stop != "cancel-tool":
         # Stop all: the Session's own commands and those of every Sub-Agent below it.
         assert await harness.coordinator.work_snapshot(harness.parent) == {
             "run_active": False,
             "background_work_running": True,
         }
-        assert await harness.coordinator.stop_tree(harness.parent) == 2
+        if stop == "report-failure":
+            with monkeypatch.context() as patch:
+                patch.setattr(commands.manager, "commands", Mock(side_effect=OSError()))
+                with pytest.raises(OSError):
+                    await harness.coordinator.stop_tree(harness.parent)
+        else:
+            assert await harness.coordinator.stop_tree(harness.parent) == 2
         assert await harness.coordinator.work_snapshot(harness.parent) == {
             "run_active": False,
             "background_work_running": False,
@@ -1533,7 +1571,7 @@ async def test_a_tree_stop_stops_its_background_commands_without_delivery(
     for command_id in stopped:
         report = await commands.finish(command_id)
         assert (report.status, report.stop_reason) == ("stopped", "scope")
-    if not user_stop:
+    if stop == "cancel-tool":
         assert commands.manager.status(own) == "running"
     # A stopped tree delivers nothing, also not a result that was still due.
     assert [submission["notice_id"] for submission in commands.sink.submissions] == [
