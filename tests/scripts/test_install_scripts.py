@@ -53,7 +53,7 @@ def _run_powershell(tmp_path: Path, script: str, *arguments: str) -> Any:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def test_public_installers_parse_and_install_sh_help_is_side_effect_free() -> None:
+def test_public_windows_installer_parses() -> None:
     command = (
         "$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("
         f"'{INSTALL_PS1}', [ref]$null, [ref]$errors) | Out-Null; "
@@ -66,7 +66,16 @@ def test_public_installers_parse_and_install_sh_help_is_side_effect_free() -> No
         timeout=30,
     )
     assert parsed.returncode == 0, parsed.stderr
+
+
+def test_public_linux_installer_parses_and_help_is_side_effect_free() -> None:
     bash = shutil.which("bash")
+    if os.name == "nt" and (git := shutil.which("git")):
+        # The system bash.exe starts a WSL VM. Git for Windows ships a
+        # native Bash that can check syntax and run --help without booting it.
+        git_bash = Path(git).parent.parent / "bin" / "bash.exe"
+        if git_bash.is_file():
+            bash = str(git_bash)
     if bash is None:
         pytest.skip("bash is unavailable")
     script = INSTALL_SH.relative_to(PROJECT_ROOT).as_posix()
