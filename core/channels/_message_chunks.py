@@ -32,7 +32,26 @@ class _Fence:
 @dataclass(frozen=True)
 class _ListItem:
     remaining: int
-    marker: str
+    indent: str
+    number: str
+    delimiter: str
+    ordinal: int
+    parent: _ListItem | None
+
+    @property
+    def marker(self) -> str:
+        label = self.number if int(self.number) == self.ordinal else str(self.ordinal)
+        return f"{self.indent}{label}{self.delimiter}"
+
+    def contains(self, line: str) -> bool:
+        content_indent = len(self.indent) + len(self.number) + 2
+        return line.startswith((" " * content_indent, "\t"))
+
+    def starts_inside(self, rest: str) -> bool:
+        # A wider ordinal on the first line can also make rest longer than
+        # remaining. Only a real line boundary permits moving this item.
+        start = len(rest) - self.remaining
+        return start > 1 and rest[start - 1] == "\n"
 
 
 def _list_lines(message: str) -> dict[int, _ListItem]:
@@ -44,36 +63,34 @@ def _list_lines(message: str) -> dict[int, _ListItem]:
     lines: dict[int, _ListItem] = {}
     remaining = len(message)
     fence: _Fence | None = None
-    marker = ""
-    ordinal = 0
     current: _ListItem | None = None
     blank = False
-    content_indent = 0
     for line in message.split("\n"):
         if fence:
             if fence.closes(line):
                 fence = None
         elif opener := _FENCE_OPEN.match(line):
             fence = _Fence(line, opener.group(1))
-            current = None
+            while current and not current.contains(line):
+                current = current.parent
         elif item := _ORDERED_ITEM.match(line):
             indent, number, delimiter = item.groups()
-            if current and marker == indent + delimiter:
-                ordinal += 1
-            else:
-                marker = indent + delimiter
-                ordinal = int(number)
-            content_indent = item.end() + 1
-            label = number if int(number) == ordinal else str(ordinal)
-            current = _ListItem(remaining, f"{indent}{label}{delimiter}")
+            # A nested list has its own counter. Resume its parent when
+            # the next marker returns to the outer indentation.
+            ordinal = int(number)
+            while current and not current.contains(line):
+                if current.indent == indent and current.delimiter == delimiter:
+                    ordinal = current.ordinal + 1
+                current = current.parent
+            current = _ListItem(remaining, indent, number, delimiter, ordinal, current)
             lines[remaining] = current
         elif current and line.strip():
             # CommonMark lets ordinary paragraph text continue without
             # indentation. A new block after a blank line must be indented.
-            indented = line.startswith((" " * content_indent, "\t"))
-            if not indented and (blank or _BLOCK_START.match(line)):
-                current = None
-            else:
+            if blank or _BLOCK_START.match(line):
+                while current and not current.contains(line):
+                    current = current.parent
+            if current:
                 lines[remaining] = current
         blank = not line.strip()
         remaining -= len(line) + 1
@@ -112,8 +129,10 @@ def split_message(
         if fence is None and (item := lines.get(len(tail))):
             # A multiline item fits better at the start of the next post.
             # If it already starts this post, retain the ordinary hard split.
-            start = len(rest) - item.remaining
-            if len(tail) < item.remaining and start > 1 and rest[start - 1] == "\n":
+            while item.parent and item.parent.starts_inside(rest):
+                item = item.parent
+            if len(tail) < item.remaining and item.starts_inside(rest):
+                start = len(rest) - item.remaining
                 chunk, tail = prefix + rest[: start - 1], rest[start:]
             if len(tail) == item.remaining and measure(item.marker) < limit:
                 tail = _ORDERED_ITEM.sub(item.marker, tail, count=1)

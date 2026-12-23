@@ -26,7 +26,7 @@ Outbound files use `files.getUploadURLExternal`, raw-byte upload, then `files.co
 
 ## Mattermost
 
-The shared splitter keeps multiline ordered items together where possible and preserves the next ordinal when a new Mattermost post starts inside a continuous ordered list. It leaves markers inside fenced code untouched.
+The shared splitter keeps multiline ordered items together where possible and preserves the next ordinal when a new Mattermost post starts inside a continuous ordered list. Nested lists and indented code fences leave the parent list's counter intact. Markers inside fenced code stay untouched.
 
 `server_url` is the operator-selected HTTP(S) server root, including any deployment subpath, without embedded credentials/query/fragment. The bot token comes from `token_env_var`. `/api/v4/users/me` establishes identity; the WebSocket authentication challenge must succeed within 15 seconds before `connected` becomes true. Posted events supply sender, channel type, mention IDs, root and file IDs. Bot/self/system posts are ignored. REST handles Channel metadata, bounded authenticated file download, multipart file upload and posts.
 

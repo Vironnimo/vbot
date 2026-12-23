@@ -56,6 +56,14 @@ def test_ordered_lists_restart_after_paragraphs_and_do_not_renumber_code() -> No
     ]
     code = "```\n" + "1. text\n" * 20 + "```"
     assert split_message(code, 27, ordered_lists=True) == split_message(code, 27)
+    first = "5. example\n   ```\n   1. code\n   ```"
+    assert split_message(first + "\n1. next", len(first), ordered_lists=True) == [first, "6. next"]
+    nested = "99. prior\n1. parent\n   1. first\n   1. second"
+    assert split_message(nested, 23, ordered_lists=True) == [
+        "99. prior",
+        "100. parent\n   1. first",
+        "   2. second",
+    ]
     # With a tiny limit even the corrected ordinal might not fit in the post.
     assert split_message("9. a\n1. b", 1, ordered_lists=True) == ["9", ".", "a", "1", ".", "b"]
 

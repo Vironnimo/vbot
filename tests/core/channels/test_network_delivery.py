@@ -116,7 +116,13 @@ async def test_chunk_retry_never_replays_delivered_text(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("start", "continuation"),
-    [(1, ""), (5, ""), (1, "\ncontinued line"), (1, "\n   continued line")],
+    [
+        (1, ""),
+        (5, ""),
+        (1, "\ncontinued line"),
+        (1, "\n   continued line"),
+        (1, "\n   1. nested\n   1. second nested"),
+    ],
 )
 async def test_mattermost_keeps_ordered_list_numbers_across_posts(
     tmp_path: Path, start: int, continuation: str
