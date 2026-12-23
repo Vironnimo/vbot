@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+from itertools import count
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -833,6 +834,13 @@ def test_update_retention_uses_capture_order_and_preserves_operator_policy(
 def test_space_pressure_preserves_verified_update_reserve_and_raw_never_reclaims(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Retention follows capture timestamps, even when the host clock steps back.
+    seconds = count()
+    monkeypatch.setattr(
+        snapshots_module,
+        "utc_now_timestamp",
+        lambda: f"2026-09-01T10:00:{next(seconds):02}.000000Z",
+    )
     manual_old = snapshot_with_notes(data_dir, "old operator backup")
     reserve = create_data_snapshot(data_dir, reason="update upd_reserve", update_checkpoint=True)
     latest = create_data_snapshot(data_dir, reason="update upd_latest", update_checkpoint=True)
