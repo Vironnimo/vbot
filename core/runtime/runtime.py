@@ -173,6 +173,8 @@ class Runtime(RuntimeServiceGraph):
 
     def start_background(self) -> None:
         """Warm first-use dependencies and schedule backups after readiness."""
+        if not self._started or self._close_task is not None:
+            return
         from core.utils.tls import prewarm_outbound_http
         from core.utils.tokens import prewarm_estimation_encoding
 

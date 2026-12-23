@@ -539,7 +539,13 @@ async def test_failed_start_logs_once_releases_started_resources_and_can_retry(
     failure = RuntimeError("startup sentinel")
     runtime = Runtime(config)
 
+    def clean_up(failed: Runtime) -> None:
+        with pytest.raises(RuntimeError, match="Runtime is starting"):
+            failed.stop()
+        shutdown_module.clean_up_failed_startup(failed)
+
     with monkeypatch.context() as patch:
+        patch.setattr(bootstrap_module, "clean_up_failed_startup", clean_up)
         patch.setattr(owner, method, Mock(side_effect=failure))
         with pytest.raises(RuntimeError) as caught:
             runtime.start()
@@ -792,6 +798,12 @@ async def test_loop_started_runtime_owns_background_services_until_aclose(
     assert runtime.canonical_databases() == ()
     _assert_not_started(runtime)
 
+    # A deferred ready callback cannot resurrect the backup schedule after close.
+    backups = Mock()
+    monkeypatch.setattr(runtime, "_start_config_backups", backups)
+    runtime.start_background()
+    backups.assert_not_called()
+
 
 @pytest.mark.asyncio
 async def test_aclose_cancels_work_and_persists_handed_off_traces(
@@ -853,7 +865,12 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
     monkeypatch.setattr(debug_store, "atomic_write_text", blocked_write)
     monkeypatch.setattr(shutdown_module, "drain_debug_traces", observed_drain)
     assert store.save_trace_in_background(
-        trace_id, lambda: {"trace_id": trace_id, "type": "provider_request", "timestamp": "t"}
+        trace_id,
+        lambda: {
+            "trace_id": trace_id,
+            "type": "provider_request",
+            "timestamp": "2026-12-01T10:00:00Z",
+        },
     )
     try:
         assert await asyncio.to_thread(write_entered.wait, 5)
