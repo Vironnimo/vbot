@@ -167,6 +167,7 @@ def test_attach_checks_file_read_permission_and_size_without_granting_a_site(
     site = tmp_path / "site"
     site.mkdir()
     (site / "index.html").write_bytes(b"html")
+    (site / "large.html").write_bytes(b"large")
     (site / "private.txt").write_bytes(b"hide")
     (site / "report(2)").write_bytes(b"large")
     store = AttachmentStore(tmp_path / "data", max_size_bytes=4)
@@ -174,22 +175,39 @@ def test_attach_checks_file_read_permission_and_size_without_granting_a_site(
         normalize_permission_rules({"deny": ["Read({workdir}/private.txt)"]}),
         BoundaryContext(workdir=site, home=tmp_path / "home", data_dir=tmp_path / "data"),
     )
+    content = (
+        "file:index.html attach:index.html attach:report(2), attach:large.html "
+        "attach:private.txt [Missing](attach:none)"
+    )
     references = resolve_assistant_file_references(
-        "file:index.html attach:index.html attach:private.txt "
-        "attach:report(2), [Missing](attach:none)",
+        content,
         cwd=site,
         permissions=permissions,
         attachment_store=store,
     )
     assert references
-    saved, *failed = references
+    saved, live, *failed = references
     assert saved.attachment_id and saved.path == str((site / "index.html").resolve())
+    assert live == _reference(content, 0, "attach:report(2)", site / "report(2)")
     assert [(ref.path, ref.error, ref.label) for ref in failed] == [
+        (str((site / "large.html").resolve()), "too_large", None),
         ("private.txt", "unavailable", None),
-        ("report(2)", "too_large", None),
         ("none", "unavailable", "Missing"),
     ]
     assert all(ref.attachment_id is None for ref in failed)
+
+    # A storage failure after resolution keeps the authorized path without granting a link.
+    blocked = tmp_path / "blocked"
+    blocked.touch()
+    marker = "[Copy](attach:report(2))"
+    references = resolve_assistant_file_references(
+        marker, cwd=site, permissions=permissions, attachment_store=AttachmentStore(blocked)
+    )
+    assert references == [
+        replace(
+            _reference(marker, 0, marker, site / "report(2)"), label="Copy", error="unavailable"
+        )
+    ]
 
 
 @pytest.mark.parametrize(

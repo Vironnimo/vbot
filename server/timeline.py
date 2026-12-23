@@ -654,7 +654,11 @@ def _synchronize_public_text(
             text = latest.get("content")
             # The non-windowed History fold already moved public Markdown to
             # the row. Its file metadata must follow it even in compact mode.
-            if "content" not in latest and latest and (not compact or "file_links" in latest):
+            if (
+                "content" not in latest
+                and latest
+                and (not compact or "file_links" in latest or "copy_content" in latest)
+            ):
                 text = target.get("content")
             if isinstance(text, str):
                 fields = {

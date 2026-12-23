@@ -92,9 +92,9 @@ def test_ssh_markers_require_full_access_and_the_admitted_directory(
     )
 
 
-@pytest.mark.parametrize("failure", ["connect", "read", "close"])
+@pytest.mark.parametrize("failure", ["connect", "read", "copy", "close"])
 def test_ssh_marker_failures_warn_once_without_disclosing_paths(
-    failure: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    failure: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     remote = _Remote(monkeypatch, _DIRECTORY)
     remote.files["private.txt"] = b"report"
@@ -108,20 +108,26 @@ def test_ssh_marker_failures_warn_once_without_disclosing_paths(
             raise SshError(directory.host)
         if failure == "read":
             monkeypatch.setattr(remote, "realpath", broken_read)
+        if failure == "copy":
+            monkeypatch.setattr(remote, "open_read", broken_read)
         yield remote
         if failure == "close":
             raise SshError(directory.host)
 
     monkeypatch.setattr(SshDirectory, "sftp", connect)
+    marker = "attach:private.txt" if failure == "copy" else "file:private.txt"
     refs = resolve_assistant_file_references(
-        "file:private.txt file:private.txt",
+        f"{marker} {marker}",
         cwd=None,
         permissions=PermissionBoundary.UNRESTRICTED,
         ssh_directory=_DIRECTORY,
+        attachment_store=AttachmentStore(tmp_path),
     )
     assert (
         refs and [ref.error for ref in refs] == [None if failure == "close" else "unavailable"] * 2
     )
+    if failure == "copy":
+        assert all(ref.path == "/repo/private.txt" and not ref.ssh_directory for ref in refs)
     [warning] = [record for record in caplog.records if record.name == "vbot.chat.output_files"]
     assert warning.levelname == "WARNING" and "SshError" in warning.getMessage()
     assert "private.txt" not in caplog.text and _DIRECTORY.host not in caplog.text
@@ -156,21 +162,27 @@ def test_remote_copy_is_bounded_and_only_live_references_retain_the_ssh_target(
     live, saved, oversized, code = refs
     assert live.path == "/C:/repo/out/report.txt" and live.ssh_directory == directory.to_dict()
     assert saved.ssh_directory is None and saved.attachment_id
+    assert oversized.path == "/C:/repo/archive" and oversized.ssh_directory == directory.to_dict()
+    assert oversized.error is None and oversized.attachment_id is None
     remote.files.clear()
     delivery = FileDelivery(attachments=lambda: store)
     projected = delivery.project_message(
         {"role": "assistant", "content": content, "output_files": [ref.to_dict() for ref in refs]}
     )
-    original, copy, code_link = projected["file_links"]
+    original, copy, archive, code_link = projected["file_links"]
     assert code_link["kind"] == "text" and code_link["line"] == code.line == 42
     assert original["remote"] and original["path"] == live.path
+    assert archive["remote"] and archive["path"] == oversized.path
     with _client(delivery) as client:
         download = client.get(copy["url"] + "?download=true")
         assert download.content == b"saved"
         assert download.headers["content-disposition"] == 'attachment; filename="report.txt"'
-    assert oversized.error == "too_large" and not oversized.attachment_id
-    assert remote.reads == [live.path]
-    assert remote.connections == [directory] and remote.closed == 1
+        assert remote.reads == [live.path]
+        assert remote.connections == [directory] and remote.closed == 1
+        remote.files["archive"] = b"current bytes"
+        assert client.get(archive["url"]).content == b"current bytes"
+    assert remote.reads == [live.path, oversized.path]
+    assert remote.connections == [directory] * 2 and remote.closed == 2
 
 
 def _client(delivery: FileDelivery) -> TestClient:

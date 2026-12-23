@@ -752,6 +752,15 @@ def test_public_projection_is_fail_closed_and_regenerates_urls(tmp_path: Path) -
     assert cast(str, first["content"]).startswith("Result:\n![image.png]")
     assert first["content"] != second["content"]
 
+    # An older, failed copy is no authority to open the file even if the
+    # recorded path is absolute and a readable file still exists there.
+    failed = _assistant_payload(image)
+    failed["content"] = f"attach:{image}"
+    failed["output_files"][0].update(error="too_large", end_index=len(failed["content"]))
+    projected = FileDelivery().project_message(failed)
+    assert "file_links" not in projected and FILE_URL_PREFIX not in projected["content"]
+    assert projected["copy_content"].startswith(str(image.resolve()))
+
 
 @pytest.mark.parametrize("authenticated", [False, True])
 def test_rpc_final_message_and_history_share_signed_original_file_projection(
@@ -766,15 +775,18 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     report.write_text("report-one", encoding="utf-8")
     archive = workspace / "saved files.zip"
     archive.write_bytes(b"PK\x03\x04\0\xff")
+    clip = workspace / "render.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
     content = (
         f"Files: **file:{image}** and _file:{report}_\n"
-        '[Download:ZIP](attach:"saved files.zip") [Line](file:"report(.txt"#L2)'
+        '[Download:ZIP](attach:"saved files.zip") [Line](file:"report(.txt"#L2)\n'
+        "[Movie](attach:render.mp4)"
     )
     runtime = StubRuntime(
         tmp_path / "data",
         StubAdapter([{"content": content, "tool_calls": None}]),
     )
-    attachments = AttachmentStore(tmp_path / "data")
+    attachments = AttachmentStore(tmp_path / "data", max_size_bytes=archive.stat().st_size)
     cast(Any, runtime).attachment_store = attachments
     runtime.chat_loop = build_chat_loop(
         runtime, attachment_resolver=ContentBlockResolver(attachments)
@@ -848,7 +860,18 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
         }
         assert links[3]["url"] == urls[3] == urls[1] + "#L2"
         assert links[3]["line"] == 2 and links[3]["kind"] == "text"
-        assert public["copy_content"] == "Files: chart.png and report(.txt\nDownload:ZIP Line"
+        assert links[4] == {
+            "url": urls[4],
+            "filename": clip.name,
+            "path": str(clip.resolve()),
+            "kind": "video",
+            "attachment": False,
+            "label": "Movie",
+        }
+        assert (
+            public["copy_content"] == "Files: chart.png and report(.txt\nDownload:ZIP Line\nMovie"
+        )
+        assert client.get(urls[4], headers={"Range": "bytes=4-7"}).content == b"ftyp"
         saved = client.get(urls[2] + "?download=true")
         assert saved.content == b"PK\x03\x04\0\xff"
         assert "saved%20files.zip" in saved.headers["content-disposition"]
@@ -900,6 +923,7 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
         str(report.resolve()),
         str(archive.resolve()),
         str(report.resolve()),
+        str(clip.resolve()),
     ]
 
 
@@ -933,6 +957,7 @@ def test_saved_html_grants_only_its_own_document_and_never_reopens_source(tmp_pa
         assert client.get(url).status_code == 404
         unavailable = delivery.project_message(message)
         assert unavailable["content"] == "report.html (file unavailable)"
+        assert "private" not in json.dumps(unavailable)
         assert "file_links" not in unavailable
 
 
@@ -1051,7 +1076,10 @@ def test_tool_images_deliver_originals_and_remain_addressable_when_missing(
             # A fresh History projection cannot renew authority for the target.
             redirected = _visible_message(message, file_delivery=delivery)
             assert client.get(redirected["tool_display"]["media"][0]["url"]).status_code == 404
-            assert delivery.project_message(assistant)["content"] == assistant["content"]
+            unavailable = delivery.project_message(assistant)
+            assert "file_links" not in unavailable and FILE_URL_PREFIX not in unavailable["content"]
+            assert unavailable["copy_content"].startswith(str(image))
+            assert str(target) not in unavailable["copy_content"]
             assert target.read_bytes() == b"private-sentinel"
         finally:
             link.unlink()

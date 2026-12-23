@@ -1060,9 +1060,14 @@ class FileDelivery:
                 continue
             link = self._output_link(reference, path_value)
             if link is None:
-                if not (reference.get("error") or reference.get("attachment_id")):
-                    continue
-                name = PurePosixPath(path_value.replace("\\", "/")).name
+                # A saved copy keeps its original location private even if its
+                # blob is gone. Failed markers have only the attempted spelling
+                # or an authorized original. Neither grants a new file here.
+                name = (
+                    PurePosixPath(path_value.replace("\\", "/")).name
+                    if "attachment_id" in reference
+                    else path_value
+                )
                 reason = (
                     "file too large"
                     if reference.get("error") == "too_large"
@@ -1088,6 +1093,7 @@ class FileDelivery:
         projected["content"] = "".join(lines)
         if links:
             projected["file_links"] = links
+        if copies_by_line:
             projected["copy_content"] = "".join(copy_lines)
         return projected
 

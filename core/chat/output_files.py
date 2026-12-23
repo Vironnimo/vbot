@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, closing, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -155,7 +155,8 @@ def resolve_assistant_file_references(
 
     scope = OutputFileScope(cwd, permissions, attachment_store, ssh_directory)
     references: list[AssistantFileReference] = []
-    copies: dict[str, str] = {}
+    # Repeated markers share the saved copy or the decision to link an oversized original.
+    copies: dict[str, str | None] = {}
     connection: AbstractContextManager[SshOutputFiles | None]
     if ssh_directory is not None:
         from core.chat._ssh_output import ssh_output_files
@@ -168,7 +169,7 @@ def resolve_assistant_file_references(
         with connection as remote:
             for marker in markers:
                 try:
-                    reference = _resolve_marker(marker, scope, remote, copies)
+                    reference = _resolve_marker(marker, scope, remote, copies, ssh_errors)
                 except OSError as exc:
                     if remote is not None:
                         ssh_errors.add(type(exc).__name__)
@@ -202,7 +203,8 @@ def _resolve_marker(
     marker: FileMarker,
     scope: OutputFileScope,
     remote: SshOutputFiles | None,
-    copies: dict[str, str],
+    copies: dict[str, str | None],
+    ssh_errors: set[str],
 ) -> AssistantFileReference | None:
     for candidate, end, line in marker.candidates():
         try:
@@ -215,41 +217,32 @@ def _resolve_marker(
             return _failure(marker, "unavailable")
         if file is None:
             continue
-        if (
-            not marker.attach
-            and isinstance(file, Path)
-            and not _previewable(file, scope.permissions)
-        ):
-            return None
         source = str(file) if isinstance(file, Path) else file.path
-        attachment_id = None
+        resolved = AssistantFileReference(
+            marker.row, source, marker.start, end, label=marker.label, line=line
+        )
         if marker.attach:
             from core.attachments import AttachmentError, AttachmentTooLargeError
 
             if scope.attachment_store is None:
-                return _failure(marker, "unavailable")
+                return replace(resolved, error="unavailable")
             try:
                 if source not in copies:
                     copies[source] = _save_copy(file, scope.attachment_store)
-                attachment_id = copies[source]
-            except OverflowError, AttachmentTooLargeError:
-                return _failure(marker, "too_large")
-            except ValueError, AttachmentError:
-                return _failure(marker, "unavailable")
-        return AssistantFileReference(
-            marker.row,
-            source,
-            marker.start,
-            end,
-            label=marker.label,
-            line=line,
-            attachment_id=attachment_id,
-            ssh_directory=(
-                scope.ssh_directory.to_dict()
-                if scope.ssh_directory is not None and not marker.attach
-                else None
-            ),
-        )
+            except AttachmentTooLargeError:
+                copies[source] = None
+            except (OSError, ValueError, AttachmentError) as exc:
+                if remote is not None and isinstance(exc, OSError):
+                    ssh_errors.add(type(exc).__name__)
+                return replace(resolved, error="unavailable")
+            if (attachment_id := copies[source]) is not None:
+                return replace(resolved, attachment_id=attachment_id)
+        # Falling back to live HTML would also grant its preview directory.
+        if isinstance(file, Path) and not _previewable(file, scope.permissions):
+            return replace(resolved, error="too_large") if marker.attach else None
+        if scope.ssh_directory is not None:
+            return replace(resolved, ssh_directory=scope.ssh_directory.to_dict())
+        return resolved
     return _failure(marker, "unavailable") if marker.attach else None
 
 
@@ -259,10 +252,13 @@ def _save_copy(file: Path | SshOutputFile, store: AttachmentStore) -> str:
             size = handle.status.st_size
             store.ensure_within_limit(size)
             data = handle.read(0, size + 1)
-            if len(data) != size:
-                raise OSError("File changed while saving a copy")
     else:
-        data = file.read_bytes(store.max_size_bytes)
+        with file.open() as (stream, status):
+            size = status.size
+            store.ensure_within_limit(size)
+            data = stream.read(size + 1)
+    if len(data) != size:
+        raise OSError("File changed while saving a copy")
     return store.store_output(file.name, data).id
 
 
