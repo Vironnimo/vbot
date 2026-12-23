@@ -357,6 +357,7 @@ def test_failed_sidecar_publication_releases_the_new_blob_and_reservation(
         ("notes", b"line one\nline two\n", "notes.txt", ".txt"),
         ("notes.", b"line one", "notes.txt", ".txt"),
         ("notes.md.  ", b"line one", "notes.md", ".txt"),
+        ("report.DOC.  ", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "report.DOC", ".doc"),
         ("...", b"\xff\xd8\xff\x00\x10", "attachment.jpg", ".jpg"),
         ("field-\udcff.txt", b"notes", "field-\ufffd.txt", ".txt"),
         # An existing extension is kept; the blob still uses the canonical one.
