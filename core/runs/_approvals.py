@@ -170,7 +170,7 @@ class RunApprovals:
         for callback in tuple(self._callbacks):
             try:
                 callback(self.snapshot())
-            except Exception:
+            except Exception, asyncio.CancelledError:
                 _LOGGER.warning("Approval observer failed", exc_info=True)
 
     async def request(

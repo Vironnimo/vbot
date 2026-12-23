@@ -1418,12 +1418,19 @@ class ChatRunManager:
             status, abort = RunStatus.CANCELLED, exc
         finally:
             try:
-                if run.cancel_requested or status == RunStatus.CANCELLED:
-                    status = RunStatus.CANCELLED
+                if (
+                    run.cancel_requested
+                    or status == RunStatus.CANCELLED
+                    or run._cancel_cleanup_futures  # noqa: SLF001
+                ):
                     # The executor can request its own cancellation and return
                     # without yielding. Consume that pending cancellation here,
                     # before it can interrupt cleanup or the terminal commit.
                     await finish_despite_cancel(run._wait_for_cancel_cleanup())  # noqa: SLF001
+                # Cancelling one Tool leaves the outcome intact. A Run-wide
+                # Stop can still arrive while that Tool is cleaning up.
+                if run.cancel_requested:
+                    status = RunStatus.CANCELLED
             except BaseException as exc:
                 status, abort = RunStatus.CANCELLED, exc
             run._completion_started = True  # noqa: SLF001 - freeze outcome before the commit.
@@ -1476,7 +1483,7 @@ class ChatRunManager:
                 notification_errors.append(error_message(exc) or type(exc).__name__)
             if notification_errors:
                 payload["completion_notification_errors"] = notification_errors
-            if run.cancel_requested:
+            if run._cancel_cleanup_futures:  # noqa: SLF001
                 # Finalizers, persistence and observers can yield to late
                 # registrations. Drain them under the original deadline, with
                 # no scheduling gap between the last check and publication.

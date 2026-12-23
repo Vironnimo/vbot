@@ -21,6 +21,11 @@ async def test_approval_rejection_is_run_local_and_cancellation_removes_request(
     manager = ChatRunManager()
     run = Run(run_id="r1", agent_id="a", session_id="s")
     changes: list[dict[str, Any]] = []
+
+    def cancelled_observer(_snapshot: dict[str, Any]) -> None:
+        raise asyncio.CancelledError
+
+    manager.add_approvals_changed_callback(cancelled_observer)
     manager.add_approvals_changed_callback(changes.append)
     request = asyncio.create_task(
         manager.request_approval(run, {"tool_call_id": "c"}, ["read"], ["read"])
