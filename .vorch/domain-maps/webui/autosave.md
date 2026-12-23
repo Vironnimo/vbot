@@ -31,7 +31,7 @@ SettingsView merges each confirmed save into only its submitted sections. A Sett
 
 ## Concurrent writers
 
-- Automations omit the remaining Run count on unrelated edits. The editor adopts a consumed count on list refresh or save while retaining a newer local edit. Switching to a one-time schedule explicitly sets one Run, and leaving it restores the recurring limit (unlimited by default).
+- Automations omit the remaining Run count on unrelated edits. The editor adopts a consumed count on list refresh or save while retaining a newer local edit. A one-time schedule likewise adopts the saved time after a DST gap adjustment unless the user edited it again during the save. Switching to a one-time schedule explicitly sets one Run, and leaving it restores the recurring limit (unlimited by default).
 - The Calendar Agent job dialog and Automations follow Identity Agent renames through App's `subscribeAgentRenames`. Both update the job list, draft, baseline and submitted values independently, preserving the Session and location. A rename during a list read or save requires a list read after the rename because an id can be reassigned (`trackCronRequest`). Calendar row actions look up the current job by id when the transition runs. Only a user change sends the binding (`webui/design.md` -> Calendar).
 - Both editors capture the Identity Agent's `created_at` on opening or selection. Explicit Identity bindings carry it as `expected_incarnation` (`automation/cron.md`). Roster refreshes and failed saves keep the original stamp. A replacement under the same id requires a new selection.
 
