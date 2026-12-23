@@ -118,7 +118,9 @@ def _editable(batch: _store_codec.EntryBatch, row: sqlite3.Row, takeover_seq: in
 
 def latest_takeover(connection: sqlite3.Connection, ranges: Sequence[ViewRange]) -> int:
     """The seq of the newest current Agent takeover, or -1."""
-    seq = _store_history.view_seq(connection, ranges, where="e.role = 'agent_takeover'")
+    seq = _store_history.view_seq(
+        connection, ranges, where="e.role = 'agent_takeover'", role_index=True
+    )
     return -1 if seq is None else seq
 
 
