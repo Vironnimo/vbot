@@ -17,7 +17,7 @@ from core.providers.account_catalogs import ModelAccountRoutes, account_model_ro
 from core.providers.accounts import ConnectionRef
 from core.providers.reasoning import REASONING_INTENT_EFFORT, THINKING_EFFORT_ORDER
 from core.providers.reasoning_dialects import describe_profile_reasoning
-from core.providers.wire_profile import WireProfile
+from core.providers.wire_profile import ReasoningWire, WireProfile
 from core.statistics import ModelRouteUse
 from core.utils.errors import ConfigError, StorageError
 from core.utils.workers import BoundedWorkerPool
@@ -45,6 +45,7 @@ from server.rpc.validation import (
 )
 
 JsonObject = dict[str, Any]
+type _EffortMaps = dict[tuple[bool, str, tuple[str, ...]], tuple[ReasoningWire, dict[str, str]]]
 
 _LOGGER = logging.getLogger("vbot.server.rpc.connection_methods")
 
@@ -156,6 +157,7 @@ def _project_model_list(
     )
 
     models: list[JsonObject] = []
+    effort_maps: _EffortMaps = {}
     for provider_id, model in selected_models:
         allowed_connections = {}
         available_accounts = {}
@@ -194,7 +196,13 @@ def _project_model_list(
                 compact=compact,
             )
             if not _attach_model_wires(
-                response, model, runtime, provider_id, query=model_query, compact=compact
+                response,
+                model,
+                runtime,
+                provider_id,
+                query=model_query,
+                compact=compact,
+                effort_maps=effort_maps,
             ):
                 continue
             if alternative:
@@ -406,11 +414,18 @@ def _wire_input_capabilities(profile: WireProfile, catalog: Capabilities) -> Cap
     )
 
 
-def _effort_map(profile: WireProfile) -> dict[str, str]:
+def _effort_map(profile: WireProfile, cache: _EffortMaps | None) -> dict[str, str]:
     """Canonical levels this route sends differently from the saved preference."""
     wire = profile.reasoning
     if wire.supported is False or wire.dialect == "none":
         return {}
+    # A ladder only selects a candidate. Reuse requires the entire reasoning
+    # policy to match. Leave arbitrary dialect-specific JSON options uncached.
+    key = (profile.known_model, wire.dialect, wire.ladder)
+    if cache is not None and not wire.options:
+        cached = cache.get(key)
+        if cached is not None and cached[0] == wire:
+            return cached[1].copy()
     levels: dict[str, str] = {}
     for effort in THINKING_EFFORT_ORDER:
         rendered = describe_profile_reasoning(profile, effort)
@@ -422,6 +437,8 @@ def _effort_map(profile: WireProfile) -> dict[str, str]:
             and level != effort
         ):
             levels[effort] = level
+    if cache is not None and not wire.options:
+        cache[key] = (wire, levels)
     return levels
 
 
@@ -434,6 +451,7 @@ def _attach_model_wires(
     query: ModelQuery | None = None,
     detailed: bool = False,
     compact: bool = False,
+    effort_maps: _EffortMaps | None = None,
 ) -> bool:
     """Project the bare or pinned route and drop a list hit if that route cannot serve it."""
     model_id = model.model_id
@@ -467,7 +485,7 @@ def _attach_model_wires(
         }
         # A pinned Connection can snap differently, including an explicit
         # empty map when only the bare route remaps levels.
-        effort_map = _effort_map(profile)
+        effort_map = _effort_map(profile, effort_maps)
         if index == 0:
             if effort_map:
                 capabilities["effort_map"] = effort_map

@@ -352,14 +352,19 @@ function openFenceDocument(source, plainLanguageLabel) {
 // Blank lines inside lists, blockquotes and fences belong to their container.
 // Ask the block parser which boundaries really are top-level. Only freeze
 // through a boundary once the next block's first line cannot change its kind.
-function stableBlockEnd(source) {
-  if (!source.includes('\n\n') && !/\n {0,3}(?:`{3}|~{3})/.test(source))
+function stableBlockEnd(source, env) {
+  if (
+    !source.includes(']:') &&
+    !source.includes('\n\n') &&
+    !/\n {0,3}(?:`{3}|~{3})/.test(source)
+  )
     return 0;
   const starts = [0];
   for (let i = source.indexOf('\n'); i >= 0; i = source.indexOf('\n', i + 1))
     starts.push(i + 1);
   const tokens = [];
-  md.block.parse(source, md, {}, tokens);
+  md.block.parse(source, md, env, tokens);
+  if (env.references) return 0;
   for (let i = tokens.length - 1; i >= 0; i--) {
     const token = tokens[i];
     if (token.level !== 0 || !token.map) continue;
@@ -381,16 +386,27 @@ export function createMarkdownStreamRenderer() {
   let prefix = null;
   let prefixLength = 0;
   let confirmedSource = '';
+  let referenceSource = null;
   let label;
   return (source, { plainLanguageLabel = 'text' } = {}) => {
     const extending =
       label === plainLanguageLabel && source.startsWith(confirmedSource);
     let tail = extending ? source.slice(prefixLength) : source;
     const fence = openFenceDocument(tail, plainLanguageLabel);
-    // Reference definitions outside literal code can change earlier links.
-    // markdown-it normalizes CR/CRLF before assigning source line numbers.
-    const whole = !fence && (source.includes(']:') || source.includes('\r'));
-    if (!extending || whole) {
+    // Only real definitions can change earlier links. The block parser
+    // ignores literal "]:", e.g. Python type hints in a code fence.
+    // Leave CR and NUL normalization to the full document parser.
+    if (referenceSource && !source.startsWith(referenceSource))
+      referenceSource = null;
+    const whole =
+      !fence &&
+      (referenceSource ||
+        source.includes('\r') ||
+        (source.includes('\0') && source.includes(']:')));
+    const env = {};
+    const boundary = whole || fence ? 0 : stableBlockEnd(tail, env);
+    if (env.references) referenceSource = source;
+    if (!extending || whole || env.references) {
       prefix = null;
       prefixLength = 0;
       confirmedSource = '';
@@ -398,7 +414,6 @@ export function createMarkdownStreamRenderer() {
     }
     label = plainLanguageLabel;
     const base = prefix;
-    const boundary = whole || fence ? 0 : stableBlockEnd(tail);
     let addedHtml = '';
     if (boundary) {
       const stable = tail.slice(0, boundary);

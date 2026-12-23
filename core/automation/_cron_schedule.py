@@ -424,13 +424,16 @@ def _project_job_occurrences(
     window_end: datetime,
     now_utc: datetime,
     step: Callable[[], None],
+    next_tick: Callable[[CronJob, datetime], datetime],
 ) -> Iterator[CronOccurrence]:
     """Yield only proven ticks; recurrence work includes a finite budget's earlier ticks."""
     future_budget = job.remaining_runs
     if window_end > now_utc and (retry := _watch_retry_at(job, now_utc)) is not None:
         if window_start < now_utc:
             # A hold only changes the future half of a mixed window.
-            yield from _project_job_occurrences(timezone, job, window_start, now_utc, now_utc, step)
+            yield from _project_job_occurrences(
+                timezone, job, window_start, now_utc, now_utc, step, next_tick
+            )
         if window_end <= retry:
             return
         if job.schedule_type == "cron":
@@ -462,7 +465,7 @@ def _project_job_occurrences(
         ticks = _project_interval_ticks(job, window_start, window_end)
     elif job.schedule_type == "cron":
         scan_start = min(window_start, now_utc) if future_budget is not None else window_start
-        ticks = _project_cron_ticks(timezone, job, scan_start, window_end, step)
+        ticks = _project_cron_ticks(timezone, job, scan_start, window_end, step, next_tick)
     elif job.schedule_type == "once":
         fire_at = _parse_run_at_utc(timezone, job)
         ticks = iter((fire_at,)) if window_start <= fire_at < window_end else iter(())
@@ -510,6 +513,7 @@ def _project_cron_ticks(
     window_start: datetime,
     window_end: datetime,
     step: Callable[[], None],
+    next_tick: Callable[[CronJob, datetime], datetime],
 ) -> Iterator[datetime]:
     if job.cron_expression is None:
         return
@@ -521,7 +525,7 @@ def _project_cron_ticks(
     while True:
         step()
         try:
-            fire_local = _next_cron_fire_local(timezone, job.cron_expression, cursor_local)
+            fire_local = next_tick(job, cursor_local)
         except OverflowError:
             return
         next_utc = fire_local.astimezone(UTC)

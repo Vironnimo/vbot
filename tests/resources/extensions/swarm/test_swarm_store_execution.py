@@ -196,7 +196,9 @@ async def test_settings_enable_returns_wake_intent_and_events_are_bounded(
     assert later["wake"]
     assert (await store.claim_wake(started["swarm_id"], recipient, expected_epoch=epoch))["pending"]
 
-    second_profile = await store.save_profile(_profile(slug="other"), expected_revision=None)
+    second_profile = await store.save_profile(
+        _profile(slug="other", count=3), expected_revision=None
+    )
     await store.create_swarm(
         second_profile["id"],
         "Other",
@@ -207,6 +209,11 @@ async def test_settings_enable_returns_wake_intent_and_events_are_bounded(
     page = await store.list_swarms(limit=1)
     assert len(page.entries) == 1 and page.has_more is True and page.cursor is not None
     assert page.entries[0]["title"] == "Other"
+    assert page.entries[0]["participant_count"] == 3
+    previous = await store.list_swarms(cursor=page.cursor, limit=1)
+    assert previous.entries[0]["id"] == started["swarm_id"]
+    assert previous.entries[0]["participant_count"] == len(swarm["participants"])
+    assert not previous.has_more
 
 
 @pytest.mark.asyncio

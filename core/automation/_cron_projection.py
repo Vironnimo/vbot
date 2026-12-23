@@ -1,6 +1,6 @@
 """Detached, read-only Cron projection for calendar windows."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 
 from core.automation import _cron_events as events
@@ -52,6 +52,23 @@ class CronProjection:
     now: datetime
     calendar: CalendarProjection
     incomplete: bool = False
+    _ticks: dict[tuple[str, datetime, int], datetime] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def _next_tick(self, job: CronJob, cursor: datetime) -> datetime:
+        expression = job.cron_expression
+        assert expression is not None
+        if job.remaining_runs is None:
+            return schedule._next_cron_fire_local(self.timezone, expression, cursor)
+        # Finite schedules recount from the same clock for each overview window.
+        # Local datetimes compare equal across the two folds of a repeated hour.
+        key = (expression, cursor, cursor.fold)
+        if (tick := self._ticks.get(key)) is None:
+            tick = schedule._next_cron_fire_local(self.timezone, expression, cursor)
+            if len(self._ticks) < MAX_PREVIEW_STEPS:
+                self._ticks[key] = tick
+        return tick
 
     def project_occurrences(
         self,
@@ -80,7 +97,13 @@ class CronProjection:
             work.job_remaining = MAX_PREVIEW_STEPS_PER_JOB
             if job.schedule_type != "event":
                 candidates = schedule._project_job_occurrences(
-                    self.timezone, job, window_start, window_end, self.now, work.step
+                    self.timezone,
+                    job,
+                    window_start,
+                    window_end,
+                    self.now,
+                    work.step,
+                    self._next_tick,
                 )
             else:
                 try:

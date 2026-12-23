@@ -24,6 +24,7 @@ from core.skills._availability import RequirementEvaluator
 from core.skills._ssh_requirements import UNCHECKED, SshRequirements
 from core.skills.policy import SkillPackageRef
 from core.skills.requirements import (
+    AVAILABLE,
     RequirementParseError,
     SkillAvailability,
     SkillRequirements,
@@ -580,7 +581,18 @@ class SkillRegistry:
         skill = skills.get(name)
         if skill is None:
             return SkillAvailability("invalid", (f"skill '{name}' is not loadable",), ())
+        return self._availability(skill, allowed_skills, skills)
 
+    def _availability(
+        self,
+        skill: SkillMetadata,
+        allowed_skills: Sequence[str] | None,
+        skills: Mapping[str, SkillMetadata],
+    ) -> SkillAvailability:
+        # The allowlist constrains dependencies. A package without requirements
+        # has none to resolve, even when another package shadows its name.
+        if skill.requirements.empty:
+            return AVAILABLE
         allowed_names = self._allowed_names(allowed_skills, skills)
         return self._requirement_evaluator(skills, allowed_names).availability(skill)
 
@@ -594,9 +606,7 @@ class SkillRegistry:
         Inventory may supply a same-named package shadowed in the merged pool;
         its own requirements must still determine its displayed availability.
         """
-        skills = self._visible_skills()
-        allowed_names = self._allowed_names(allowed_skills, skills)
-        return self._requirement_evaluator(skills, allowed_names).availability(skill)
+        return self._availability(skill, allowed_skills, self._visible_skills())
 
     def _visible_skills(self) -> dict[str, SkillMetadata]:
         hidden = {name for name, when in self._package_visibility if when is None or when()}
