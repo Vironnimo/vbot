@@ -1138,9 +1138,12 @@ async def test_a_purge_that_stops_partway_stays_purging_and_continues_later(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["id-free", "id-reused", "cleanup-fails"])
+@pytest.mark.parametrize("case", ["id-free", "id-reused", "id-unreadable", "cleanup-fails"])
 async def test_purging_an_agent_whose_cleanup_did_not_finish_completes_it_first(
-    world: ArchiveWorld, monkeypatch: pytest.MonkeyPatch, case: str
+    world: ArchiveWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    case: str,
 ) -> None:
     def fail(*_args: Any, **_kwargs: Any) -> Any:
         raise OSError("delegation lists unavailable")
@@ -1152,11 +1155,16 @@ async def test_purging_an_agent_whose_cleanup_did_not_finish_completes_it_first(
     assert world.entry(entry_id).cleanup_pending
     if case != "cleanup-fails":
         monkeypatch.undo()
-    if case == "id-reused":
+    reused = case in ("id-reused", "id-unreadable")
+    if reused:
         world.agents.create("coder")
+        world.agents.update("manager", tools={"subagent": {"allowed_agents": ["coder"]}})
+    if case == "id-unreadable":
+        deny_access(world.data_dir / "agents" / "coder" / "agent.json")
 
     outcome = await world.service.purge([entry_id])
 
+    monkeypatch.undo()
     allowed = world.agents.get("manager").tools["subagent"]["allowed_agents"]
     if case == "cleanup-fails":
         # Nothing is deleted without the cleanup; the retention sweep continues it.
@@ -1168,7 +1176,7 @@ async def test_purging_an_agent_whose_cleanup_did_not_finish_completes_it_first(
         assert [item.entry_id for item in outcome.purged] == [entry_id]
         assert world.sessions.archive_ledger.entry(entry_id) is None
         # A live Agent that took the id keeps the grants naming it.
-        assert allowed == (["coder"] if case == "id-reused" else [])
+        assert allowed == (["coder"] if reused else [])
 
 
 @pytest.mark.asyncio
@@ -1176,6 +1184,7 @@ async def test_purging_an_agent_whose_cleanup_did_not_finish_completes_it_first(
 async def test_an_archived_agents_secret_grants_wait_for_its_restore_and_go_with_its_purge(
     world: ArchiveWorld,
     private_member: bool,
+    deny_access: Callable[[Path], None],
 ) -> None:
     agents, secrets = world.agents, world.secrets
 
@@ -1227,11 +1236,12 @@ async def test_an_archived_agents_secret_grants_wait_for_its_restore_and_go_with
     }
     assert (await world.service.restore_check(other.entry_id, target_id="coder-new")).possible
 
-    # A live Agent that took the id again keeps the grants naming it.
+    # A live replacement keeps its grants even if its configuration cannot be read.
     agents.create("other")
     api = next(secret for secret in secrets.all() if secret.name == "API")
     secrets.update(api.id, agents=["other"], actor="user")
-    await world.service.purge([other.entry_id])
+    deny_access(world.data_dir / "agents" / "other" / "agent.json")
+    assert (await world.service.purge([other.entry_id])).purged
     assert granted("other") == ["API"]
 
 
