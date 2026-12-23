@@ -11,6 +11,7 @@ import contextlib
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from typing import Any, override
 
@@ -251,11 +252,11 @@ class NetworkChannelAdapter(ChannelAdapter):
         try:
             async with self._http.stream("GET", url, headers=headers) as response:
                 self.check_response(response)
-                chunks = bytearray()
+                chunks = BytesIO()
                 async for chunk in response.aiter_bytes():
-                    self._attachment_store.ensure_within_limit(len(chunks) + len(chunk))
-                    chunks.extend(chunk)
-                return bytes(chunks)
+                    self._attachment_store.ensure_within_limit(chunks.tell() + len(chunk))
+                    chunks.write(chunk)
+                return chunks.getvalue()
         except httpx.RequestError:
             raise ChannelError("Attachment download failed", retryable=True) from None
 
