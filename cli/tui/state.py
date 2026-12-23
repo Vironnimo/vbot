@@ -84,6 +84,27 @@ def _retain_window_prefix(previous: JsonObject | None, incoming: JsonObject) -> 
     return {**incoming, "items": gap + prefix + tail}
 
 
+def _window_children(children: dict[str, JsonObject]) -> list[JsonObject]:
+    """Keep the gap anchored to the earliest child in the continuous tail."""
+    ordered = sorted(children.values(), key=lambda child: child["position"])
+    if not ordered or ordered[0]["type"] != "history_gap":
+        return ordered
+    if len(ordered) == 1:
+        # A discarded stream attempt can remove every visible paging anchor.
+        raise TimelineGapError
+    first = ordered[-1]
+    for index in range(len(ordered) - 2, 0, -1):
+        if ordered[index]["position"] != first["position"] - 1:
+            break
+        first = ordered[index]
+    if first["position"] == 0:
+        return ordered[1:]
+    gap = ordered[0]
+    if gap["before"] != first["id"] or gap.get("remaining") != first["position"]:
+        ordered[0] = {**gap, "before": first["id"], "remaining": first["position"]}
+    return ordered
+
+
 @dataclass
 class Conversation:
     agent: str
@@ -296,10 +317,7 @@ class Conversation:
             }
             for child in response["items"]:
                 children.setdefault(child["id"], child)
-            replacement = {
-                **run,
-                "items": sorted(children.values(), key=lambda child: child.get("position", 0)),
-            }
+            replacement = {**run, "items": _window_children(children)}
             self.items = [*self.items[:index], replacement, *self.items[index + 1 :]]
             return True
         return False
@@ -370,7 +388,6 @@ class Conversation:
             return False
         if payload.get("base_sequence") != self.sequence:
             raise TimelineGapError
-        self.stream_run, self.sequence = run_id, sequence
         removed = set(payload.get("remove", []))
         items = [item for item in self.items if item["id"] not in removed]
         positions = {item["id"]: index for index, item in enumerate(items)}
@@ -408,11 +425,19 @@ class Conversation:
                         child[key] = str(child.get(key, "")) + suffix
                     child.update(copy.deepcopy(change.get("set", {})))
                     children[change["id"]] = child
-            order = payload.get("order", list(children))
-            if payload.get("windowed"):
-                order = sorted(children, key=lambda key: children[key].get("position", 0))
-            updated_run["items"] = [children[item_id] for item_id in order if item_id in children]
+            if payload.get("windowed") and (
+                payload.get("positions")
+                or payload.get("children")
+                or payload.get("remove_children")
+            ):
+                updated_run["items"] = _window_children(children)
+            else:
+                order = payload.get("order", children)
+                updated_run["items"] = [
+                    children[item_id] for item_id in order if item_id in children
+                ]
             items[positions[run["id"]]] = updated_run
+        self.stream_run, self.sequence = run_id, sequence
         self.items = items
         if "item_order" in payload:
             group = {item["id"]: item for item in self.items if item["id"] in payload["item_order"]}
