@@ -584,7 +584,7 @@ class _Resolution:
             decision=_build_decision(self.values.get("decision", {})),
             known_model=self.model is not None,
             catalog_sampling=_frozen(sampling) if isinstance(sampling, Mapping) else _EMPTY,
-            provenance=MappingProxyType(dict(self.provenance)),
+            provenance=_frozen_provenance(tuple(self.provenance.items())),
         )
 
     # -- protocol -------------------------------------------------------------
@@ -955,7 +955,18 @@ def _thaw(value: Any) -> Any:
 
 
 def _frozen(mapping: Mapping[str, Any] | None) -> Mapping[str, Any]:
-    return MappingProxyType(dict(mapping or {}))
+    return MappingProxyType(dict(mapping)) if mapping else _EMPTY
+
+
+@functools.lru_cache(maxsize=16)
+def _frozen_provenance(fields: tuple[tuple[str, str], ...]) -> Mapping[str, str]:
+    """Share ordered field origins without retaining profiles or their values."""
+    return MappingProxyType(dict(fields))
+
+
+@functools.lru_cache(maxsize=16)
+def _media_types(types: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(types)
 
 
 def _build_admission(values: Mapping[str, Any]) -> Admission:
@@ -990,8 +1001,11 @@ def _build_request(values: Mapping[str, Any]) -> RequestRules:
         )
         if key in values
     }
-    kwargs["parameters"] = MappingProxyType(
-        {name: ParameterRule(**rule) for name, rule in (values.get("parameters") or {}).items()}
+    parameters = values.get("parameters")
+    kwargs["parameters"] = (
+        MappingProxyType({name: ParameterRule(**rule) for name, rule in parameters.items()})
+        if parameters
+        else _EMPTY
     )
     kwargs["exclusive_parameters"] = tuple(
         tuple(group) for group in values.get("exclusive_parameters") or ()
@@ -1065,7 +1079,7 @@ def _build_media(values: Mapping[str, Any]) -> MediaRules:
         if key in values
     }
     if "types" in values:
-        kwargs["types"] = frozenset(values["types"])
+        kwargs["types"] = _media_types(tuple(values["types"]))
     if resolution := values.get("image_resolution"):
         from core.attachments.images import ImageResolution
 

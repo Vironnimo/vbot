@@ -17,6 +17,7 @@ from cli._output import (
     print_home_result,
     print_local_json_result,
 )
+from cli._parser_common import AREA_HELP
 from cli._progress import ProgressPrinter
 from cli.application.state import ApplicationError, Installation, Operation, discover, exclusive
 from cli.formatting import output_mode
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 
 
 def add_parsers(subparsers) -> None:
-    app = subparsers.add_parser("application", help="Manage the packaged local vBot application")
+    app = subparsers.add_parser("application", help=AREA_HELP["application"])
     commands = app.add_subparsers(dest="command", required=True)
     commands.add_parser(
         "status", help="Show the installed version, latest update operation and update readiness"

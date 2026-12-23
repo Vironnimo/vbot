@@ -20,6 +20,7 @@ from cli._parser_agents import (
     _add_tui_parser,
 )
 from cli._parser_approvals import _add_approval_parsers, add_permission_profile_parsers
+from cli._parser_common import AREA_HELP
 from cli._parser_connections import (
     _add_channel_parsers,
     _add_model_parsers,
@@ -248,8 +249,13 @@ def _build_parser(area: str | None) -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="area", required=True, title="areas", metavar="<area>")
     builder = _AREA_BUILDERS.get(area) if area is not None else None
-    if builder is None:
-        # Root help and unknown areas need every command for discovery and suggestions.
+    root_help_only = area in ("--help", "-h")
+    if root_help_only:
+        # Keep the full tree's order, without creating unused command parsers.
+        for name in _AREA_BUILDERS:
+            subparsers.add_parser(name, help=AREA_HELP[name])
+    elif builder is None:
+        # Full discovery and unknown areas need every command for suggestions.
         # Some builders register two areas (update/rollback and activity/recall).
         for register in dict.fromkeys(_AREA_BUILDERS.values()):
             register(subparsers)
@@ -257,8 +263,9 @@ def _build_parser(area: str | None) -> argparse.ArgumentParser:
         builder(subparsers)
     help_parser = subparsers.add_parser("help", help="Show help for any command path")
     help_parser.add_argument("path", nargs="*", help="Command path, e.g. skill create")
-    add_list_paging(parser)
-    _add_json_output(parser)
+    if not root_help_only:
+        add_list_paging(parser)
+        _add_json_output(parser)
     return parser
 
 
@@ -326,7 +333,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if tokens and tokens[0] in AREA_ALIASES:
         tokens[0] = AREA_ALIASES[tokens[0]]
     _normalize_extension_operation(tokens)
-    parser = _build_parser(tokens[0] if tokens else None)
+    parser = _build_parser(tokens[0] if tokens else "--help")
     path, command_end = _select_command(parser, tokens, root_target)
     selected = path[-1]
     machine_errors = "--json" in root_target or _json_in_options(selected, tokens[command_end:])

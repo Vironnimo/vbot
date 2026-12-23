@@ -129,7 +129,9 @@ class LiteralSearchQuery:
         whole_short_terms: bool = False,
         word_cuts: tuple[bool, bool] = (False, False),
     ) -> bool:
-        haystack = compact_text(text).casefold()
+        # Only phrases can span whitespace. Keep trimming the ends for
+        # short terms whose word boundaries depend on the Passage edges.
+        haystack = (compact_text(text) if self.match_mode == "phrase" else text.strip()).casefold()
         if not haystack:
             return False
         matches = (

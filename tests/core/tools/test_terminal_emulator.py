@@ -32,6 +32,10 @@ def test_screen_signature_tracks_styles_but_ignores_cursor_and_empty_extent() ->
     emulator = TerminalEmulator(80, 24, scrollback_lines=100)
     emulator.feed("First\r\nSecond")
     original = emulator.observe().signature
+    streamed = TerminalEmulator(80, 24, scrollback_lines=100)
+    for character in "First\r\nSecond":
+        streamed.feed(character)
+    assert streamed.observe().signature == original
     assert not emulator.observe().has_styles
     emulator.feed("\x1b[1;1H\x1b[?25l")
     assert emulator.observe().signature == original

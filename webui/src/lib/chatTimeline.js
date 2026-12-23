@@ -6,16 +6,22 @@ import { workingSpanStarts } from './chatTimelinePresentation.js';
 // `timelineItems` array, which Chat keeps outside its deep `$state` proxy
 // (`chatState/timelineItems.svelte.js`) and renders by identity.
 export function visibleTimelineItemsForRender(sessionState) {
-  return (sessionState?.timelineItems ?? []).flatMap((item) =>
-    item.type === 'assistant_run' &&
-    ['running', 'completed'].includes(item.status) &&
-    item.items?.length > 0 &&
-    item.items.every((child) => child.type === 'compaction_separator')
-      ? item.inherited
-        ? item.items.map((child) => ({ ...child, inherited: true }))
-        : item.items
-      : [item],
-  );
+  const visible = [];
+  for (const item of sessionState?.timelineItems ?? []) {
+    if (
+      item.type === 'assistant_run' &&
+      (item.status === 'running' || item.status === 'completed') &&
+      item.items?.length > 0 &&
+      item.items.every((child) => child.type === 'compaction_separator')
+    ) {
+      for (const child of item.items) {
+        visible.push(item.inherited ? { ...child, inherited: true } : child);
+      }
+    } else {
+      visible.push(item);
+    }
+  }
+  return visible;
 }
 
 // The Activity panel and Sub-Agent reconciliation follow only this Session's
@@ -60,17 +66,22 @@ const CHILDREN_PER_PART = 30;
 // Working span together. Every part carries the whole Run as `runItems`.
 export function timelineRowsForViewport(items, workingMode = 'normal') {
   const mode = workingMode === 'compact' ? 'compact' : 'normal';
-  return items.flatMap((item) => {
+  const rows = [];
+  for (const item of items) {
     if (
       item.type !== 'assistant_run' ||
       (item.items.length <= CHILDREN_PER_PART &&
         item.items[0]?.type !== 'history_gap')
-    )
-      return [item];
+    ) {
+      rows.push(item);
+      continue;
+    }
     let parts = longRunParts.get(item);
     if (!parts) longRunParts.set(item, (parts = {}));
-    return (parts[mode] ??= longRunViewportParts(item, mode));
-  });
+    parts[mode] ??= longRunViewportParts(item, mode);
+    for (const part of parts[mode]) rows.push(part);
+  }
+  return rows;
 }
 
 function longRunViewportParts(item, mode) {
