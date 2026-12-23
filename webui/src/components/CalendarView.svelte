@@ -172,7 +172,6 @@
       fire_at: '',
       title: occurrence.title,
       occurrence,
-      event: eventById(viewState.events, occurrence.event_id),
     }));
     const cron = (includeRuns ? (cronByDay[key] ?? []) : []).map((item) => ({
       kind: 'cron',
