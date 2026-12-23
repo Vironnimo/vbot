@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 import types
 import webbrowser
 from pathlib import Path
@@ -54,6 +55,48 @@ def test_system_actions_reject_invalid_clipboard_and_browser_results() -> None:
         actions.get_clipboard_text()
     with pytest.raises(RuntimeError):
         actions.open_external_url("https://example.com")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Explorer")
+def test_explorer_selects_only_a_current_local_regular_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clip = tmp_path / "groß, final.mp4"
+    clip.touch()
+    kernel = Mock()
+    kernel.GetDriveTypeW.return_value = 3
+    monkeypatch.setattr(system_actions, "win32_library", lambda _: kernel)
+    select = Mock()
+    monkeypatch.setattr(system_actions, "_select_in_explorer", select)
+    actions = DesktopSystemActions()
+
+    def current() -> bool:
+        return True
+
+    for value in (
+        None,
+        "clip.mp4",
+        clip.as_uri(),
+        r"\\server\share\clip.mp4",
+        r"\\.\PhysicalDrive0",
+        r"C:\files\NUL.txt",
+        str(clip) + ":alternate",
+        str(tmp_path / ".." / tmp_path.name / clip.name),
+    ):
+        with pytest.raises(ValueError):
+            actions.show_in_explorer(value, document_is_current=current)
+    kernel.GetDriveTypeW.assert_not_called()
+    with pytest.raises((ValueError, OSError)):
+        actions.show_in_explorer(str(tmp_path), document_is_current=current)
+    kernel.GetDriveTypeW.return_value = 4  # Mapped network drive.
+    with pytest.raises(ValueError):
+        actions.show_in_explorer(str(clip), document_is_current=current)
+    kernel.GetDriveTypeW.return_value = 3
+    actions.show_in_explorer(str(clip), document_is_current=current)
+    clip.unlink()
+    with pytest.raises(OSError):
+        actions.show_in_explorer(str(clip), document_is_current=current)
+    select.assert_called_once_with(clip, current)
 
 
 @pytest.mark.parametrize("another_copy", [False, True])

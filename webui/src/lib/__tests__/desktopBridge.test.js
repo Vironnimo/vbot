@@ -63,6 +63,7 @@ const DISABLED_CAPABILITIES = {
   restart: false,
   computerSharing: false,
   claudeCodeLogin: false,
+  showInExplorer: false,
   secureOrigins: [],
 };
 
@@ -210,12 +211,14 @@ describe('getDesktopCapabilities', () => {
       restart: true,
       computerSharing: true,
       claudeCodeLogin: true,
+      showInExplorer: true,
       secureOrigins: ['http://pi.lan:8420', 42, null],
     }));
     const startLogin = vi.fn(() => ({ started: true }));
     desktopWindow({
       getDesktopCapabilities: reportCapabilities,
       startClaudeCodeLogin: startLogin,
+      showInExplorer: vi.fn(),
     });
 
     const capabilities = await getDesktopCapabilities();
@@ -234,6 +237,7 @@ describe('getDesktopCapabilities', () => {
       restart: true,
       computerSharing: true,
       claudeCodeLogin: true,
+      showInExplorer: true,
       secureOrigins: ['http://pi.lan:8420'],
     });
     await expect(startClaudeCodeLogin()).resolves.toEqual({ started: true });
@@ -242,7 +246,7 @@ describe('getDesktopCapabilities', () => {
     expect(reportCapabilities).toHaveBeenCalledOnce();
 
     // A new bridge object (after a reload of the shell) is asked again.
-    desktopWindow({ getDesktopCapabilities: () => ({ wakeword: false }) });
+    desktopWindow({ getDesktopCapabilities: () => ({ showInExplorer: true }) });
     expect(await getDesktopCapabilities()).toEqual(DISABLED_CAPABILITIES);
   });
 

@@ -55,8 +55,10 @@ COMPACTION_CHECKPOINT_GUIDANCE = (
 REPLY_SURFACE_NOTE_PREFIX = "[reply-surface] "
 WEBUI_REPLY_SURFACE_REMINDER = (
     "Reply surface: WebUI/Desktop. For a download, write attach:<filesystem-path> in your reply. "
-    "vBot automatically saves a copy when you reply, so later edits or deletion won't change "
-    "the download. No manual copy or Tool call is needed. "
+    "For files within the size limit, vBot automatically saves a copy when you reply, "
+    "so later edits or deletion won't change the download. "
+    "For larger files, vBot links to the current original. "
+    "No manual copy or Tool call is needed. "
     "Use file:<filesystem-path> for a live link to the original. "
     'Quote paths with spaces, e.g. attach:"Sales report.pdf". '
     "For a line, use file:src/main.py#L42. For a custom label, use [Report](attach:report.pdf)."

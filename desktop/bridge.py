@@ -233,6 +233,7 @@ class DesktopBridge:
             "voiceApi": VOICE_API_VERSION,
             "serverSelection": True,
             "contextMenu": True,
+            "showInExplorer": self._permissions.may_show_in_explorer(),
             "microphone": True,
             "audioDucking": self._ducking is not None and self._ducking.supported,
             "liveHotkey": self._live_hotkey is not None and self._live_hotkey.supported,
@@ -315,6 +316,18 @@ class DesktopBridge:
     def openExternalUrl(self, url: Any) -> dict[str, bool]:  # noqa: N802
         """Open one validated HTTP(S) URL in the host's default browser."""
         self._system_actions.open_external_url(url)
+        return {"opened": True}
+
+    def showInExplorer(self, path: Any) -> dict[str, bool]:  # noqa: N802
+        """Select a local original in Windows Explorer without launching it."""
+        if not self._permissions.may_show_in_explorer():
+            raise BridgeError("show_in_explorer_unavailable")
+        try:
+            self._system_actions.show_in_explorer(
+                path, document_is_current=self._permissions.document_guard()
+            )
+        except OSError, ValueError:
+            raise BridgeError("show_in_explorer_failed") from None
         return {"opened": True}
 
     # -- Microphone ------------------------------------------------------------

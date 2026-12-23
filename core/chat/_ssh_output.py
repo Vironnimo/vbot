@@ -102,15 +102,6 @@ class SshOutputFile:
             with buffer_sftp_read(raw, buffer_size=min(32 * 1024, status.size + 1)) as stream:
                 yield stream, status
 
-    def read_bytes(self, limit: int) -> bytes:
-        with self.open() as (stream, status):
-            if status.size > limit:
-                raise OverflowError("Remote file exceeds the attachment limit")
-            data = stream.read(status.size + 1)
-            if len(data) != status.size:
-                raise OSError("Remote file changed while saving a copy")
-            return data
-
 
 @contextmanager
 def open_ssh_original(

@@ -206,6 +206,7 @@
       return connectionState;
     },
   });
+  setContext('desktopCapabilities', () => desktop.desktopCapabilities);
   const claudeAuth = $derived(
     claudeCodeAuth(setup.settings?.providers?.items ?? []),
   );

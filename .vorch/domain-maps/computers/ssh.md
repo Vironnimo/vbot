@@ -71,8 +71,8 @@ on the SSH host. vBot installs nothing there.
 - A Run binds file and process Tools to the operator's SSH directory from its Working Project or directly from its Session. Chat passes this through normal and programmatic Tool dispatch and rechecks the binding before remote work. A changed target interrupts the Run. Server-only path consumers refuse remote paths; Assistant file markers in SSH Sessions never resolve against the server.
 - For Assistant file markers, `core/chat/_ssh_output.py` checks Full Access and
   the admitted directory before sharing one SFTP connection across a reply.
-  `attach:` saves a size-checked copy immediately. `file:` retains the SSH
-  directory and canonical remote filename. Each signed HTTP request reopens
+  Live links, including oversized `attach:` outputs (`chat/request-building.md`),
+  retain the SSH directory and canonical remote filename. Each signed HTTP request reopens
   that file on the original host and checks its location and regular-file
   attributes around OPEN. SFTP lacks a portable atomic no-follow open.
   `server/_ssh_delivery.py` limits concurrent transports per host and keeps

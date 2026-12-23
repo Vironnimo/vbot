@@ -1081,6 +1081,8 @@ export default Object.freeze({
   'chat.fileLink.attachment': 'Attachment',
   'chat.fileLink.live': 'Current file',
   'chat.fileLink.remote': 'Remote file (SSH)',
+  'chat.fileLink.showInExplorer': 'Show in File Explorer',
+  'chat.fileLink.explorerFailed': 'Could not show the file in File Explorer',
   'chat.fileLink.copyName': 'Copy file name',
   'chat.fileLink.copyLine': 'Copy file path with line',
   'chat.fileLink.copySelection': 'Copy selected text',

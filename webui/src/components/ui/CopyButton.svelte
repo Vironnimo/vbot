@@ -22,6 +22,7 @@
     disabled = false,
     class: className = '',
     onCopied = undefined,
+    onCopyError = undefined,
   } = $props();
 
   let copied = $state(false);
@@ -43,17 +44,17 @@
 
     try {
       await writeClipboardText(copyText);
-      copied = true;
-      clearResetTimer();
-      resetTimer = setTimeout(() => {
-        copied = false;
-        resetTimer = null;
-      }, COPIED_FEEDBACK_MS);
-      onCopied?.();
     } catch {
-      // Clipboard access can be blocked (no permission, insecure context); the
-      // copy is best-effort and must not disrupt the surrounding view.
+      onCopyError?.();
+      return;
     }
+    copied = true;
+    clearResetTimer();
+    resetTimer = setTimeout(() => {
+      copied = false;
+      resetTimer = null;
+    }, COPIED_FEEDBACK_MS);
+    onCopied?.();
   }
 
   function clearResetTimer() {

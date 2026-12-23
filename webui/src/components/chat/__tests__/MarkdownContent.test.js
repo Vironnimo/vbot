@@ -35,14 +35,16 @@ describe('MarkdownContent', () => {
       mountedComponent = null;
     }
     document.body.innerHTML = '';
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
-  function mountMarkdown(props) {
+  function mountMarkdown(props, context) {
     mountedComponent = mount(MarkdownContent, {
       target: document.body,
       props: { class: 'msg-markdown', ...props },
+      context,
     });
     flushSync();
   }
@@ -362,14 +364,20 @@ describe('MarkdownContent', () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
-  it('mounts a player and original download control for each delivered recording', () => {
+  it('keeps the original path and download available even if a video cannot play', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const path = String.raw`C:\Exports\Final film (1).mp4`;
     mountMarkdown({
       source: '[song](/api/files/audio.sig)\n\n![film](/api/files/video.sig)',
       fileLinks: [
         { url: '/api/files/audio.sig', filename: 'song.ogg', kind: 'audio' },
-        { url: '/api/files/video.sig', filename: 'film.mp4', kind: 'video' },
+        {
+          url: '/api/files/video.sig',
+          filename: 'Final film (1).mp4',
+          kind: 'video',
+          path,
+        },
       ],
     });
     expect(document.querySelector('.audio-player')).not.toBeNull();
@@ -380,6 +388,100 @@ describe('MarkdownContent', () => {
       document.querySelectorAll('button[aria-label^="Download "]'),
     ).toHaveLength(2);
     expect(document.querySelector('img')).toBeNull();
+    document.querySelector('video').dispatchEvent(new Event('error'));
+    flushSync();
+    expect(document.querySelector('video')).toBeNull();
+    expect(document.body.textContent).toContain(path);
+    expect(
+      document.querySelector(
+        `button[aria-label="${t('chat.fileLink.showInExplorer')}"]`,
+      ),
+    ).toBeNull();
+    document
+      .querySelector(`button[aria-label="${t('files.copyPath')}"]`)
+      .click();
+    await flushAsync();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
+  it('keeps the path selectable and reports a denied clipboard write', async () => {
+    const path = '/exports/film.mp4';
+    const onToast = vi.fn();
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    mountMarkdown(
+      {
+        source: '[film](/api/files/film.sig)',
+        fileLinks: [
+          {
+            url: '/api/files/film.sig',
+            filename: 'film.mp4',
+            kind: 'video',
+            path,
+          },
+        ],
+      },
+      new Map([['chatFiles', { onToast }]]),
+    );
+    document
+      .querySelector(`button[aria-label="${t('files.copyPath')}"]`)
+      .click();
+    await flushAsync();
+    expect(onToast).toHaveBeenCalledExactlyOnceWith({
+      title: t('files.pathCopyFailed'),
+      variant: 'error',
+    });
+    expect(document.body.textContent).toContain(path);
+  });
+
+  it('reveals only local originals using the Desktop capability and the server path', async () => {
+    const path = String.raw`C:\Output\real file.txt`;
+    const showInExplorer = vi
+      .fn()
+      .mockResolvedValueOnce({ opened: true })
+      .mockRejectedValueOnce(new Error('show_in_explorer_failed'));
+    const onToast = vi.fn();
+    vi.stubGlobal('pywebview', { api: { showInExplorer } });
+    const files = [
+      { path },
+      { path, remote: true },
+      { path, attachment: true },
+      { path: String.raw`\\host\share\test.txt` },
+    ].map((item, i) => ({
+      ...item,
+      filename: 'real file.txt',
+      kind: 'text',
+      url: `/api/files/doc${i}.sig`,
+    }));
+    mountMarkdown(
+      {
+        source: files
+          .map(({ url }) => `[other.txt](${url} "C:/misleading.txt")`)
+          .join('\n\n'),
+        fileLinks: files,
+      },
+      new Map([
+        ['desktopCapabilities', () => ({ showInExplorer: true })],
+        ['chatFiles', { onToast }],
+      ]),
+    );
+    const label = t('chat.fileLink.showInExplorer');
+    const buttons = document.querySelectorAll(`button[aria-label="${label}"]`);
+    expect(buttons).toHaveLength(1);
+    buttons[0].click();
+    await flushAsync();
+    expect(showInExplorer).toHaveBeenCalledExactlyOnceWith(path);
+    expect(onToast).not.toHaveBeenCalled();
+
+    document.querySelector('.file-menu').click();
+    flushSync();
+    Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .find((item) => item.textContent.trim() === label)
+      .click();
+    await flushAsync();
+    expect(showInExplorer).toHaveBeenCalledTimes(2);
+    expect(onToast).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: 'error' }),
+    );
   });
 
   it.each([

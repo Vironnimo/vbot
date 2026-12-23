@@ -1103,6 +1103,16 @@ async def test_timeline_zero_requests_compact_full_run_on_both_public_entrances(
     assert "output_files" not in legacy["messages"][3]
     assert public_fields.keys().isdisjoint(compact_answer["messages"][0])
 
+    # Even when the last original disappeared, the native path must survive
+    # compact projection without the Markdown escaping used for rendering.
+    original.unlink()
+    compact = await history.read(method="chat.timeline", **address, child_limit=0)
+    missing = next(item for item in compact["items"] if item["type"] == "assistant_run")["items"][
+        -1
+    ]
+    assert "file_links" not in missing and "/api/files/" not in missing["content"]
+    assert missing["copy_content"].startswith(f"An answer\n{original}")
+
 
 @pytest.mark.asyncio
 async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(

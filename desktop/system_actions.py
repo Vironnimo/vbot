@@ -1,16 +1,18 @@
 """Validated Desktop host actions unavailable to an ordinary Web page.
 
 The WebUI may be served by a remote HTTP vBot server, where browser origin
-policy makes clipboard access unreliable. This module owns the narrow native
-boundary for clipboard text and opening safe web links in the user's default
-browser, including the new windows a page opens (:func:`guard_page_windows`).
+policy makes clipboard access unreliable. This module owns the native
+boundary for clipboard text, file selection in Explorer and opening safe web
+links, including the new windows a page opens (:func:`guard_page_windows`).
 It stays independent of pywebview and serializes process-global host state
 because bridge calls execute on separate threads.
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -18,8 +20,14 @@ import threading
 import time
 import webbrowser
 from collections.abc import Callable, Mapping
+from contextlib import closing
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
+
+from core.utils.canonical_file import open_canonical_file
+from core.utils.ids import is_reserved_name
+from desktop._windows import win32_library
 
 _MAX_CLIPBOARD_TEXT_CHARACTERS = 8 * 1024 * 1024
 _MAX_EXTERNAL_URL_CHARACTERS = 8192
@@ -34,7 +42,7 @@ logger = logging.getLogger("vbot.desktop.system_actions")
 
 
 class DesktopSystemActions:
-    """Thread-safe native clipboard and external-browser boundary."""
+    """Thread-safe native clipboard, browser and file selection boundary."""
 
     def __init__(
         self,
@@ -71,6 +79,66 @@ class DesktopSystemActions:
             opened = self._external_url_opener(url)
         if not opened:
             raise RuntimeError("The default browser could not open the link")
+
+    def show_in_explorer(self, value: Any, *, document_is_current: Callable[[], bool]) -> None:
+        """Select an existing local file. Reject UNC and device paths before any I/O."""
+        if (
+            sys.platform != "win32"
+            or not isinstance(value, str)
+            or len(value) > 32767
+            or not re.match(r"^[A-Za-z]:[\\/]", value)
+        ):
+            raise ValueError("Expected a local file path")
+        path = Path(value)
+        if not path.name or any(is_reserved_name(part) or part == ".." for part in path.parts[1:]):
+            raise ValueError("Expected a local file path")
+
+        drive_type = win32_library("kernel32").GetDriveTypeW
+        drive_type.argtypes = [ctypes.c_wchar_p]
+        drive_type.restype = ctypes.c_uint
+        if drive_type(path.anchor) not in {2, 3, 5, 6}:  # Removable, fixed, CD-ROM or RAM disk.
+            raise ValueError("Expected a local drive")
+        with closing(open_canonical_file(path)) as opened:
+            _select_in_explorer(opened.path, document_is_current)
+
+
+def _select_in_explorer(path: Path, document_is_current: Callable[[], bool]) -> None:
+    """Use the shell's single-item selection API on this bridge call's own COM thread."""
+    ole = win32_library("ole32")
+    shell = win32_library("shell32")
+    ole.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    ole.CoInitializeEx.restype = ctypes.c_long
+    ole.CoUninitialize.argtypes = []
+    ole.CoUninitialize.restype = None
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = None
+    shell.SHParseDisplayName.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+    ]
+    shell.SHParseDisplayName.restype = ctypes.c_long
+    shell.SHOpenFolderAndSelectItems.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+    ]
+    shell.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+
+    if ole.CoInitializeEx(None, 2) < 0:  # COINIT_APARTMENTTHREADED
+        raise OSError("COM initialization failed")
+    item = ctypes.c_void_p()
+    try:
+        if shell.SHParseDisplayName(str(path), None, ctypes.byref(item), 0, None) < 0 or not item:
+            raise OSError("Explorer could not identify the file")
+        if not document_is_current() or shell.SHOpenFolderAndSelectItems(item, 0, None, 0) < 0:
+            raise OSError("Explorer could not select the file")
+    finally:
+        ole.CoTaskMemFree(item)
+        ole.CoUninitialize()
 
 
 class _PageWindowBrowser:
@@ -201,7 +269,6 @@ def _clipboard_command(*, write: bool) -> list[str]:
 
 def _windows_clipboard_libraries() -> tuple[Any, Any, Any]:
     """Load and type the small Win32 clipboard API surface lazily."""
-    import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
