@@ -107,7 +107,7 @@ async def test_ping_only_wakes_retain_unaddressed_work_until_a_ping(
                     **swarm["delivery"],
                     "main": {"mode": "all", "wake_idle": False},
                     "discussion": {"mode": "all", "wake_idle": False},
-                    "ping": {"mode": "all", "wake_idle": True},
+                    "ping": {"mode": "pull", "wake_idle": True},
                 },
                 expected_revision=swarm["settings_revision"],
                 request_id="ping-only-settings",
@@ -137,6 +137,7 @@ async def test_ping_only_wakes_retain_unaddressed_work_until_a_ping(
         assert [entry["participant_id"] for entry in intents] == ([] if ping_only else [recipient])
 
         if ping_only:
+            assert not wake["entries"] and not wake.get("receipt_id")
             assert not (await store.claim_wake(sid, recipient, expected_epoch=0))["pending"]
             ping = await store.post(
                 sid,
@@ -162,16 +163,11 @@ async def test_ping_only_wakes_retain_unaddressed_work_until_a_ping(
             )
         )["admitted"]
 
-        delivered: list[tuple[str, str]] = []
-        # A batch prepared before the ping remains authoritative until acknowledged.
-        for _ in range(3):
-            batch = await store.prepare_automatic_delivery(sid, recipient, expected_epoch=0)
-            if not batch["entries"]:
-                break
-            assert await store.reconcile_delivery(batch["receipt_id"]) is False
-            delivered.extend((entry["id"], entry["text"]) for entry in batch["entries"])
-            await acknowledge(batch)
-        assert delivered == expected
+        # The first request must include the ping that woke the participant.
+        batch = await store.prepare_automatic_delivery(sid, recipient, expected_epoch=0)
+        assert [(entry["id"], entry["text"]) for entry in batch["entries"]] == expected
+        assert await store.reconcile_delivery(batch["receipt_id"]) is False
+        await acknowledge(batch)
         assert (await store.participant_status(sid, recipient))["pending_count"] == 0
         assert (await store.prepare_inbox_delivery(sid, recipient))["entries"] == []
         await store.reconcile_run_finished(

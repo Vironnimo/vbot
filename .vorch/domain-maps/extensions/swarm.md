@@ -690,8 +690,10 @@ wake-enabled route; it never asks the Agent to fetch the first batch. Bounded
 overflow reaches the Run's later Model requests or another wake, and Inbox when
 the Session offers it. Read pages are bounded and cursors cannot cross queries.
 
-Background wake scans prepare batches only for idle participants, checking state
-inside the Store transaction. Running participants select pending content at the
+Background wake scans prepare new batches only when they announce a wake for an
+idle participant, checking state inside the Store transaction. A route with
+wakes disabled cannot freeze a batch ahead of a later direct mention.
+Running participants select pending content at the
 next Model request, so a concurrent Inbox or Board read cannot leave a prematurely
 prepared wake batch that later repeats its delivered messages (`test_swarm_inbox_delivery.py`).
 An already prepared wake batch remains replayable while its Run is active.
@@ -897,8 +899,12 @@ operation acquires its control lock, cancellation waits for its durable receipt,
 execution effects and publication to settle before releasing the lock; cancelling
 while waiting for the lock starts no mutation. Concurrent Starts with the same
 request id also serialize before creating the Swarm. A message sent during
-draining waits for it to finish. Resume prepares delivery without scheduling an additional
-automatic wake. Replaying a saved post never restarts a later stopped execution;
+draining waits for it to finish. Resume prepares the first delivery under idle
+rules for every selected inactive participant, including failed, cancelled or
+interrupted peers in an open epoch, without scheduling another automatic wake.
+If a wake failed admission, Resume takes over its prepared batch and retires the
+outstanding wake. A new batch can then announce its own wake.
+Replaying a saved post never restarts a later stopped execution;
 participant Tools retain their epoch checks. Records are not deleted. Startup
 recovery marks unfinished execution interrupted and never admits work automatically. Stale callbacks cannot reuse an
 old registration to start or mutate new execution.
