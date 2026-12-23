@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-18T16:23:57.808750+00:00",
+  "fetched_at": "2026-12-23T12:37:27.952365+00:00",
   "models": {
     "beam": {
       "capabilities": {
@@ -19,6 +19,7 @@
             "xhigh",
             "max"
           ],
+          "mandatory": true,
           "supported": true
         },
         "supported_parameters": [],
@@ -482,6 +483,7 @@
             "high",
             "max"
           ],
+          "mandatory": true,
           "supported": true
         },
         "supported_parameters": [],
@@ -535,6 +537,7 @@
             "high",
             "max"
           ],
+          "mandatory": true,
           "supported": true
         },
         "supported_parameters": [],
@@ -589,6 +592,7 @@
             "high",
             "max"
           ],
+          "mandatory": true,
           "supported": true
         },
         "supported_parameters": [],
@@ -642,6 +646,7 @@
             "medium",
             "high"
           ],
+          "mandatory": true,
           "supported": true
         },
         "supported_parameters": [],
@@ -690,6 +695,7 @@
             "medium",
             "high"
           ],
+          "mandatory": true,
           "supported": true
         },
         "supported_parameters": [],

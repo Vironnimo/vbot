@@ -52,6 +52,7 @@ from typing import Any, Literal
 from core.models.pricing import billing_details, nonnegative_amount
 from core.providers._local_load import learned_window, load_oom
 from core.providers._wire_compatibility import (
+    THINKING_PREFIX_MISMATCH,
     apply_shape,
     cached_shapes,
     rejected_shape,
@@ -496,7 +497,7 @@ async def _wire_attempts(
                 raise
             if isinstance(error, ProviderAuthError):
                 rejected_shape(
-                    error, request.payload, profile.protocol, plain_available=plan.plain_available
+                    error, request.payload, profile, plain_available=plan.plain_available
                 )
                 raise
             if plan.local_load_floor and configured and load_oom(error, load_endpoint=False):
@@ -516,7 +517,7 @@ async def _wire_attempts(
             shape = rejected_shape(
                 error,
                 request.payload,
-                profile.protocol,
+                profile,
                 plain_available=plan.plain_available,
                 repacked_png=repacked_png,
                 substituted_webp=substituted_webp,
@@ -525,7 +526,10 @@ async def _wire_attempts(
                 name, value = shape
                 if name in pending or changes.get(name) == value:
                     raise
-                changes[name] = pending[name] = value
+                changes[name] = value
+                # Only this request's history caused the binding rejection.
+                if name != THINKING_PREFIX_MISMATCH:
+                    pending[name] = value
                 revised = await revise_request(
                     plan, partial(repaired_shape, name, profile.protocol, request.payload)
                 )

@@ -36,6 +36,18 @@
         "reasoning": {"mandatory": true}
       }
     },
+    "claude-opus-5-6": {
+      "capabilities": {
+        "json_mode": true,
+        "reasoning": {"mandatory": true}
+      }
+    },
+    "claude-sonnet-5-6": {
+      "capabilities": {
+        "json_mode": true,
+        "reasoning": {"mandatory": true}
+      }
+    },
     "gpt-6.2-astra": {
       "capabilities": {"json_mode": true}
     },

@@ -52,6 +52,33 @@
       "release_date": "2026-09-10",
       "temperature": true
     },
+    "affine/affine-i-9b": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 262144,
+      "family": "affine",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 81920,
+      "name": "Affine-I-9B",
+      "release_date": "2026-12-18",
+      "temperature": true
+    },
     "ai21/jamba-large": {
       "capabilities": {
         "input_modalities": [
@@ -264,6 +291,30 @@
       "name": "Kolibri 1",
       "release_date": "2026-10-03",
       "temperature": true
+    },
+    "alibaba/qwen-audio-3.1-understanding": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "tools": false,
+        "vision": false
+      },
+      "context_window": 65536,
+      "family": "qwen-audio",
+      "last_updated": "2026-12-08",
+      "max_output_tokens": 65536,
+      "name": "Qwen Audio 3.1 Understanding",
+      "release_date": "2026-12-08",
+      "temperature": false
     },
     "alibaba/qwen-flash": {
       "capabilities": {
@@ -2719,6 +2770,34 @@
       "release_date": "2025-03-05",
       "temperature": true
     },
+    "allenai/molmo3-4b": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 16384,
+      "family": "molmo",
+      "last_updated": "2026-11-24",
+      "max_output_tokens": null,
+      "name": "Molmo 3 4B",
+      "release_date": "2026-11-24",
+      "temperature": true
+    },
     "allenai/olmocr-2-7b": {
       "capabilities": {
         "input_modalities": [
@@ -2794,7 +2873,7 @@
       "context_window": 1000000,
       "family": "nova-lite",
       "knowledge": "2025-10",
-      "last_updated": "2025-12-01",
+      "last_updated": "2025-12-02",
       "max_output_tokens": 65536,
       "name": "Nova 2 Lite",
       "release_date": "2025-12-02",
@@ -3487,6 +3566,32 @@
       "release_date": "2026-09-01",
       "temperature": false
     },
+    "anthropic/claude-mythos-5-2": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "claude-mythos",
+      "knowledge": "2026-06",
+      "last_updated": "2026-11-09",
+      "max_output_tokens": 128000,
+      "name": "Claude Mythos 5.2",
+      "release_date": "2026-11-09",
+      "temperature": false
+    },
     "anthropic/claude-opus-4-0": {
       "capabilities": {
         "input_modalities": [
@@ -3908,6 +4013,49 @@
       "release_date": "2026-09-22",
       "temperature": false
     },
+    "anthropic/claude-opus-5-6": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "claude-opus",
+      "knowledge": "2026-10",
+      "last_updated": "2026-12-21",
+      "max_output_tokens": 128000,
+      "name": "Claude Opus 5.6",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.2,
+          "cache_write": 5.0,
+          "input": 4.0,
+          "output": 20.0
+        },
+        "source": "models.dev:anthropic/claude-opus-5-6"
+      },
+      "release_date": "2026-12-21",
+      "temperature": false
+    },
     "anthropic/claude-sonnet-4-0": {
       "capabilities": {
         "input_modalities": [
@@ -4155,6 +4303,49 @@
       "release_date": "2026-09-28",
       "temperature": false
     },
+    "anthropic/claude-sonnet-5-6": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "claude-sonnet",
+      "knowledge": "2026-10",
+      "last_updated": "2026-12-21",
+      "max_output_tokens": 128000,
+      "name": "Claude Sonnet 5.6",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.1,
+          "cache_write": 2.5,
+          "input": 2.0,
+          "output": 10.0
+        },
+        "source": "models.dev:anthropic/claude-sonnet-5-6"
+      },
+      "release_date": "2026-12-21",
+      "temperature": false
+    },
     "apodex/apodex-1.1-mini": {
       "capabilities": {
         "input_modalities": [
@@ -4283,6 +4474,33 @@
       "max_output_tokens": 131072,
       "name": "Trinity Nano Preview",
       "release_date": "2025-12-01",
+      "temperature": true
+    },
+    "ath-maas/ovisocr3": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 262144,
+      "family": "ovis-ocr",
+      "last_updated": "2026-10-21",
+      "max_output_tokens": 262144,
+      "name": "OvisOCR3",
+      "release_date": "2026-10-21",
       "temperature": true
     },
     "baai/bge-m3": {
@@ -4486,6 +4704,84 @@
       "release_date": "2025-06-30",
       "temperature": true
     },
+    "baidu/ernie-5.5-flash-preview": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 1048576,
+      "family": "ernie",
+      "last_updated": "2026-11-11",
+      "max_output_tokens": 1048576,
+      "name": "ERNIE 5.5 Flash Preview",
+      "release_date": "2026-11-11",
+      "temperature": true
+    },
+    "baidu/ernie-light-dt-1.0": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 1048576,
+      "family": "ernie-light-dt",
+      "last_updated": "2026-11-12",
+      "max_output_tokens": 131072,
+      "name": "ERNIE Light DT 1.0",
+      "release_date": "2026-11-12",
+      "temperature": true
+    },
+    "baidu/unlimited-svg": {
+      "capabilities": {
+        "input_modalities": [
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 32768,
+      "family": "unlimited-svg",
+      "last_updated": "2026-12-01",
+      "max_output_tokens": 32768,
+      "name": "Unlimited SVG",
+      "release_date": "2026-12-01",
+      "temperature": true
+    },
     "black-forest-labs/flux-1-dev": {
       "capabilities": {
         "input_modalities": [
@@ -4571,19 +4867,16 @@
         "reasoning": {
           "supported": true
         },
-        "supported_parameters": [
-          "temperature"
-        ],
         "tools": true,
         "vision": true
       },
       "context_window": 1048576,
       "family": "coze-turbo",
-      "last_updated": "2026-12-15",
+      "last_updated": "2026-12-16",
       "max_output_tokens": 262144,
       "name": "Coze 2.2 Turbo",
-      "release_date": "2026-12-15",
-      "temperature": true
+      "release_date": "2026-12-16",
+      "temperature": false
     },
     "bytedance-seed/seed-1-6": {
       "capabilities": {
@@ -4906,19 +5199,16 @@
         "reasoning": {
           "supported": true
         },
-        "supported_parameters": [
-          "temperature"
-        ],
         "tools": true,
         "vision": true
       },
       "context_window": 1048576,
       "family": "seed-turbo",
-      "last_updated": "2026-12-15",
+      "last_updated": "2026-12-16",
       "max_output_tokens": 262144,
       "name": "Seed 2.2 Turbo",
-      "release_date": "2026-12-15",
-      "temperature": true
+      "release_date": "2026-12-16",
+      "temperature": false
     },
     "bytedance-seed/seed-character": {
       "capabilities": {
@@ -7332,9 +7622,9 @@
       "name": "Gemini 2.5 Pro",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-2.5-pro"
       },
@@ -7685,7 +7975,7 @@
         "supported_parameters": [
           "temperature"
         ],
-        "tools": true,
+        "tools": false,
         "vision": true
       },
       "context_window": 65536,
@@ -7965,7 +8255,7 @@
         "rates": {
           "cache_read": 0.15,
           "input": 1.5,
-          "output": 9.0
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.5-flash"
       },
@@ -8113,9 +8403,9 @@
       "name": "Gemini 3.6 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.6-flash"
       },
@@ -8158,9 +8448,9 @@
       "name": "Gemini 3.7 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.7-flash"
       },
@@ -8202,9 +8492,9 @@
       "name": "Gemini 3.8 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.8-flash"
       },
@@ -8477,19 +8767,18 @@
       },
       "context_window": 1048576,
       "family": "gemini-flash",
-      "knowledge": "2026-03",
-      "last_updated": "2026-08-13",
+      "last_updated": "2026-09-02",
       "max_output_tokens": 65536,
       "name": "Gemini Flash Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-flash-latest"
       },
-      "release_date": "2026-08-13",
+      "release_date": "2026-09-02",
       "temperature": true
     },
     "google/gemini-flash-lite-latest": {
@@ -8537,6 +8826,49 @@
       },
       "release_date": "2026-07-21",
       "temperature": true
+    },
+    "google/gemini-helium": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "gemini",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 65536,
+      "name": "Gemini Helium",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.075,
+          "input": 1.5,
+          "output": 7.5
+        },
+        "source": "models.dev:google/gemini-helium"
+      },
+      "release_date": "2026-12-18",
+      "temperature": false
     },
     "google/gemini-nano-banana-2.1": {
       "capabilities": {
@@ -8861,6 +9193,7 @@
       },
       "context_window": 262144,
       "family": "gemma",
+      "knowledge": "2025-01",
       "last_updated": "2026-06-09",
       "max_output_tokens": 32768,
       "name": "Gemma 4 12B IT",
@@ -8889,6 +9222,7 @@
       },
       "context_window": 262144,
       "family": "gemma",
+      "knowledge": "2025-01",
       "last_updated": "2026-04-02",
       "max_output_tokens": 32768,
       "name": "Gemma 4 26B A4B IT",
@@ -8960,6 +9294,7 @@
       },
       "context_window": 131072,
       "family": "gemma",
+      "knowledge": "2025-01",
       "last_updated": "2026-04-02",
       "max_output_tokens": 8192,
       "name": "Gemma 4 E2B IT",
@@ -8988,6 +9323,7 @@
       },
       "context_window": 131072,
       "family": "gemma",
+      "knowledge": "2025-01",
       "last_updated": "2026-04-02",
       "max_output_tokens": 8192,
       "name": "Gemma 4 E4B IT",
@@ -9806,6 +10142,31 @@
       "release_date": "2026-04-16",
       "temperature": true
     },
+    "kwaipilot/kat-coder-v2.5-dev": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 262144,
+      "last_updated": "2026-07-23",
+      "max_output_tokens": 65536,
+      "name": "KAT-Coder V2.5 Dev",
+      "release_date": "2026-07-23",
+      "temperature": true
+    },
     "lightonai/lightonocr-2-1b": {
       "capabilities": {
         "input_modalities": [
@@ -10088,6 +10449,30 @@
       "max_output_tokens": 131072,
       "name": "LongCat-2.5-Preview",
       "release_date": "2026-09-25",
+      "temperature": false
+    },
+    "meituan/longcat-2.6-flash-preview": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1000000,
+      "family": "longcat-flash",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 262144,
+      "name": "LongCat-2.6-Flash-Preview",
+      "release_date": "2026-12-18",
       "temperature": false
     },
     "meragpt/restyler-1": {
@@ -10624,6 +11009,35 @@
         "source": "models.dev:meta/muse-ember-1.1"
       },
       "release_date": "2026-12-08",
+      "temperature": true
+    },
+    "meta/muse-glimmer-1.5": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "muse-glimmer",
+      "knowledge": "2026-02-28",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 1048576,
+      "name": "Muse Glimmer 1.5",
+      "release_date": "2026-12-18",
       "temperature": true
     },
     "meta/muse-glimmer-30b": {
@@ -13890,6 +14304,31 @@
         "source": "models.dev:moonshotai/kimi-k3.1-pro-highspeed"
       },
       "release_date": "2026-10-23",
+      "temperature": false
+    },
+    "moonshotai/kimi-k3.2-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "kimi-flash",
+      "last_updated": "2026-12-22",
+      "max_output_tokens": 1048576,
+      "name": "Kimi K3.2 Flash",
+      "release_date": "2026-12-22",
       "temperature": false
     },
     "morph/morph-v3-fast": {
@@ -17462,6 +17901,7 @@
     "openai/gpt-realtime-whisper": {
       "capabilities": {
         "input_modalities": [
+          "text",
           "audio"
         ],
         "json_mode": false,
@@ -17479,6 +17919,7 @@
       },
       "context_window": 16000,
       "family": "whisper",
+      "knowledge": "2024-09-30",
       "last_updated": "2026-05-07",
       "max_output_tokens": 2000,
       "name": "GPT Realtime Whisper",
@@ -17926,6 +18367,33 @@
       "release_date": "2025-10-16",
       "temperature": true
     },
+    "paddlepaddle/paddleocr-vl-1.6": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 131072,
+      "family": "paddleocr",
+      "last_updated": "2026-05-28",
+      "max_output_tokens": 131072,
+      "name": "PaddleOCR VL 1.6",
+      "release_date": "2026-05-28",
+      "temperature": true
+    },
     "paperinstruments/ultramarine-1-flash": {
       "capabilities": {
         "input_modalities": [
@@ -18315,6 +18783,58 @@
       "max_output_tokens": 32768,
       "name": "Laguna XS.2",
       "release_date": "2026-04-28",
+      "temperature": true
+    },
+    "prime-intellect/intellect-4": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 1048576,
+      "family": "intellect",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 131072,
+      "name": "INTELLECT-4",
+      "release_date": "2026-12-18",
+      "temperature": true
+    },
+    "prism-ml/ternary-bonsai-2.5-27b": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 262144,
+      "last_updated": "2026-11-24",
+      "max_output_tokens": 131072,
+      "name": "Ternary Bonsai 2.5 27B",
+      "release_date": "2026-11-24",
       "temperature": true
     },
     "prism-ml/ternary-bonsai-27b": {
@@ -19304,6 +19824,41 @@
       "release_date": "2026-05-09",
       "temperature": true
     },
+    "stepfun/stepaudio-3-chat": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 0,
+      "family": "step-audio",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 0,
+      "name": "StepAudio 3 Chat",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.10427,
+          "input": 0.4022,
+          "output": 3.2772
+        },
+        "source": "models.dev:stepfun/stepaudio-3-chat"
+      },
+      "release_date": "2026-12-18",
+      "temperature": true
+    },
     "subquadratic/subq-savant-1.4": {
       "capabilities": {
         "input_modalities": [
@@ -19329,6 +19884,31 @@
       "release_date": "2026-12-02",
       "temperature": false
     },
+    "subquadratic/subq-savant-1.5": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 4194304,
+      "family": "subq-savant",
+      "last_updated": "2026-12-21",
+      "max_output_tokens": 4194304,
+      "name": "SubQ Savant 1.5",
+      "release_date": "2026-12-21",
+      "temperature": false
+    },
     "substrate-ai/orion-plus": {
       "capabilities": {
         "input_modalities": [
@@ -19348,12 +19928,39 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 262144,
+      "context_window": 1048576,
       "family": "orion-plus",
-      "last_updated": "2026-09-22",
+      "last_updated": "2026-12-18",
       "max_output_tokens": 32768,
       "name": "Orion Plus",
       "release_date": "2026-09-22",
+      "temperature": true
+    },
+    "substrate-ai/orion-plus-27.1": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "orion-plus",
+      "last_updated": "2026-12-18",
+      "max_output_tokens": 32768,
+      "name": "Orion Plus 27.1",
+      "release_date": "2026-12-09",
       "temperature": true
     },
     "substrate-ai/orion-pro": {
@@ -20935,6 +21542,7 @@
       },
       "context_window": 500000,
       "family": "grok",
+      "knowledge": "2026-01",
       "last_updated": "2026-07-08",
       "max_output_tokens": 500000,
       "name": "Grok 4.5",
@@ -21258,10 +21866,10 @@
         "tools": false,
         "vision": false
       },
-      "context_window": 15000,
+      "context_window": 60000,
       "family": "grok-tts",
       "last_updated": "2026-03-16",
-      "max_output_tokens": 15000,
+      "max_output_tokens": 0,
       "name": "Grok TTS",
       "release_date": "2026-03-16",
       "temperature": false
@@ -21288,6 +21896,33 @@
       "name": "Grok Voice Transcribe 2.0",
       "release_date": "2026-09-17",
       "temperature": false
+    },
+    "xiaofengalg/mechvl-4b-rl": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 262144,
+      "family": "mechvl",
+      "last_updated": "2026-06-25",
+      "max_output_tokens": null,
+      "name": "MechVL 4B RL",
+      "release_date": "2026-06-25",
+      "temperature": true
     },
     "xiaomi/mimo-v2-flash": {
       "capabilities": {
@@ -21563,6 +22198,35 @@
       "release_date": "2026-09-22",
       "temperature": true
     },
+    "xiaomi/mimo-v2.6-pro-mopd": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "mimo-pro",
+      "last_updated": "2026-09-27",
+      "max_output_tokens": 131072,
+      "name": "MiMo-V2.6-Pro-MOPD",
+      "release_date": "2026-09-27",
+      "temperature": true
+    },
     "xiaomi/mimo-v2.6-pro-ultraspeed": {
       "capabilities": {
         "input_modalities": [
@@ -21599,6 +22263,33 @@
         "source": "models.dev:xiaomi/mimo-v2.6-pro-ultraspeed"
       },
       "release_date": "2026-09-22",
+      "temperature": true
+    },
+    "xiaomi/xiaomi-ocr-0": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 262144,
+      "family": "xiaomi-ocr",
+      "last_updated": "2026-09-30",
+      "max_output_tokens": 262144,
+      "name": "Xiaomi-OCR-0",
+      "release_date": "2026-09-30",
       "temperature": true
     },
     "zhipuai/autoglm-phone-9b-multilingual": {
@@ -21798,7 +22489,7 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 64000,
+      "context_window": 65536,
       "family": "glmv",
       "knowledge": "2025-04",
       "last_updated": "2025-08-11",

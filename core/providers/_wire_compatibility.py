@@ -22,7 +22,7 @@ from core.providers.wire_profiles import WireBinding
 
 if TYPE_CHECKING:
     from core.attachments.images import ImageConverter
-    from core.providers.wire_profile import MediaRules
+    from core.providers.wire_profile import MediaRules, WireProfile
 
 _OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
 _REJECTION = (
@@ -36,6 +36,7 @@ _STREAM_REFUSAL = re.compile(
 _IMAGE_FORMATS = ("image/webp", "image/gif")
 _OLLAMA_PNG = "ollama_png"
 _WEBP_SUBSTITUTION = "webp_substitution"
+THINKING_PREFIX_MISMATCH = "thinking_prefix_mismatch"
 _GENERIC_IMAGE_REJECTION = re.compile(
     r"(?:(?:invalid|unsupported) (?:input )?image(?: (?:format|type))?|invalid image input)"
     r"[.!]?(?: \(ref: [0-9a-f-]+\))?"
@@ -64,12 +65,13 @@ _ROUTE_STREAM_REFUSAL = re.compile(
 def rejected_shape(
     error: ProviderError,
     payload: Mapping[str, Any],
-    protocol: str,
+    profile: WireProfile,
     *,
     plain_available: bool = True,
     repacked_png: bool = False,
     substituted_webp: bool = False,
 ) -> tuple[str, int] | None:
+    protocol = profile.protocol
     if (
         repacked_png
         and protocol == "ollama_chat"
@@ -105,6 +107,22 @@ def rejected_shape(
         raise cls(str(error)) from error
     if error.status_code == 403:
         return None
+    if (
+        protocol == "messages"
+        and error.status_code == 400
+        and "the block is bound to a different conversation" in detail
+        and "thinking-binding-controls-2026-08-01"
+        in profile.request.extra_headers.get("anthropic-beta", "").split(",")
+    ):
+        # The Provider identifies the invalid signed blocks. Never strip the
+        # entire history or override a caller's explicit binding policy.
+        thinking = payload.get("thinking", {"type": "adaptive"})
+        if (
+            isinstance(thinking, Mapping)
+            and thinking.get("type") == "adaptive"
+            and "block_binding" not in thinking
+        ):
+            return THINKING_PREFIX_MISMATCH, 1
     if protocol == "chat_completions":
         if payload.get("stream_options") == {"include_usage": True} and _field_rejected(
             detail, "stream_options"
@@ -268,6 +286,11 @@ def apply_shape(
         payload.pop("service_tier")
     if changes.get("think") and protocol == "ollama_chat" and payload.get("think") is False:
         payload.pop("think", None)
+    if changes.get(THINKING_PREFIX_MISMATCH) and protocol == "messages":
+        payload["thinking"] = {
+            **payload.get("thinking", {"type": "adaptive"}),
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }
     if (selected := changes.get("output_field")) in (1, 2) and protocol == "chat_completions":
         to = _OUTPUT_FIELDS[selected - 1]
         other = _OUTPUT_FIELDS[2 - selected]

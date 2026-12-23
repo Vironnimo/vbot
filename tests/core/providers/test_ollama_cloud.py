@@ -466,6 +466,7 @@ _OLD_REASONING = "EXACT old Reasoning: äöü\nline two\n"
     ("model_id", "prior_response", "carrier"),
     [
         pytest.param("minimax-m3", None, "reasoning", id="verified-profile"),
+        pytest.param("kimi-k3.2-flash", None, "reasoning", id="inferred-kimi-cloud-carrier"),
         pytest.param("unprofiled-model", None, "reasoning_content", id="unprofiled-default"),
         pytest.param("unprofiled-model", ("send", "reasoning"), "reasoning", id="sent-observed"),
         pytest.param(

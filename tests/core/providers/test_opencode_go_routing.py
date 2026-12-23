@@ -87,7 +87,7 @@ def test_request_context_is_an_opaque_prompt_cache_affinity() -> None:
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["send", "stream"])
-@pytest.mark.parametrize("model_id", ["kimi-k3", "kimi-k3.1-pro"])
+@pytest.mark.parametrize("model_id", ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.2-flash"])
 @pytest.mark.asyncio
 async def test_kimi_catalog_fixed_sampling_is_omitted_on_the_wire(
     model_id: str, streaming: bool

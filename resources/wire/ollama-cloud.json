@@ -16,6 +16,16 @@
       "request_max_bytes": 33554432
     }
   },
+  "family_defaults": [
+    {
+      "when": {"prefix": "kimi-k3.2-flash"},
+      "set": {
+        "response": {"reasoning_fields": ["reasoning", "reasoning_content", "reasoning_text", "thinking"]},
+        "replay": {"history_field": "reasoning"}
+      },
+      "note": "Infer the Cloud Kimi carrier on first use. Discovery determines availability and its thinking controls take precedence."
+    }
+  ],
   "rules": [
     {
       "when": {"ids": ["beam", "minimax-m3.1-flash"]},

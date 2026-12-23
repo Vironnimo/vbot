@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-20T11:16:11.266843+00:00",
+  "fetched_at": "2026-12-23T12:37:27.949795+00:00",
   "models": {
     "beam-contributor": {
       "capabilities": {
@@ -1771,6 +1771,93 @@
         "source": "opencode-go:kimi-k3.1-pro-fast"
       }
     },
+    "kimi-k3.2-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "kimi-flash",
+      "max_output_tokens": 1048576,
+      "metadata": {
+        "opencode_go": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "image/bmp",
+              "image/heic",
+              "image/heif",
+              "video/mp4",
+              "video/mpeg",
+              "video/mov",
+              "video/avi",
+              "video/x-flv",
+              "video/mpg",
+              "video/webm",
+              "video/wmv",
+              "video/3gpp"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": false
+          },
+          "structured_output": true,
+          "zdr": true
+        }
+      },
+      "name": "Kimi K3.2 Flash",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.006,
+          "cache_write": 0.3,
+          "input": 0.3,
+          "output": 1.2
+        },
+        "source": "opencode-go:kimi-k3.2-flash"
+      }
+    },
     "longcat-2.5": {
       "capabilities": {
         "input_modalities": [
@@ -2065,7 +2152,7 @@
             "top_k": false,
             "top_p": true
           },
-          "zdr": false
+          "zdr": true
         }
       },
       "name": "MiniMax-M3",
@@ -2156,7 +2243,7 @@
             "top_k": false,
             "top_p": true
           },
-          "zdr": false
+          "zdr": true
         }
       },
       "name": "MiniMax M3.1 Flash",
@@ -2234,7 +2321,7 @@
             "top_k": false,
             "top_p": false
           },
-          "zdr": false
+          "zdr": true
         }
       },
       "name": "MiniMax M4",
