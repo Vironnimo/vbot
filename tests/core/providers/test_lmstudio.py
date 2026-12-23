@@ -234,7 +234,7 @@ async def test_images_the_endpoint_rejects_are_converted_before_the_request(
         # LM Studio's endpoint rejects WebP although its docs list it.
         supported = adapter.wire_media_support(MODEL_ID)
         assert supported == frozenset({"image/jpeg", "image/png"})
-        parts = await ContentBlockResolver.resolve_tool_image(
+        parts = await ContentBlockResolver.resolve_tool_media(
             original, frozenset({"text", "image"}), supported, ImageConverter()
         )
     finally:

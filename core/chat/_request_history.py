@@ -138,17 +138,17 @@ def _prepare_request_messages(
     )
 
 
-class _RunOnlyImageNote(dict[str, object]):
-    """Keep an unstored image's source and position in a Tool Result.
+class _RunOnlyMediaNote(dict[str, object]):
+    """Keep unstored media's source and position in a Tool Result.
 
-    The path note survives image omission and text-only fallback. Only its normal
+    The path note survives media omission and text-only fallback. Only its normal
     fields reach the wire. The source stays in memory for re-rendering this Run.
     """
 
-    def __init__(self, note: JsonObject, index: int, image: JsonObject) -> None:
+    def __init__(self, note: JsonObject, index: int, media: JsonObject) -> None:
         super().__init__(note)
         self.index = index
-        self.image = image
+        self.media = media
 
 
 def _request_content_resolution_inputs(
@@ -174,14 +174,14 @@ def _request_content_resolution_inputs(
             blocks = live.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
             if not blocks:
                 continue
-            notes = [block for block in blocks if isinstance(block, _RunOnlyImageNote)]
+            notes = [block for block in blocks if isinstance(block, _RunOnlyMediaNote)]
             if not notes or is_compacted_tool_result_content(
                 request_messages[position].get("content")
             ):
                 continue
             media = outputs.setdefault(position, [])
             for note in notes:
-                media.insert(note.index, note.image)
+                media.insert(note.index, note.media)
     return current_user_message, outputs
 
 
@@ -219,10 +219,10 @@ def _assign_session_image_references(
 def _tool_media_outputs(
     messages: list[ChatMessage],
 ) -> dict[int, list[JsonObject]]:
-    """Collect the stored images of every Tool Result the request still carries.
+    """Collect the stored media of every Tool Result the request still carries.
 
     *messages* is the effective history since the latest Compaction checkpoint, so
-    Tool images stay in context across Runs until Compaction replaces them.
+    Tool media stay in context across Runs until Compaction replaces them.
     """
     by_position: dict[int, list[JsonObject]] = {}
     assistant: ChatMessage | None = None
@@ -292,7 +292,7 @@ async def _restore_in_run_tool_result_content(
     max_image_bytes: int | None = None,
     image_resolution: ImageResolution | None = None,
 ) -> list[JsonObject]:
-    """Restore live Tool pixels after Compaction or a capability-aware fallback."""
+    """Restore live Tool media after Compaction or a capability-aware fallback."""
 
     pending = await _CHAT_TRANSFORM_WORKERS.run(
         _restore_live_tool_content,
@@ -376,25 +376,34 @@ def _restore_live_tool_content(
                 TOOL_RESULT_CONTENT_BLOCKS_FIELD in message
                 and (
                     input_modalities is not None
-                    or any(isinstance(block, _RunOnlyImageNote) for block in rich)
+                    or any(isinstance(block, _RunOnlyMediaNote) for block in rich)
                 )
             )
         ):
             continue
-        content = [
-            block
-            for block in map(original_image_block, rich)
-            if block.get("type") != "media"
-            or input_modalities is None
-            or "image" in input_modalities
-        ]
+        content = []
+        for block in map(original_image_block, rich):
+            if block.get("type") == "media":
+                mime = block.get("media_type", "")
+                family = mime.partition("/")[0]
+                if input_modalities is not None and family not in input_modalities:
+                    continue
+                if (
+                    family != "image"
+                    and wire_media_types is not None
+                    and mime not in wire_media_types
+                ):
+                    continue
+            content.append(block)
         message[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = content
         if wire_media_types is None:
             continue
         # Work backwards so replacing one image with image + note preserves indices.
         for index in range(len(content) - 1, -1, -1):
             block = content[index]
-            if block.get("type") == "media" and (
+            if block.get("type") != "media" or not block.get("media_type", "").startswith("image/"):
+                continue
+            if (
                 block.get("media_type") not in wire_media_types
                 or (
                     not isinstance(block["base64"], PixelExactImageData)

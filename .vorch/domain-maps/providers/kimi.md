@@ -31,7 +31,7 @@ This supplementary map covers Kimi Coding Plan and Moonshot Platform Connections
 
 - Kimi accepts vBot's recognized JPEG, PNG, GIF, and WebP images and MP4, MOV, and WebM videos when the selected Model advertises that input modality. `k3-256k` is image-only; the other statically profiled Kimi Models accept image and video.
 - Images encode as base64 `image_url` parts and videos as base64 `video_url` parts. Native video resolution is provider-scoped: other OpenAI-compatible Adapters continue rejecting video unless they explicitly override the user-content encoder and advertise a matching wire type.
-- Only current-turn media bytes are sent natively; historical video remains a stored-path note. Any serialized request body above 100,000,000 bytes on Platform Connections or above the conservative 80 MiB Coding Plan limit (`media.request_max_bytes` per Connection) is refused before network I/O with `ProviderRequestTooLargeError`, so Chat can retire already delivered images and resubmit. vBot's attachment store may impose a lower per-file limit first.
+- Chat resolves video attachments and `read` Results in retained history just as in the current turn (`chat/request-building.md`). Any serialized request body above 100,000,000 bytes on Platform Connections or above the conservative 80 MiB Coding Plan limit (`media.request_max_bytes` per Connection) is refused before network I/O with `ProviderRequestTooLargeError`, so Chat can reduce image or video content and resubmit. vBot's attachment store may impose a lower per-file limit first.
 
 ## Verification
 

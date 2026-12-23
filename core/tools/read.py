@@ -91,7 +91,7 @@ _FILE_PROBE_BYTES = 64 * 1024
 @dataclass
 class _RemoteObservation:
     # Publish remote bytes, worked paths and read authority together after the
-    # post-read permission check. A refused result must not carry image bytes.
+    # post-read permission check. A refused result must not carry media bytes.
     resolved: SshFile | None = None
     stamp: bytes | None = None
     media: list[JsonObject] = field(default_factory=list)
@@ -118,7 +118,7 @@ def _checked(context: ToolContext, result: JsonObject) -> JsonObject:
 
 
 READ_TOOL_DESCRIPTION = (
-    "Read a text file, list a directory, view an image, transcribe audio, "
+    "Read a text file, list a directory, view an image or video, transcribe audio, "
     "or extract text from PDF, DOCX, XLSX or IPYNB files. "
     'Text file lines start with "N| " (line number, not file content).'
 )
@@ -206,9 +206,11 @@ def _media_size_problem(
     label: str, kind: str, size: int, limit: int, *, at_least: bool = False
 ) -> str:
     measured = f"{'at least ' if at_least else ''}{_size_text(size)}"
-    alternative = (
-        "a resized or compressed image" if kind == "image" else "a shorter or compressed recording"
-    )
+    alternative = {
+        "image": "a resized or compressed image",
+        "audio": "a shorter or compressed recording",
+        "video": "a shorter or compressed video",
+    }[kind]
     return (
         f"Could not read {label}: the {kind} ({measured}) exceeds the {_size_text(limit)} limit. "
         f"Read {alternative} within that limit."
@@ -225,7 +227,7 @@ def make_read_handler(
     """Create a read handler bound to the attachment store and speech service.
 
     Closes over the services so the text path stays dependency-free while images
-    are passed in memory and audio is transcribed via speech-to-text.
+    and videos are passed in memory and audio is transcribed via speech-to-text.
     Mirrors the image-generation tool's factory pattern. ``file_state`` records
     each read so the write guard can detect unread or externally-changed
     files (see ``file_state.py``). Reads take no part in change statistics:
@@ -479,11 +481,14 @@ def make_read_handler(
                 f"pattern selects text lines, but {label} is not a text file ({media_type}). "
                 f"Read it without pattern.",
             )
-        if media_type.startswith("image/"):
+        if media_type.startswith(("image/", "video/")):
+            media_kind = media_type.partition("/")[0]
             if any(key in arguments for key in ("offset", "limit", "character")):
+                description = "an image" if media_kind == "image" else "a video"
                 return tool_failure(
                     "invalid_arguments",
-                    f"{label} is an image. Omit offset and limit to view the whole image.",
+                    f"{label} is {description}. "
+                    f"Omit offset and limit to view the whole {media_kind}.",
                 )
             try:
                 input_limit = _attachment_input_limit(attachment_store, file_size)
@@ -491,24 +496,26 @@ def make_read_handler(
             except AttachmentTooLargeError:
                 return tool_failure(
                     "attachment_error",
-                    _media_size_problem(label, "image", file_size, attachment_store.max_size_bytes),
+                    _media_size_problem(
+                        label, media_kind, file_size, attachment_store.max_size_bytes
+                    ),
                 )
             except AttachmentError as error:
                 return tool_failure(
                     "attachment_error",
                     f"Could not read {label} ({_size_text(file_size)}): {str(error).rstrip('.')}. "
-                    "Ask the user to check the image and attachment settings.",
+                    f"Ask the user to check the {media_kind} and attachment settings.",
                 )
             except _FileInputTooLargeError as error:
                 return tool_failure(
                     "attachment_error",
                     _media_size_problem(
-                        label, "image", error.max_bytes + 1, error.max_bytes, at_least=True
+                        label, media_kind, error.max_bytes + 1, error.max_bytes, at_least=True
                     ),
                 )
             except OSError as error:
                 return read_error(error)
-            return _read_image(context, resolved, raw, media_type, media, label)
+            return _read_visual_media(context, resolved, raw, media_type, media, label)
         if media_type.startswith("audio/"):
             if file_size > speech_max_size_bytes:
                 return tool_failure(
@@ -537,8 +544,6 @@ def make_read_handler(
                 raw=raw,
                 media_type=media_type,
             )
-        if media_type.startswith("video/"):
-            return _read_video(label, media_type)
         # PDF/Office/notebook extraction runs before the binary check: pdf/docx/xlsx
         # are full of NUL bytes that would otherwise be dismissed as binary, and
         # ipynb is JSON that would dump as unreadable raw text.
@@ -601,7 +606,7 @@ def make_read_handler(
             await context.revalidate_permissions(force_refresh=True)
 
         # Line 1 addresses an existing transcript, but has no effect on the
-        # file read itself (even a whole-image read or directory listing).
+        # file read itself (even a whole-file media read or directory listing).
         positioned = "offset" in arguments or "character" in arguments
         if arguments.get("offset") == 1:
             arguments = arguments.copy()
@@ -741,7 +746,7 @@ def _read_extracted_document(
     return success(page.prefixed(f"{header}\n").data())
 
 
-def _read_image(
+def _read_visual_media(
     context: ToolContext,
     resolved: FileTarget,
     raw: bytes,
@@ -749,7 +754,7 @@ def _read_image(
     media: list[JsonObject],
     label: str,
 ) -> JsonObject:
-    """Pass loaded pixels to Chat without creating a persistent attachment."""
+    """Pass the original image or video to Chat for storage and delivery."""
     if isinstance(resolved, Path):
         context.add_display_media(resolved, media_type)
     media.append(
@@ -762,7 +767,9 @@ def _read_image(
             "base64": base64.b64encode(raw).decode("ascii"),
         }
     )
-    return tool_success({"content": f"Loaded image {label} ({media_type})."})
+    return tool_success(
+        {"content": f"Loaded {media_type.partition('/')[0]} {label} ({media_type})."}
+    )
 
 
 async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> str | JsonObject:
@@ -835,13 +842,6 @@ def _read_binary_notice(context: ToolContext, label: str) -> JsonObject:
         shell = context.model_tool_name(BASH_TOOL_NAME)
         notice += f" A {shell} command for this file type can inspect it."
     return tool_success({"content": f"[{notice}]"})
-
-
-def _read_video(label: str, media_type: str) -> JsonObject:
-    """Return a path note for video; no provider wire accepts raw video."""
-    return tool_success(
-        {"content": f"[{label} is a video ({media_type}); this model cannot view video.]"}
-    )
 
 
 @dataclass(frozen=True)
@@ -1046,7 +1046,7 @@ def register_read_tool(
             file_state,
             speech_max_size_bytes=speech_max_size_bytes,
         ),
-        summary="Read files, list directories, view images and transcribe audio.",
+        summary="Read files, list directories, view images and videos, and transcribe audio.",
         family="files",
         result_schema={"type": "object", "required": ["content"]},
         display=_builtin_display(
