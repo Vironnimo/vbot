@@ -126,7 +126,10 @@ def test_only_a_changed_configuration_is_backed_up_and_unchanged_contents_are_sh
     _write(data_dir, "settings.json", _settings("UTC"))
     second = _backup(data_dir, now=NOW + timedelta(minutes=5))
 
-    assert [backup.backup_id for backup in list_config_backups(data_dir)] == [second, first]
+    assert list_config_backups(data_dir) == [
+        read_config_backup(data_dir, second),
+        read_config_backup(data_dir, first),
+    ]
     assert len(_objects(data_dir) - stored) == 1
     described = describe_config_backup(data_dir, first)
     assert described["files"]["settings.json"]["state"] == "differs"
