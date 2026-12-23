@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
@@ -132,59 +133,88 @@ def _compilation_attempts(markers: Path) -> list[str]:
     return [line for path in markers.glob("*.compile") for line in path.read_text().splitlines()]
 
 
-@pytest.mark.asyncio
-async def test_host_cache_reuses_valid_code_and_rebuilds_invalid_entries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cache = tmp_path / "host-cache"
-    markers = tmp_path / "compiler"
+async def _check_host_cache(tmp_path: Path, cache: Path, compilation: str | None) -> None:
+    markers = tmp_path / f"{cache.name}-compiler"
     markers.mkdir()
-    prefix = _watch_host_compilation(markers)
-    command = "'cache-output'; cmd /c exit 5"
-    expected = (5, "cache-output\n")
+    result = await _run(
+        tmp_path,
+        "'cache-output'; cmd /c exit 5",
+        prefix=_watch_host_compilation(markers),
+        cache_dir=cache,
+    )
+    assert result == (5, "cache-output\n")
+    assert _compilation_attempts(markers) == ([] if compilation is None else [compilation])
+    assert all(path.suffix in {".bin", ".lock"} for path in cache.iterdir())
 
-    assert await _run(tmp_path, command, prefix=prefix, cache_dir=cache) == expected
-    assert _compilation_attempts(markers) == ["disk"]
-    (entry,) = cache.glob("*.bin")
-    original = entry.read_bytes()
 
-    # A fresh process must load the entry without invoking any compiler path or
-    # reading the source.
-    forbidden = "function Add-Type { throw 'compiler must not run on a hit' }; "
+@pytest_asyncio.fixture
+async def host_cache_entry(tmp_path: Path) -> Path:
+    # Compile once per worker inside the first case's isolated environment.
+    # Each case mutates only its own copy and launches a fresh PowerShell.
+    seed = tmp_path.parent / "host-cache-seed"
+    if not seed.exists():
+        await _check_host_cache(tmp_path, seed, "disk")
+    (original,) = seed.glob("*.bin")
+    cache = tmp_path / "host-cache"
+    cache.mkdir()
+    return shutil.copyfile(original, cache / original.name)
+
+
+@pytest.mark.asyncio
+async def test_host_cache_hit_needs_neither_source_nor_compiler(
+    tmp_path: Path, host_cache_entry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = host_cache_entry.read_bytes()
     source_hash = _powershell_host._source_hash(_powershell_host.HOST_SOURCE_PATH)
-    with monkeypatch.context() as patch:
-        patch.setattr(_powershell_host, "HOST_SOURCE_PATH", tmp_path / "missing.cs")
-        patch.setattr(_powershell_host, "_source_hash", lambda path: source_hash)
-        assert await _run(tmp_path, command, prefix=forbidden, cache_dir=cache) == expected
-    assert entry.read_bytes() == original
+    monkeypatch.setattr(_powershell_host, "HOST_SOURCE_PATH", tmp_path / "missing.cs")
+    monkeypatch.setattr(_powershell_host, "_source_hash", lambda path: source_hash)
+    await _check_host_cache(tmp_path, host_cache_entry.parent, None)
+    assert host_cache_entry.read_bytes() == original
 
-    corrupt = bytearray(original)
-    corrupt[-1] ^= 1
-    for attempts, invalid in enumerate((bytes(corrupt), b"\0" * (1024 * 1024 + 1)), start=2):
-        entry.write_bytes(invalid)
-        assert await _run(tmp_path, command, prefix=prefix, cache_dir=cache) == expected
-        assert _compilation_attempts(markers) == ["disk"] * attempts
-        assert 32 < entry.stat().st_size < 1024 * 1024
 
-    # Changing the actual C# input, even without a behavioral change, changes the
-    # cache identity. The old entry is neither loaded nor overwritten.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["checksum", "oversized"])
+async def test_host_cache_rebuilds_invalid_entries(
+    tmp_path: Path, host_cache_entry: Path, damage: str
+) -> None:
+    if damage == "checksum":
+        corrupt = bytearray(host_cache_entry.read_bytes())
+        corrupt[-1] ^= 1
+    else:
+        corrupt = bytearray(1024 * 1024 + 1)
+    host_cache_entry.write_bytes(corrupt)
+    await _check_host_cache(tmp_path, host_cache_entry.parent, "disk")
+    assert 32 < host_cache_entry.stat().st_size < 1024 * 1024
+    assert host_cache_entry.read_bytes() != corrupt
+
+
+@pytest.mark.asyncio
+async def test_host_cache_preserves_previous_entry_when_source_changes(
+    tmp_path: Path, host_cache_entry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = host_cache_entry.read_bytes()
     changed = tmp_path / "host.cs"
     changed.write_text(
         _powershell_host.HOST_SOURCE_PATH.read_text(encoding="utf-8") + "\n// new\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(_powershell_host, "HOST_SOURCE_PATH", changed)
-    assert await _run(tmp_path, command, prefix=prefix, cache_dir=cache) == expected
-    assert _compilation_attempts(markers) == ["disk"] * 4
-    assert len(list(cache.glob("*.bin"))) == 2
+    await _check_host_cache(tmp_path, host_cache_entry.parent, "disk")
+    assert len(list(host_cache_entry.parent.glob("*.bin"))) == 2
+    assert host_cache_entry.read_bytes() == original
 
+
+@pytest.mark.asyncio
+async def test_host_cache_never_publishes_under_a_stale_source_hash(
+    tmp_path: Path, host_cache_entry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # A source replaced after the server hashed it compiles in memory and is not
     # published under the hash the server knows.
+    original = host_cache_entry.read_bytes()
     monkeypatch.setattr(_powershell_host, "_source_hash", lambda path: "c3RhbGU=")
-    assert await _run(tmp_path, command, prefix=prefix, cache_dir=cache) == expected
-    assert sorted(_compilation_attempts(markers)) == ["disk"] * 4 + ["memory"]
-    assert len(list(cache.glob("*.bin"))) == 2
-    assert all(path.suffix in {".bin", ".lock"} for path in cache.iterdir())
+    await _check_host_cache(tmp_path, host_cache_entry.parent, "memory")
+    assert list(host_cache_entry.parent.glob("*.bin")) == [host_cache_entry]
+    assert host_cache_entry.read_bytes() == original
 
 
 @pytest.mark.asyncio
