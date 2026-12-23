@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, override
 
 import pytest
@@ -245,9 +246,12 @@ def test_history_cache_evicts_content_without_losing_drafts_or_navigation() -> N
         )
         for i in range(12)
     ]
+    views[-2].items = []
+    views[-1].items = [{"id": str(i), "text": "東京 😀"} for i in range(21)]
     for view in views:
         app.navigation.views[view.key] = view
         app.navigation.cache_history(view)
+        assert view.cache_bytes == len(json.dumps(view.items, ensure_ascii=False).encode("utf-8"))
     assert len(app.navigation.history_cache) == 8
     assert not views[0].items
     assert views[0].draft == "draft-0"

@@ -257,6 +257,19 @@ describe('recall index status line', () => {
       },
     ],
     [
+      'a tiny waiting estimate and a spent amount rounded to cents',
+      status({
+        state: 'indexing',
+        indexed: 1,
+        waiting: 2,
+        estimate: { tokens: 20, cost: 0.00001 },
+        spent: { requests: 1, cost: 1.2345 },
+      }),
+      expect.objectContaining({
+        summary: expect.stringContaining('(~<$0.0001) · $1.23 spent'),
+      }),
+    ],
+    [
       'the time left while indexing',
       status({
         state: 'indexing',

@@ -37,7 +37,7 @@ class _StreamSegment:
     first: float
     last: float
     parts: list[str] = field(default_factory=list)
-    arrivals: list[tuple[float, int]] = field(default_factory=list)
+    arrivals: array[float] = field(default_factory=lambda: array("d"))
 
 
 def _is_buffered_burst(segment: _StreamSegment, duration: float) -> bool:
@@ -46,7 +46,8 @@ def _is_buffered_burst(segment: _StreamSegment, duration: float) -> bool:
         return True
     buckets: dict[int, int] = {}
     total_chars = 0
-    for moment, char_count in segment.arrivals:
+    for moment, part in zip(segment.arrivals, segment.parts, strict=True):
+        char_count = len(part)
         bucket = max(0, int((moment - segment.first) / BURST_BUCKET_SECONDS))
         buckets[bucket] = buckets.get(bucket, 0) + char_count
         total_chars += char_count
@@ -93,7 +94,7 @@ class _SegmentTrack:
             segment.last = now
             return
         segment.parts.append(text)
-        segment.arrivals.append((now, len(text)))
+        segment.arrivals.append(now)
         segment.last = now
 
     def sample(self) -> JsonObject:

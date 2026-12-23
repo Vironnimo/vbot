@@ -110,22 +110,28 @@ export function recallSearchesByMeaning(backend) {
   return MEANING_BACKENDS.includes(backend);
 }
 
+const costFormats = new Map();
+
 // A USD price or cost: four decimals below $1 so per-million embedding
 // prices stay readable, `<$0.0001` for less, a dash when unknown.
 function formatCost(value, locale) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return '—';
   }
-  const tiny = value > 0 && value < 0.0001;
-  return (
-    (tiny ? '<' : '') +
-    new Intl.NumberFormat(locale, {
+  const maximumFractionDigits = value < 1 && value > 0 ? 4 : 2;
+  const key = `${locale}|${maximumFractionDigits}`;
+  let format = costFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, {
       style: 'currency',
       currency: 'USD',
       minimumFractionDigits: 2,
-      maximumFractionDigits: value < 1 && value > 0 ? 4 : 2,
-    }).format(tiny ? 0.0001 : value)
-  );
+      maximumFractionDigits,
+    });
+    costFormats.set(key, format);
+  }
+  const tiny = value > 0 && value < 0.0001;
+  return (tiny ? '<' : '') + format.format(tiny ? 0.0001 : value);
 }
 
 function finiteOrNull(value) {
