@@ -34,6 +34,11 @@ def children(parser):
 def test_every_area_and_command_has_discoverable_help_and_output_mode(capsys):
     root = build_parser()
     assert set(children(root)) == {*AREA_HELP, "help"}
+    for argv in ([], ["help"], ["--help"]):
+        with pytest.raises(SystemExit) as shown:
+            parse_args(argv)
+        assert shown.value.code == 0
+        assert capsys.readouterr().out == root.format_help()
     seen = set()
 
     def visit(parser):

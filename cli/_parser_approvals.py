@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import argparse
 
-from cli._parser_common import _add_command_parser
+from cli._parser_common import AREA_HELP, _add_command_parser
 
 
 def add_permission_profile_parsers(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    group = subparsers.add_parser(
-        "permission-profiles", help="Manage named Agent permission profiles"
-    )
+    group = subparsers.add_parser("permission-profiles", help=AREA_HELP["permission-profiles"])
     actions = group.add_subparsers(dest="command", required=True)
     for action, description in (
         ("list", "List the built-in and custom profiles available to Agents"),
@@ -49,9 +47,7 @@ def add_permission_profile_parsers(
 
 
 def _add_approval_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    group = subparsers.add_parser(
-        "approvals", help="Inspect and answer waiting Tool permission requests"
-    )
+    group = subparsers.add_parser("approvals", help=AREA_HELP["approvals"])
     actions = group.add_subparsers(dest="command", required=True)
     listing = _add_command_parser(
         actions, "list", "List pending permission requests", example="approvals list"
