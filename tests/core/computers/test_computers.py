@@ -424,6 +424,27 @@ async def test_registration_needs_a_free_name_and_room_and_offline_computers_can
 
 
 @pytest.mark.asyncio
+async def test_a_cancelled_listener_cannot_interrupt_registration_or_shutdown() -> None:
+    registry = ComputerRegistry()
+    events: list[tuple[str, str]] = []
+
+    def cancelled(_id: str, _event: str, _data: dict[str, Any]) -> None:
+        raise asyncio.CancelledError
+
+    registry.subscribe(cancelled)
+    registry.subscribe(lambda computer_id, event, _data: events.append((computer_id, event)))
+    first = await registry.connect(hello(), actor="host")
+    second = await registry.connect(hello("pc_other", name="Other"), actor="host")
+    await registry.aclose()
+    assert first.closed and second.closed
+    for connection in (first, second):
+        assert [event for cid, event in events if cid == connection.info.id] == [
+            "connected",
+            "disconnected",
+        ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["new", "existing", "shutdown"])
 async def test_interrupted_registration_keeps_the_saved_identity_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str

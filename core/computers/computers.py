@@ -421,7 +421,7 @@ class ComputerRegistry:
         for callback in tuple(self._listeners):
             try:
                 callback(computer_id, event, dict(data))
-            except Exception:
+            except Exception, asyncio.CancelledError:
                 _LOGGER.exception("Computer event listener failed (computer=%s)", computer_id)
 
     async def connect(self, hello: Mapping[str, Any], *, actor: str) -> ComputerConnection:
