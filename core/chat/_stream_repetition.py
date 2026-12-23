@@ -38,6 +38,12 @@ class StreamRepetitionGuard:
         self._tail = (self._tail + "".join(self._pending))[-_WINDOW_CHARS:]
         self._pending.clear()
         self._next_check = self._total + _CHECK_STRIDE
+        # Every qualifying suffix spans at least two maximum periods. Its
+        # final block must also occur 1.._MAX_PERIOD_CHARS positions earlier,
+        # possibly overlapping. Exclude only the block's own starting point.
+        width = _MAX_PERIOD_CHARS
+        if self._tail.find(self._tail[-width:], -2 * width, -1) == -1:
+            return None
         # A periodic suffix is a periodic prefix when read backwards. The
         # prefix function gives each prefix's shortest period in linear time;
         # unlike shared-fragment counts it cannot mistake varying rows for a loop.
