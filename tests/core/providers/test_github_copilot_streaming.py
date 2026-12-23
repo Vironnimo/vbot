@@ -20,6 +20,7 @@ from tests.core.providers.github_copilot_test_support import (
     make_adapter,
     sse_events,
     sse_response,
+    stream_deltas,
 )
 
 _TEXT_DELTA = {"type": "content_delta", "text": "Hi"}
@@ -124,6 +125,27 @@ _FAILURES: dict[str, tuple[Callable[[str], str | BrokenStream], type[VBotError]]
     "malformed-json": (lambda frame: frame + "data: not-json\n\n", ProviderError),
     "non-object-json": (lambda frame: frame + "data: [1]\n\n", ProviderError),
 }
+
+
+@pytest.mark.asyncio
+async def test_messages_stream_closes_at_message_stop_without_waiting_for_eof() -> None:
+    model_id, first_frame = _ROUTES["messages"]
+    terminal = sse_events(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 7},
+        },
+        {"type": "message_stop"},
+    )
+    body = BrokenStream(first_frame + terminal, httpx.ReadError("reset after completion"))
+
+    assert await stream_deltas(make_adapter(), body, model_id=model_id) == [
+        _TEXT_DELTA,
+        {"type": "finish", "reason": TERMINAL_OUTCOME_STOP},
+        {"type": "usage", "output_tokens": 7},
+    ]
+    assert body.closed
 
 
 @pytest.mark.parametrize(
