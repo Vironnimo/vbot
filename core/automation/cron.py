@@ -1776,9 +1776,14 @@ class CronService:
         ):
             self._event_binding._check_event_binding(candidate)
         if {"run_at", "schedule_type"} & set(changed_fields) or (
-            candidate.status == "active" and job.status != "active"
+            candidate.status == "active"
+            and (
+                job.status != "active"
+                or (job.remaining_runs == 0 and candidate.remaining_runs == 1)
+            )
         ):
-            # Arming a one-time job for an elapsed instant would fire it at once.
+            # Restoring the budget of a still-running one-time job also
+            # re-arms it, even though its status is already active.
             self._reject_past_once_run(candidate)
         self._validate_capacity(candidate, replacing_id=job_id)
         if renew_approval:

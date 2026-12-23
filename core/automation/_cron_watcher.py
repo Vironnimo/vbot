@@ -88,8 +88,9 @@ class CronWatcher:
         such a Run is told when it starts late for ``owed``: the due time, not
         the change, is why it runs.
         """
+        zone_changed = self._owner._timezone_changed if job.schedule_type == "cron" else None
         async with self._lock(job.id):
-            change = await self._check(job.id, first=False)
+            change = await self._check(job.id, first=False, owed=owed, zone_changed=zone_changed)
             latest = self._owner._jobs.get(job.id)
             watch = latest.watch if latest is not None else None
             if latest is None or watch is None or change is None:
@@ -165,7 +166,14 @@ class CronWatcher:
     def _lock(self, job_id: str) -> asyncio.Lock:
         return self._job_locks.setdefault(job_id, asyncio.Lock())
 
-    async def _check(self, job_id: str, *, first: bool) -> WatchChange | None:
+    async def _check(
+        self,
+        job_id: str,
+        *,
+        first: bool,
+        owed: _schedule.OwedFire | None = None,
+        zone_changed: asyncio.Event | None = None,
+    ) -> WatchChange | None:
         """Run one check and record it; the change when the output differs from the baseline.
 
         A first check runs only while the job has no baseline for its watch.
@@ -180,12 +188,18 @@ class CronWatcher:
             ):
                 return None
             watch = job.watch
-            if job.watch_retry_at and _timing._utc_now() < _parse_utc_timestamp(
+            now = _timing._utc_now()
+            # The check itself consumes the tick, even if it starts no Run.
+            if owed is not None and (
+                now < owed.due_at or (zone_changed is not None and zone_changed.is_set())
+            ):
+                return None
+            if job.watch_retry_at and now < _parse_utc_timestamp(
                 job.watch_retry_at, field_name="watch_retry_at"
             ):
                 return None
             target = watch_execution_target(job)
-            checked_at = _timing._utc_now_iso()
+            checked_at = now.isoformat()
             baseline = await self._owner._writer.call_async(
                 partial(read_baseline, self.state_dir, job_id, watch, target)
             )

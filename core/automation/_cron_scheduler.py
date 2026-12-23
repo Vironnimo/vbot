@@ -484,6 +484,10 @@ class CronScheduler:
             outcome = await self._owner._execution._trigger_job_run(
                 latest, owed=_schedule.OwedFire(due_at=run_at_utc), claim_once=True
             )
+            if outcome.retry_admission:
+                # The clock moved back before the claim. Wait for the due
+                # time again without spending any of the failed-fire retries.
+                continue
             if outcome.admitted:
                 # Even an unsuccessful admitted Run consumes this fire. Keep
                 # edits behind its final save and claim removal so a replacement

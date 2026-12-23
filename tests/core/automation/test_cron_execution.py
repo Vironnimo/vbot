@@ -46,6 +46,12 @@ from tests.core.automation.cron_test_support import (
 _ASYNC_COORDINATION_TIMEOUT_SECONDS = 10.0
 
 
+def _reach_once_fire(monkeypatch: pytest.MonkeyPatch, job: cron_module.CronJob) -> None:
+    assert job.run_at is not None
+    due = datetime.fromisoformat(job.run_at)
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: due)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parser_available", [True, False])
 async def test_start_creates_tasks_for_active_jobs_only(
@@ -209,7 +215,7 @@ async def test_run_once_job_fires_in_its_project_and_marks_completed(
         run_overrides=AgentOverrides(model="openai/checker", thinking_effort="low"),
         permission_ceiling=creator.to_ceiling_dict(source="cron"),
     )
-    monkeypatch.setattr(cron_timing, "_sleep_until_utc", AsyncMock())
+    _reach_once_fire(monkeypatch, job)
 
     # Act
     with caplog.at_level(logging.INFO, logger="vbot.automation.cron"):
@@ -584,7 +590,7 @@ async def test_the_user_learns_when_a_once_job_fails_for_good(
         await service._execution._trigger_job_run(job)
     else:
         trigger_service.trigger_run.side_effect = RuntimeError("queue limit reached")
-        monkeypatch.setattr(cron_timing, "_sleep_until_utc", AsyncMock(return_value=True))
+        _reach_once_fire(monkeypatch, job)
         monkeypatch.setattr(cron_timing, "_sleep", AsyncMock())
         await service._scheduler._run_once_job(job)
 
@@ -809,7 +815,7 @@ async def test_run_once_job_retries_trigger_failure_without_completing(
         schedule_type="once",
         run_at=(datetime.now(UTC) + timedelta(minutes=1)).isoformat(),
     )
-    monkeypatch.setattr(cron_timing, "_sleep_until_utc", AsyncMock(return_value=True))
+    _reach_once_fire(monkeypatch, job)
     sleep_delays: list[float] = []
 
     async def record_sleep(delay_seconds: float) -> None:
@@ -844,7 +850,7 @@ async def test_run_once_job_abandons_after_attempt_limit_with_backoff(
         schedule_type="once",
         run_at=(datetime.now(UTC) + timedelta(minutes=1)).isoformat(),
     )
-    monkeypatch.setattr(cron_timing, "_sleep_until_utc", AsyncMock(return_value=True))
+    _reach_once_fire(monkeypatch, job)
     sleep_delays: list[float] = []
 
     async def record_sleep(delay_seconds: float) -> None:
@@ -892,7 +898,7 @@ async def test_failed_once_job_can_be_re_enabled(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["paused", "failed"])
+@pytest.mark.parametrize("status", ["paused", "failed", "active"])
 async def test_once_job_with_elapsed_time_is_not_rearmed(
     tmp_path: Path, status: cron_module.CronJobStatus
 ) -> None:
@@ -906,13 +912,22 @@ async def test_once_job_with_elapsed_time_is_not_rearmed(
     )
     service._jobs[job.id].status = status
     service._jobs[job.id].run_at = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    if status == "active":
+        # The Run has been admitted and is still working.
+        service._jobs[job.id].remaining_runs = 0
 
     with pytest.raises(CronJobInPastError):
-        await service.enable_job(job.id)
+        if status == "active":
+            await service.update_job(job.id, remaining_runs=1)
+        else:
+            await service.enable_job(job.id)
     assert service.get_job(job.id).status == status
+    if status == "active":
+        assert service.get_job(job.id).remaining_runs == 0
     # Choosing a future time together with the status change arms it normally.
     future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    assert (await service.update_job(job.id, status="active", run_at=future)).status == "active"
+    rearmed = await service.update_job(job.id, status="active", run_at=future)
+    assert (rearmed.status, rearmed.remaining_runs) == ("active", 1)
     trigger_service.trigger_run.assert_not_called()
 
 
@@ -965,7 +980,7 @@ async def test_run_once_job_retries_completed_save_without_refiring(
         schedule_type="once",
         run_at=(datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
     )
-    monkeypatch.setattr(cron_timing, "_sleep_until_utc", AsyncMock())
+    _reach_once_fire(monkeypatch, job)
     monkeypatch.setattr(cron_timing, "_sleep", AsyncMock())
     if run_fails:
         _admitted_run_fails(trigger_service)
@@ -1313,7 +1328,7 @@ async def test_removed_queued_fire_settles_without_killing_scheduler(
     )
     trigger.trigger_run.side_effect = RunCancelledError("removed")
     if schedule_type == "once":
-        monkeypatch.setattr(cron_timing, "_sleep_until_utc", AsyncMock(return_value=True))
+        _reach_once_fire(monkeypatch, job)
         await service._scheduler._run_once_job(job)
         assert service.get_job(job.id).status == "failed"
         assert not list(service._once_fire_claims_dir.glob("*.json"))

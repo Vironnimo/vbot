@@ -14,20 +14,44 @@ import pytest
 
 from core.automation import _cron_claims as cron_claims
 from core.automation import _cron_timing as cron_timing
-from core.automation.cron import CronStorageError
+from core.automation.cron import CronStorageError, CronWatch
 from core.runs import RunCancelledError
-from tests.core.automation.cron_test_support import make_service
+from tests.core.automation.cron_test_support import FakeChecks, make_service
 
 _ASYNC_COORDINATION_TIMEOUT_SECONDS = 5.0
 
 
 @pytest.mark.asyncio
-async def test_wall_clock_change_reprojects_a_fire_waiting_for_a_run_slot(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("schedule_type", "watch", "change"),
+    [
+        ("cron", False, "timezone"),
+        ("cron", True, "timezone"),
+        ("interval", True, "clock"),
+        ("interval", False, "clock"),
+        ("once", False, "clock"),
+    ],
+)
+async def test_wall_clock_change_reprojects_a_fire_waiting_for_capacity(
+    tmp_path, monkeypatch, schedule_type, watch, change
+):
     now = datetime(2030, 1, 7, 8, 55, tzinfo=UTC)
+    due = now + timedelta(minutes=5)
     monkeypatch.setattr(cron_timing, "_utc_now", lambda: now)
     service, trigger = make_service(tmp_path, tz="UTC")
+    checks = FakeChecks(["baseline"])
+    service.set_watch_checks(checks)
+    schedule = {
+        "cron": {"cron_expression": "0 9 * * *"},
+        "interval": {"interval_seconds": 300},
+        "once": {"run_at": due.isoformat()},
+    }
     job = await service.create_job(
-        agent_id="agent", prompt="Morning work", schedule_type="cron", cron_expression="0 9 * * *"
+        agent_id="agent",
+        prompt="Morning work",
+        schedule_type=schedule_type,
+        watch=CronWatch(kind="command", target="check", always=True) if watch else None,
+        **schedule[schedule_type],
     )
     waiting, release, projected = asyncio.Event(), asyncio.Event(), asyncio.Event()
     sleeps = []
@@ -41,21 +65,30 @@ async def test_wall_clock_change_reprojects_a_fire_waiting_for_a_run_slot(tmp_pa
             pass
 
     async def sleep_until(target, **_kwargs):
+        if target <= now:
+            return True
         sleeps.append(target)
         projected.set()
         await asyncio.Future()
 
-    monkeypatch.setattr(service, "_run_slots", GatedSlot())
+    if watch:
+        monkeypatch.setattr(service._watcher, "_check_slots", GatedSlot())
+    else:
+        monkeypatch.setattr(service, "_run_slots", GatedSlot())
     monkeypatch.setattr(cron_timing, "_sleep_until_utc", sleep_until)
-    now = datetime(2030, 1, 7, 9, tzinfo=UTC)
+    now = due
     await service.start()
     try:
         await asyncio.wait_for(waiting.wait(), _ASYNC_COORDINATION_TIMEOUT_SECONDS)
-        service.set_timezone("America/New_York")
+        if change == "timezone":
+            service.set_timezone("America/New_York")
+        else:
+            now -= timedelta(seconds=20)
         release.set()
         await asyncio.wait_for(projected.wait(), _ASYNC_COORDINATION_TIMEOUT_SECONDS)
-        assert sleeps == [datetime(2030, 1, 7, 14, tzinfo=UTC)]
+        assert sleeps == [due + timedelta(hours=5) if change == "timezone" else due]
         assert service.get_job(job.id).last_attempt_at is None
+        assert not checks.calls
         trigger.trigger_run.assert_not_awaited()
     finally:
         await service.aclose()
