@@ -130,16 +130,18 @@ def _unfinished_references(connection: sqlite3.Connection) -> frozenset[str]:
         )
     if "session_accessor_inputs" not in tables:
         return frozenset(found)
-    for table, columns in (
-        ("session_accessor_input_payloads", ("payload_json",)),
-        ("session_accessor_input_carriers", ("message_json", "notes_json")),
+    # Settled inputs normally keep a started receipt with an empty payload.
+    # Skip just that literal in SQLite. Carriers and indexed ids are independent.
+    for table, columns, condition in (
+        ("session_accessor_input_payloads", "p.payload_json", " AND p.payload_json <> '{}'"),
+        ("session_accessor_input_carriers", "p.message_json, p.notes_json", ""),
     ):
         if table not in tables:
             continue
         for row in connection.execute(
-            f"SELECT {', '.join('p.' + column for column in columns)} FROM {table} AS p "
+            f"SELECT {columns} FROM {table} AS p "
             "JOIN session_accessor_inputs AS i ON i.input_key = p.input_key "
-            "WHERE i.state IN ('queued', 'started', 'unavailable')"
+            f"WHERE i.state IN ('queued', 'started', 'unavailable'){condition}"
         ):
             for value in row:
                 if value is not None:

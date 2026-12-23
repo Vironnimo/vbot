@@ -98,6 +98,22 @@ export function createChatViewActivity(context) {
   );
   const approvalCount = $derived((context.approvalRequests ?? []).length);
 
+  // Group the held Sessions once for the Agent bar and both badges. Keep
+  // the Session objects reactive and server activity complete: work can
+  // belong to a Session this Chat has never opened.
+  const sessionsByAgent = $derived.by(() => {
+    const groups = Object.create(null);
+    for (const [key, session] of Object.entries(chatState.sessions)) {
+      const group = (groups[session.agentId] ??= Object.create(null));
+      group[key] = session;
+    }
+    return groups;
+  });
+  const activityFor = (address) => ({
+    sessions: sessionsByAgent[address],
+    sessionActivity: chatState.sessionActivity,
+  });
+
   // Per Agent address: its status dot, unread results and what its working
   // or waiting Sessions do together (`work`, null while idle). A Tool call
   // waiting for the user's approval outranks every other state.
@@ -105,8 +121,9 @@ export function createChatViewActivity(context) {
     const displayedSessionKey = target.displayedSessionKey();
     return Object.fromEntries(
       pickerAgentAddresses.map((address) => {
+        const activity = activityFor(address);
         const unreadResults = agentUnreadResults(
-          chatState,
+          activity,
           address,
           displayedSessionKey,
         );
@@ -115,10 +132,10 @@ export function createChatViewActivity(context) {
           {
             status: approvalAddresses.includes(address)
               ? 'approval'
-              : agentActivityStatus(chatState, address, displayedSessionKey),
+              : agentActivityStatus(activity, address, displayedSessionKey),
             unreadCount: unreadResults.count,
             latestUnreadAt: unreadResults.latestAt,
-            work: agentSessionActivity(chatState.sessionActivity, address),
+            work: agentSessionActivity(activity.sessionActivity, address),
           },
         ];
       }),
@@ -147,7 +164,8 @@ export function createChatViewActivity(context) {
     pickerAgentAddresses.reduce(
       (count, address) =>
         count +
-        agentUnreadResults(chatState, address, displayedSessionKey).count,
+        agentUnreadResults(activityFor(address), address, displayedSessionKey)
+          .count,
       0,
     );
   let unreadResultCount = $derived(

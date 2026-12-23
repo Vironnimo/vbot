@@ -14,6 +14,7 @@ from core.tools.arguments import (
     optional_string,
     required_int,
     required_string,
+    split_text_lines,
     strip_line_number_gutters,
 )
 from core.tools.contracts import ToolContractError
@@ -81,6 +82,14 @@ def test_invalid_values_name_the_field_and_the_expected_value(
     with pytest.raises(ToolContractError) as error:
         read(value, field_name="x", **options)
     assert str(error.value) == message
+
+
+@pytest.mark.parametrize("inner", [" ", *"\v\f\x1c\x1d\x1e\x85\u2028\u2029"])
+def test_file_lines_split_only_at_lf_crlf_and_cr(inner: str) -> None:
+    first = f"a{inner}b"
+    text = f"{first}\r\nc\rd\n\n"
+    assert split_text_lines(text) == [first, "c", "d", ""]
+    assert split_text_lines(text, keepends=True) == [first + "\r\n", "c\r", "d\n", "\n"]
 
 
 @pytest.mark.parametrize(

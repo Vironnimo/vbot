@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { t } from '../../lib/i18n.js';
+import { activeLocaleTag, t } from '../../lib/i18n.js';
 import { setApplicationTimeZone } from '../../lib/dateTimePrefs.svelte.js';
 import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
@@ -107,6 +107,15 @@ describe('StatisticsView', () => {
     ).toBeTruthy();
     const cells = hero.querySelectorAll('button.stats-heatmap__cell');
     expect(cells.length).toBeGreaterThan(52 * 7);
+    const dayFormat = new Intl.DateTimeFormat(activeLocaleTag(), {
+      dateStyle: 'full',
+      timeZone: 'UTC',
+    });
+    for (const cell of [cells[0], cells[cells.length - 1]]) {
+      expect(cell.getAttribute('aria-label')).toContain(
+        dayFormat.format(new Date(cell.dataset.date)),
+      );
+    }
     expect(
       hero.querySelectorAll(
         'button.stats-heatmap__cell:not(.stats-heatmap__cell--0)',

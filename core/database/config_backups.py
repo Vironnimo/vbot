@@ -41,9 +41,10 @@ import os
 import re
 import stat
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -280,7 +281,9 @@ def _manifest_payload(backup: ConfigBackup) -> dict[str, Any]:
     }
 
 
-def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str, Any]]:
+def _parse_manifest(
+    raw: bytes, backup_id: str, *, accepts_path: Callable[[str], bool] = is_configuration_path
+) -> tuple[ConfigBackup, dict[str, Any]]:
     """Parse one manifest; malformed is corrupt.
 
     Unknown fields are ignored, and so is a well-formed path that this vBot does
@@ -331,7 +334,7 @@ def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str,
             or not isinstance(damaged, bool)
         ):
             raise DatabaseCorruptError(f"configuration backup {backup_id}: {path} is malformed")
-        if is_configuration_path(path):
+        if accepts_path(path):
             files[path] = ConfigFile(path, digest, size, mode, damaged)
         else:
             other_objects.add(digest)
@@ -356,12 +359,17 @@ def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
         return [], []
     except OSError as exc:
         raise DatabaseUnavailableError("the configuration backups cannot be listed") from exc
+    # Most manifests repeat the same paths. Share only the pattern decision
+    # for this scan, never the validation or file metadata of another backup.
+    accepts_path = lru_cache(maxsize=4096)(is_configuration_path)
     for name in names:
         backup_id = name.removesuffix(".json")
         if name == backup_id or _BACKUP_ID_PATTERN.fullmatch(backup_id) is None:
             continue
         try:
-            backup, _payload = _parse_manifest((directory / name).read_bytes(), backup_id)
+            backup, _payload = _parse_manifest(
+                (directory / name).read_bytes(), backup_id, accepts_path=accepts_path
+            )
             backups.append(backup)
         except FileNotFoundError:
             continue

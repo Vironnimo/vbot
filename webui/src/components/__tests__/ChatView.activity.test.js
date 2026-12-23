@@ -215,9 +215,15 @@ describe('ChatView Agent activity', () => {
         );
         serveSessionActivity({ beta: activity });
         const onNavigationIndicator = vi.fn();
-        await chat.mountChat({ sharedAgents: agents, onNavigationIndicator });
+        const onUnattendedResults = vi.fn();
+        await chat.mountChat({
+          sharedAgents: agents,
+          onNavigationIndicator,
+          onUnattendedResults,
+        });
 
         await waitForCondition(() => agentShowsUnread('Beta'));
+        expect(onUnattendedResults).toHaveBeenLastCalledWith(unreadCount);
         // The Main menu's Chat entry counts the unread result.
         expect(onNavigationIndicator).toHaveBeenLastCalledWith({
           count: unreadCount,
@@ -248,6 +254,7 @@ describe('ChatView Agent activity', () => {
         expect(historyReads('beta-current')).toBe(0);
         expect(agentShowsUnread('Beta')).toBe(false);
         expect(onNavigationIndicator).toHaveBeenLastCalledWith(null);
+        expect(onUnattendedResults).toHaveBeenLastCalledWith(0);
         expect(
           testChatStateRefs[0].sessions['beta::session-beta'].localUnreadCount,
         ).toBe(0);

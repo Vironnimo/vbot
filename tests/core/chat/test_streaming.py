@@ -97,16 +97,28 @@ def test_partial_text_and_final_readable_phase_follow_each_channel() -> None:
     assert accumulator.partial_reasoning == "Plan misrouted tail"
 
 
+_REPEATED_PARAGRAPH = "\nThe same generated paragraph repeats without making progress. " * 3_000
+
+
 @pytest.mark.parametrize("channel", ["content", "reasoning"])
-@pytest.mark.parametrize("chunk_size", [1, 317, 200_000])
+@pytest.mark.parametrize(
+    ("chunk_size", "repeated"),
+    [
+        (1, _REPEATED_PARAGRAPH),
+        (317, _REPEATED_PARAGRAPH),
+        (200_000, _REPEATED_PARAGRAPH),
+        (16_384, "x" * 16_384),
+        (16_384, ("ä" * 2_047 + "!") * 8),
+    ],
+    ids=["single-char", "fragmented", "large", "shortest-period", "longest-period"],
+)
 def test_stream_repetition_removes_only_the_degenerate_suffix(
-    channel: str, chunk_size: int
+    channel: str, chunk_size: int, repeated: str
 ) -> None:
     accumulator = StreamingAccumulator()
     prefix = "Useful findings before the damaged output. [boundary]"
     accumulator.add_delta({"type": f"{channel}_delta", "text": prefix})
     accumulator.add_delta({"type": "reasoning_meta", "reasoning_meta": {"signature": "opaque"}})
-    repeated = "\nThe same generated paragraph repeats without making progress. " * 3_000
 
     with pytest.raises(StreamingRepetitionError) as failure:
         for offset in range(0, len(repeated), chunk_size):
