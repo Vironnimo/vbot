@@ -420,8 +420,8 @@ def _read(
                 # Filtered before the limit: the entries a typed name reaches all fit.
                 if needle and not entry.name.casefold().startswith(needle):
                     continue
-                described = _describe(entry)
-                if described is None or (described.kind == "file" and not include_files):
+                described = _describe(entry, include_files=include_files)
+                if described is None:
                     continue
                 if len(entries) >= DIRECTORY_LISTING_LIMIT:
                     truncated = True
@@ -435,7 +435,7 @@ def _read(
     return tuple(entries), truncated
 
 
-def _describe(entry: os.DirEntry[str]) -> DirectoryEntry | None:
+def _describe(entry: os.DirEntry[str], *, include_files: bool) -> DirectoryEntry | None:
     try:
         status = entry.stat(follow_symlinks=False)
     except FileNotFoundError:
@@ -446,6 +446,8 @@ def _describe(entry: os.DirEntry[str]) -> DirectoryEntry | None:
         directory = entry.is_dir()
     except OSError:
         directory = False
+    if not directory and not include_files:
+        return None
     hidden = entry.name.startswith(".")
     if sys.platform == "win32" and status is not None:
         hidden = hidden or bool(status.st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN)
