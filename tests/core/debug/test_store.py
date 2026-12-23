@@ -19,6 +19,7 @@ from core.debug import SpeechDebugStore, protect_retained_debug_artifacts
 from core.debug import store as store_module
 from core.debug.store import DebugTraceStore, InvalidTraceIdError, drain_debug_traces
 from core.storage.layout import DataDirectoryLayout
+from core.utils.atomic import atomic_write_bytes
 
 TRACE_ID_1 = "00000000000040008000000000000001"
 TRACE_ID_2 = "00000000000040008000000000000002"
@@ -161,7 +162,8 @@ class TestSaveTrace:
             "duplicate_trace": json.dumps(json.loads(intact) * 2).encode(),
             "invalid_utf8": b"\xff",
         }.get(index_problem, intact)
-        index.write_bytes(damaged)
+        # Publish like the store. An in-place edit can keep both size and mtime.
+        atomic_write_bytes(index, damaged)
         if index_problem == "unreadable":
             deny_access(index)
         elif index_problem == "decoder_limit":
@@ -183,7 +185,7 @@ class TestSaveTrace:
             f"{TRACE_ID_1}.json"
         }
         # A readable, repaired index resumes ordinary publication and retention.
-        index.write_bytes(intact)
+        atomic_write_bytes(index, intact)
         store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-01-02T00:00:00Z"))
         assert [entry["trace_id"] for entry in store.get_traces()] == [TRACE_ID_2]
         assert not (store.get_data_dir() / "traces" / f"{TRACE_ID_1}.json").exists()
