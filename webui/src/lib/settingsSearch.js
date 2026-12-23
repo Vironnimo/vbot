@@ -295,16 +295,27 @@ export function matchSettings(
     const match = matchEntry(entry, terms);
     if (match) matches.push(match);
   }
-  const rows = matches.filter((match) => match.entry.kind === 'row');
+  // Hide rows containing another match before applying the result limit.
+  // Shared ancestors only need one walk. As with Node.contains(), a second
+  // match on the same element also hides the row.
+  const rows = new Set();
+  const containers = new Set();
+  for (const { entry } of matches) {
+    if (entry.kind !== 'row') continue;
+    const row = entry.element;
+    if (rows.has(row)) containers.add(row);
+    rows.add(row);
+    for (
+      let node = row.parentNode;
+      node && !containers.has(node);
+      node = node.parentNode
+    )
+      containers.add(node);
+  }
   return matches
     .filter(
       (match) =>
-        match.entry.kind !== 'row' ||
-        !rows.some(
-          (other) =>
-            other !== match &&
-            match.entry.element.contains(other.entry.element),
-        ),
+        match.entry.kind !== 'row' || !containers.has(match.entry.element),
     )
     .sort(
       (left, right) =>
