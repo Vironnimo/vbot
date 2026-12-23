@@ -27,6 +27,12 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
     async def api(self, method: str, path: str, **kwargs: Any) -> Any:
         return await self.request(method, self._base + path, headers=self._headers, **kwargs)
 
+    def _receipt_id(self, receipt: object) -> str:
+        identifier = receipt.get("id") if isinstance(receipt, dict) else None
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise self.invalid_response(write=True)
+        return identifier
+
     @override
     async def _listen(self) -> None:
         identity = await self.api("GET", "/users/me")
@@ -169,7 +175,10 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                 data={"channel_id": platform_target},
                 files={"files": (file.filename, file.data, file.media_type)},
             )
-            file_ids.extend(info["id"] for info in upload["file_infos"])
+            infos = upload.get("file_infos") if isinstance(upload, dict) else None
+            if not isinstance(infos, list) or len(infos) != 1:
+                raise self.invalid_response(write=True)
+            file_ids.append(self._receipt_id(infos[0]))
         chunks = self.message_chunks(message) or [""]
         with DeliveryProgress() as progress:
             for index, chunk in enumerate(chunks):
@@ -178,5 +187,6 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                     payload["root_id"] = thread_id
                 if index == 0 and file_ids:
                     payload["file_ids"] = file_ids
-                await retry_send_part(self.api, "POST", "/posts", json=payload)
+                post = await retry_send_part(self.api, "POST", "/posts", json=payload)
+                self._receipt_id(post)
                 progress.delivered()
