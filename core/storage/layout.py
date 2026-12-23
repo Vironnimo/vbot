@@ -10,6 +10,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+if __package__:
+    from core.utils.file_status import is_dir_strict
+else:
+    # Setup can load this file without importing the checkout's core package.
+    import runpy
+
+    is_dir_strict = runpy.run_path(str(Path(__file__).parents[1] / "utils" / "file_status.py"))[
+        "is_dir_strict"
+    ]
+
 DATA_DIRECTORY_RELATIVE_PATHS = (
     Path("artifacts"),
     Path("artifacts/attachments"),
@@ -257,20 +267,22 @@ def _write_bootstrap_marker_fallback(data_dir: Path) -> None:
             pass
 
 
-def _create_directory(path: Path) -> bool:
+def _create_directory(path: Path, *, descend: bool) -> bool:
     """Create *path* and report whether this call created it.
 
     Returns ``False`` when the path already exists, including when a
     concurrent initializer created it between the existence check and
-    ``mkdir``. Callers still verify that an existing path is a directory.
+    ``mkdir``. Never create children through a link below the configured root.
     """
 
-    if path.exists():
+    if is_dir_strict(path, follow_symlinks=not descend):
         return False
     try:
-        path.mkdir(parents=True)
+        path.mkdir()
     except FileExistsError:
-        return False
+        if is_dir_strict(path, follow_symlinks=not descend):
+            return False
+        raise NotADirectoryError(f"Invalid canonical data-directory path: {path}") from None
     return True
 
 
@@ -396,14 +408,15 @@ def initialize_data_directory(
     elif not layout.root.is_dir():
         raise NotADirectoryError(f"Data-directory path is not a directory: {layout.root}")
 
-    for directory in layout.directories:
+    directories = layout.directories
+    parents = {path.parent for path in directories}
+    for directory in directories:
+        if directory.parent in unavailable_directories:
+            unavailable_directories.append(directory)
+            continue
         try:
-            if _create_directory(directory):
+            if _create_directory(directory, descend=directory in parents):
                 created_directories.append(directory)
-            elif not directory.is_dir():
-                raise NotADirectoryError(
-                    f"Canonical data-directory path is not a directory: {directory}"
-                )
         except OSError:
             if not allow_unavailable_directories:
                 raise

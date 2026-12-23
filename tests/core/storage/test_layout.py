@@ -23,6 +23,7 @@ from core.storage.layout import (
     initialize_data_directory,
 )
 from core.storage.storage import StorageManager
+from tests.directory_links import link_directory
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PRODUCTION_SOURCE_ROOTS = (
@@ -310,6 +311,31 @@ def test_initialize_rejects_concurrently_created_non_directory(
 
     with pytest.raises(NotADirectoryError):
         initialize_data_directory(data_dir)
+
+
+@pytest.mark.parametrize("redirected", ["artifacts", "artifacts/temp"])
+def test_initialization_never_creates_children_through_a_link_below_the_root(
+    tmp_path: Path, redirected: str
+) -> None:
+    root = tmp_path / "root"
+    data = tmp_path / "data"
+    data.mkdir()
+    link_directory(root, data)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = root / redirected
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link_directory(link, outside)
+
+    with pytest.raises(NotADirectoryError):
+        initialize_data_directory(root)
+    result = initialize_data_directory(root, allow_unavailable_directories=True)
+
+    assert result.unavailable_directories == tuple(
+        path for path in result.layout.directories if path.is_relative_to(link)
+    )
+    assert result.layout.channels.is_dir()
+    assert not list(outside.iterdir())
 
 
 def test_runtime_prepares_other_directories_when_one_is_unavailable(tmp_path: Path) -> None:
