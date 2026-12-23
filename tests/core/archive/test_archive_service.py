@@ -1002,6 +1002,15 @@ async def _claimed_project_repo(world: ArchiveWorld, tmp_path: Path) -> tuple[st
     return entry_id, "vbot-old"
 
 
+async def _invalid_default_project(world: ArchiveWorld, tmp_path: Path) -> tuple[str, str | None]:
+    world.projects.create("vbot", "vBot", _repo(tmp_path))
+    world.agents.create("coder")
+    world.agents.update("coder", root_project_id="vbot")
+    entry_id = (await world.service.archive_agent("coder")).entry_id
+    (world.data_dir / "projects" / "vbot" / "project.json").write_bytes(b"{")
+    return entry_id, None
+
+
 async def _archived_agent_scope(world: ArchiveWorld, tmp_path: Path) -> tuple[str, str | None]:
     world.agents.create("coder")
     notes = world.sessions.create("coder", session_id="notes").address
@@ -1027,6 +1036,7 @@ async def _project_agent_outside_the_team(
         pytest.param(_reserved_agent_target, "reserved_target_id", id="reserved-agent-target"),
         pytest.param(_reserved_project_target, "reserved_target_id", id="reserved-project-target"),
         pytest.param(_claimed_project_repo, "project_cwd_claimed", id="claimed-repo"),
+        pytest.param(_invalid_default_project, "root_project_unavailable", id="invalid-default"),
         pytest.param(_archived_agent_scope, "scope_missing", id="agent-archived"),
         pytest.param(_project_agent_outside_the_team, "scope_missing", id="not-in-team"),
     ],
