@@ -441,6 +441,9 @@ class TestProjectOccurrences:
         start = now + timedelta(days=days_ahead)
         preview = projection.project_occurrences(start, start + timedelta(hours=1))
         assert calls == min(remaining, 4)
+        # A second window still spends its own work budget on the shared ticks.
+        assert projection.project_occurrences(start, start + timedelta(hours=2)) == preview
+        assert calls == min(remaining, 4)
         assert preview.incomplete is (remaining > 4)
         assert [row.fire_at_utc for row in preview.occurrences] == (
             [now + timedelta(minutes=minute) for minute in range(min(remaining, 4))]
