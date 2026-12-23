@@ -847,7 +847,7 @@ def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> No
     payload: dict[str, Any] = {
         "session": {"id": "s"},
         "messages": [
-            {"role": "user", "content": "hello"},
+            {"role": "user", "content": "hello 😀"},
             {"role": "assistant", "content": "reply", "timestamp": True},
             {"role": "user", "content": "again", "timestamp": "2026-12-01T12:00:00+01:72"},
             {"role": "assistant", "content": "done", "timestamp": "2026-12-01T12:00:00z"},
@@ -861,7 +861,9 @@ def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> No
     assert first.entries[0].timestamp != second.entries[0].timestamp
     assert all(entry.timestamp == "2023-11-14T22:13:20.000000Z" for entry in second.entries[:3])
     assert second.updated_at == first.updated_at == "2026-12-01T12:00:00.000000Z"
-    assert import_metadata(first)["digest"] == import_metadata(second)["digest"]
+    # A Session imported before incremental hashing must still be reused.
+    expected = "d7bf7de3c3ea86f3330241d6bbbf36f8eb3a6b22f0cc7fafde35fa9da7fa81c4"
+    assert import_metadata(first)["digest"] == import_metadata(second)["digest"] == expected
     payload["messages"][0]["content"] = "changed"
     path.write_text(json.dumps(payload), encoding="utf-8")
     assert (

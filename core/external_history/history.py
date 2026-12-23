@@ -453,23 +453,23 @@ class ExternalHistory:
 
 
 def import_metadata(session: ExternalSession) -> dict[str, Any]:
-    digest = hashlib.sha256(
-        json.dumps(
-            [
-                {key: value for key, value in entry.to_dict().items() if key != "timestamp"}
-                for entry in session.entries
-            ],
-            sort_keys=True,
-            ensure_ascii=False,
-        ).encode("utf-8", errors="backslashreplace")
-    ).hexdigest()
+    # Match the original JSON list byte for byte so existing imports still deduplicate.
+    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False)
+    digest = hashlib.sha256(b"[")
+    for index, entry in enumerate(session.entries):
+        if index:
+            digest.update(b", ")
+        record = entry.to_dict()
+        del record["timestamp"]
+        digest.update(encoder.encode(record).encode("utf-8", errors="backslashreplace"))
+    digest.update(b"]")
     return {
         "source": session.source,
         "session_id": session.id,
         "path": session.path,
         "title": session.title,
         "cwd": session.cwd,
-        "digest": digest,
+        "digest": digest.hexdigest(),
     }
 
 
