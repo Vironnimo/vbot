@@ -392,13 +392,16 @@ class TaskBindingResolver:
             if self._failures:
                 self._mark_recovered(self._route_key(bindings[0]), task_type, 0)
             return result
-        candidates = self._candidates(bindings)
+        candidates, probe_only = self._candidates(bindings)
         last_failure: Exception | None = None
         last_skipped: Exception | None = None
+        blocked = False
         provider_attempts = 0
         for index, (binding, key) in enumerate(candidates):
+            if probe_only and (last_failure is not None or blocked):
+                break
             incompatible = False
-            follows = index + 1 < len(candidates)
+            follows = not probe_only and index + 1 < len(candidates)
             speech = task_type in {"speech_to_text", "text_to_speech", "live_voice"}
             attempts = (2 if follows else 3) if speech else (3 if follows else 4)
             if self._failures.get(key, _RouteFailure()).pause:
@@ -417,6 +420,7 @@ class TaskBindingResolver:
                     try:
                         self._check_wait(key)
                     except (ProviderRateLimitError, TaskError) as exc:
+                        blocked = True
                         last_skipped = exc
                         incompatible = True
                         break
@@ -537,7 +541,8 @@ class TaskBindingResolver:
 
     def _candidates(
         self, bindings: tuple[TaskModelBinding, ...]
-    ) -> list[tuple[TaskModelBinding, str]]:
+    ) -> tuple[list[tuple[TaskModelBinding, str]], bool]:
+        """Return eligible routes and whether only one may be probed."""
         candidates = [(binding, self._route_key(binding)) for binding in bindings]
         failures = self._failures.copy()
         now = _clock()
@@ -547,14 +552,15 @@ class TaskBindingResolver:
             if (state := failures.get(item[1])) is None
             or max(state.probe_at, state.retry_at) <= now
         ]
-        # A probe can bypass our own cooldown, never a Provider's wait.
-        # Preflight still needs a binding even if execution must wait.
-        return ready or [
-            min(
-                candidates,
-                key=lambda item: (max(now, failures[item[1]].retry_at), failures[item[1]].probe_at),
-            )
-        ]
+        if ready:
+            return ready, False
+        # A missing or incompatible route cannot take the one allowed probe.
+        # Order every candidate so preflight and execution can skip such routes
+        # and still encounter the shortest Provider wait first.
+        candidates.sort(
+            key=lambda item: (max(now, failures[item[1]].retry_at), failures[item[1]].probe_at)
+        )
+        return candidates, True
 
     def resolve(
         self, task_type: str, *, validate: Callable[[TaskAttempt], object] | None = None
@@ -562,7 +568,8 @@ class TaskBindingResolver:
         """Select a ready candidate, including the owning service's preflight."""
         primary = self.binding_for(task_type)
         last: TaskError | None = None
-        for binding, _key in self._candidates((primary, *getattr(primary, "fallbacks", ()))):
+        candidates, _ = self._candidates((primary, *getattr(primary, "fallbacks", ())))
+        for binding, _key in candidates:
             try:
                 resolved = self.resolve_binding(binding)
                 if validate is not None:
@@ -581,7 +588,8 @@ class TaskBindingResolver:
             return await TASK_BINDING_WORKERS.run(self.resolve, task_type)
         primary = await TASK_BINDING_WORKERS.run(self.binding_for, task_type)
         last: TaskError | None = None
-        for binding, _key in self._candidates((primary, *getattr(primary, "fallbacks", ()))):
+        candidates, _ = self._candidates((primary, *getattr(primary, "fallbacks", ())))
+        for binding, _key in candidates:
             try:
                 resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, binding)
                 await validate(TaskAttempt(*resolved))
