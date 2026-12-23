@@ -19,7 +19,7 @@ from core.skills._history import (
     existing_package,
     file_state,
 )
-from core.skills._packages import is_redirect
+from core.skills._packages import excluded, is_redirect
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
 from core.skills.skill_validator import (
     FRONT_MATTER_DELIMITER,
@@ -146,7 +146,11 @@ def _normalized_support_path(relative_path: str) -> str:
     raw = PurePosixPath(relative_path.replace("\\", "/"))
     # On Windows a part with a colon is a drive prefix ("C:.." joins as the
     # parent folder) or an NTFS stream, never a plain file or folder name.
-    if raw.is_absolute() or any(part in {"", ".", ".."} or ":" in part for part in raw.parts):
+    if (
+        raw.is_absolute()
+        or any(part in {"", ".", ".."} or ":" in part for part in raw.parts)
+        or excluded(raw.as_posix())
+    ):
         raise SkillAuthoringError(f"Illegal support file path: {relative_path}")
     if len(raw.parts) < 2 or raw.parts[0] not in RESOURCE_DIRECTORIES:
         allowed = " or ".join(f"{name}/" for name in RESOURCE_DIRECTORIES)

@@ -289,6 +289,12 @@ function parseCronWeekdays(value) {
     if (last > 7 || last < first) {
       return null;
     }
+    // croniter expands an explicit equal-ended range (1-1) to the whole
+    // week. A single number (1) still selects only that weekday.
+    if (range[2] !== undefined && first === last) {
+      for (const day of CRON_WEEKDAYS) days.add(day);
+      continue;
+    }
     for (let day = first; day <= last; day += 1) {
       days.add(day % 7);
     }

@@ -548,6 +548,39 @@ def list_summaries(
     return lambda: [_summary(row, selected_keys) for row in rows]
 
 
+def _parent_filter_sql(
+    connection: sqlite3.Connection, parent: SessionAddress | None
+) -> tuple[str, tuple[Any, ...]]:
+    """Restrict both activity and pin orders to the current Parent generation."""
+    if parent is None:
+        return "", ()
+    generation = _store_values._require_live(connection, parent)["generation_id"]
+    return (
+        " AND s.subagent_parent_agent_id = ? AND s.subagent_parent_session_id = ?"
+        " AND s.subagent_parent_project_id IS ?"
+        " AND (COALESCE(s.subagent_parent_generation_id, '') = ''"
+        " OR s.subagent_parent_generation_id = ?)",
+        (parent.agent_id, parent.session_id, parent.project_id, generation),
+    )
+
+
+def _visibility_sql(filters: SessionListFilters) -> tuple[str, list[Any]]:
+    return _store_values._session_list_visibility_sql(
+        include_subagents=filters.include_subagents,
+        include_memory_reflections=filters.include_memory_reflections,
+        include_skill_reflections=filters.include_skill_reflections,
+        include_cron=filters.include_cron,
+        include_channels=filters.include_channels,
+    )
+
+
+def _counted_sql(visibility_sql: str, filters: SessionListFilters) -> str:
+    """Match a single Session in either list order, within the selected scope."""
+    if filters.split_pinned:
+        return f"({visibility_sql}) OR ({_pinned_sql()})"
+    return visibility_sql
+
+
 def list_summaries_page(
     connection: sqlite3.Connection,
     scopes: Sequence[tuple[str | None, str]] | None,
@@ -582,26 +615,10 @@ def list_summaries_page(
             "(+s.project_id, +s.agent_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"
         )
         scope_params.append(json.dumps(normalized_scopes))
-    visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
-        include_subagents=filters.include_subagents,
-        include_memory_reflections=filters.include_memory_reflections,
-        include_skill_reflections=filters.include_skill_reflections,
-        include_cron=filters.include_cron,
-        include_channels=filters.include_channels,
-    )
-    live_scope_sql = f"s.state = 'live' AND {scope_sql}"
-    if filters.parent is not None:
-        parent = filters.parent
-        parent_state = _store_values._require_live(connection, parent)
-        live_scope_sql += (
-            " AND s.subagent_parent_agent_id = ? AND s.subagent_parent_session_id = ?"
-            " AND s.subagent_parent_project_id IS ?"
-            " AND (COALESCE(s.subagent_parent_generation_id, '') = ''"
-            " OR s.subagent_parent_generation_id = ?)"
-        )
-        scope_params.extend(
-            (parent.agent_id, parent.session_id, parent.project_id, parent_state["generation_id"])
-        )
+    visibility_sql, visibility_params = _visibility_sql(filters)
+    parent_sql, parent_params = _parent_filter_sql(connection, filters.parent)
+    live_scope_sql = f"s.state = 'live' AND {scope_sql}{parent_sql}"
+    scope_params.extend(parent_params)
     rows, total, has_more = _ordered_page(
         connection,
         f"{live_scope_sql} AND {visibility_sql}{_unpinned_sql(filters)}",
@@ -626,9 +643,7 @@ def list_summaries_page(
         required_scope = _store_values._scope(required_address)
         if scopes is None or (required_scope[0], required_scope[1]) in normalized_scopes:
             # Count a selected Session once even if it is hidden from both lists.
-            counted_sql = visibility_sql
-            if filters.split_pinned:
-                counted_sql = f"({visibility_sql}) OR ({_pinned_sql()})"
+            counted_sql = _counted_sql(visibility_sql, filters)
             required_row = connection.execute(
                 f"SELECT {_store_values._SESSION_LIST_COLUMNS}, "
                 f"CASE WHEN {live_scope_sql} AND ({counted_sql}) THEN 1 ELSE 0 END AS counted "
@@ -766,19 +781,15 @@ def list_project_groups(
     """
     _list_page_check(limit)
     group_sql, listed_sql, group_params = _project_group_sql(grouping)
-    visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
-        include_subagents=filters.include_subagents,
-        include_memory_reflections=filters.include_memory_reflections,
-        include_skill_reflections=filters.include_skill_reflections,
-        include_cron=filters.include_cron,
-        include_channels=filters.include_channels,
-    )
-    projects_param, excluded_param = group_params
+    visibility_sql, visibility_params = _visibility_sql(filters)
+    parent_sql, parent_params = _parent_filter_sql(connection, filters.parent)
+    listed_sql += parent_sql
+    group_params.extend(parent_params)
     rows = _grouped_page_rows(
         connection,
         group_sql,
         f"{listed_sql} AND {visibility_sql}{_unpinned_sql(filters)}",
-        (projects_param, excluded_param, *visibility_params),
+        (*group_params, *visibility_params),
         order_column="last_activity_at",
         limit=limit,
     )
@@ -788,7 +799,7 @@ def list_project_groups(
             connection,
             group_sql,
             f"{listed_sql} AND {_pinned_sql()}",
-            (projects_param, excluded_param),
+            group_params,
             order_column="pinned_at",
             limit=_PINNED_READ_LIMIT,
         )
@@ -846,13 +857,10 @@ def list_project_page(
     else:
         where = f"{listed_sql} AND {group_sql} = ''"
         params = [group_params[1], group_params[0]]
-    visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
-        include_subagents=filters.include_subagents,
-        include_memory_reflections=filters.include_memory_reflections,
-        include_skill_reflections=filters.include_skill_reflections,
-        include_cron=filters.include_cron,
-        include_channels=filters.include_channels,
-    )
+    visibility_sql, visibility_params = _visibility_sql(filters)
+    parent_sql, parent_params = _parent_filter_sql(connection, filters.parent)
+    where += parent_sql
+    params.extend(parent_params)
     rows, total, has_more = _ordered_page(
         connection,
         f"{where} AND {visibility_sql}{_unpinned_sql(filters)}",
@@ -926,14 +934,10 @@ def summary(
     where = "s.state = 'live' AND s.project_id = ? AND s.agent_id = ? AND s.session_id = ?"
     params: list[Any] = list(_store_values._scope(address))
     if filters is not None:
-        visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
-            include_subagents=filters.include_subagents,
-            include_memory_reflections=filters.include_memory_reflections,
-            include_skill_reflections=filters.include_skill_reflections,
-            include_cron=filters.include_cron,
-            include_channels=filters.include_channels,
-        )
-        where += f" AND {visibility_sql}"
+        visibility_sql, visibility_params = _visibility_sql(filters)
+        parent_sql, parent_params = _parent_filter_sql(connection, filters.parent)
+        where += f"{parent_sql} AND ({_counted_sql(visibility_sql, filters)})"
+        params.extend(parent_params)
         params.extend(visibility_params)
     row = connection.execute(
         f"SELECT {_store_values._SESSION_LIST_COLUMNS}{metadata_columns} {_LIST_FROM} "

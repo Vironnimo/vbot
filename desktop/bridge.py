@@ -27,6 +27,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
 from desktop.page_permissions import CONNECTION_SCREEN_ONLY, PageActionDeclined, PagePermissions
@@ -616,19 +617,27 @@ class DesktopBridge:
         return entry.to_bridge()
 
     def removeServer(self, host: str, port: Any) -> dict[str, bool]:  # noqa: N802
-        """Forget a remembered server and its sign-in, reporting whether one was removed.
+        """Forget a remembered server, its sign-in and its computer sharing grants.
 
         Another server's page asks the user first (``declined`` otherwise).
         """
         controller = self._require_connection()
         port = _coerce_port(port)
-        display = _display(host, port)
+        try:
+            address = parse_server_address(host, port)
+        except ValueError:
+            return {"removed": False}
         with self._connection_lock:
-            if display is not None:
-                if not controller.is_remembered(host, port):
-                    return {"removed": False}
-                self._permissions.remove_server(display)
-            removed = controller.remove_server(host, port)
+            if not controller.is_remembered(host, port):
+                return {"removed": False}
+            self._permissions.remove_server(address.display)
+            guard = (
+                self._computer_sharing.removing_server(address.origin, self._confirm)
+                if self._computer_sharing is not None
+                else nullcontext()
+            )
+            with guard:
+                removed = controller.remove_server(host, port)
         return {"removed": removed}
 
     def selectServer(self, host: str, port: Any) -> dict[str, Any]:  # noqa: N802

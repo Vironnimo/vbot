@@ -11,6 +11,7 @@ import pytest
 
 from desktop import servers as desktop_servers
 from desktop import settings as desktop_settings
+from desktop.server_address import parse_server_address
 from desktop.servers import ServerEntry
 from tests.desktop.server_test_support import CLOUD_ENTRY, _settings, _stored
 
@@ -215,12 +216,24 @@ def test_remove_server_forgets_the_target_and_a_last_used_pointing_at_it(
     servers: list[dict[str, Any]],
     last_used_after: dict[str, Any] | None,
 ) -> None:
+    origins = {
+        "http://pi.lan:9000",
+        "http://ghost.lan:1234",
+        "https://vbot.example.com",
+        "http://vbot.example.com:443",
+    }
+    sharing = {
+        "name": "Laptop",
+        "servers": {url: {"terminal": True, "computer_use": True} for url in origins},
+        "capability_sources": {url: {"terminal": "builtin"} for url in origins},
+    }
     saved: dict[str, Any] = {
+        "computer_sharing": sharing,
         "servers": [
             {"host": "pi.lan", "port": 9000},
             {"host": "other.lan", "port": 8420},
             CLOUD_ENTRY,
-        ]
+        ],
     }
     if last_used is not None:
         saved["last_used"] = last_used
@@ -240,6 +253,11 @@ def test_remove_server_forgets_the_target_and_a_last_used_pointing_at_it(
     stored = _stored(settings_file)
     assert stored["servers"] == servers
     assert stored.get("last_used") == last_used_after
+    if removed:
+        origin = parse_server_address(host, port).origin
+        for section in ("servers", "capability_sources"):
+            del saved["computer_sharing"][section][origin]
+    assert stored["computer_sharing"] == sharing
     assert persisted == ([stored] if removed else [])
 
 

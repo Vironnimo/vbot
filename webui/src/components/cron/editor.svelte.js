@@ -520,8 +520,12 @@ export function createCronEditor(context) {
       if (creating && savedJob) {
         selectJobNow(savedJob);
       } else if (savedJob) {
+        const savedForm = createCronFormValues(
+          savedJob,
+          context.viewState.systemTimezone,
+        );
         formBaseline = cronFormFingerprint({
-          ...createCronFormValues(savedJob, context.viewState.systemTimezone),
+          ...savedForm,
           ...applySavedCronSession(
             formValues,
             submitted,
@@ -531,6 +535,15 @@ export function createCronEditor(context) {
         });
         if (!cronRepeatChanged(formValues, submitted))
           formValues.repeat = savedValues.repeat;
+        // A Once time in a DST gap comes back shifted forward. Adopt that
+        // clock unless it was edited again while the save was in flight.
+        if (
+          savedForm.schedule_type === CRON_SCHEDULE_TYPE_ONCE &&
+          formValues.run_at === submitted.run_at
+        )
+          formValues.run_at = savedForm.run_at;
+        formValues.original_run_at = savedForm.original_run_at;
+        formValues.system_timezone = savedForm.system_timezone;
         formValues.original_run_overrides = savedJob.run_overrides ?? {};
         formValues.original_permission_rules =
           savedJob.permission_rules ?? null;

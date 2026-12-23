@@ -222,7 +222,7 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
         elif variant == "v2":
             db.executescript(
                 "CREATE TABLE session_v2 (id TEXT, title TEXT); "
-                "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, "
+                "CREATE TABLE session_message (id TEXT, session_id TEXT COLLATE NOCASE, type TEXT, "
                 "seq INTEGER, time_created INTEGER, data TEXT); "
                 "CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, data TEXT);"
             )
@@ -231,22 +231,28 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 "INSERT INTO session_message VALUES ('m','s','user',1,1700000000000,?)",
                 (json.dumps({"text": "hello"}),),
             )
+            db.execute(
+                "INSERT INTO session_message VALUES ('n','S','user',2,1700000000001,?)",
+                (json.dumps({"text": "other Session"}),),
+            )
         elif variant == "v1":
             db.executescript(
                 "CREATE TABLE session (id TEXT, title TEXT); "
                 "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT); "
-                "CREATE TABLE part (id TEXT, message_id TEXT, data TEXT); "
+                "CREATE TABLE part (id TEXT, message_id TEXT COLLATE NOCASE, data TEXT); "
                 "INSERT INTO session VALUES ('s','title');"
             )
             db.execute("INSERT INTO message VALUES ('m','s',1700000000000,?)", ('{"role":"user"}',))
             db.execute("INSERT INTO part VALUES ('p','m',?)", ('{"type":"text","text":"hello"}',))
+            db.execute("INSERT INTO part VALUES ('q','M',?)", ('{"type":"text","text":"other"}',))
         else:
             db.executescript(
                 "CREATE TABLE session_windows (id INTEGER PRIMARY KEY, session_id TEXT, "
                 "display_name TEXT); "
-                "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT); "
+                "CREATE TABLE transcript_events (session_id TEXT COLLATE NOCASE, seq INTEGER, "
+                "event_json TEXT); "
                 "CREATE TABLE session_transcript_active_events "
-                "(session_id TEXT, event_seq INTEGER, active_position INTEGER);"
+                "(session_id TEXT COLLATE NOCASE, event_seq INTEGER, active_position INTEGER);"
             )
             db.execute(
                 "INSERT INTO session_windows (session_id, display_name) "
@@ -256,7 +262,8 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 "INSERT INTO transcript_events VALUES ('s',1,?)",
                 (json.dumps({"type": "message", "message": {"role": "user", "content": "hello"}}),),
             )
-            db.execute("INSERT INTO session_transcript_active_events VALUES ('s',1,0)")
+            db.execute("INSERT INTO transcript_events VALUES ('S',1,NULL)")
+            db.execute("INSERT INTO session_transcript_active_events VALUES ('s',1,0), ('S',1,0)")
     before = path.read_bytes()
     reader = ExternalHistory()
     page = reader.list(source, path=str(path))
@@ -264,6 +271,8 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
     session = reader.read(source, "s", path=str(path))
     entry = session.entries[0]
     assert entry.content == "hello"
+    if source != "hermes":
+        assert len(session.entries) == 1
     if source == "hermes":
         assert page["warnings"] and page["items"][0]["entry_count"] is None
         json.dumps(page, allow_nan=False).encode("utf-8")
@@ -285,6 +294,34 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             db.execute("DROP TABLE session_part" if variant == "v2" else "DROP TABLE part")
         with pytest.raises(ExternalHistoryError, match="Unsupported opencode database schema"):
             reader.read(source, "s", path=str(path))
+
+
+def test_sqlite_sessions_require_exact_unique_ids(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(
+            "CREATE TABLE sessions (id COLLATE NOCASE, title TEXT); "
+            "CREATE TABLE messages (id INTEGER, session_id INTEGER COLLATE NOCASE, role TEXT, "
+            "content TEXT); "
+            "INSERT INTO sessions VALUES ('S','first'), ('s','second'), (1,'numeric'), "
+            "('','empty'), ('d','duplicate'), ('d','duplicate'); "
+            "INSERT INTO messages VALUES (1,'S','user','first turn'), "
+            "(2,'s','user','second turn'), (3,1,'user','numeric turn'), "
+            "(4,'d','user','ambiguous turn');"
+        )
+    reader = ExternalHistory()
+    page = reader.list("hermes", path=str(path))
+    assert page["warnings"]
+    assert {item["id"] for item in page["items"]} == {"S", "s", "1"}
+    for item in page["items"]:
+        session = reader.read("hermes", item["id"], path=str(path))
+        assert session.title == item["title"]
+        assert [entry.content for entry in session.entries] == [item["title"] + " turn"]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO sessions VALUES ('01','no messages')")
+    for invalid in ("d", "01", ""):
+        with pytest.raises(ExternalHistoryError):
+            reader.read("hermes", invalid, path=str(path))
 
 
 @pytest.mark.parametrize("missing", ["payload", "row", "damaged_compressed_payload", "message"])
@@ -809,7 +846,12 @@ def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> No
     path = tmp_path / "source.json"
     payload: dict[str, Any] = {
         "session": {"id": "s"},
-        "messages": [{"role": "user", "content": "hello"}],
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "reply", "timestamp": True},
+            {"role": "user", "content": "again", "timestamp": "2026-12-01T12:00:00+01:72"},
+            {"role": "assistant", "content": "done", "timestamp": "2026-12-01T12:00:00z"},
+        ],
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
     reader = ExternalHistory()
@@ -817,6 +859,8 @@ def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> No
     os.utime(path, (1700000000, 1700000000))
     second = reader.read("hermes", "s", path=str(path))
     assert first.entries[0].timestamp != second.entries[0].timestamp
+    assert all(entry.timestamp == "2023-11-14T22:13:20.000000Z" for entry in second.entries[:3])
+    assert second.updated_at == first.updated_at == "2026-12-01T12:00:00.000000Z"
     assert import_metadata(first)["digest"] == import_metadata(second)["digest"]
     payload["messages"][0]["content"] = "changed"
     path.write_text(json.dumps(payload), encoding="utf-8")

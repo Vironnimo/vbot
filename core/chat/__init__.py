@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         reply_surface_from_note,
     )
     from core.chat._output_speed import output_measurements
+    from core.chat._plan_followup import is_compaction_plan_note
     from core.chat._run_permissions import SessionPermissions, session_permissions
     from core.chat._run_state import (
         ChatLoopDependencies,
@@ -88,6 +89,7 @@ _EXPORT_MODULES = {
     "RequestState": "core.chat._run_state",
     "compaction_projection_without_active_skills": "core.chat._message_history",
     "effective_compaction_messages": "core.chat._message_history",
+    "is_compaction_plan_note": "core.chat._plan_followup",
     "latest_compaction_checkpoint": "core.chat._message_history",
     "project_compaction_messages": "core.chat._message_history",
     "checkpoint_ordinal": "core.chat._message_history",
@@ -146,6 +148,7 @@ __all__ = [
     "RequestState",
     "compaction_projection_without_active_skills",
     "effective_compaction_messages",
+    "is_compaction_plan_note",
     "latest_compaction_checkpoint",
     "project_compaction_messages",
     "checkpoint_ordinal",

@@ -381,6 +381,11 @@ async def test_calls_are_scoped_deduplicated_and_shutdown_stops_native_programs(
             with pytest.raises(SharingError) as declined:
                 sharing.update({"terminal": False}, expected_server=url, confirm=confirm)
             assert declined.value.error_code == "declined"
+            with (
+                pytest.raises(SharingError, match="Terminal sharing stays on"),
+                sharing.removing_server(url.rstrip("/"), confirm),
+            ):
+                pytest.fail("A running Terminal needs consent before removal")
         assert asked and asked[0].startswith("1 local terminal(s) are still running")
         assert sharing.status()["capabilities"]["terminal"] is True
         assert sharing.prepare_restart() is False

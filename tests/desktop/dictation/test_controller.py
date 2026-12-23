@@ -683,8 +683,11 @@ def test_dictation_learns_a_proxy_limit_and_only_transcribes_each_sample_once(
     add = PieceCutter.add
 
     def process_after_stop(cutter: PieceCutter, pcm: bytes, rate: int, seconds: float) -> Any:
-        # Hold the consumer while the microphone finishes delivering the script.
-        assert rig.controller._take.finish_requested.wait(5)
+        # The worker can reach the cutter before the shortcut thread has
+        # published the take. Let that thread finish startup and handle Stop.
+        with rig.controller._lock:
+            take = rig.controller._take
+        assert take is not None and take.finish_requested.wait(5)
         return add(cutter, pcm, rate, seconds)
 
     monkeypatch.setattr(PieceCutter, "add", process_after_stop)

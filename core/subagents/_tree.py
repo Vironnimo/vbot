@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -204,7 +204,7 @@ class SubAgentTreeControl:
                     address,
                     reason=reason,
                     initiator=initiator,
-                    silence_root=False,
+                    silence_root=None,
                     clear_root_queue=False,
                 )
             )
@@ -466,7 +466,7 @@ class SubAgentTreeControl:
                     address,
                     reason=PARENT_AGENT_CANCEL_REASON,
                     initiator=f"parent_run:{context.run_id}",
-                    silence_root=subagent.parent_id is None,
+                    silence_root=link if subagent.parent_id is None else None,
                     clear_root_queue=True,
                 )
             )
@@ -485,7 +485,7 @@ class SubAgentTreeControl:
         *,
         reason: str,
         initiator: str,
-        silence_root: bool,
+        silence_root: SubAgentLink | None,
         clear_root_queue: bool,
     ) -> int:
         """Cancel a complete admitted tree before awaiting any of its cleanup.
@@ -498,16 +498,26 @@ class SubAgentTreeControl:
         commands = self._runtime.command_manager
         stopped = 0
         runs: list[Run] = []
-        silenced_runs: list[Run] = []
+        handoffs: list[tuple[str, str]] = []
+        failures: list[Exception | asyncio.CancelledError] = []
+
+        @contextmanager
+        def cleanup_step() -> Iterator[None]:
+            # A failed resource must not prevent cleanup of the rest of the tree.
+            try:
+                yield
+            except (Exception, asyncio.CancelledError) as error:
+                failures.append(error)
+
         # A child start already in flight must finish before the tree is read.
         # Cancel every captured Run while admissions are still excluded, so a
         # descendant cannot create or resume work during another Run's cleanup.
         async with self._admission_lock:
             below = await sessions.run_async(descendants, sessions, root, strict=True)
             addresses = [root, *(link.session for link in below)]
-            silenced_addresses = {
-                address for address in addresses if address != root or silence_root
-            }
+            silenced_generations = {link.session: link.generation_id for link in below}
+            if silence_root is not None:
+                silenced_generations[root] = silence_root.generation_id
             stopped += await manager.clear_queued_many(
                 [address for address in addresses if address != root or clear_root_queue]
             )
@@ -515,9 +525,19 @@ class SubAgentTreeControl:
                 followed_address = SessionAddress(
                     followed.project_id, followed.agent_id, followed.session_id
                 )
-                if followed_address in silenced_addresses and self._forwarding.silence(followed.id):
-                    silenced_runs.append(followed)
-                    stopped += followed.status != RunStatus.RUNNING
+                if followed_address not in silenced_generations or not self._forwarding.silence(
+                    followed.id
+                ):
+                    continue
+                stopped += followed.status != RunStatus.RUNNING
+                # Admission can omit the generation check. The captured link still
+                # identifies the exact Session whose pending answer must be retired.
+                generation = (
+                    followed.expected_session_generation_id
+                    or silenced_generations[followed_address]
+                )
+                if generation and followed.execution_owner is None:
+                    handoffs.append((generation, followed.id))
             for address in addresses:
                 run = manager.active_run(
                     agent_id=address.agent_id,
@@ -525,51 +545,41 @@ class SubAgentTreeControl:
                     project_id=address.project_id,
                 )
                 if run is not None:
-                    if (address != root or silence_root) and self._forwarding.silence(run.id):
-                        silenced_runs.append(run)
                     run.request_cancel(reason=reason, initiator=initiator)
                     runs.append(run)
                     stopped += 1
             # Mark held wakes and cancel their pending admission while the
             # captured tree is still stable; await settlement outside its lock.
-            wake_cleanup = self._suppress_wakes(addresses, reason, initiator)
+            wake_cleanup = None
+            with cleanup_step():
+                wake_cleanup = self._suppress_wakes(addresses, reason, initiator)
 
-        async def cleanup() -> int:
-            # Cleanup can wait on other work; never hold the admission lock here.
-            # One failed resource must not leave the rest of the captured tree running.
-            closed = await wake_cleanup
-            failures: list[Exception] = []
-            if terminals is not None:
-                owners = [
-                    TerminalOwner(address.project_id, address.agent_id, address.session_id)
-                    for address in addresses
-                ]
-                try:
-                    closed += await terminals.close_scopes(owners)
-                except Exception as error:
-                    failures.append(error)
+        # Cleanup can wait on other work; never hold the admission lock here.
+        if wake_cleanup is not None:
+            with cleanup_step():
+                stopped += await wake_cleanup
+        if terminals is not None:
+            owners = [
+                TerminalOwner(address.project_id, address.agent_id, address.session_id)
+                for address in addresses
+            ]
+            with cleanup_step():
+                stopped += await terminals.close_scopes(owners)
+        if commands is not None:
             for address in addresses:
-                if commands is not None:
-                    # Commands still inside their call end with the cancelled Run;
-                    # only background ones count as work of their own.
-                    closed += sum(
+                # Commands still inside their call end with the cancelled Run;
+                # only background ones count as work of their own.
+                with cleanup_step():
+                    stopped += sum(
                         1 for report in commands.commands([address]) if not report.finished
                     )
-                    try:
-                        await commands.close_scope(address)
-                    except Exception as error:
-                        failures.append(error)
-            if runs:
-                await asyncio.gather(*(_run_end(run) for run in runs))
-            for silenced in silenced_runs:
-                if silenced.expected_session_generation_id and silenced.execution_owner is None:
-                    await sessions.run_async(
-                        sessions.discard_subagent_answer,
-                        silenced.expected_session_generation_id,
-                        silenced.id,
-                    )
-            if failures:
-                raise failures[0]
-            return closed
-
-        return stopped + await cleanup()
+                with cleanup_step():
+                    await commands.close_scope(address)
+        if runs:
+            await asyncio.gather(*(_run_end(run) for run in runs))
+        for generation, run_id in handoffs:
+            with cleanup_step():
+                await sessions.run_async(sessions.discard_subagent_answer, generation, run_id)
+        if failures:
+            raise failures[0]
+        return stopped

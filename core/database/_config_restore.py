@@ -21,6 +21,7 @@ import hashlib
 import logging
 import os
 import stat
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ from core.database.config_backups import (
     _capture_config_backup_locked,
     _current_files,
     _data_path,
+    _is_damaged,
     _object_path,
     _write_reservation,
     config_backup_root,
@@ -58,6 +60,7 @@ from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import is_link_status, stat_or_none
 
 _LOGGER = logging.getLogger("vbot.database")
+_DAMAGED = "it is damaged in this backup; choose an earlier backup"
 
 #: The maintenance operation a configuration restore holds, followed by the backup id.
 CONFIG_RESTORE_OPERATION = "config restore"
@@ -171,6 +174,9 @@ def _restore_config_backup_locked(
     unchanged: list[str] = []
     skipped: dict[str, str] = {}
     names = RestorePathNames()
+    # Missing files have no on-disk spelling to check. A backup from a case-sensitive
+    # system may name the same Windows destination twice.
+    missing = Counter(os.path.normcase(path) for path in selected if path not in current)
     for path in selected:
         item = backup.files.get(path)
         if item is None:
@@ -178,6 +184,8 @@ def _restore_config_backup_locked(
         live = current.get(path)
         same = item.matches(live)
         problem = _restore_problem(data_dir, item, names=names, replace=not same)
+        if problem is None and live is None and missing[os.path.normcase(path)] > 1:
+            problem = "another selected file has the same destination on this platform"
         if (
             problem is None
             and not explicit
@@ -185,14 +193,20 @@ def _restore_config_backup_locked(
             and json_documents.is_kept_by_restores(path)
         ):
             problem = _KEPT_BY_FULL_RESTORE
+        content = None
+        if problem is None and not same:
+            content = _verified_object(root, backup_id, item)
+            # The decoder limits when this backup was captured may have been higher.
+            if _is_damaged(path, content):
+                problem = _DAMAGED
         if problem is not None:
             if explicit:
                 raise ValueError(f"{path} cannot be restored: {problem}")
             skipped[path] = problem
-        elif same:
+        elif content is None:
             unchanged.append(path)
         else:
-            restored[path] = (_verified_object(root, backup_id, item), item)
+            restored[path] = (content, item)
     plan = ConfigRestore(
         backup_id=backup_id,
         restored=tuple(restored),
@@ -319,7 +333,7 @@ def _restore_problem(
     data_dir: Path, item: ConfigFile, *, names: RestorePathNames, replace: bool
 ) -> str | None:
     if item.damaged:
-        return "it is damaged in this backup; choose an earlier backup"
+        return _DAMAGED
     # A backup reads only regular files reached through real directories
     # (``matching_data_paths``), so a restore writes nothing through a link
     # either: the before-restore backup could not hold what it would replace.

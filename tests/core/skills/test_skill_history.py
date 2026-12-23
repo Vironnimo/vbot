@@ -1283,11 +1283,21 @@ def test_revert_moves_skills_between_the_home_and_the_archive_and_flips_pins(
     (alias / "SKILL.md").unlink()
     alias.rmdir()
 
-    service.revert(root, [int(deleted.revision or 0)], writer=HUMAN_WRITER)
+    [restored] = service.revert(root, [int(deleted.revision or 0)], writer=HUMAN_WRITER)
 
     record = service.record(root, "demo")
     assert record is not None and (record.origin, record.pinned) == ("agent", False)
     assert service.archived(root) == []
+    # Reverting the restore needs the same archive slot. A non-package entry
+    # there must not strand the whole home behind a pending revert.
+    deleted.path.write_bytes(b"outside")
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(SkillAuthoringError):
+            attempt(root, [restored.id], writer=HUMAN_WRITER)
+    assert deleted.path.read_bytes() == b"outside"
+    assert not (root.parent / "skill-revert.json").exists()
+    deleted.path.unlink()
+
     # Undoing the creation would discard every later change, so it names the first.
     with pytest.raises(SkillRevertConflictError) as conflict:
         service.revert(root, [1], writer=HUMAN_WRITER)

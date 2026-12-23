@@ -376,15 +376,12 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
     archived: dict[str, bool] = {}
     archived_names: dict[str, str] = {}
 
-    def available(archive_id: str) -> bool:
+    def has_archive(archive_id: str) -> bool:
         if archive_id not in archived:
-            package = archive_root / archive_id
-            try:
-                archived[archive_id] = (
-                    not is_redirect(archive_root) and not is_redirect(package) and package.is_dir()
-                )
-            except OSError:
-                archived[archive_id] = False
+            # The same path can be a source or a destination. Only a missing
+            # entry is free; reject other entries before recording an intent.
+            _identity(archive_root)
+            archived[archive_id] = _identity(archive_root / archive_id) is not None
         return archived[archive_id]
 
     for step in steps:
@@ -393,7 +390,7 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
         destination = root / package_name
         if step.action == "restore":
             assert step.archive_id is not None
-            if not available(step.archive_id):
+            if not has_archive(step.archive_id):
                 raise RevertError(
                     f"Revision {target.id} cannot be reverted: the archived package of "
                     f"Skill '{step.skill}' was permanently deleted."
@@ -421,7 +418,7 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
                 "in this home."
             )
         if step.action == "archive":
-            if step.archive_id is not None and available(step.archive_id):
+            if step.archive_id is not None and has_archive(step.archive_id):
                 raise RevertError(
                     f"Revision {target.id} cannot be reverted: archive {step.archive_id} is in use."
                 )

@@ -298,6 +298,7 @@ def test_split_list_shows_pins_apart_from_its_activity_pages(manager) -> None:
     # Pins reach past the filters, in pin order, and their page rows leave the activity order.
     pinned_ids = ["pinned-cron", "pinned-in-project", "pinned-second", "pinned-first"]
     assert [summary["id"] for summary in first.pinned] == pinned_ids
+    assert manager.summary(_address("coder", "pinned-cron"), filters=filters) == first.pinned[0]
     assert first.pinned[0]["pinned_at"] == "2026-08-02T12:03:00+00:00"
     assert [summary["id"] for summary in first.sessions] == ["new", "middle"]
     assert first.total_count == 7
@@ -852,6 +853,17 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     assert manager.subagent_children(parent) == [second, first]
     assert manager.subagent_children(project_parent) == [in_project]
     assert manager.subagent_children(_address("parent", "childless")) == []
+    manager.set_pinned(second, True)
+    manager.set_pinned(in_project, True)
+    filters = SessionListFilters(parent=parent, split_pinned=True)
+    grouping = SessionProjectGrouping(())
+    children = manager.list_summaries_page(None, limit=2, filters=filters)
+    assert children.total_count == 2
+    assert [row["id"] for row in children.sessions] == [first.session_id]
+    assert [row["id"] for row in children.pinned] == [second.session_id]
+    assert manager.list_project_groups(grouping, limit=2, filters=filters)[None] == children
+    assert manager.list_project_page(grouping, None, limit=2, filters=filters) == children
+    assert manager.summary(in_project, filters=filters) is None
     assert manager.subagent_session("sa_a") == first
     assert manager.subagent_session("sa_p") == in_project
     assert manager.subagent_session("sa_gone") is None
@@ -892,6 +904,8 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     assert manager.subagent_link_metadata(first) is None
     manager.get_or_create(parent)
     assert manager.subagent_children(parent) == []
+    assert manager.list_project_groups(grouping, limit=2, filters=filters)[None].total_count == 0
+    assert manager.summary(second, filters=filters) is None
     assert manager.subagent_link_metadata(first) is None
     assert manager.subagent_child_links([parent], strict=True) == {}
     assert manager.subagent_links_metadata([first, second]) == {}

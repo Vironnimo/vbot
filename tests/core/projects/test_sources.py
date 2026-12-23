@@ -515,11 +515,17 @@ def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     write(repo, ".github/agents/inspector.agent.md", "Inspect the code.")
     sources.append(SourceSelection("copilot.agents"))
     write(repo, "opencode.json", '{"agent":{"plan":{"model":"anthropic/x"}}}')
-    result = scan_project(repo, sources=sources)
+    result = scan_project(
+        repo,
+        sources=sources,
+        source_path=lambda path: f"/checkout/{path.relative_to(repo).as_posix()}",
+    )
     assert [agent.agent_id for agent in result.team] == ["builder", "inspector", "reviewer"]
     assert result.team[2].source == "claude"
     assert result.shadowed[0].source == "opencode"
-    assert result.report.findings_of(FindingType.SLUG_COLLISION)
+    [collision] = result.report.findings_of(FindingType.SLUG_COLLISION)
+    assert "/checkout/.claude/agents/reviewer.md" in collision.detail
+    assert repo.as_posix() not in collision.detail
     write(repo, ".cursor/agents/reviewer.md", "---\nname: reviewer\n---\nCursor.")
     refreshed = refresh_sources(sources, detect_sources(repo))
     assert next(item for item in refreshed if item.id == "cursor.agents").enabled is False
@@ -666,6 +672,15 @@ def test_selected_profile_reloads_inherited_rules_and_only_its_definition(
     assert reloaded.body == "After."
     assert set(profile_tool_access(reloaded, tuple(ALL_TOOLS)).allowed) == NO_SHELL
     assert set(reads) == expected_reads
+    if source == "claude":
+        config.write_text('{"permissions":{"defaultMode":["plan"]}}', encoding="utf-8")
+        invalid = read_profile(repo, sources, "reviewer", selected=selected)
+        assert invalid is not None and invalid.unavailable_reason
+        write(repo, ".cursor/agents/healthy.md", "---\nname: healthy\n---\nHealthy.")
+        scan = scan_project(repo, sources=[*sources, SourceSelection("cursor.agents")])
+        assert {member.agent_id for member in scan.team if not member.unavailable_reason} == {
+            "healthy"
+        }
     if source == "codex":
         assert reloaded.description == "Selected role"
         # A missing file with a current role declaration is still a broken role.
@@ -844,6 +859,9 @@ def test_legacy_anchor_preserves_unknown_fields_overrides_and_sessions(
         assert [
             agent.agent_id for agent in scan_project(repo, sources=loaded.sources).team
         ] == legacy_team
+        absent = scan_project(repo, sources=loaded.sources, detected=[])
+        for selection, row in zip(loaded.sources, absent.sources, strict=True):
+            assert row.get("agent_paths") == selection.to_dict().get("agent_paths")
         assert loaded.overrides == stored["overrides"]
         projects.update("repo", display_name="Renamed")
         saved = json.loads(path.read_text(encoding="utf-8"))

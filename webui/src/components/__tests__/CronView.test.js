@@ -1593,6 +1593,50 @@ describe('CronView', () => {
     });
   });
 
+  it('adopts a Once time shifted out of a DST gap without losing a newer edit', async () => {
+    let job = cronJob({
+      schedule_type: 'once',
+      cron_expression: null,
+      run_at: '2027-03-28T00:30:00+00:00',
+      remaining_runs: 1,
+    });
+    listCronJobsMock.mockImplementation(async () => ({
+      jobs: [job],
+      system_timezone: 'Europe/Berlin',
+    }));
+    mountView({
+      navigation: createStandaloneNavigation([job.id, 'settings']),
+    });
+    const id = 'cron-job-run-at-time';
+    await waitForCondition(() => document.getElementById(id));
+    const editTime = (value) => {
+      const input = inputById(id);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('blur'));
+      flushSync();
+    };
+    editTime('02:30');
+    job = { ...job, run_at: '2027-03-28T01:30:00+00:00' };
+    updateCronJobMock.mockResolvedValueOnce(job);
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => listCronJobsMock.mock.calls.length === 2);
+    expect(updateCronJobMock.mock.calls[0][0].run_at).toBe('2027-03-28T02:30');
+    expect(inputById(id).value).toContain('3:30');
+    expect(document.querySelector('.save-status button')).toBeNull();
+
+    const pending = Promise.withResolvers();
+    updateCronJobMock.mockReturnValueOnce(pending.promise);
+    editTime('02:45');
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 2);
+    editTime('04:00');
+    job = { ...job, run_at: '2027-03-28T01:45:00+00:00' };
+    pending.resolve(job);
+    await waitForCondition(() => findButtonByText(t('common.save')));
+    expect(inputById(id).value).toContain('4:00');
+  });
+
   it('names the event of an event job and saves only its timing', async () => {
     let stored = cronJob({
       id: 'job-event',

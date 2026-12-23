@@ -120,8 +120,6 @@ export function occurrenceFormValues(occurrence, systemTimeZone = 'UTC') {
   };
 }
 
-// A server-proven overlap interval can have an earlier-looking local end.
-// Keep non-time edits usable; changing either clock still requires validation.
 function clockKey(values) {
   return `${values.start_date}T${values.start_time}/${values.end_date}T${values.end_time}`;
 }
@@ -142,10 +140,6 @@ function exactSpan(source, times, zone) {
       start_clock: `${times.start_date}T${times.start_time}`,
       end_clock: `${times.end_date}T${times.end_time}`,
     },
-    ...(`${times.end_date}T${times.end_time}` <=
-    `${times.start_date}T${times.start_time}`
-      ? { _exact_span: clockKey(times) }
-      : {}),
   };
 }
 
@@ -201,13 +195,7 @@ export function eventFormProblem(
     if (values.end_date < values.start_date) {
       return 'end';
     }
-  } else if (
-    !isTime(values.start_time) ||
-    !isTime(values.end_time) ||
-    (`${values.end_date}T${values.end_time}` <=
-      `${values.start_date}T${values.start_time}` &&
-      values._exact_span !== clockKey(values))
-  ) {
+  } else if (!(spanMilliseconds(values) > 0)) {
     return 'end';
   }
   if (!repeats || values.freq === 'none') {
@@ -348,13 +336,22 @@ function spanMilliseconds(values) {
   }
   const start = clockMilliseconds(values.start_date, values.start_time);
   const end = clockMilliseconds(values.end_date, values.end_time);
-  if (values._exact_span === clockKey(values)) {
-    return (
-      Date.parse(values._source_times.end) -
-      Date.parse(values._source_times.start)
-    );
-  }
-  return start === null || end === null ? null : Math.max(end - start, 0);
+  if (start === null || end === null) return null;
+  if (end > start || !values.timezone) return Math.max(end - start, 0);
+
+  // A clock can run backwards across an overlap. Keep exact endpoints and
+  // allow an edited end in the repeated hour if it follows the start.
+  const exactStart = unchangedEndpoint(values, 'start');
+  const exactEnd = unchangedEndpoint(values, 'end');
+  const first = exactStart
+    ? Date.parse(exactStart)
+    : zoneInstant(start, values.timezone);
+  const last = exactEnd
+    ? Date.parse(exactEnd)
+    : wallTimeInstants(end, values.timezone).matches.find(
+        (instant) => instant > first,
+      );
+  return last > first ? last - first : 0;
 }
 
 function clockMilliseconds(day, time) {

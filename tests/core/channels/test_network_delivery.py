@@ -57,22 +57,47 @@ async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_mattermost_upload_and_thread(tmp_path: Path) -> None:
-    def mattermost(request: httpx.Request) -> None:
+@pytest.mark.parametrize(
+    ("endpoint", "receipt"),
+    [
+        (None, None),
+        ("/files", {"file_infos": []}),
+        ("/files", {"file_infos": [{"id": ""}]}),
+        ("/posts", {}),
+    ],
+    ids=["confirmed", "missing-upload", "blank-file-id", "unconfirmed-post"],
+)
+async def test_mattermost_upload_and_thread(
+    tmp_path: Path, endpoint: str | None, receipt: object
+) -> None:
+    def mattermost(request: httpx.Request) -> httpx.Response | None:
         assert request.headers["authorization"] == "Bearer secret-BOT"
+        if endpoint and request.url.path.endswith(endpoint):
+            return httpx.Response(201, json=receipt)
+        return None
 
     h = make_adapter(tmp_path, "mattermost", http=mattermost)
     try:
-        await h.adapter.send(
+        delivery = h.adapter.send(
             "hello", "C1", files=[FileData("note.txt", "text/plain", b"payload")], thread_id="ROOT"
         )
+        if endpoint:
+            with pytest.raises(ChannelError) as error:
+                await delivery
+            assert error.value.possibly_delivered and not error.value.retryable
+        else:
+            await delivery
+        assert b"payload" in h.requests[1].content
+        if endpoint == "/files":
+            assert not h.posted_texts()
+            return
+        assert h.posted_texts() == ["hello"]
         assert json.loads(h.requests[-1].content) == {
             "channel_id": "C1",
             "message": "hello",
             "root_id": "ROOT",
             "file_ids": ["F1"],
         }
-        assert b"payload" in h.requests[1].content
     finally:
         await h.adapter.stop()
 
@@ -116,7 +141,13 @@ async def test_chunk_retry_never_replays_delivered_text(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("start", "continuation"),
-    [(1, ""), (5, ""), (1, "\ncontinued line"), (1, "\n   continued line")],
+    [
+        (1, ""),
+        (5, ""),
+        (1, "\ncontinued line"),
+        (1, "\n   continued line"),
+        (1, "\n   1. nested\n   1. second nested"),
+    ],
 )
 async def test_mattermost_keeps_ordered_list_numbers_across_posts(
     tmp_path: Path, start: int, continuation: str

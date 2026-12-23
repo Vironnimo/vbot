@@ -40,14 +40,13 @@ from desktop.extensions import (
     NativeCapability,
 )
 from desktop.server_address import parse_server_address
-from desktop.settings import read_section, update_section
+from desktop.settings import COMPUTER_SHARING_KEY, read_section, update_section
 from desktop.wakeword.sharing import WakewordRouting
 
 if TYPE_CHECKING:
     from desktop.wakeword.controller import VoiceController
 
 logger = logging.getLogger("vbot.desktop.execution")
-SETTINGS_KEY = "computer_sharing"
 MAX_PENDING_CALLS = 64
 MAX_REMEMBERED_CALLS = 4096
 RETIREMENT_TIMEOUT = 10.0
@@ -157,7 +156,7 @@ class ComputerSharing:
         | None = None,
     ) -> None:
         self._settings_path = settings_path
-        self._settings = read_section(SETTINGS_KEY, settings_path)
+        self._settings = read_section(COMPUTER_SHARING_KEY, settings_path)
         self._identities = identities
         self._authorization = authorization
         self._voice = voice
@@ -373,6 +372,47 @@ class ComputerSharing:
         with self._lock:
             self._quiescing = False
 
+    @contextmanager
+    def removing_server(
+        self, origin: str, confirm: Callable[[str, str], bool] | None
+    ) -> Iterator[None]:
+        """Serialize removal with grant edits, including any pending native consent."""
+        with self._update_lock:
+            with self._lock:
+                active = self._origin == origin
+                self._disabling_terminal = active
+            try:
+                if active:
+                    self._confirm_stop_terminals(confirm)
+                with self._lock:
+                    try:
+                        yield
+                    finally:
+                        # The settings write can succeed even if removing the
+                        # separate sign-in fails. Refresh before admitting calls.
+                        self._settings = read_section(COMPUTER_SHARING_KEY, self._settings_path)
+                        if self._origin == origin:
+                            self._wake()
+            finally:
+                with self._lock:
+                    self._disabling_terminal = False
+
+    def _confirm_stop_terminals(self, confirm: Callable[[str, str], bool] | None) -> None:
+        count = self.active_terminals
+        if not count:
+            return
+        try:
+            allowed = confirm is not None and confirm(
+                "Stop sharing Terminal?",
+                f"{count} local terminal(s) are still running. Turning off Terminal "
+                "sharing stops their programs. Turn it off?",
+            )
+        except Exception:
+            logger.warning("The Desktop could not confirm stopping local terminals", exc_info=True)
+            allowed = False
+        if not allowed:
+            raise SharingError("declined", "Terminal sharing stays on")
+
     def update(
         self,
         changes: Any,
@@ -456,21 +496,8 @@ class ComputerSharing:
             if stopping:
                 self._disabling_terminal = True
         try:
-            count = self.active_terminals if stopping else 0
-            if count:
-                try:
-                    allowed = confirm is not None and confirm(
-                        "Stop sharing Terminal?",
-                        f"{count} local terminal(s) are still running. Turning off Terminal "
-                        "sharing stops their programs. Turn it off?",
-                    )
-                except Exception:
-                    logger.warning(
-                        "The Desktop could not confirm stopping local terminals", exc_info=True
-                    )
-                    allowed = False
-                if not allowed:
-                    raise SharingError("declined", "Terminal sharing stays on")
+            if stopping:
+                self._confirm_stop_terminals(confirm)
             if authorize is not None:
                 summaries = [
                     f"{item.label}: {item.description}" if item.description else item.label
@@ -529,7 +556,7 @@ class ComputerSharing:
                         self._identities.computer_identity(origin, create=True)
                     return settings
 
-                updated = update_section(SETTINGS_KEY, apply, self._settings_path)
+                updated = update_section(COMPUTER_SHARING_KEY, apply, self._settings_path)
                 self._settings = updated
                 for capability in self._capabilities:
                     if normalized.get(capability) is False:

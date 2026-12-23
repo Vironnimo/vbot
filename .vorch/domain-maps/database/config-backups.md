@@ -37,9 +37,9 @@ A named destination occupied by a directory or another non-regular entry refuses
 
 The guard records the normalized selected file set and whether the request restored all files or named files. A retry of the same backup requires that same selection, in both check-only planning and mutation; a smaller selection cannot clear an unfinished restore. A guard without that scope evidence cannot resume, but a full restore of another backup can still replace it as above.
 
-File comparison includes POSIX permission bits or the Windows read-only attribute. A restore can replace a read-only file and reapplies the saved permissions. An explicitly restored Secret Store keeps its owner-only protection. On a case-insensitive volume, restore planning checks the on-disk spelling of each path component, including fixed names such as `cron/jobs.json`. A spelling change skips the file on a full restore and refuses a named restore.
+File comparison includes POSIX permission bits or the Windows read-only attribute. A restore can replace a read-only file and reapplies the saved permissions. An explicitly restored Secret Store keeps its owner-only protection. On a case-insensitive volume, restore planning checks the on-disk spelling of each path component, including fixed names such as `cron/jobs.json`. A spelling change skips the file on a full restore and refuses a named restore. On Windows, if several missing files map to the same destination after case normalization, a full restore skips them all. A named restore can select one of them at a time.
 
-JSON decoder limits are handled like malformed JSON: configuration bytes are preserved and marked damaged, unreadable manifests block object collection and make purging incomplete, and malformed reservations are ignored.
+JSON decoder limits are handled like malformed JSON: configuration bytes are preserved and marked damaged, unreadable manifests block object collection and make purging incomplete, and malformed reservations are ignored. Restore planning checks JSON again before replacing a file because the decoder limits at capture time may have been higher.
 
 ## Logging
 

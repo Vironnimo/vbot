@@ -255,7 +255,7 @@ class PagePermissions:
         self._ask(
             "Remove a server",
             "{page} asks to remove {server} from vBot Desktop's servers, together with "
-            "this Desktop's sign-in there. Remove it?",
+            "this Desktop's sign-in and computer sharing permissions for that server. Remove it?",
             server=server,
         )
 

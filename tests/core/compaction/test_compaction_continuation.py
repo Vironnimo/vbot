@@ -79,16 +79,23 @@ class _WireAdapter(StubAdapter):
 
 
 @pytest.mark.asyncio
-async def test_continuation_counts_a_replayed_batch_only_when_it_leaves_context() -> None:
+@pytest.mark.parametrize("start_with_tail", [False, True], ids=["continuation", "after-tail"])
+async def test_continuation_counts_a_replayed_batch_only_when_it_leaves_context(
+    start_with_tail: bool,
+) -> None:
     active = _WireAdapter("CHECKPOINT")
     history = [user("question", "Please continue"), *tool_step("call", "result")]
+    if start_with_tail:
+        # A User step can push the still pending Tool pair into the summarized Head.
+        history.append(user("follow-up", "Include the date"))
+    first = CompactionSettings(tail_tokens=1) if start_with_tail else _CONTINUATION
     counts = []
     for step in range(3):
         if step == 2:
             history.append(assistant("answer", "Finished"))
         result = await compact(
             history,
-            settings=_CONTINUATION,
+            settings=first if step == 0 else _CONTINUATION,
             active_adapter=active,
             active_model_id="active",
             request_messages=provider_request(effective_compaction_messages(history)),
@@ -96,8 +103,8 @@ async def test_continuation_counts_a_replayed_batch_only_when_it_leaves_context(
         history.append(result)
         assert result.usage
         counts.append(result.usage["compacted_token_count"])
-    # The User, then no new compacted content, then the Tool pair and its answer.
-    assert counts == [10, 10, 40]
+    # The first User, then the optional follow-up, then the Tool pair and its answer.
+    assert counts == ([10, 20, 50] if start_with_tail else [10, 10, 40])
 
 
 @pytest.mark.asyncio
