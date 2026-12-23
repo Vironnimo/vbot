@@ -95,6 +95,8 @@ class ClipboardTextInserter:
         self._clock = clock
         self._sleep = sleep
         self._schedule = schedule or _schedule_on_timer
+        self._clipboard_lock = threading.RLock()
+        self._pending_restore: tuple[int, str] | None = None
 
     def foreground_window(self) -> int:
         try:
@@ -109,6 +111,13 @@ class ClipboardTextInserter:
         # Wait before publishing the transcript: another app may change the
         # clipboard while a modifier is held, and Ctrl+V must paste this text.
         may_paste = self._may_paste(target_window, cancel)
+        # A previous paste's timer must not restore between snapshot and write.
+        with self._clipboard_lock:
+            return self._publish_and_paste(text, target_window, may_paste, cancel)
+
+    def _publish_and_paste(
+        self, text: str, target_window: int, may_paste: bool, cancel: threading.Event
+    ) -> str:
         if cancel.is_set():
             return INSERT_CANCELLED
         try:
@@ -126,6 +135,11 @@ class ClipboardTextInserter:
             return INSERT_FAILED
         if written is None:
             return INSERT_CANCELLED if cancel.is_set() else INSERT_FAILED
+        # Two quick pastes can share one restore. Carry the original text
+        # forward only while the clipboard still belonged to the first paste.
+        if self._pending_restore is not None and self._pending_restore[0] == before:
+            previous = self._pending_restore[1]
+        self._pending_restore = None
         # A final modifier poll makes several Win32 calls. Recheck the
         # destination, clipboard and cancellation after those calls.
         may_paste = (
@@ -148,9 +162,8 @@ class ClipboardTextInserter:
         if not pasted:
             return INSERT_CLIPBOARD
         if previous is not None:
-            self._schedule(
-                CLIPBOARD_RESTORE_DELAY_SECONDS, lambda: self._restore(previous, written)
-            )
+            self._pending_restore = (written, previous)
+            self._schedule(CLIPBOARD_RESTORE_DELAY_SECONDS, lambda: self._restore_pending(written))
         return INSERT_PASTED
 
     def _may_paste(self, target_window: int, cancel: threading.Event) -> bool:
@@ -179,6 +192,14 @@ class ClipboardTextInserter:
             logger.info("The focus moved during dictation; the text stays in the clipboard")
             return False
         return True
+
+    def _restore_pending(self, written: int) -> None:
+        with self._clipboard_lock:
+            if self._pending_restore is None or self._pending_restore[0] != written:
+                return
+            _, previous = self._pending_restore
+            self._pending_restore = None
+            self._restore(previous, written)
 
     def _restore(self, previous: str, written: int) -> None:
         try:
