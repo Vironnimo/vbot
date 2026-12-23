@@ -60,6 +60,7 @@ async def _shared_socket_frames(
 ) -> AsyncGenerator[object]:
     """Send the hello, then reject a missing replay head before partial replay."""
     yield hello
+    del hello
     if _server_replay_gap(event_bus, after_sequence):
         raise ServerReplayGapError
     async with aclosing(
@@ -172,6 +173,18 @@ async def _stream_websocket_events(
             if on_text is not None and isinstance(text, str):
                 on_text(text)
 
+    def encode_event(event: JsonObject) -> str:
+        if shared_bus is not None:
+            text, possible_capability = shared_bus.encoded_event(event)
+            if possible_capability and file_delivery is not None:
+                bound = file_delivery.bind_payload(event, file_actor)
+                if bound is not event:
+                    return encode_socket_json(bound)
+            return text
+        if file_delivery is not None:
+            event = file_delivery.bind_payload(event, file_actor)
+        return encode_socket_json(event)
+
     async def send() -> None:
         frames = stream if shared_bus is not None else _websocket_heartbeat_frames(stream)
         buffered = 0
@@ -187,17 +200,10 @@ async def _stream_websocket_events(
                     buffered += 1
                 if isinstance(event, bytes):
                     await websocket.send_bytes(event)
-                elif shared_bus is not None:
-                    text, possible_capability = shared_bus.encoded_event(event)
-                    if possible_capability and file_delivery is not None:
-                        bound = file_delivery.bind_payload(event, file_actor)
-                        if bound is not event:
-                            text = encode_socket_json(bound)
-                    await websocket.send_text(text)
                 else:
-                    if file_delivery is not None:
-                        event = file_delivery.bind_payload(event, file_actor)
-                    await websocket.send_text(encode_socket_json(event))
+                    await websocket.send_text(encode_event(event))
+                # An idle connection may otherwise retain its entire hello snapshot.
+                del event
 
     receiver = asyncio.create_task(receive(), name="websocket-receive")
     sender = asyncio.create_task(send(), name="websocket-send")

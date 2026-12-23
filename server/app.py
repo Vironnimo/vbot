@@ -712,6 +712,8 @@ def create_app(
                     event_bus, hello_frame, after_sequence=subscribe_after_sequence
                 )
             ) as frames:
+                # The stream owns the connection snapshot until the first send.
+                del hello_frame, active_runs
                 await _stream_websocket_events(
                     websocket,
                     frames,
