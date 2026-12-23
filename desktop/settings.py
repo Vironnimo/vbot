@@ -56,6 +56,7 @@ logger = logging.getLogger("vbot.desktop.settings")
 APP_CONFIG_DIR_NAME = "vbot"
 SETTINGS_FILE_NAME = "settings.json"
 SERVERS_KEY = "servers"
+COMPUTER_SHARING_KEY = "computer_sharing"
 LAST_USED_KEY = "last_used"
 WINDOW_KEY = "window"
 MICROPHONE_KEY = "microphone"
@@ -241,8 +242,10 @@ def _normalized_servers(full: dict[str, Any]) -> list[dict[str, Any]]:
 def update_servers(
     mutate: Callable[[list[dict[str, Any]]], list[dict[str, Any]] | None],
     path: Path | None = None,
+    *,
+    forget_origin: str | None = None,
 ) -> bool:
-    """Edit a single strict snapshot, clearing last-used if its server was removed.
+    """Edit one snapshot, clearing last-used and sharing grants on removal.
 
     Returning None cancels the edit without normalizing the stored entries.
     """
@@ -266,6 +269,12 @@ def update_servers(
             del full[LAST_USED_KEY]
             changed = True
         if changed:
+            sharing = full.get(COMPUTER_SHARING_KEY)
+            if forget_origin is not None and isinstance(sharing, dict):
+                for section in ("servers", "capability_sources"):
+                    by_origin = sharing.get(section)
+                    if isinstance(by_origin, dict):
+                        by_origin.pop(forget_origin, None)
             _write_settings_unlocked(full, resolved_path)
         return changed
 

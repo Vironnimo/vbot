@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -22,6 +23,8 @@ from desktop import page_permissions as desktop_page_permissions
 from desktop._webview_bridge import DocumentBridge
 from desktop.bridge import BridgeError, DesktopBridge, configure_bridge_logging
 from desktop.connection import ConnectionController
+from desktop.credentials import DeviceTokenStore
+from desktop.execution import Authorization, ComputerSharing
 from desktop.page_events import PageEventDispatcher
 from desktop.page_permissions import PagePermissions
 from desktop.probe import DesktopProbeResult, DesktopTarget
@@ -1233,7 +1236,13 @@ def test_computer_grants_need_native_consent_for_the_unchanged_selected_server(
 def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bridge, probed, controller = _server_bridge(tmp_path, monkeypatch)
+    sharing = ComputerSharing(
+        settings_path=tmp_path / "settings.json",
+        identities=DeviceTokenStore(tmp_path / "device-tokens.json"),
+        authorization=Mock(spec=Authorization),
+        factories={"terminal": lambda _emit: pytest.fail("no connection expected")},
+    )
+    bridge, probed, controller = _server_bridge(tmp_path, monkeypatch, computer_sharing=sharing)
     assert bridge.getDesktopCapabilities()["signIn"] is True
     assert bridge.addServer("10.0.0.5", 8500, "") == {
         "host": "10.0.0.5",
@@ -1278,10 +1287,22 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
             "signed_in": False,
         },
     ]
+    cloud = "https://vbot.example.com/"
+    pi = "http://pi.lan:9000/"
+    for url in (cloud, pi):
+        sharing.set_server_url(url)
+        sharing.update({"terminal": True}, expected_server=url)
     assert bridge.removeServer("10.0.0.5", "8500") == {"removed": True}
     assert bridge.removeServer("10.0.0.5", 8500) == {"removed": False}
     assert bridge.removeServer("https://vbot.example.com", None) == {"removed": True}
     assert [server["host"] for server in bridge.listServers()] == ["pi.lan"]
+    assert sharing.status()["capabilities"]["terminal"] is True
+    bridge.addServer("https://vbot.example.com", None, "Cloud")
+    sharing.set_server_url(cloud)
+    assert sharing.status()["capabilities"]["terminal"] is False
+    sharing.set_server_url(pi)
+    assert bridge.removeServer("pi.lan", 9000) == {"removed": True}
+    assert sharing.status()["capabilities"]["terminal"] is False
     assert probed == [("pi.lan", 9000)]
 
 

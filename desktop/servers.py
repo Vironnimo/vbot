@@ -144,18 +144,25 @@ def remove_server(
 ) -> bool:
     """Remove a remembered server by its address (as :func:`add_server` takes it).
 
-    Returns whether an entry was removed. Removing the last-used target also
-    clears the last-used reference so launch does not point at a server the user
-    just forgot.
+    Returns whether an entry was removed. Clear its sharing grants and a
+    matching last-used reference in the same settings write.
     """
 
-    target_key = _entry_key(host, port)
+    try:
+        address = parse_server_address(host, port)
+    except ValueError:
+        # A legacy entry that does not parse has no origin or native grants.
+        target_key = ("http", host, port)
+        origin = None
+    else:
+        target_key = ServerEntry.for_address(address).key
+        origin = address.origin
 
     def remove(servers: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         retained = [raw for raw in servers if ServerEntry.from_storage(raw).key != target_key]
         return retained if len(retained) != len(servers) else None
 
-    return update_servers(remove, settings_file)
+    return update_servers(remove, settings_file, forget_origin=origin)
 
 
 def select_server(
@@ -190,12 +197,3 @@ def resolve_last_used(settings_file: Path | None = None) -> ServerEntry | None:
     if servers:
         return servers[0]
     return None
-
-
-def _entry_key(host: Any, port: Any) -> tuple[str, Any, Any]:
-    """The identity of an address; a value that does not parse keeps its raw form."""
-
-    try:
-        return ServerEntry.for_address(parse_server_address(host, port)).key
-    except ValueError:
-        return ("http", host, port)

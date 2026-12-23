@@ -36,6 +36,7 @@ from desktop.probe import (
 )
 from desktop.server_address import ServerAddress
 from desktop.servers import ServerEntry
+from desktop.settings import update_section
 from desktop.window import SessionLink
 from tests.desktop.access_test_support import (
     DEVICE_NAME,
@@ -1023,11 +1024,14 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
 
 def test_forgetting_a_sign_in_signs_out_without_pairing_again(rig: SignInRig) -> None:
     rig.pair_earlier()
+    sharing = {"servers": {CLOUD.origin: {"terminal": True}}}
+    update_section("computer_sharing", lambda _: sharing, rig.settings_file)
     rig.controller.launch_connect(CLOUD_HOST, None, "Cloud")
     rig.ticket_redirected()
     assert [entry["signed_in"] for entry in rig.controller.describe_servers()] == [True]
 
     assert rig.controller.forget_sign_in(CLOUD_HOST, 443) is True
+    assert _stored(rig.settings_file)["computer_sharing"] == sharing
 
     assert rig.controller.describe_servers() == [
         {

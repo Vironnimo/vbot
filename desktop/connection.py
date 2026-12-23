@@ -245,7 +245,7 @@ class ConnectionController:
         return any(entry.key == key for entry in self.list_servers())
 
     def remove_server(self, host: str, port: Any) -> bool:
-        """Forget a remembered server and its stored sign-in."""
+        """Forget a remembered server, its sharing grants and its stored sign-in."""
 
         if not servers.remove_server(host, port, settings_file=self._settings_file):
             return False
