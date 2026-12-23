@@ -104,7 +104,7 @@ class MarkdownAdapter:
                             if key in {"allow", "deny", "ask", "additionalDirectories"}:
                                 settings[key] = [*settings.get(key, []), *reading.names(value)]
                             elif key == "defaultMode":
-                                settings[key] = value
+                                settings[key] = reading.string(permissions, key)
                             elif key == "blockReadsOutsideWorkingDirectories":
                                 settings[key] = reading.boolean(permissions, key)
                             elif key not in settings["other"]:

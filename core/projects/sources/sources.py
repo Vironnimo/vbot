@@ -61,8 +61,7 @@ def scan_project(
                 )
             source_rows.append(
                 {
-                    "id": selection.id,
-                    "enabled": selection.enabled,
+                    **selection.to_dict(),
                     "detected": False,
                     "kind": definition.kind if definition else "unknown",
                     "ecosystem": definition.ecosystem if definition else "unknown",
@@ -115,7 +114,7 @@ def scan_project(
                     ScanFinding(
                         FindingType.SLUG_COLLISION,
                         f"{agent.display_name} from {agent.source} is shadowed by "
-                        f"{winner.source} ({winner.source_path.as_posix()}).",
+                        f"{winner.source} ({source_path(winner.source_path)}).",
                         agent.agent_id,
                         agent.source_path,
                     )
