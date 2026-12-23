@@ -79,6 +79,12 @@ def test_rule_text_is_stored_in_one_form(
             "FREQ=DAILY;UNTIL=20261025T003000Z",
             "before its first occurrence",
         ),
+        # The only matching 02:30 is in the first fold, before the selected 02:00.
+        (
+            "9000-10-26T02:00+01:00",
+            "FREQ=YEARLY;INTERVAL=1000;BYMINUTE=30;COUNT=1",
+            "produces no occurrence",
+        ),
     ],
 )
 def test_invalid_rule_is_refused_without_storing(
