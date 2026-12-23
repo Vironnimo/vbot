@@ -15,7 +15,7 @@ import threading
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, override
@@ -560,13 +560,16 @@ class ImageConverter:
         target: ImageTarget,
     ) -> PreparedImage:
         digest = hashlib.sha256(data).digest()
-        info = self._validate(data, media_type, digest)
+        info, decoded = self._validate(data, media_type, digest)
         native = PreparedImage(data, media_type, info.size, info.size)
         if (
             media_type == "image/png"
             and info.frames == 1
             and target.accepts(media_type, 0, info.size)
         ):
+            # Repacking works on the compressed stream. Never keep a full
+            # raster alive alongside its buffers, even if the byte limit fails.
+            decoded = None
             native = self._compress_png(native, digest, info)
         # A document can mix portrait and landscape pages. Combining their
         # widest and tallest edges would charge for a page that doesn't exist.
@@ -574,6 +577,7 @@ class ImageConverter:
             return native
         targets = target.output_types
         if not targets:
+            decoded = None
             raise ImageConversionError("unsupported_target")
         if info.frames != 1:
             raise ImageConversionError("multiple_frames")
@@ -583,31 +587,34 @@ class ImageConverter:
         from PIL import Image, ImageOps
 
         try:
-            with open_raster(data) as original:
+            with closing(decoded) if decoded is not None else open_raster(data) as original:
                 converted = ImageOps.exif_transpose(original)
                 profile = original.info.get("icc_profile")
-                if raw_mode := _UINT16_RAW_MODES.get(converted.mode):
-                    normalized = Image.frombytes(
-                        "I;16", converted.size, converted.tobytes(), "raw", raw_mode
-                    )
-                    normalized.info.update(converted.info)
-                    converted = normalized
-                if converted.mode == "CMYK" and profile:
-                    from PIL import ImageCms
+            # exif_transpose returns a separate image even without rotation.
+            # Release the decoder before color conversion, resize or encoding.
+            del original, decoded
+            if raw_mode := _UINT16_RAW_MODES.get(converted.mode):
+                normalized = Image.frombytes(
+                    "I;16", converted.size, converted.tobytes(), "raw", raw_mode
+                )
+                normalized.info.update(converted.info)
+                converted = normalized
+            if converted.mode == "CMYK" and profile:
+                from PIL import ImageCms
 
-                    try:
-                        profiled = ImageCms.profileToProfile(
-                            converted,
-                            io.BytesIO(profile),
-                            ImageCms.createProfile("sRGB"),
-                            outputMode="RGB",
-                        )
-                    except ImageCms.PyCMSError as exc:
-                        raise ImageConversionError() from exc
-                    assert profiled is not None
-                    converted = profiled
-                    profile = converted.info.get("icc_profile")
-                result = self._fit(converted, media_type, target, profile)
+                try:
+                    profiled = ImageCms.profileToProfile(
+                        converted,
+                        io.BytesIO(profile),
+                        ImageCms.createProfile("sRGB"),
+                        outputMode="RGB",
+                    )
+                except ImageCms.PyCMSError as exc:
+                    raise ImageConversionError() from exc
+                assert profiled is not None
+                converted = profiled
+                profile = converted.info.get("icc_profile")
+            result = self._fit(converted, media_type, target, profile)
         except _DECODE_ERRORS as exc:
             raise ImageConversionError() from exc
         self._remember(key, result)
@@ -783,7 +790,10 @@ class ImageConverter:
             self._cache[key] = result
             self._cache_bytes += size
 
-    def _validate(self, data: bytes, media_type: str, digest: bytes) -> _ImageInfo:
+    def _validate(
+        self, data: bytes, media_type: str, digest: bytes
+    ) -> tuple[_ImageInfo, Image.Image | None]:
+        """Cache metadata only. Hand freshly loaded single images to this call."""
         from PIL import Image
 
         key = (digest, media_type)
@@ -792,7 +802,7 @@ class ImageConverter:
             info = self._validated[key]
             if info.pixels > _PIXEL_LIMIT:
                 raise ImageConversionError("image_too_large", pixels=info.pixels)
-            return info
+            return info, None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -817,7 +827,9 @@ class ImageConverter:
         self._validated[key] = info
         while len(self._validated) > _VALIDATION_CACHE_SIZE:
             self._validated.popitem(last=False)
-        return info
+        # Pillow's file context closes the stream, leaving loaded pixels usable.
+        # Other codecs and multi-frame sources keep their existing handling.
+        return info, image if frames == 1 and media_type in _FORMATS else None
 
     @staticmethod
     def _fit(

@@ -706,28 +706,30 @@ async def test_known_limit_tries_lossless_alternative_before_jpeg_or_resizing():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "limits",
+    "format,limits",
     [
-        {"max_output_bytes": 512},
-        {"max_dimension": 32},
-        {"max_output_bytes": 512, "max_dimension": 32},
+        ("PNG", {"max_output_bytes": 512}),
+        ("PNG", {"max_dimension": 32}),
+        ("PNG", {"max_output_bytes": 512, "max_dimension": 32}),
+        ("JPEG", {"max_dimension": 32}),
+        ("WEBP", {"max_dimension": 32}),
     ],
 )
-async def test_native_oversize_image_fits_limit_and_reports_resampling(limits):
+async def test_native_oversize_image_fits_limit_and_reports_resampling(format, limits):
     source = Image.frombytes("RGB", (128, 64), random.Random(3).randbytes(128 * 64 * 3))
     stream = io.BytesIO()
-    source.save(stream, format="PNG")
+    source.save(stream, format=format)
+    media_type = f"image/{format.lower()}"
+    types = frozenset({media_type})
+    target = ImageTarget(types, **limits)
     converter = ImageConverter()
     original = stream.getvalue()
-    unbounded = await converter.convert(
-        original, "image/png", ImageTarget(frozenset({"image/png"}))
-    )
-    bounded = await converter.convert(
-        original, "image/png", ImageTarget(frozenset({"image/png"}), **limits)
-    )
-    assert bounded is await converter.convert(
-        original, "image/png", ImageTarget(frozenset({"image/png"}), **limits)
-    )
+    unbounded = await converter.convert(original, media_type, ImageTarget(types))
+    bounded = await converter.convert(original, media_type, target)
+    assert bounded is await converter.convert(original, media_type, target)
+    # Preparing during the initial decode and from cached validation metadata
+    # must yield identical encoded bytes and conversion flags.
+    assert bounded == await ImageConverter().convert(original, media_type, target)
     assert unbounded.data is original
     if "max_output_bytes" in limits:
         assert len(bounded.data) <= limits["max_output_bytes"]
@@ -739,7 +741,7 @@ async def test_native_oversize_image_fits_limit_and_reports_resampling(limits):
         actual.load()
         assert actual.size == bounded.size
         assert abs(actual.width - actual.height * 2) <= 1
-    again = await converter.convert(original, "image/png", ImageTarget(frozenset({"image/png"})))
+    again = await converter.convert(original, media_type, ImageTarget(types))
     assert again.data is original
 
 
