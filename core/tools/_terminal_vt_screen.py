@@ -6,6 +6,7 @@ import copy
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from typing import Any, cast, override
 
 import pyte
@@ -54,6 +55,27 @@ def _x_color(spec: str) -> str | None:
     return None
 
 
+class _DrawingPen:
+    """The cursor attributes pyte uses during a draw, local to one screen."""
+
+    def __init__(self) -> None:
+        @lru_cache(maxsize=512)
+        def cell(style: _Cell, data: str) -> _Cell:
+            return style._replace(data=data)
+
+        self._cells = cell
+        self.style: _Cell
+
+    @property
+    def bg(self) -> str:
+        return self.style.bg
+
+    def _replace(self, *, data: str) -> _Cell:
+        # pyte draws each glyph via cursor.attrs._replace(data=...). Keep
+        # real immutable _Cell values in the buffer and in screen signatures.
+        return self._cells(self.style, data)
+
+
 class _EmulatorScreen(pyte.Screen):
     """pyte's screen plus history, alternate screen, dim and soft-wrap tracking.
 
@@ -84,6 +106,7 @@ class _EmulatorScreen(pyte.Screen):
         # xterm's palette is terminal-wide and survives a hard reset and buffer switches.
         self.colors = VisualColors()
         self._drawing = False
+        self._pen = _DrawingPen()
         self.alternate_exit_revision = 0
         self.bracketed_paste_enabled = False
         # Times a program enabled focus reporting.
@@ -256,6 +279,13 @@ class _EmulatorScreen(pyte.Screen):
     def draw(self, data: str) -> None:
         # pyte auto-wraps inside draw by a carriage return and a line feed.
         self._drawing = True
+        # Single-glyph writes include programs changing color on every cell.
+        # Leave those on pyte's direct path instead of churning the cache.
+        cached = len(data) > 1
+        if cached:
+            cursor: Any = self.cursor
+            self._pen.style = cursor.attrs
+            cursor.attrs = self._pen
         try:
             if data.isascii() and data.isprintable():
                 super().draw(data)
@@ -264,6 +294,8 @@ class _EmulatorScreen(pyte.Screen):
             else:
                 self._draw_text(data)
         finally:
+            if cached:
+                cursor.attrs = self._pen.style
             self._drawing = False
 
     def _draw_text(self, data: str) -> None:
