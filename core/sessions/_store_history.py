@@ -313,7 +313,7 @@ def run_history(
     batch = view_batch(connection, ranges)
     cursor = _cursor_of(state)
     usage = session_usage(connection, state)
-    return lambda: (batch.messages(), cursor, usage)
+    return lambda: (batch.consume_messages(), cursor, usage)
 
 
 def active_user_message_count(

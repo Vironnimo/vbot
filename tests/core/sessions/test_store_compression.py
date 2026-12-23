@@ -40,7 +40,7 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
         content="Answer",
         reasoning=_LARGE,
         reasoning_summary=[_LARGE],
-        reasoning_meta={"summary": _LARGE},
+        reasoning_meta={"summary": _LARGE, "blocks": [{"text": _LARGE}, {"text": _LARGE + "!"}]},
         tool_calls=[
             ToolCall(
                 "call_a",
@@ -78,6 +78,9 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
         },
     )
     assert session.load() == [assistant, tool]
+    history, cursor, _usage = await session.load_run_history_async()
+    assert history == [assistant, tool]
+    assert cursor.last_message_id == tool.id
     inspection = manager.inspection_page(session.address)
     assert inspection["entries"][-1]["arguments"].startswith('{"body":"Wiederholbarer Text')
     with closing(sqlite3.connect(manager._store.path)) as connection:

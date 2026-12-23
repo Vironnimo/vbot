@@ -611,6 +611,21 @@ def _payload_text(row: sqlite3.Row, name: str) -> str | None:
     return decode_payload(row[name], row[f"{name}_zstd"], placeholder=placeholder)
 
 
+def _share_reasoning_text(meta: Any, reasoning: str) -> None:
+    """Reuse exact copies in metadata fields and replay blocks of this Message only."""
+    if not isinstance(meta, dict):
+        return
+    for name, value in meta.items():
+        if value == reasoning:
+            meta[name] = reasoning
+        elif isinstance(value, list):
+            for block in value:
+                if isinstance(block, dict):
+                    for field_name, text in block.items():
+                        if text == reasoning:
+                            block[field_name] = reasoning
+
+
 @dataclass
 class EntryBatch:
     """Entry rows with their side rows, decoded to Messages after the read.
@@ -642,6 +657,25 @@ class EntryBatch:
 
     def messages(self) -> list[ChatMessage]:
         return [self.message(row) for row in self.rows]
+
+    def consume_messages(self) -> list[ChatMessage]:
+        """Decode a single ordered view once, releasing large raw payloads as we go."""
+        messages: list[ChatMessage] = []
+        self.rows.reverse()
+        while self.rows:
+            row = self.rows.pop()
+            messages.append(self._decode(row))
+            key = int(row["entry_key"])
+            self.text.pop(key, None)
+            if row["role"] == "assistant":
+                self.assistants.pop(key)
+                self.reasoning.pop(key, None)
+                self.tool_calls.pop(key, None)
+            elif row["role"] == "tool":
+                self.tool_results.pop(key)
+            elif row["role"] == "compaction_checkpoint":
+                self.checkpoints.pop(key)
+        return messages
 
     def message(self, row: sqlite3.Row) -> ChatMessage:
         key = int(row["entry_key"])
@@ -763,6 +797,8 @@ class EntryBatch:
                 data["reasoning_summary"] = json.loads(summary)
             if (meta := _payload_text(reasoning, "meta_json")) is not None:
                 data["reasoning_meta"] = json.loads(meta)
+                if content:
+                    _share_reasoning_text(data["reasoning_meta"], content)
         timing = _timing_value(
             assistant["reasoning_started_at"],
             assistant["reasoning_completed_at"],
