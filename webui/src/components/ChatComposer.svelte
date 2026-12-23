@@ -964,7 +964,6 @@
     bind:this={media.fileInputElement}
     class="attachment-file-input"
     type="file"
-    accept={media.ATTACHMENT_ACCEPT}
     multiple
     {disabled}
     onchange={media.handleFilePickerChange}

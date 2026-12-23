@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from itertools import batched
 from typing import Any, Protocol, cast
 
-from core.attachments import AttachmentStore
+from core.attachments import AttachmentRecord, AttachmentStore
 from core.channels._group_attachments import GroupAttachmentKeyError, store_inbound_attachment
 from core.channels.adapter import (
     DeliveryProgress,
@@ -21,7 +21,7 @@ from core.channels.adapter import (
     retry_send_part,
 )
 from core.channels.config import ChannelConfigError, ChannelError
-from core.chat.content_blocks import ContentBlock, MediaBlock, TextBlock
+from core.chat.content_blocks import ContentBlock, TextBlock
 from core.extensions import (
     InteractionButton,
 )
@@ -44,20 +44,13 @@ from ._telegram_api import (
 )
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
-    _default_animation_filename,
-    _default_audio_filename,
-    _default_document_filename,
-    _default_photo_filename,
-    _default_video_filename,
-    _default_video_note_filename,
-    _default_voice_filename,
     _extract_caption,
     _is_image_media_type,
     _normalize_optional_message,
     _parse_platform_target,
     _parse_thread_id,
+    _telegram_attachment,
     _telegram_message_author,
-    _telegram_message_has_media,
     _telegram_message_id,
     _utf16_length,
     split_telegram_message,
@@ -462,47 +455,17 @@ class TelegramTransport:
                     raise GroupAttachmentKeyError(_telegram_message_id(raw_message))
             blocks.append(TextBlock(type="text", text=caption))
 
-        photo_items = getattr(raw_message, "photo", None)
-        if isinstance(photo_items, (list, tuple)) and photo_items:
-            largest_photo = photo_items[-1]
-            file_id = getattr(largest_photo, "file_id", None)
-            if not isinstance(file_id, str) or not file_id.strip():
-                return blocks
-
-            file_unique_id = getattr(largest_photo, "file_unique_id", None)
-            filename = _default_photo_filename(file_unique_id)
-            record = await self._store_inbound_attachment(
-                raw_message, file_id=file_id, filename=filename
-            )
-            blocks.append(
-                MediaBlock(
-                    type="media",
-                    attachment_id=record.id,
-                    filename=record.filename,
-                    media_type=record.media_type,
-                )
-            )
+        attachment = _telegram_attachment(raw_message)
+        if attachment is None:
             return blocks
 
-        audio_video_block = await self._build_audio_video_block(raw_message)
-        if audio_video_block is not None:
-            blocks.append(audio_video_block)
-            return blocks
-
-        document = getattr(raw_message, "document", None)
-        if document is None:
-            return blocks
-
-        file_id = getattr(document, "file_id", None)
+        media, filename = attachment
+        file_id = getattr(media, "file_id", None)
         if not isinstance(file_id, str) or not file_id.strip():
             return blocks
-
-        filename = _default_document_filename(document)
         record = await self._store_inbound_attachment(
             raw_message, file_id=file_id, filename=filename
         )
-        # A document is classified by its sniffed type, not by Telegram's delivery channel:
-        # an MP3/MP4 sent as a "file" becomes a media attachment like any voice/video message.
         blocks.extend(content_blocks_for_attachment(record))
         return blocks
 
@@ -537,7 +500,7 @@ class TelegramTransport:
             )
         user_id, display_name = author
         excerpt = self.selected_quote(raw_message)
-        media = user_id != str(self.bot_id) and _telegram_message_has_media(replied_message)
+        media = user_id != str(self.bot_id) and _telegram_attachment(replied_message) is not None
         if not media and not excerpt:
             return None
 
@@ -573,42 +536,9 @@ class TelegramTransport:
             message_id=_telegram_message_id(replied_message),
         )
 
-    async def _build_audio_video_block(self, message: Any) -> MediaBlock | None:
-        """Store one voice/audio/video/video-note/animation payload and return its block.
-
-        Animations must be resolved here, before the document fallback: Telegram sets a
-        backward-compat ``document`` field on animation messages, and the animation's own
-        metadata (filename, unique id) is the better source.
-        """
-        media_sources: tuple[tuple[str, Any], ...] = (
-            ("voice", _default_voice_filename),
-            ("audio", _default_audio_filename),
-            ("video", _default_video_filename),
-            ("video_note", _default_video_note_filename),
-            ("animation", _default_animation_filename),
-        )
-        for attribute_name, default_filename_builder in media_sources:
-            media_object = getattr(message, attribute_name, None)
-            if media_object is None:
-                continue
-
-            file_id = getattr(media_object, "file_id", None)
-            if not isinstance(file_id, str) or not file_id.strip():
-                return None
-
-            filename = default_filename_builder(media_object)
-            record = await self._store_inbound_attachment(
-                message, file_id=file_id, filename=filename
-            )
-            return MediaBlock(
-                type="media",
-                attachment_id=record.id,
-                filename=record.filename,
-                media_type=record.media_type,
-            )
-        return None
-
-    async def _store_inbound_attachment(self, message: Any, *, file_id: str, filename: str) -> Any:
+    async def _store_inbound_attachment(
+        self, message: Any, *, file_id: str, filename: str
+    ) -> AttachmentRecord:
         attachment_store = self._attachment_store
         if attachment_store is None:
             raise ChannelError("Attachment store is not configured for Telegram channels")

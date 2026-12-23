@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import core.channels._conversation_content as content_module
-from core.attachments import AttachmentStore, AttachmentTooLargeError, AttachmentTypeNotAllowedError
+from core.attachments import AttachmentStore, AttachmentTooLargeError
 from core.channels.adapter import QuotedMessageFacts, content_blocks_for_attachment
 from core.chat import MessageSender
 from core.chat.content_blocks import ContentBlock, MediaBlock, TextBlock
@@ -30,7 +30,6 @@ from .engine_test_support import (
 
 _BLOCK = MediaBlock(type="media", attachment_id="att-1", filename="a.png", media_type="image/png")
 _BUILD_ERRORS: dict[str, Exception] = {
-    "unsupported": AttachmentTypeNotAllowedError("nope"),
     "too-large": AttachmentTooLargeError("too big"),
     "too-large-again": AttachmentTooLargeError("still too big"),
     "broken": RuntimeError("download failed"),
@@ -48,9 +47,8 @@ async def _build_media(raw_message: Any) -> list[ContentBlock]:
     ("messages", "replies", "triggered"),
     [
         (
-            ("ok", "unsupported", "too-large", "too-large-again", "broken"),
+            ("ok", "too-large", "too-large-again", "broken"),
             [
-                content_module._UNSUPPORTED_FILE_REPLY,
                 content_module._FILE_TOO_LARGE_REPLY,
                 content_module._MEDIA_FAILED_REPLY,
                 "ok",

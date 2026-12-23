@@ -663,6 +663,7 @@ describe('ChatComposer', () => {
       ['an image', 'photo.png', 'image/png', 'media'],
       ['audio', 'voice.ogg', 'audio/ogg', 'media'],
       ['a text file', 'note.txt', 'text/plain', 'file'],
+      ['an archive', 'files.zip', 'application/octet-stream', 'file'],
     ])(
       'sends %s upload as a %s block',
       async (_case, filename, mediaType, blockType) => {
@@ -671,6 +672,9 @@ describe('ChatComposer', () => {
           uploaded('attachment-1', filename, mediaType),
         );
         composer.mount({ onSendMessage });
+        expect(document.querySelector('.attachment-file-input').accept).toBe(
+          '',
+        );
 
         await selectFilesFromPicker(
           new File(['data'], filename, { type: mediaType }),
@@ -759,15 +763,22 @@ describe('ChatComposer', () => {
       expect(document.querySelector('.drag-over')).toBeNull();
     });
 
-    it('names a pasted screenshot by the time in the application zone', async () => {
+    it('keeps pasted files and names a screenshot by the time in the application zone', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       // 20:00:05 on New Year's Eve in New York is 2027 in UTC.
       vi.setSystemTime(new Date('2027-01-01T01:00:05Z'));
       setApplicationTimeZone('America/New_York');
       try {
-        uploadAttachment.mockResolvedValue(
-          uploaded('attachment-1', 'pasted.png', 'image/png'),
-        );
+        const archive = new File(['zip'], 'bundle.zip', {
+          type: 'application/zip',
+        });
+        uploadAttachment
+          .mockResolvedValueOnce(
+            uploaded('attachment-1', 'pasted.png', 'image/png'),
+          )
+          .mockResolvedValueOnce(
+            uploaded('attachment-2', archive.name, 'application/octet-stream'),
+          );
         composer.mount();
         const paste = new Event('paste', { bubbles: true, cancelable: true });
         paste.clipboardData = {
@@ -777,6 +788,7 @@ describe('ChatComposer', () => {
               type: 'image/png',
               getAsFile: () => new File(['png'], '', { type: 'image/png' }),
             },
+            { kind: 'file', type: archive.type, getAsFile: () => archive },
           ],
         };
         composerInput().dispatchEvent(paste);
@@ -785,6 +797,7 @@ describe('ChatComposer', () => {
         expect(uploadAttachment.mock.calls[0][0].name).toBe(
           'screenshot-2026-12-31-20-00-05.png',
         );
+        expect(uploadAttachment.mock.calls[1][0]).toBe(archive);
       } finally {
         setApplicationTimeZone('UTC');
         vi.useRealTimers();

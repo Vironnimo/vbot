@@ -74,6 +74,15 @@ PDF_NOTE = "[File: report.pdf (application/pdf) — Path: {path}]"
         ("report.pdf", PDF_BYTES, "file", TEXT_IMAGE, IMAGE_PDF_WIRE, False, PDF_NOTE),
         # An unverified OpenAI-compatible wire cannot carry the PDF the model accepts.
         ("report.pdf", PDF_BYTES, "file", TEXT_IMAGE_PDF, IMAGE_WIRE, False, PDF_NOTE),
+        (
+            "bundle.zip",
+            b"PK\x05\x06" + bytes(18),
+            "file",
+            TEXT_IMAGE_PDF,
+            IMAGE_PDF_WIRE,
+            False,
+            "[File: bundle.zip (application/octet-stream) — Path: {path}]",
+        ),
     ],
     ids=[
         "image",
@@ -83,6 +92,7 @@ PDF_NOTE = "[File: report.pdf (application/pdf) — Path: {path}]"
         "pdf",
         "pdf-without-pdf-modality",
         "pdf-on-a-wire-without-pdf",
+        "binary-path-only",
     ],
 )
 def test_attachment_goes_native_on_model_and_wire_support(

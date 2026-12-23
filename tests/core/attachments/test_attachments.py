@@ -77,7 +77,7 @@ _DOCX_CONTENT_TYPES = (
         # Text that merely starts with a media magic word stays text.
         ("notes.md", b"ID3 tags are read by the player.\n", "text/plain"),
         ("notes.md", b"ID3v2 notes\n", "text/plain"),
-        ("file.bin", b"ID3\x04\x00", "text/plain"),
+        ("file.bin", b"ID3\x04\x00", "application/octet-stream"),
         ("file.bin", b"ID3\x04\x00\xff\x00\x00\x00\x00", "application/octet-stream"),
         ("file.bin", b"\xff\xfa\x90\x02", "application/octet-stream"),
         ("file.bin", b"\xff\xfa\xfc\x00", "application/octet-stream"),
@@ -153,7 +153,7 @@ def test_text_sniffing_validates_utf8_across_chunks(tail: bytes, media_type: str
         "ambiguous_main",
     ],
 )
-def test_store_rejects_unreadable_ooxml_as_unsupported_type(
+def test_unreadable_ooxml_stays_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     compression = {
@@ -218,9 +218,9 @@ def test_store_rejects_unreadable_ooxml_as_unsupported_type(
         monkeypatch.setattr(zipfile.ZipFile, "open", refuse_entry_open)
 
     assert sniff_media_type(bytes(payload), "report.docx") == "application/octet-stream"
-    with pytest.raises(AttachmentTypeNotAllowedError):
-        AttachmentStore(tmp_path).store("report.docx", bytes(payload))
-    assert not DataDirectoryLayout(tmp_path).attachments.exists()
+    record = AttachmentStore(tmp_path).store("report.docx", bytes(payload))
+    assert record.media_type == "application/octet-stream"
+    assert Path(record.file_path).read_bytes() == payload
 
 
 @pytest.mark.parametrize(
@@ -229,6 +229,8 @@ def test_store_rejects_unreadable_ooxml_as_unsupported_type(
         ("photo.jpg", b"\xff\xd8\xff\x00\x10", "image/jpeg", ".jpg"),
         ("diagram.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00", "image/png", ".png"),
         ("report.pdf", b"%PDF-1.7\n1 0 obj\n", "application/pdf", ".pdf"),
+        ("project.zip", b"PK\x05\x06" + bytes(18), "application/octet-stream", ".bin"),
+        ("custom.xyz", b"\xfe\xff\x10", "application/octet-stream", ".bin"),
         ("notes.txt", b"line one\nline two\n", "text/plain", ".txt"),
         *[
             (
@@ -353,6 +355,7 @@ def test_failed_sidecar_publication_releases_the_new_blob_and_reservation(
     [
         ("camera-upload", b"\xff\xd8\xff\x00\x10", "camera-upload.jpg", ".jpg"),
         ("voice-message", _EMPTY_ID3_TAG, "voice-message.mp3", ".mp3"),
+        ("unknown", b"\xff", "unknown.bin", ".bin"),
         ("document", b"%PDF-1.7\n1 0 obj\n", "document.pdf", ".pdf"),
         ("notes", b"line one\nline two\n", "notes.txt", ".txt"),
         ("notes.", b"line one", "notes.txt", ".txt"),
@@ -502,7 +505,7 @@ def test_set_transcription_rejects_empty_text(tmp_path: Path) -> None:
         store.set_transcription(record.id, "   ")
 
 
-def test_size_limit_applies_to_stored_bytes_and_reported_sizes(tmp_path: Path) -> None:
+def test_store_rejects_invalid_requests_before_writing_files(tmp_path: Path) -> None:
     store = AttachmentStore(tmp_path, max_size_bytes=4)
 
     with pytest.raises(AttachmentTooLargeError):
@@ -514,15 +517,15 @@ def test_size_limit_applies_to_stored_bytes_and_reported_sizes(tmp_path: Path) -
     # At the limit and an unknown (None) size both pass.
     store.ensure_within_limit(4)
     store.ensure_within_limit(None)
+    with pytest.raises(AttachmentTypeNotAllowedError):
+        store.store("opaque.bin", b"\xff", require_known_type=True)
     assert not DataDirectoryLayout(tmp_path).attachments.exists()
 
 
-def test_saved_output_preserves_names_and_bytes_without_expanding_uploads(tmp_path: Path) -> None:
+def test_saved_output_preserves_names_and_bytes(tmp_path: Path) -> None:
     store = AttachmentStore(tmp_path)
 
     data = b"MZ\x90\x00\x03\x00\x00\x00"
-    with pytest.raises(AttachmentTypeNotAllowedError):
-        store.store("payload.exe", data)
     binary = store.store_output("payload.exe", data)
     assert binary.media_type == "application/octet-stream"
     assert Path(binary.file_path).read_bytes() == data

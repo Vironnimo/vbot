@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from core.attachments import AttachmentTooLargeError, AttachmentTypeNotAllowedError
+from core.attachments import AttachmentTooLargeError
 from core.channels.adapter import (
     ConversationFacts,
     RunButtonBinding,
@@ -28,8 +28,6 @@ _CANCELLED_REPLY = "Sorry, this request was cancelled before completion."
 _INTERRUPTED_REPLY = "Sorry, this request was interrupted before it could finish."
 _EMPTY_ASSISTANT_REPLY = "I finished processing your message, but no reply text was produced."
 _COMPACTED_REPLY = "Context compacted."
-
-_UNSUPPORTED_FILE_REPLY = "Sorry, this file type isn't supported yet."
 
 
 _FILE_TOO_LARGE_REPLY = "Sorry, this file is too large to process."
@@ -284,8 +282,6 @@ class RunReply:
 
 def _media_failure_reply(error: Exception) -> str:
     """Map a media-ingest failure to user-facing reply text without leaking internals."""
-    if isinstance(error, AttachmentTypeNotAllowedError):
-        return _UNSUPPORTED_FILE_REPLY
     if isinstance(error, AttachmentTooLargeError):
         return _FILE_TOO_LARGE_REPLY
     if isinstance(error, ExpiredMediaError) or getattr(error, "retryable", False) is True:

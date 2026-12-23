@@ -38,7 +38,7 @@ When a transparent 16-bit grayscale copy needs resampling, the converter matches
 
 ## Browser delivery
 
-`GET /api/attachments/{id}` streams the exact original with its sniffed type, inline disposition, display filename and byte ranges. The Attachment Store supplies the verified blob stat with the record. Unknown ids, unreadable or corrupt sidecars and blob size mismatches return 404. Corrupt attachments log a warning.
+`GET /api/attachments/{id}` streams the exact original with its sniffed type, `nosniff`, display filename and byte ranges. Opaque binaries use download disposition and recognized formats open inline. The Attachment Store supplies the verified blob stat with the record. Unknown ids, unreadable or corrupt sidecars and blob size mismatches return 404. Corrupt attachments log a warning.
 
 A single `w=320` or `w=640` requests an inline WebP whose longest edge is at most that many pixels. Other widths or repeated `w` values return 422. Preview generation reads a verified open blob on a separate bounded worker and retains up to 128 results in memory. An authorized request for an already cached revision can reuse that result while the worker encodes another attachment. It applies EXIF orientation, preserves alpha, and keeps RGB color profiles. Unsupported rasters, animated images, decode failures, inputs outside 4 KiB to 20 MiB or above 32 million pixels, and previews over 256 KiB or no smaller than the original return a non-cacheable same-origin 307 to the original URL. Both sizes and the original viewer then share the original's cache entry.
 
