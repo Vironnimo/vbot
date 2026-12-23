@@ -12,12 +12,9 @@ Two persisted facts feed it, both derivable without new storage:
   per-skill time, so an offered skill inherits the offering session's
   ``created_at`` (session start is the honest approximation; mid-session
   additions inherit it too).
-- **Activated** — the ``[skill-context] `` activation notes persisted in the
-  transcript. Each note's skill name comes from the sessions domain's
-  :func:`core.sessions.skill_context_note_name` helper (never re-parsed here);
-  the note timestamp is the activation time. Activation is once-per-session by
-  design, so a ``(session, skill)`` pair is counted at most once — factual, not
-  a cap.
+- **Activated** — the activations recorded in persisted notes and Tool
+  results. Each Session counts once per Skill. All activations in the window
+  contribute to the first and last activation times.
 
 Usage is keyed by **bare skill name across scopes**: a name collision between,
 say, a global and a project skill aggregates into one row whose ``origins`` list
@@ -50,7 +47,6 @@ is the one rule the report and the package-use query share.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -60,7 +56,7 @@ from typing import Protocol
 from core.runs import is_unattended_run_kind
 from core.sessions import SESSION_RUN_KINDS_META_KEY
 from core.skills.policy import SkillPackageRef
-from core.utils.timestamps import format_canonical_timestamp
+from core.utils.timestamps import format_canonical_timestamp, is_canonical_timestamp
 
 # The session-metadata sidecar key holding the skills a session was offered
 # (its ``<available_skills>`` catalog names). Owned and written by the chat loop
@@ -74,9 +70,6 @@ SEEN_SKILLS_META_KEY = "seen_skills"
 # ``agent@project`` display-key spirit, so a row's ``origins`` says which agent a
 # private skill came from.
 AGENT_SKILL_ORIGIN_TEMPLATE = "agent:{agent_id}"
-
-# The shape of a canonical stored timestamp (``2026-06-01T12:00:00.000000Z``).
-_CANONICAL_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 
 # ---------------------------------------------------------------------------
 # Injected inventory source (minimal Protocol — no service locator, no globals)
@@ -311,18 +304,20 @@ class SkillUsageAccumulator:
                 seen_ever.add(name)
                 self._skill(name).activated_sessions_ever += 1
             # Activation filters by the note's own timestamp.
-            if name in seen_in_window or not self._in_window(note_timestamp):
+            if not self._in_window(note_timestamp):
                 continue
-            seen_in_window.add(name)
             accumulator = self._skill(name)
-            accumulator.activated_sessions += 1
-            if name in offered_name_set:
-                accumulator.activated_offered_sessions += 1
-            accumulator.by_agent[display_key] = accumulator.by_agent.get(display_key, 0) + 1
             accumulator.first_activated = _min_timestamp(
                 accumulator.first_activated, note_timestamp
             )
             accumulator.last_activated = _max_timestamp(accumulator.last_activated, note_timestamp)
+            if name in seen_in_window:
+                continue
+            seen_in_window.add(name)
+            accumulator.activated_sessions += 1
+            if name in offered_name_set:
+                accumulator.activated_offered_sessions += 1
+            accumulator.by_agent[display_key] = accumulator.by_agent.get(display_key, 0) + 1
 
     def build(self, inventory: _ResolvedInventory) -> SkillsSection:
         """Join accumulated usage against the resolved inventory and build the section.
@@ -490,7 +485,7 @@ def _by_agent_entries(by_agent: dict[str, int]) -> list[SkillByAgentCount]:
 
 
 def _require_canonical(timestamp: str | None) -> None:
-    if timestamp is not None and not _CANONICAL_SHAPE.fullmatch(timestamp):
+    if timestamp is not None and not is_canonical_timestamp(timestamp):
         raise ValueError(f"timestamp is not in the canonical stored form: {timestamp!r}")
 
 
