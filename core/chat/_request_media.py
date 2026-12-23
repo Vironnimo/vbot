@@ -11,7 +11,7 @@ from core.attachments.images import ImageConverter, ImageResolution
 from core.chat._request_history import (
     _request_content_resolution_inputs,
     _restore_in_run_tool_result_content,
-    _RunOnlyImageNote,
+    _RunOnlyMediaNote,
 )
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.block_resolver import ContentBlockResolver
@@ -25,11 +25,69 @@ from core.chat.wire_shaping import (
 )
 from core.performance import record_span, session_track
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.providers.errors import ProviderRequestTooLargeError
 
 if TYPE_CHECKING:
     from core.chat._quick_chat import FrameBinder
     from core.chat._run_state import RequestBuildInputs
     from core.sessions import ChatSession, ChatSessionManager, PromptStateSnapshot
+
+
+def shrink_media_request(
+    messages: list[JsonObject],
+    error: ProviderRequestTooLargeError,
+    image_budget: RequestImageBudget,
+    image_limit: int | None,
+) -> list[JsonObject]:
+    """Retry a rejected body without discarding images for an oversized video."""
+    # If even a single video exceeds the ceiling, dropping images cannot help.
+    # Otherwise keep the image budget's retirement order, then omit videos
+    # from the end. A targeted image error never affects a video.
+    candidate = None
+    if error.image_digest is None:
+        for index, message in enumerate(messages):
+            role = message.get("role")
+            if role not in {"tool", "user"}:
+                continue
+            field = TOOL_RESULT_CONTENT_BLOCKS_FIELD if role == "tool" else "content"
+            parts = message.get(field)
+            if not isinstance(parts, list):
+                continue
+            for position, part in enumerate(parts):
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "media"
+                    and str(part.get("media_type", "")).startswith("video/")
+                    and isinstance(part.get("base64"), str)
+                ):
+                    candidate = index, field, position
+                    if error.max_bytes and len(part["base64"]) >= error.max_bytes:
+                        return _omit_video(messages, *candidate)
+    smaller = image_budget.shrink(
+        messages,
+        max_bytes=error.max_bytes,
+        size_bytes=error.size_bytes,
+        image_digest=error.image_digest,
+        image_limit=image_limit,
+    )
+    if candidate is not None and smaller == messages:
+        return _omit_video(messages, *candidate)
+    return smaller
+
+
+def _omit_video(
+    messages: list[JsonObject], index: int, field: str, position: int
+) -> list[JsonObject]:
+    result = list(messages)
+    blocks = list(messages[index][field])
+    blocks[position] = {
+        "type": "text",
+        "text": (
+            "[This video did not fit alongside the conversation. Use a shorter or compressed copy.]"
+        ),
+    }
+    result[index] = {**messages[index], field: blocks}
+    return result
 
 
 class RequestMedia:
@@ -178,15 +236,15 @@ class RequestMedia:
     async def store_tool_media(
         self, tool_messages: list[ChatMessage], media_outputs: list[JsonObject]
     ) -> tuple[list[ChatMessage], list[JsonObject]]:
-        """Store a Tool batch's loaded images and reference them from their Results.
+        """Store a Tool batch's loaded media and reference them from their Results.
 
-        Stored images reach every later request of the Session from their Tool
+        Stored media reach every later request of the Session from their Tool
         message, so a new Run sends the same bytes again and keeps the prompt cache.
         """
         if self._attachment_resolver is None or not any("base64" in m for m in media_outputs):
             return tool_messages, media_outputs
         loaded = ["base64" in media for media in media_outputs]
-        media_outputs = await self._attachment_resolver.store_tool_images(media_outputs)
+        media_outputs = await self._attachment_resolver.store_tool_media(media_outputs)
         stored: dict[str, list[JsonObject]] = {}
         for was_loaded, media in zip(loaded, media_outputs, strict=True):
             message_id = media.get("tool_message_id")
@@ -214,7 +272,7 @@ class RequestMedia:
         """Attach resolved media blocks to their correlated Tool Results.
 
         The persisted Tool message keeps only its compact result envelope. Base64
-        blocks live exclusively in the in-flight request, so reading an image does
+        blocks live exclusively in the in-flight request, so reading media does
         not fabricate or persist a user turn. Correlation uses the Tool message
         identity because Providers may reuse Tool-call ids across turns.
         """
@@ -243,7 +301,7 @@ class RequestMedia:
             for local, group in groupby(enumerate(matching), key=lambda item: "base64" in item[1]):
                 if local:
                     for index, media in group:
-                        blocks = await ContentBlockResolver.resolve_tool_image(
+                        blocks = await ContentBlockResolver.resolve_tool_media(
                             media,
                             input_modalities,
                             wire_media_types,
@@ -252,7 +310,7 @@ class RequestMedia:
                             image_resolution=image_resolution,
                             server_files=server_files,
                         )
-                        blocks[-1] = _RunOnlyImageNote(blocks[-1], index, media)
+                        blocks[-1] = _RunOnlyMediaNote(blocks[-1], index, media)
                         content.extend(blocks)
                     continue
                 if self._attachment_resolver is None:

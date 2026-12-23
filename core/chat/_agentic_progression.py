@@ -21,6 +21,7 @@ from core.chat._queued_input import (
     rebuild_after_steering,
 )
 from core.chat._request_history import _prepare_tool_context
+from core.chat._request_media import shrink_media_request
 from core.chat._run_state import RequestBuildInputs, goal_is_open, refresh_run_permissions
 from core.chat._step_outcomes import (
     MAX_IDENTICAL_FAILED_TOOL_CALLS,
@@ -858,14 +859,11 @@ class AgenticProgression:
                         )
                     else:
                         smaller = await _CHAT_TRANSFORM_WORKERS.run(
-                            partial(
-                                context.image_budget.shrink,
-                                messages_for_request,
-                                max_bytes=exc.max_bytes,
-                                size_bytes=exc.size_bytes,
-                                image_digest=exc.image_digest,
-                                image_limit=target.max_request_images,
-                            )
+                            shrink_media_request,
+                            messages_for_request,
+                            exc,
+                            context.image_budget,
+                            target.max_request_images,
                         )
                     if smaller == messages_for_request:
                         raise

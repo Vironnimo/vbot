@@ -1141,32 +1141,42 @@ _MP4 = b"\x00\x00\x00\x18ftypisommp4-data"
 
 
 @pytest.mark.asyncio
-async def test_an_image_passes_its_pixels_in_memory_without_creating_files(tmp_path: Path) -> None:
-    tmp_path.joinpath("diagram.png").write_bytes(_PNG)
+@pytest.mark.parametrize(
+    ("name", "raw", "mime"),
+    [("diagram.png", _PNG, "image/png"), ("clip.bin", _MP4, "video/mp4")],
+)
+async def test_visual_media_pass_in_memory_without_creating_files(
+    tmp_path: Path, name: str, raw: bytes, mime: str
+) -> None:
+    tmp_path.joinpath(name).write_bytes(raw)
     store = FakeAttachmentStore()
     context = make_context(tmp_path)
     before = set(tmp_path.rglob("*"))
 
-    result = await read(tmp_path, {"path": "diagram.png"}, context=context, store=store)
+    result = await read(tmp_path, {"path": name}, context=context, store=store)
 
-    assert "diagram.png" in content(result)
+    assert name in content(result)
     assert store.stored == []
     assert set(tmp_path.rglob("*")) == before
-    assert base64.b64decode(context.result_media[0]["base64"]) == _PNG
+    (media,) = context.result_media
+    assert media["media_type"] == mime
+    assert base64.b64decode(media["base64"]) == raw
     assert context.presentation_media == [
-        {"path": str(tmp_path / "diagram.png"), "kind": "image", "filename": "diagram.png"}
+        {"path": str(tmp_path / name), "kind": mime.partition("/")[0], "filename": name}
     ]
-    # An explicit encoding requests the bytes as text instead of image routing.
+    # An explicit encoding requests the bytes as text instead of media routing.
     text_context = make_context(tmp_path)
     shown = content(
         await read(
             tmp_path,
-            {"path": "diagram.png", "encoding": "utf-8"},
+            {"path": name, "encoding": "utf-8"},
             context=text_context,
             store=store,
         )
     )
-    assert shown.endswith(read_module.render_text_file(_PNG)) and "UTF-8" in shown
+    assert shown.endswith(read_module.render_text_file(raw))
+    if raw == _PNG:
+        assert "UTF-8" in shown
     assert not text_context.result_media and not text_context.presentation_media
 
 
@@ -1246,6 +1256,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
             "4 B",
         ),
         (
+            "clip.mp4",
+            _MP4,
+            {"arguments": {"limit": 3}},
+            "invalid_arguments",
+            "limit",
+        ),
+        (
             "notes.txt",
             b"hello\n",
             {"arguments": {"encoding": "utf-16"}},
@@ -1258,6 +1275,7 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
         "audio_with_document_extension_and_pattern",
         "speech_error",
         "image_too_large",
+        "video_line_window",
         "missing_bom",
     ],
 )
@@ -1593,14 +1611,13 @@ def _locked_pdf() -> bytes:
 @pytest.mark.parametrize(
     ("name", "raw", "expected"),
     [
-        ("clip.mp4", _MP4, "[clip.mp4 is a video (video/mp4); this model cannot view video.]"),
         # Text that only carries a document's extension reads as text.
         ("broken.ipynb", b"{not valid json", "1| {not valid json"),
         ("notes.pdf", b"plain notes", "1| plain notes"),
     ],
-    ids=["video", "broken_ipynb", "text_named_pdf"],
+    ids=["broken_ipynb", "text_named_pdf"],
 )
-async def test_files_without_a_readable_form_get_a_note(
+async def test_plain_text_with_a_document_extension_is_read_as_text(
     tmp_path: Path, name: str, raw: bytes, expected: str
 ) -> None:
     tmp_path.joinpath(name).write_bytes(raw)
@@ -1676,7 +1693,7 @@ async def test_documents_beyond_the_extraction_budget_fail(
 
 
 @pytest.mark.asyncio
-async def test_text_binary_and_video_reads_never_load_the_whole_file(
+async def test_text_binary_and_oversized_video_reads_skip_full_file_loading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tmp_path.joinpath("large.txt").write_text("first\n" + "x" * 200_000, encoding="utf-8")
@@ -1694,13 +1711,13 @@ async def test_text_binary_and_video_reads_never_load_the_whole_file(
     binary_without_shell = content(
         await read(tmp_path, {"path": "data.bin"}, context=without_shell)
     )
-    video = content(await read(tmp_path, {"path": "clip.mp4"}))
+    video = await read(tmp_path, {"path": "clip.mp4"}, store=FakeAttachmentStore(max_size_bytes=4))
 
     assert text.startswith("1| first")
     assert text.endswith("[Showing lines 1-1 of 2. Use offset=2 to continue.]")
     assert binary == binary_notice("data.bin")
     assert binary_without_shell == binary_notice("data.bin", shell=False)
-    assert video.startswith("[clip.mp4 is a video")
+    failure(video, "attachment_error")
     search = {"path": "data.bin", "pattern": "abc"}
     error = failure(await read(tmp_path, search), "invalid_arguments")
     assert SHELL_MODEL_NAME in error and "text/plain" not in error

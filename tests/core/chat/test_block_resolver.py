@@ -69,7 +69,8 @@ PDF_NOTE = "[File: report.pdf (application/pdf) — Path: {path}]"
             "image itself cannot be shown; only the stored file path is provided — Path: {path}]",
         ),
         ("clip.mp4", MP4_BYTES, "media", TEXT_VIDEO, {"video/mp4"}, True, VIDEO_NOTE),
-        ("clip.mp4", MP4_BYTES, "media", TEXT_IMAGE_AUDIO, IMAGE_WIRE, False, VIDEO_NOTE),
+        ("clip.mp4", MP4_BYTES, "media", TEXT_IMAGE_AUDIO, {"video/mp4"}, False, None),
+        ("clip.mp4", MP4_BYTES, "media", TEXT_VIDEO, {"video/webm"}, False, None),
         ("report.pdf", PDF_BYTES, "file", TEXT_IMAGE_PDF, IMAGE_PDF_WIRE, True, PDF_NOTE),
         ("report.pdf", PDF_BYTES, "file", TEXT_IMAGE, IMAGE_PDF_WIRE, False, PDF_NOTE),
         # An unverified OpenAI-compatible wire cannot carry the PDF the model accepts.
@@ -89,6 +90,7 @@ PDF_NOTE = "[File: report.pdf (application/pdf) — Path: {path}]"
         "image-without-vision",
         "video",
         "video-without-video-modality",
+        "video-without-wire-format",
         "pdf",
         "pdf-without-pdf-modality",
         "pdf-on-a-wire-without-pdf",
@@ -103,7 +105,7 @@ def test_attachment_goes_native_on_model_and_wire_support(
     modalities: frozenset[str],
     wire: frozenset[str],
     native: bool,
-    note: str,
+    note: str | None,
 ) -> None:
     store = AttachmentStore(tmp_path)
     record = store.store(filename, payload)
@@ -129,8 +131,15 @@ def test_attachment_goes_native_on_model_and_wire_support(
         }
     )
     # A native block always rides with its path note, so the Agent keeps a file handle.
-    expected = [*([native_block] if native else []), path_note(record, note)]
-    assert [message["content"] for message in resolved] == [expected]
+    [local] = resolved
+    *media, file_note = local["content"]
+    assert media == ([native_block] if native else [])
+    if note is not None:
+        assert file_note == path_note(record, note)
+    else:
+        assert file_note["type"] == "text" and filename in file_note["text"]
+        assert path_note(record, "{path}")["text"] in file_note["text"]
+        assert file_note != path_note(record, VIDEO_NOTE)
     [remote] = asyncio.run(
         ContentBlockResolver(store).resolve_messages(
             messages,
@@ -141,7 +150,7 @@ def test_attachment_goes_native_on_model_and_wire_support(
         )
     )
     remote_blocks = remote["content"]
-    assert remote_blocks[:-1] == expected[:-1]
+    assert remote_blocks[:-1] == media
     assert filename in remote_blocks[-1]["text"] and "Path:" not in remote_blocks[-1]["text"]
     assert "stored file path" not in remote_blocks[-1]["text"]
     assert messages == persisted
@@ -290,7 +299,7 @@ async def test_identical_screenshots_keep_current_capture_metadata_on_every_cach
         "screenshot_target": "window",
         "screenshot_id": "first",
     }
-    [reference] = await resolver.store_tool_images([capture])
+    [reference] = await resolver.store_tool_media([capture])
     assert reference["screenshot_target"] == "window" and reference["screenshot_id"] == "first"
     messages = [
         {"role": "user", "content": [{"type": "media", **reference, "screenshot_id": number}]}
@@ -308,7 +317,7 @@ async def test_identical_screenshots_keep_current_capture_metadata_on_every_cach
             assert isinstance(data, PixelExactImageData)
             assert data.original_digest == hashlib.sha256(PNG_BYTES).digest()
             assert (data.screenshot_target, data.screenshot_id) == ("window", number)
-    media, _ = await resolver.resolve_tool_image(capture, TEXT_IMAGE, IMAGE_WIRE, ImageConverter())
+    media, _ = await resolver.resolve_tool_media(capture, TEXT_IMAGE, IMAGE_WIRE, ImageConverter())
     assert (media["base64"].screenshot_target, media["base64"].screenshot_id) == ("window", "first")
 
 
@@ -639,7 +648,7 @@ async def test_local_tool_image_converts_loaded_pixels_without_its_source_file()
     Image.new("RGB", (12, 8), "blue").save(source, format="BMP")
     image = _bmp_tool_image("removed-original.bmp", base64.b64encode(source.getvalue()).decode())
 
-    parts = await ContentBlockResolver.resolve_tool_image(
+    parts = await ContentBlockResolver.resolve_tool_media(
         image, TEXT_IMAGE, frozenset({"image/jpeg"}), ImageConverter()
     )
 
@@ -663,7 +672,7 @@ async def test_local_tool_image_uses_repacked_png_without_a_conversion_note() ->
         "base64": base64.b64encode(raw).decode("ascii"),
     }
 
-    media, note = await ContentBlockResolver.resolve_tool_image(
+    media, note = await ContentBlockResolver.resolve_tool_media(
         image, TEXT_IMAGE, frozenset({"image/png"}), ImageConverter()
     )
 
@@ -676,7 +685,7 @@ async def test_local_tool_image_uses_repacked_png_without_a_conversion_note() ->
 
 @pytest.mark.asyncio
 async def test_local_tool_image_conversion_failure_retains_the_original_path() -> None:
-    parts = await ContentBlockResolver.resolve_tool_image(
+    parts = await ContentBlockResolver.resolve_tool_media(
         _bmp_tool_image("broken.bmp", base64.b64encode(b"broken pixels").decode()),
         TEXT_IMAGE,
         frozenset({"image/png"}),

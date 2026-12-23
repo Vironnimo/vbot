@@ -8,6 +8,7 @@ import io
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, override
 
 import pytest
 from PIL import Image, ImageDraw
@@ -24,6 +25,7 @@ from core.extensions import ExtensionRecord
 from core.extensions.extensions import ExtensionDeclarations
 from core.permissions import PermissionBoundary
 from core.providers.adapter import IMAGE_WIRE_MEDIA_TYPES, TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.providers.errors import ProviderRequestTooLargeError
 from core.tools import ToolContext, tool_success
 from tests.core.chat.chat_integration_test_support import FakeAdapter, JsonObject, StartRuntime
 from tests.core.chat.chat_integration_test_support import resources_dir as resources_dir
@@ -31,6 +33,84 @@ from tests.core.chat.chat_integration_test_support import start_runtime as start
 from tests.core.chat.chat_loop_support import session_address
 from tests.resources.extensions.computer_use.computer_use_test_support import Harness, images
 from tests.resources.extensions.computer_use.computer_use_test_support import computer as computer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["stored", "run_only", "oversized"])
+async def test_read_video_delivers_the_original_only_on_a_compatible_route(
+    resources_dir: Path, start_runtime: StartRuntime, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    model_file = resources_dir / "models" / "fake-provider.json"
+    catalog = json.loads(model_file.read_text(encoding="utf-8"))
+    model = catalog["models"]["fake-model-vision"]
+    model["capabilities"]["input_modalities"] = ["text", "video"]
+    model["context_window"] = 100_000
+    model_file.write_text(json.dumps(catalog), encoding="utf-8")
+    raw = b"\x00\x00\x00\x18ftypisomvideo-payload"
+    calls = [{"id": "clip", "name": "read", "arguments": {"path": "clip.mp4"}}]
+    video = {"type": "media", "media_type": "video/mp4", "base64": base64.b64encode(raw).decode()}
+
+    def parts(messages: list[JsonObject]) -> list[JsonObject]:
+        (tool,) = [m for m in messages if m.get("tool_call_id") == "clip"]
+        return list(tool[TOOL_RESULT_CONTENT_BLOCKS_FIELD])
+
+    class VideoAdapter(FakeAdapter):
+        @override
+        def wire_media_support(self, model_id: str) -> frozenset[str]:
+            return frozenset({"video/mp4"})
+
+        @override
+        async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
+            if self.requests and scenario == "oversized" and video in parts(messages):
+                source.unlink()  # Recovery must not repeat the Tool.
+                raise ProviderRequestTooLargeError(1001, 1000)
+            return await super().send(messages, model_id=model_id, **kwargs)
+
+    adapter = VideoAdapter([{"tool_calls": calls}, {"content": "done"}])
+    with start_runtime(adapter) as runtime:
+        agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
+        source = Path(agent.workspace, "clip.mp4")
+        source.write_bytes(raw)
+        if scenario == "run_only":
+
+            async def unavailable(filename: str, data: bytes) -> None:
+                raise OSError("storage unavailable")
+
+            monkeypatch.setattr(runtime.attachment_store, "store_async", unavailable)
+        await runtime.chat_loop.send("coder", "Inspect the clip", session_id="videos")
+        live = adapter.requests[-1].messages
+        delivered = parts(live)
+        assert "clip.mp4" in delivered[-1]["text"]
+        session = runtime.chat_sessions.get(session_address("coder", "videos"))
+        history = session.load()
+        assert "base64" not in json.dumps([m.to_dict() for m in history])
+        (result,) = [m for m in history if m.role == "tool"]
+        assert bool(result.tool_media) == (scenario != "run_only")
+        if scenario == "oversized":
+            assert not source.exists()
+            assert all(part["type"] == "text" for part in delivered)
+            assert history[-1].status == "completed"
+            return
+
+        assert delivered[0] == video
+        source.unlink()
+        builder = runtime.chat_loop._requests
+        inputs = RequestBuildInputs(
+            input_modalities=frozenset({"text", "video"}),
+            wire_media_types=frozenset({"video/mp4"}),
+        )
+        fallback = await builder.rebuild_live_request_state(
+            agent,
+            session,
+            inputs=replace(inputs, wire_media_types=frozenset({"video/webm"})),
+            live_messages=live,
+            route_changed=True,
+        )
+        assert [p["type"] for p in parts(fallback.messages)] == ["text"]
+        restored = await builder.rebuild_live_request_state(
+            agent, session, inputs=inputs, live_messages=fallback.messages, route_changed=True
+        )
+        assert parts(restored.messages)[0] == video
 
 
 def _large_png() -> bytes:
@@ -384,11 +464,11 @@ async def test_live_only_exact_image_survives_fallback_without_lossy_conversion(
         "screenshot_target": "b" * 64,
         "screenshot_id": "shot_1",
     }
-    parts = await ContentBlockResolver.resolve_tool_image(
+    parts = await ContentBlockResolver.resolve_tool_media(
         media, frozenset({"image"}), frozenset({"image/png"}), ImageConverter()
     )
     _assert_exact_pixels(parts[0]["base64"])
-    repeated = await ContentBlockResolver.resolve_tool_image(
+    repeated = await ContentBlockResolver.resolve_tool_media(
         {**media, "screenshot_id": "shot_2"},
         frozenset({"image"}),
         frozenset({"image/png"}),

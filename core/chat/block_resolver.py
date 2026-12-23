@@ -7,6 +7,7 @@ import base64
 import hashlib
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -149,12 +150,11 @@ class ContentBlockResolver:
         """Keep prepared copies within the configured attachment byte ceiling."""
         return self._attachment_store.max_size_bytes
 
-    async def store_tool_images(self, media: list[JsonObject]) -> list[JsonObject]:
-        """Keep loaded Tool pixels as attachments, so every later request can send them.
+    async def store_tool_media(self, media: list[JsonObject]) -> list[JsonObject]:
+        """Keep loaded Tool images and videos as attachments for later requests.
 
-        Each in-memory image (``base64``) becomes a compact attachment reference with
-        the same correlation fields. An image that cannot be stored keeps its pixels
-        for the active Run only.
+        Replace the in-memory data with a compact reference, keeping its correlation
+        fields. If storage fails the original is available only for the active Run.
         """
         stored: list[JsonObject] = []
         for item in media:
@@ -166,7 +166,7 @@ class ContentBlockResolver:
                 record = await self._attachment_store.store_async(item["filename"], raw)
             except Exception as exc:
                 _LOGGER.warning(
-                    "Tool image kept for the current Run only: cannot store it (error_type=%s)",
+                    "Tool media kept for the current Run only: cannot store it (error_type=%s)",
                     type(exc).__name__,
                 )
                 stored.append(item)
@@ -398,13 +398,16 @@ class ContentBlockResolver:
                 wire_media_types=wire_media_types,
             )
         if media_type.startswith("video/"):
+            if record is None:
+                return [self._record_path_note("Video", None, filename, media_type)]
             return await _ATTACHMENT_WORKERS.run(
-                self._resolve_video_block,
-                record,
+                self._resolve_video,
                 filename,
                 media_type,
+                record.file_path if self._server_files else None,
                 input_modalities,
                 wire_media_types,
+                lambda: self._read_attachment_base64(record.id),
             )
 
         # An unexpected media prefix cannot be shown natively — hand over the file
@@ -464,8 +467,8 @@ class ContentBlockResolver:
         return [{"type": "media", "base64": pixels, "media_type": prepared.media_type}, note]
 
     @staticmethod
-    async def resolve_tool_image(
-        image: JsonObject,
+    async def resolve_tool_media(
+        media: JsonObject,
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         converter: ImageConverter,
@@ -474,13 +477,23 @@ class ContentBlockResolver:
         image_resolution: ImageResolution | None = None,
         server_files: bool = True,
     ) -> list[JsonObject]:
-        """Render loaded local pixels, converting without attachment or file I/O."""
-        media_type = image["media_type"]
-        encoded = image["base64"]
+        """Render unstored Tool media without attachment or file I/O."""
+        media_type = media["media_type"]
+        path = media["path"] if server_files else None
+        if media_type.startswith("video/"):
+            return ContentBlockResolver._resolve_video(
+                media["filename"],
+                media_type,
+                path,
+                input_modalities,
+                wire_media_types,
+                lambda: media["base64"],
+            )
+        encoded = media["base64"]
         reason = _VISION_UNAVAILABLE_REASON if "image" not in input_modalities else None
         prepared = None
         if "image" in input_modalities:
-            screenshot = ContentBlockResolver._screenshot(image)
+            screenshot = ContentBlockResolver._screenshot(media)
             preserve_pixels = screenshot is not None
             try:
                 raw = await _IMAGE_WORKERS.run(base64.b64decode, encoded)
@@ -508,9 +521,9 @@ class ContentBlockResolver:
                 reason = str(exc)
         note = ContentBlockResolver._file_path_note(
             "Image",
-            image["filename"],
-            image["media_type"],
-            image["path"] if server_files else None,
+            media["filename"],
+            media["media_type"],
+            path,
             reason=reason,
         )
         if prepared is None:
@@ -588,27 +601,27 @@ class ContentBlockResolver:
             self._record_path_note(image_label, record, filename, media_type, reason=prepared.note),
         ]
 
-    def _resolve_video_block(
-        self,
-        record: AttachmentRecord | None,
+    @staticmethod
+    def _resolve_video(
         filename: str,
         media_type: str,
+        path: str | None,
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
+        load: Callable[[], str],
     ) -> list[JsonObject]:
-        """Pass video only when both Model and wire support it. Blocking."""
-
-        if not ("video" in input_modalities and media_type in wire_media_types) or (record is None):
-            return [self._record_path_note("Video", record, filename, media_type)]
-
-        return [
-            {
-                "type": "media",
-                "base64": self._read_attachment_base64(record.id),
-                "media_type": media_type,
-            },
-            self._record_path_note("Video", record, filename, media_type),
-        ]
+        """Only load an original video for a route that accepts its exact type."""
+        supported = "video" in input_modalities and media_type in wire_media_types
+        note = ContentBlockResolver._file_path_note(
+            "Video",
+            filename,
+            media_type,
+            path,
+            reason=None if supported else _UNSUPPORTED_MEDIA_REASON,
+        )
+        if not supported:
+            return [note]
+        return [{"type": "media", "base64": load(), "media_type": media_type}, note]
 
     async def _resolve_audio_block(
         self,

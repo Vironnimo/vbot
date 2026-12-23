@@ -559,7 +559,7 @@ async def test_image_profile_converts_unsupported_gif_before_cloud_request(model
         supported = adapter.wire_media_support(model_id)
         assert supported == frozenset({"image/png", "image/jpeg", "image/webp"})
         assert "image/gif" in adapter.wire_media_support("kimi-k3")
-        parts = await ContentBlockResolver.resolve_tool_image(
+        parts = await ContentBlockResolver.resolve_tool_media(
             original, frozenset({"text", "image"}), supported, ImageConverter()
         )
         assert parts[0]["media_type"] == "image/png"
