@@ -55,10 +55,14 @@ from core.performance._limits import (
     RETAINED_RECORDINGS,
 )
 from core.performance._metrics import (
+    MAX_BUCKET_MS,
+    MIN_BUCKET_MS,
     OVERFLOW_BUCKET,
     UNDERFLOW_BUCKET,
     HistogramData,
     MetricRegistry,
+    bucket_bounds,
+    bucket_index,
 )
 from core.performance._monitor import LoopMonitor, StallRecord, is_project_frame
 from core.performance._recording import (
@@ -261,6 +265,39 @@ class ExternalHistogram:
             )
         if not (0.0 <= self.min_ms <= self.max_ms < math.inf and 0.0 <= self.total_ms < math.inf):
             raise ValueError("durations must be finite with 0 <= min_ms <= max_ms")
+        first, last = min(self.buckets), max(self.buckets)
+        for value, index in ((self.min_ms, first), (self.max_ms, last)):
+            if bucket_index(value) == index:
+                continue
+            # JS and Python logarithms can put a boundary value on opposite
+            # sides of an internal edge. Underflow and overflow compare directly.
+            if (
+                index in (UNDERFLOW_BUCKET, OVERFLOW_BUCKET)
+                or not MIN_BUCKET_MS <= value < MAX_BUCKET_MS
+                or not any(
+                    math.isclose(value, edge, rel_tol=1e-12) for edge in bucket_bounds(index)
+                )
+            ):
+                raise ValueError("min_ms and max_ms must match the outermost occupied buckets")
+
+        if self.count == 1:
+            if not self.total_ms == self.min_ms == self.max_ms:
+                raise ValueError("one observation must equal both extremes and the sum")
+            return
+
+        # Reserve one observation for each exact extreme. The remaining
+        # observations can range only within their buckets and those extremes.
+        least = most = self.min_ms + self.max_ms
+        for index, count in self.buckets.items():
+            remaining = count - (index == first) - (index == last)
+            lower, upper = bucket_bounds(index)
+            least += remaining * max(lower, self.min_ms)
+            most += remaining * min(upper, self.max_ms)
+        # The browser sums up to one million floating-point readings in order.
+        if (self.total_ms < least and not math.isclose(self.total_ms, least)) or (
+            self.total_ms > most and not math.isclose(self.total_ms, most)
+        ):
+            raise ValueError("sum_ms must agree with the bucket counts and observed extremes")
 
 
 def merge_histogram(metric: str, histogram: ExternalHistogram) -> None:

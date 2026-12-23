@@ -265,6 +265,8 @@ def _client_histogram(name: str, value: Any) -> ExternalHistogram:
         buckets = {
             int(index): _client_amount(name, amount) for index, amount in raw_buckets.items()
         }
+        if len(buckets) != len(raw_buckets):
+            raise ValueError("bucket indexes must be unique")
         return ExternalHistogram(
             count=_client_amount(name, value["count"]),
             total_ms=float(value["sum_ms"]),
@@ -277,7 +279,13 @@ def _client_histogram(name: str, value: Any) -> ExternalHistogram:
 
 
 def _finite_number(value: Any) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    try:
+        return (
+            isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+        )
+    except OverflowError:
+        # A JSON integer can exceed the range of a floating-point duration.
+        return False
 
 
 def _known_client_counter(name: str) -> bool:
