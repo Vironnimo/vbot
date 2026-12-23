@@ -379,7 +379,14 @@ describe('createNavigator', () => {
     held();
     expect(shown(navigator).view).toBe('chat');
     expect(browser.location.hash).toBe('#chat');
-    expect(gate).toHaveBeenCalledTimes(2);
+
+    navigator.open('agents');
+    navigator.remapAll((location) =>
+      location.view === 'agents' ? { ...location, place: ['beta'] } : location,
+    );
+    held();
+    expect(browser.location.hash).toBe('#agents/beta');
+    expect(gate).toHaveBeenCalledTimes(3);
   });
 
   it('returns the browser to the shown entry when the gate drops a pending Back', async () => {
@@ -536,12 +543,14 @@ describe('createNavigator', () => {
     expect(shown(navigator).view).toBe('agents');
   });
 
-  it('keeps a startup Extension page link until the page catalog loads', () => {
+  it('keeps a startup Extension page link until the page catalog loads', async () => {
     const known = new Set(VIEWS);
     const route = 'extension:swarm:swarms';
+    const earlierRoute = 'extension:swarm:wiki';
     const storage = createStorage();
     const previous = setup({ storage, isKnownView: () => true });
     previous.navigator.view('chat').replace(['alpha', 's1']);
+    previous.navigator.navigate(earlierRoute, ['wiki', 'w1']);
     previous.navigator.navigate(route, ['swarms', 's1']);
     const { navigator, browser } = setup({
       browser: previous.browser.reloaded(),
@@ -556,6 +565,12 @@ describe('createNavigator', () => {
     });
     expect(browser.location.hash).toBe(`#${route}/swarms/s1`);
 
+    navigator.remapAll((location) =>
+      location.view === 'chat'
+        ? { ...location, place: ['beta', 's1'] }
+        : location,
+    );
+    known.add(earlierRoute);
     known.add(route);
     expect(navigator.resolvePendingStart()).toBe(true);
     expect(shown(navigator)).toEqual({
@@ -563,9 +578,13 @@ describe('createNavigator', () => {
       place: ['swarms', 's1'],
       extra: null,
     });
-    expect(browser.stack).toHaveLength(2);
+    expect(browser.stack).toHaveLength(3);
+    expect(navigator.view(earlierRoute).place).toEqual(['wiki', 'w1']);
+    navigator.back();
+    await settle();
+    expect(browser.location.hash).toBe(`#${earlierRoute}/wiki/w1`);
     navigator.open('chat');
-    expect(browser.location.hash).toBe('#chat/alpha/s1');
+    expect(browser.location.hash).toBe('#chat/beta/s1');
   });
 
   it.each(['settings', 'chat'])(

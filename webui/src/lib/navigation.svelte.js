@@ -282,6 +282,8 @@ export function createNavigator({
   // A startup Location whose view is not known yet (an Extension page link
   // before the page catalog loads). The entry and URL keep it meanwhile.
   let pendingStart = null;
+  // A requested step may wait for autosave before it has a history entry.
+  let pendingStep = null;
   // The last Location of each view and the view handles, by view id. Plain
   // records: views react to `displayed`, never to these.
   const memory = Object.create(null);
@@ -433,7 +435,12 @@ export function createNavigator({
   // A user step to another place: saves pending edits first.
   function navigate(view, place = [], { extra = null, origin = 'app' } = {}) {
     pendingStart = null;
-    return gate(() => commit(createLocation(view, place, extra), { origin }));
+    const step = { location: createLocation(view, place, extra) };
+    pendingStep = step;
+    return gate(() => {
+      if (pendingStep === step) pendingStep = null;
+      return commit(step.location, { origin });
+    });
   }
 
   // Correct the current entry to another Location without a step, for
@@ -508,6 +515,7 @@ export function createNavigator({
   // The autosave gate dropped a pending Back/Forward (the user stays with
   // edits that did not save): the browser returns to the displayed entry.
   function cancelPendingMove() {
+    pendingStep = null;
     if (synced || pendingStart) return false;
     if (!sameLocation(entries.get(shownIndex), displayed)) {
       // The new hash dropped the displayed entry from forward history.
@@ -589,6 +597,7 @@ export function createNavigator({
     }
 
     pendingStart = null;
+    pendingStep = null;
     entryIndex = index;
     synced = false;
     gate(() => applyHistoryEntry(index));
@@ -762,7 +771,10 @@ export function createNavigator({
   // an Agent rename; the displayed one is corrected in place. Locations
   // recorded later are taken as they are, so a reused id names its new owner.
   function remapAll(remap) {
-    const remapped = (location) => resolvable(remap(location) ?? location);
+    // Resolve availability when visiting a destination. An Extension page
+    // can still be waiting for the catalog when an unrelated Agent changes.
+    const remapped = (location) => remap(location) ?? location;
+    if (pendingStep) pendingStep.location = remapped(pendingStep.location);
     for (const [view, location] of Object.entries(memory)) {
       memory[view] = remapped(location);
     }
