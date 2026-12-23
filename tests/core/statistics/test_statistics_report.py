@@ -21,7 +21,7 @@ import pytest
 from core.chat.messages import ChatMessage, ToolCall
 from core.models.pricing import TokenPricing, price_usage
 from core.sessions import ChatSessionManager, SessionAddress, ToolResultFacts
-from core.statistics import REPORT_SECTIONS
+from core.statistics import REPORT_SECTIONS, StatisticsWindowBoundsError
 from core.statistics.index import StatisticsIndex
 from core.tools import tool_failure, tool_success
 from core.usage import UsageRecorder
@@ -154,6 +154,20 @@ def test_a_report_builds_only_the_requested_sections_and_rejects_bad_requests(
     for request, message in requests:
         with pytest.raises(ValueError, match=message):
             service.report(**request)
+    # Both bounds must remain displayable, even in a section without a series.
+    with pytest.raises(StatisticsWindowBoundsError):
+        service.report(
+            since=datetime(1, 1, 1, tzinfo=UTC),
+            until=datetime(1, 1, 2, tzinfo=UTC),
+            timezone="America/New_York",
+            sections=["usage"],
+        )
+    with pytest.raises(StatisticsWindowBoundsError):
+        service.report(
+            until=datetime(9999, 12, 31, 14, 30, tzinfo=UTC),
+            timezone="Asia/Tokyo",
+            sections=["tools"],
+        )
 
 
 # -- Activity -----------------------------------------------------------------
