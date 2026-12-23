@@ -286,6 +286,8 @@ describe('logsView visible entries', () => {
       setSearchText(state, needle);
       expect(messages(state)).toEqual(['Failed']);
     }
+    setSearchText(state, '   ');
+    expect(messages(state)).toEqual(['Retry\t  soon', 'Failed', 'Ready']);
     setSearchText(state, 'server.app');
     expect(messages(state)).toEqual(['Failed', 'Ready']);
 

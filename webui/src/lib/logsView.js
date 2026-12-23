@@ -29,8 +29,6 @@ const SEARCHABLE_ENTRY_FIELDS = [
   'continuation',
 ];
 
-const searchHaystacks = new WeakMap();
-
 // The loaded entries of the shown file. A class instance is not deep-proxied
 // by Svelte state, so thousands of entries cost no per-entry proxies and every
 // change is an in-place update; each change bumps the state's `revision`, which
@@ -43,6 +41,7 @@ class LogEntryWindow {
     // The entries that match the level and search filters.
     this.visible = [];
     this.levelCounts = new Map();
+    this.searchHaystacks = new WeakMap();
   }
 }
 
@@ -259,10 +258,11 @@ export function setSortOrder(state, value) {
 
 export function setSearchText(state, value) {
   const next = typeof value === 'string' ? value : '';
-  const changed =
-    normalizeSearchText(next) !== normalizeSearchText(state.searchText);
+  const needle = normalizeSearchText(next);
+  const changed = needle !== normalizeSearchText(state.searchText);
   state.searchText = next;
   if (changed) {
+    if (!needle) state.entryWindow.searchHaystacks = new WeakMap();
     refilter(state);
   }
   return state.searchText;
@@ -444,13 +444,14 @@ function countLevel(win, entry, delta) {
 function entryFilter(state) {
   const levelFilter = state.levelFilter;
   const searchNeedle = normalizeSearchText(state.searchText);
+  const cache = state.entryWindow.searchHaystacks;
 
   return (entry) => {
     if (levelFilter !== ALL_LEVELS_FILTER && entry.level !== levelFilter) {
       return false;
     }
 
-    return !searchNeedle || searchHaystack(entry).includes(searchNeedle);
+    return !searchNeedle || searchHaystack(entry, cache).includes(searchNeedle);
   };
 }
 
@@ -479,8 +480,8 @@ export function logEntrySummary(entry) {
   return entry.message.replace(/\s+/g, ' ').trim();
 }
 
-function searchHaystack(entry) {
-  let haystack = searchHaystacks.get(entry);
+function searchHaystack(entry, cache) {
+  let haystack = cache.get(entry);
   if (haystack !== undefined) {
     return haystack;
   }
@@ -496,6 +497,6 @@ function searchHaystack(entry) {
     const summary = logEntrySummary(entry);
     if (summary !== entry.message) haystack += '\n' + summary.toLowerCase();
   }
-  searchHaystacks.set(entry, haystack);
+  cache.set(entry, haystack);
   return haystack;
 }
