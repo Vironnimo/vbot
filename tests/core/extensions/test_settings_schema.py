@@ -57,6 +57,10 @@ _REJECTED_SCHEMAS: dict[str, tuple[Any, str]] = {
         [_field(key="port", type="number", default=True)],
         "default must be a number",
     ),
+    "number default is infinite": (
+        [_field(key="port", type="number", default=float("inf"))],
+        "default must be a number",
+    ),
     "toggle default not a bool": (
         [_field(key="on", type="toggle", default="true")],
         "default must be a boolean",
@@ -127,6 +131,7 @@ def test_config_validation_accepts_a_matching_config_and_names_each_violation() 
         "text type mismatch": ({"url": 5}, "must be a string"),
         "textarea type mismatch": ({"url": "http://x", "policy": 5}, "must be a string"),
         "number is a bool": ({"url": "http://x", "port": True}, "must be a number"),
+        "number is NaN": ({"url": "http://x", "port": float("nan")}, "must be a number"),
         "toggle type mismatch": ({"url": "http://x", "verbose": "yes"}, "must be a boolean"),
         "required missing": ({"port": 80}, "is required"),
         "required empty string": ({"url": "   "}, "is required"),
