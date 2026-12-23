@@ -61,7 +61,11 @@ def _table(source: str, names: set[str]) -> str:
             if not required <= names:
                 break
         return table
-    raise ExternalHistoryError(
+    raise _unsupported_schema(source)
+
+
+def _unsupported_schema(source: str) -> ExternalHistoryError:
+    return ExternalHistoryError(
         f"Unsupported {source} database schema. Use a JSON/JSONL conversation export; no "
         f"source was changed."
     )
@@ -74,44 +78,67 @@ def list_database(source: str, path: Path, problems: list[str]) -> list[dict[str
         # Session on encountering one non-UTF-8 row in this foreign database.
         db.text_factory = lambda value: value.decode("utf-8", errors="surrogateescape")
         fallback = timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z")
-        result: list[dict[str, Any]] = []
+        result: dict[str, dict[str, Any] | None] = {}
         for item in db.execute(f'SELECT {_columns(db, table)} FROM "{table}"'):
             row = dict(item)
             key = row["session_id" if source == "openclaw" else "id"]
-            if not isinstance(key, (str, int)) or any(
-                isinstance(value, str) and replace_lone_surrogates(value) != value
-                for value in row.values()
-            ):
+            if not isinstance(key, (str, int)) or key == "":
                 problems.append(f"{path.as_posix()}: skipped a Session with unreadable metadata.")
                 continue
             identity = str(key)
+            if identity in result or any(
+                isinstance(value, str) and replace_lone_surrogates(value) != value
+                for value in row.values()
+            ):
+                result[identity] = None
+                problems.append(f"{path.as_posix()}: skipped a Session with unreadable metadata.")
+                continue
             count = row.get("message_count")
             updated = row.get(
                 "time_updated", row.get("ended_at") or row.get("started_at", row.get("updated_at"))
             )
-            result.append(
-                {
-                    "source": source,
-                    "id": identity,
-                    "path": path.as_posix(),
-                    "title": str(row.get("title") or row.get("display_name") or identity),
-                    "cwd": str(row.get("directory") or ""),
-                    "updated_at": timestamp(updated, fallback),
-                    "entry_count": count if isinstance(count, int) and count >= 0 else None,
-                    "warnings": [],
-                }
-            )
-        return result
+            result[identity] = {
+                "source": source,
+                "id": identity,
+                "path": path.as_posix(),
+                "title": str(row.get("title") or row.get("display_name") or identity),
+                "cwd": str(row.get("directory") or ""),
+                "updated_at": timestamp(updated, fallback),
+                "entry_count": count if isinstance(count, int) and count >= 0 else None,
+                "warnings": [],
+            }
+        return [item for item in result.values() if item is not None]
+
+
+def _id_match(column: str) -> str:
+    # Look up text and integer keys using the source index, then check the
+    # spelling from the listing so "01" cannot select a numeric 1.
+    return (
+        f"{column} COLLATE BINARY IN (:id, CAST(:id AS INTEGER)) "
+        f"AND CAST({column} AS TEXT) COLLATE BINARY = :id"
+    )
+
+
+def _session_row(
+    db: sqlite3.Connection, source: str, table: str, session_id: str
+) -> sqlite3.Row | None:
+    identity = "session_id" if source == "openclaw" else "id"
+    matches: list[sqlite3.Row] = db.execute(
+        f'SELECT {_columns(db, table)} FROM "{table}" WHERE {_id_match(identity)}',
+        {"id": session_id},
+    ).fetchmany(2)
+    if len(matches) > 1:
+        raise _unsupported_schema(source)
+    if not matches or not session_id or not isinstance(matches[0][identity], (str, int)):
+        return None
+    return matches[0]
 
 
 def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
     with opened(path) as db:
         names = tables(db)
         table = _table(source, names)
-        identity = "session_id" if source == "openclaw" else "id"
-        found = db.execute(
-            f'SELECT {_columns(db, table)} FROM "{table}" WHERE "{identity}" = ?', (session_id,)
-        ).fetchone()
+        found = _session_row(db, source, table, session_id)
         if found is None:
             raise ExternalHistoryError(
                 f"Session {session_id!r} was not found in {path.as_posix()}. List sessions "
@@ -161,8 +188,8 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
             messages = []
             for row in db.execute(
                 f'SELECT {_columns(db, message_table)} FROM "{message_table}" '
-                f"WHERE session_id = ? ORDER BY {order}",
-                (session_id,),
+                f"WHERE {_id_match('session_id')} ORDER BY {order}",
+                {"id": session_id},
             ):
                 data = json.loads(row["data"])
                 part_order = "ordinal" if modern else "id"
@@ -170,8 +197,8 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                     json.loads(part["data"])
                     for part in db.execute(
                         f'SELECT data FROM "{part_table}" '
-                        f"WHERE message_id = ? ORDER BY {part_order}",
-                        (row["id"],),
+                        f"WHERE {_id_match('message_id')} ORDER BY {part_order}",
+                        {"id": row["id"]},
                     )
                 ]
                 data.setdefault("id", row["id"])
@@ -199,15 +226,15 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                 query += (
                     "FROM session_transcript_active_events AS active "
                     "LEFT JOIN transcript_events AS event ON "
-                    "active.session_id = event.session_id AND active.event_seq = "
-                    "event.seq WHERE active.session_id = ? ORDER BY "
-                    "active.active_position"
+                    f"{_id_match('event.session_id')} AND active.event_seq = event.seq "
+                    f"WHERE {_id_match('active.session_id')} ORDER BY active.active_position"
                 )
             else:
                 query += (
-                    "FROM transcript_events AS event WHERE event.session_id = ? ORDER BY event.seq"
+                    "FROM transcript_events AS event "
+                    f"WHERE {_id_match('event.session_id')} ORDER BY event.seq"
                 )
-            for row in db.execute(query, (session_id,)):
+            for row in db.execute(query, {"id": session_id}):
                 raw = dict(row)
                 payload = raw.get("event_json")
                 if payload is None and raw.get("event_zstd") is not None:
@@ -285,9 +312,7 @@ def _hermes_display_rows(db: sqlite3.Connection, info: dict[str, Any]) -> list[d
         in [config.get(key) for key in ("_branched_from", "_delegate_from", "_reset_from")]
     )
     if parent_id and not explicit_child:
-        parent = db.execute(
-            f"SELECT {_columns(db, 'sessions')} FROM sessions WHERE id = ?", (parent_id,)
-        ).fetchone()
+        parent = _session_row(db, "hermes", "sessions", str(parent_id))
         # Cross-segment compression also has copied tails, summary carriers and
         # withdrawal identities. A raw parent walk cannot reconstruct that display.
         if (
@@ -302,8 +327,9 @@ def _hermes_display_rows(db: sqlite3.Connection, info: dict[str, Any]) -> list[d
     rows = [
         dict(row)
         for row in db.execute(
-            f"SELECT {_columns(db, 'messages')} FROM messages WHERE session_id = ? ORDER BY id",
-            (info["id"],),
+            f"SELECT {_columns(db, 'messages')} FROM messages "
+            f"WHERE {_id_match('session_id')} ORDER BY id",
+            {"id": info["id"]},
         )
     ]
     visible = []
