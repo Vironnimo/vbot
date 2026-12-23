@@ -31,6 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -83,6 +84,7 @@ INDEX_POLICY = (
 )
 
 _VECTOR_TABLE = "passage_vectors"
+_VECTOR_REUSE_BATCH = 64
 _VECTOR_TRIGGER = "passages_drop_vector"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
@@ -542,18 +544,17 @@ class PassageIndex(PassageCatalog):
             (json.dumps(passage_refs),),
         ).fetchall():
             queued.setdefault(str(row["text_hash"]), []).append(row)
-        if queued:
-            # Find one indexed exemplar per distinct hash. The unique rowid lookup
-            # into vec0 avoids returning duplicate copies of an embedding.
-            embeddings = connection.execute(
+        # Fetch one exemplar per hash, finishing each bounded read before
+        # writing the copied vectors and removing them from pending_vectors.
+        for hashes in batched(queued, _VECTOR_REUSE_BATCH, strict=False):
+            for text_hash, embedding in connection.execute(
                 f"SELECT hashes.value, v.embedding FROM json_each(?) AS hashes "
                 f"CROSS JOIN {_VECTOR_TABLE} AS v WHERE v.rowid = ("
                 "SELECT p.passage_ref FROM passages AS p WHERE p.text_hash = hashes.value "
                 "AND NOT EXISTS (SELECT 1 FROM pending_vectors WHERE passage_ref = p.passage_ref) "
                 "LIMIT 1)",
-                (json.dumps(list(queued)),),
-            ).fetchall()
-            for text_hash, embedding in embeddings:
+                (json.dumps(hashes),),
+            ).fetchall():
                 _insert_vectors(connection, queued[text_hash], embedding)
 
     # -- The embedding queue -------------------------------------------------------
