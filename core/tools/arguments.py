@@ -21,6 +21,7 @@ LINE_NUMBER_GUTTER_SEPARATOR = "|"
 # editors use and, for LF and CRLF, ripgrep. Form feed, vertical tab, NEL, and the
 # Unicode line/paragraph separators are ordinary characters within a line.
 TEXT_LINE_BREAK = re.compile(r"\r\n|[\n\r]")
+_EXTRA_SPLITLINES_BREAKS = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 # A block is treated as the gutter (not ordinary content that merely contains a
 # pipe) only when at least this share of its non-blank lines carry a consecutive
 # ``N|`` prefix (with or without its separator space after model reproduction).
@@ -178,6 +179,9 @@ def optional_bool(value: object, *, field_name: str, default: bool) -> bool:
 
 def split_text_lines(text: str, *, keepends: bool = False) -> list[str]:
     """Split like ``str.splitlines`` but only at ``TEXT_LINE_BREAK`` boundaries."""
+    # Native splitting is equivalent unless it would split inside a file line.
+    if type(text) is str and not any(char in text for char in _EXTRA_SPLITLINES_BREAKS):
+        return text.splitlines(keepends)
     lines: list[str] = []
     start = 0
     for match in TEXT_LINE_BREAK.finditer(text):
