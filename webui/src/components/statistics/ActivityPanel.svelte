@@ -97,12 +97,21 @@
     return runsCount(cell.value);
   }
 
+  const cellDateFormat = $derived(
+    new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }),
+  );
+
+  function cellDate(cell) {
+    const date = dateFromKey(cell.date);
+    return date ? cellDateFormat.format(date) : '—';
+  }
+
   function cellLabel(cell) {
-    return `${formatDay(cell.date, { dateStyle: 'full' })}: ${cellValueText(cell)}`;
+    return `${cellDate(cell)}: ${cellValueText(cell)}`;
   }
 
   function cellTooltip(cell) {
-    const title = formatDay(cell.date, { dateStyle: 'full' });
+    const title = cellDate(cell);
     const day = cell.day;
     if (!day || (day.runs === 0 && day.tokens === 0)) {
       return { title, text: t('statistics.activity.noActivity') };
