@@ -384,7 +384,7 @@ def test_fork_reads_see_the_inherited_view(history) -> None:
     )()
     assert [(run["run_id"], run["complete"]) for run in snapshot.runs] == [("run-two", True)]
     run = _store_history.run_result(connection, address, run_id="run-two")()
-    assert run is not None and run[0] is not None and run[0].id == anchor
+    assert run is not None and run.assistant is not None and run.assistant.id == anchor
 
 
 def test_history_context_and_output_measurements_seek_by_role(history) -> None:

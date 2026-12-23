@@ -302,13 +302,11 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
           previous,
           previousToolRevision,
         );
-        if (Array.isArray(inspection.running)) {
-          chatState.subAgentWork = mergeBoundedEntries(
-            chatState.subAgentWork,
-            { [workId]: inspectedWork(inspection) },
-            SUBAGENT_WORK_CACHE_LIMIT,
-          ).entries;
-        }
+        chatState.subAgentWork = mergeBoundedEntries(
+          chatState.subAgentWork,
+          { [workId]: inspectedWork(inspection) },
+          SUBAGENT_WORK_CACHE_LIMIT,
+        ).entries;
         return inspection;
       }
     }
@@ -431,7 +429,9 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
   const stopSubAgentWork = (request) => stopSelectedSubAgent('tree', request);
 
   function inspectedWork(inspection) {
-    return (Array.isArray(inspection?.running) ? inspection.running : [])
+    const running = (
+      Array.isArray(inspection.running) ? inspection.running : []
+    )
       .filter(
         (entry) =>
           isRecord(entry) &&
@@ -443,6 +443,14 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         id: trimmedString(entry.id),
         label: trimmedString(entry.label),
       }));
+    return {
+      runId: trimmedString(inspection.run_id),
+      agentId: qualifyAgentAddress(inspection.agent_id, inspection.project_id),
+      model: trimmedString(inspection.model),
+      thinkingEffort: inspection.thinking_effort,
+      repliesToUser: inspection.reply_target === 'user',
+      running,
+    };
   }
 
   // Reads what a Sub-Agent still runs besides its own Run, for its details

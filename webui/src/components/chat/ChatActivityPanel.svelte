@@ -34,8 +34,8 @@
   let {
     timelineItems = [],
     subAgentStatuses = {},
-    // What each Sub-Agent still runs besides its Run, by Sub-Agent id, as
-    // last read; a row asks for it while the user looks at it.
+    // Last inspected Run settings, reply target and remaining work by
+    // Sub-Agent id. A row refreshes them on hover or focus.
     subAgentWork = {},
     onSubAgentWorkWanted = () => {},
     // The background commands each Sub-Agent (or one below it) still runs

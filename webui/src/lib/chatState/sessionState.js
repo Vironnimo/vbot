@@ -98,9 +98,8 @@ export function createChatState() {
     commandsError: '',
     availableSkills: [],
     subAgentStatuses: {},
-    // What each Sub-Agent still runs besides its own Run (its working
-    // Sub-Agents, background commands and terminals), by public Sub-Agent id,
-    // as last inspected (bounded, newest last).
+    // Last inspected Run settings, reply target and remaining work by
+    // public Sub-Agent id (bounded, newest last).
     subAgentWork: {},
     // Live state of each background shell command, by Session id and then
     // command id (`{ status, stillRunning }`): App's `command_status_changed`

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from core.chat import parse_bare_model
 from core.runs import (
     Run,
     RunKind,
@@ -146,6 +147,7 @@ class SubAgentTreeControl:
         link = await sessions.run_async(read_link, sessions, address, strict=True)
         if link is None or link.id != subagent_id or link.generation_id != session.generation_id:
             return None
+        projection["reply_target"] = link.reply_target
         turn = self._current_turn(link)
         active = turn.run
         if active is not None:
@@ -153,6 +155,8 @@ class SubAgentTreeControl:
                 **projection,
                 "run_id": active.id,
                 "status": active.status.value,
+                "model": active.model,
+                "thinking_effort": active.thinking_effort,
                 "result": None,
                 "usage": None,
                 "timing": None,
@@ -176,6 +180,9 @@ class SubAgentTreeControl:
             **projection,
             "run_id": summary.run_id,
             "status": summary.status,
+            "model": parse_bare_model(result.latest_model) if result.latest_model else None,
+            "thinking_effort": result.latest_thinking_effort,
+            "reply_target": summary.subagent_reply_target or link.reply_target,
             "result": None if is_silent_answer(content) else content,
             "usage": assistant.usage if assistant is not None else None,
             "timing": summary.timing,

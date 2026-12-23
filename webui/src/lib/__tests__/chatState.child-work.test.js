@@ -474,7 +474,11 @@ describe('Subagent rows', () => {
       'workQueue:sub-work': 'next',
       'workRun:sub-work': '',
     });
-    expect(chatState.subAgentWork['sub-work']).toEqual([]);
+    expect(chatState.subAgentWork['sub-work']).toMatchObject({
+      runId: '',
+      model: '',
+      running: [],
+    });
   });
 
   it.each(['stale', 'legacy', 'legacy-run', 'unconfirmed'])(
@@ -622,6 +626,9 @@ describe('Sub-Agent work', () => {
         session_id: 'child-session',
         run_id: 'child-run',
         status: 'completed',
+        model: 'test/fallback',
+        thinking_effort: 'high',
+        reply_target: 'user',
         running: [
           { kind: 'subagent', id: 'sub_inner', label: 'Inner worker' },
           { kind: 'command', id: 'cmd_1', label: 'npm run dev' },
@@ -653,14 +660,23 @@ describe('Sub-Agent work', () => {
         session_id: 'child-session',
       });
       expect(chatState.subAgentWork).toEqual({
-        'sub-work': [
-          { kind: 'subagent', id: 'sub_inner', label: 'Inner worker' },
-          { kind: 'command', id: 'cmd_1', label: 'npm run dev' },
-        ],
+        'sub-work': {
+          runId: 'child-run',
+          agentId: 'worker@project-one',
+          model: 'test/fallback',
+          thinkingEffort: 'high',
+          repliesToUser: true,
+          running: [
+            { kind: 'subagent', id: 'sub_inner', label: 'Inner worker' },
+            { kind: 'command', id: 'cmd_1', label: 'npm run dev' },
+          ],
+        },
       });
       expect(chatState.subAgentStatuses).toMatchObject({
         'run:child-run': 'completed',
         'workRun:sub-work': 'child-run',
+        [`sessionRun:${toolLoaded ? 'worker' : 'worker@project-one'}::child-session`]:
+          'child-run',
       });
     },
   );

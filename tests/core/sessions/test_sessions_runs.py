@@ -791,6 +791,24 @@ async def test_failed_terminal_transaction_never_claims_persistence(manager, mon
     await runs.aclose()
 
 
+def test_run_result_keeps_last_text_and_latest_model_when_interrupted_in_a_tool(manager):
+    session = manager.create("coder").start_run("review")
+    session.append(ChatMessage.assistant(model="test/primary", content="Reviewing"))
+    session.append(
+        ChatMessage.assistant(
+            model="test/fallback",
+            thinking_effort="high",
+            content=None,
+            tool_calls=[ToolCall(id="call", name="read", arguments={})],
+        )
+    )
+    manager.recover_interrupted_runs()
+
+    result = session.load_run_result()
+    assert result.assistant.content == "Reviewing"
+    assert (result.latest_model, result.latest_thinking_effort) == ("test/fallback", "high")
+
+
 def test_reused_provider_call_id_requires_exact_assistant_identity(manager):
     session = manager.create("coder").start_run("run")
     for text in ("first", "second"):

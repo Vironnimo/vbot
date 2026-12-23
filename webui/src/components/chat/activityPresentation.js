@@ -1,3 +1,7 @@
+import {
+  subAgentSessionStatusDetails,
+  subAgentStatusDetails,
+} from '$lib/chatTimelinePresentation.js';
 import { t } from '$lib/i18n.js';
 import { formatMoment } from '$lib/timeText.js';
 
@@ -75,3 +79,63 @@ export const taskLabel = (task) => {
       : statusLabel(task.dotStatus),
   });
 };
+
+// The Session info card follows the selected Run. A new Run can start
+// before the next inspection, while background work outlives either Run.
+export function subAgentRowDetails(task, statuses, work) {
+  const commands = task.runningCommands ?? [];
+  const commandIds = new Set(commands.map((command) => command.id));
+  const remaining = [
+    ...commands,
+    ...(work?.running ?? []).filter(
+      (entry) => entry.kind !== 'command' || !commandIds.has(entry.id),
+    ),
+  ];
+  const details = task.sessionEntry
+    ? subAgentSessionStatusDetails(
+        task.sessionEntry,
+        statuses,
+        Date.now(),
+        remaining,
+      )
+    : subAgentStatusDetails(
+        task.tool,
+        task.runDotStatus,
+        statuses,
+        Date.now(),
+        remaining,
+      );
+  const rows = [
+    { label: t('chat.details.agent'), value: work?.agentId || task.agentId },
+  ];
+  const key = `${task.agentId}::${task.target.sessionId}`;
+  if (work && work.runId === statuses[`sessionRun:${key}`]) {
+    if (work.model) {
+      rows.push({ label: t('chat.details.model'), value: work.model });
+      if (typeof work.thinkingEffort === 'string') {
+        rows.push({
+          label: t('chat.details.thinkingEffort'),
+          value: work.thinkingEffort || t('chat.details.providerDefault'),
+        });
+      }
+    }
+    if (work.repliesToUser) {
+      rows.push({
+        label: t('chat.details.replyTarget'),
+        value: t('chat.role.user'),
+      });
+    }
+  }
+  const queued =
+    (statuses[`session:${key}`] ?? task.sessionEntry?.status) === 'queued';
+  return {
+    title: task.workRunning
+      ? t('chat.activity.status.commandsRunning')
+      : queued
+        ? t('chat.activity.status.queued')
+        : details.title,
+    text: task.description,
+    rows: [...rows, ...details.rows],
+    placement: 'left',
+  };
+}

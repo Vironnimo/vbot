@@ -296,6 +296,10 @@ async def test_subagent_results_keep_parent_automation_settings_after_origin_evi
         await asyncio.wait_for(adapter.child_entered.wait(), 2)
         assert child.parent_source is not None and child.parent_source.run_overrides == overrides
         assert child.run_overrides is None and child.schedule_id is None
+        active = await coordinator.inspect("coder", child_address.session_id, result["data"]["id"])
+        assert active is not None
+        assert (active["model"], active["thinking_effort"]) == ("openai/gpt-5.2", "low")
+        assert active["reply_target"] == "parent"
         adapter.parent_release.set()
         await parent.wait()
 
@@ -310,6 +314,8 @@ async def test_subagent_results_keep_parent_automation_settings_after_origin_evi
         )
         assert inspection is not None and inspection["status"] == "completed"
         assert inspection["result"] == (None if background_completion else "Report")
+        assert (inspection["model"], inspection["thinking_effort"]) == ("openai/gpt-5.2", "low")
+        assert inspection["reply_target"] == "parent"
         if background_completion:
             await service.submit_completion(
                 child_address,
@@ -451,6 +457,8 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
         # owed that answer, even before the steered Run ends and forwards it.
         link = await coordinator.parent_link(child.address)
         assert link is not None and link.reply_target == ("parent" if steered_parent else "user")
+        inspection = await coordinator.inspect("coder", "child", "sub-review")
+        assert inspection is not None and inspection["reply_target"] == link.reply_target
         assert await coordinator.parent_answer_pending(child.address) is initial_parent
         assert (await activity.pending_wakes(parent.address)).subagents == 1
         adapter.second_release.set()
