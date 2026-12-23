@@ -310,16 +310,21 @@ def test_learning_changes_respect_memory_occurrences_and_intervening_edits(
     memory, workspace = agent.memory, agent.workspace
     memory.add_entry(workspace, "user", "alpha", writer=PERSON)
     memory.add_entry(workspace, "user", "beta", writer=PERSON)
-    first = memory.replace_entry(workspace, "user", 1, "beta", writer=REVIEW_MEMORY)
     if intervening_writer:
+        first = memory.replace_entry(workspace, "user", 1, "delta", writer=REVIEW_MEMORY)
         memory.replace_entry(workspace, "user", 1, "gamma", writer=PERSON)
-    row = 1 if intervening_writer else 2
-    second = memory.replace_entry(workspace, "user", row, "alpha", writer=REVIEW_MEMORY)
+        first_change = ("replaced", "delta", (first.revision,))
+    else:
+        # Merging into beta removes the original alpha. The surviving beta
+        # now occupies row one, even if this Run gives it the old text.
+        first = memory.replace_entry(workspace, "user", 1, "beta", writer=REVIEW_MEMORY)
+        first_change = ("removed", "alpha", (first.revision,))
+    second = memory.replace_entry(workspace, "user", 1, "alpha", writer=REVIEW_MEMORY)
 
     changes = agent.learning.of_run(AGENT_ID, REVIEW)
-    assert [(change.text, change.revisions) for change in changes.changes] == [
-        ("beta", (first.revision,)),
-        ("alpha", (second.revision,)),
+    assert [(change.kind, change.text, change.revisions) for change in changes.changes] == [
+        first_change,
+        ("replaced", "alpha", (second.revision,)),
     ]
     if intervening_writer:
         # The intervening edit touched the same text. Strict Undo refuses it.
