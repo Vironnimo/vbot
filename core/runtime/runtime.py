@@ -499,17 +499,6 @@ class Runtime(RuntimeServiceGraph):
                 task.result()
             raise cancellation
 
-    def _close_extension_databases(self) -> None:
-        """Close Extension databases a shutdown handler did not release."""
-        if self._extension_host_factory is not None:
-            self._extension_host_factory.close_services()
-            self._extension_host_factory.databases.close()
-
-    async def _aclose_extension_databases(self) -> None:
-        if self._extension_host_factory is not None:
-            self._extension_host_factory.close_services()
-            await self._extension_host_factory.databases.aclose()
-
     def _open_log_manager(self) -> LogManager:
         """Return the Runtime's log manager, activating it on first use."""
         if self._log_manager is None:

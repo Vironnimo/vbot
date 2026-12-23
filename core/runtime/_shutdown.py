@@ -119,11 +119,9 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         )
     elif extensions is not None:
         yield _Step("extensions", extensions.fire_shutdown_blocking, extensions.fire_shutdown)
-    yield _Step(
-        "extension_databases",
-        runtime._close_extension_databases,
-        runtime._aclose_extension_databases,
-    )
+    if (host := runtime._extension_host_factory) is not None:
+        yield _Step("extension_services", host.close_services, host.close_services)
+        yield _Step("extension_databases", host.databases.close, host.databases.aclose)
     if (provider_usage := runtime._provider_usage) is not None:
         # A sample reads Provider credentials through the Runtime, which refuses
         # once readiness is withdrawn; stop the sampler while they are readable.

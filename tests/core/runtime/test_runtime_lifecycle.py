@@ -1064,7 +1064,11 @@ class _ShutdownFailureLog(logging.Handler):
     [
         {"speech": RuntimeError},
         {"terminals": TerminalManagerError},
-        {"speech": RuntimeError, "terminals": TerminalManagerError},
+        {
+            "extension_services": RuntimeError,
+            "extension_databases": OSError,
+            "terminals": TerminalManagerError,
+        },
         {"speech": asyncio.CancelledError},
     ],
     ids=["one-early-step", "terminal-trees", "several-steps", "cancelled-step"],
