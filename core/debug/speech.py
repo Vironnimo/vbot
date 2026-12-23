@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from core.debug._privacy import PRIVATE_FILE_MODE, debug_directory_exists, ensure_debug_directory
+from core.debug.redaction import redact_error
 from core.debug.store import _TRACE_THREAD, _capture_time, _temporary_json_stem
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
@@ -75,9 +76,7 @@ class SpeechDebugCapture:
             "size_bytes": len(self.audio),
             "duration_ms": round((time.monotonic() - self.started) * 1000),
             "text": text,
-            "error": (
-                {"type": type(error).__name__, "message": str(error)} if error is not None else None
-            ),
+            "error": redact_error(error) if error is not None else None,
         }
         try:
             if not _TRACE_THREAD.hand_off(

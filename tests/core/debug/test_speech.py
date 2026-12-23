@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from core.debug import SpeechDebugDisabledError, SpeechDebugStore
@@ -16,9 +17,16 @@ from core.storage.layout import DataDirectoryLayout
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [None, RuntimeError("inference sentinel")])
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (None, None),
+        (RuntimeError("inference sentinel"), "inference sentinel"),
+        (httpx.LocalProtocolError("header sentinel"), "[REDACTED]"),
+    ],
+)
 async def test_original_upload_and_outcome_survive_reopening(
-    tmp_path: Path, error: Exception | None
+    tmp_path: Path, error: Exception | None, message: str | None
 ) -> None:
     settings = {"enabled": True, "speech_recording_limit": 10}
     store = SpeechDebugStore(tmp_path, lambda: settings)
@@ -32,7 +40,7 @@ async def test_original_upload_and_outcome_survive_reopening(
     record = records[0]
     assert record["text"] == ("Licht an." if error is None else None)
     assert record["error"] == (
-        None if error is None else {"type": "RuntimeError", "message": str(error)}
+        None if error is None else {"type": type(error).__name__, "message": message}
     )
     assert await reopened.audio_async(record["recording_id"]) == (audio, "audio/webm")
     if os.name == "posix":

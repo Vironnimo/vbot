@@ -27,7 +27,7 @@ from uuid import uuid4
 
 import httpx
 
-from core.debug.redaction import redact_headers, redact_url
+from core.debug.redaction import redact_error, redact_headers, redact_url
 from core.debug.store import DebugTraceStore
 from core.utils.logging import get_logger
 
@@ -175,11 +175,7 @@ class _TraceCapture:
 
     def record_error(self, error: BaseException) -> None:
         """Record a transport-level failure (connect/timeout/etc.)."""
-        # Protocol diagnostics can quote an entire malformed HTTP header.
-        self._error = {
-            "type": type(error).__name__,
-            "message": "[REDACTED]" if isinstance(error, httpx.ProtocolError) else str(error),
-        }
+        self._error = redact_error(error)
 
     def finalize(self) -> None:
         """Hand the canonical trace to the store without waiting. Runs at most once.

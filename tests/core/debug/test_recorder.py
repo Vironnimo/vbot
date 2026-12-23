@@ -13,6 +13,7 @@ import gzip
 import threading
 from compression import zstd
 from pathlib import Path
+from typing import override
 from urllib.parse import unquote
 
 import httpx
@@ -226,11 +227,18 @@ class TestRedaction:
         assert trace["response"]["body"] == '{"token":"raw"}'
 
 
+class _UnprintableError(Exception):
+    @override
+    def __str__(self) -> str:
+        raise ValueError("could not format the error")
+
+
 class TestErrorCapture:
     @pytest.mark.parametrize(
         ("failure", "message"),
         [
             (ValueError("test error message"), "test error message"),
+            (_UnprintableError(), _REDACTED),
             (httpx.LocalProtocolError("Illegal header value b'Bearer secret '"), _REDACTED),
             (httpx.RemoteProtocolError("illegal header line: b'Set-Cookie: secret'"), _REDACTED),
         ],
