@@ -76,6 +76,7 @@ def test_create_allocates_unique_files_in_the_category_directory(
         ("atomic", ".tmp"),
         ("bash", ".log"),
         ("commands", "log"),
+        ("commands", ".log."),
         ("commands", "../escape"),
     ],
 )
@@ -344,11 +345,13 @@ def test_reopen_protects_a_finished_file_until_its_new_lease_finishes(
     assert not lease.path.exists()
 
 
-def test_reopen_rejects_paths_outside_the_category_folders(tmp_path: Path) -> None:
+def test_reopen_rejects_invalid_paths_and_filenames(tmp_path: Path) -> None:
     manager = TemporaryFileManager(tmp_path, retention={"subagents": timedelta(seconds=1)})
     rejected = [
         manager.root / "unknown" / "tmp_1.md",
         manager.root / "subagents" / "nested" / "tmp_1.md",
+        manager.root / "subagents" / "tmp_1.md.",
+        manager.root / "subagents" / "tmp_1.md ",
         manager.root / "tmp_1.md",
         tmp_path / "elsewhere" / "subagents" / "tmp_1.md",
     ]

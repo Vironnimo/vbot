@@ -29,7 +29,7 @@ from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_lock import acquire_file_lock
 from core.utils.file_status import is_link_status
-from core.utils.ids import new_id, write_id_file
+from core.utils.ids import is_reserved_name, new_id, write_id_file
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.tree_move import remove_tree
@@ -188,7 +188,8 @@ class TemporaryFileManager:
         """
         if category not in self._retention:
             raise ValueError(f"Unknown temporary-file category: {category}")
-        if not _SUFFIX_PATTERN.fullmatch(suffix):
+        # Windows strips a trailing dot, so the listing would miss the lease.
+        if not _SUFFIX_PATTERN.fullmatch(suffix) or is_reserved_name(suffix):
             raise ValueError(f"Invalid temporary-file suffix: {suffix!r}")
         directory = self.root / category
         if owner is not None:
@@ -214,7 +215,11 @@ class TemporaryFileManager:
         category = path.parent
         if category.parent != self.root and _OWNER_PATTERN.fullmatch(category.name):
             category = category.parent
-        if category.parent != self.root or category.name not in self._cleanup_retention():
+        if (
+            category.parent != self.root
+            or category.name not in self._cleanup_retention()
+            or is_reserved_name(path.name)
+        ):
             raise ValueError(f"Not a temporary file of this manager: {path}")
         with self._path_lock(path), self._path_lock(path.parent):
             self._check_directory(path.parent, create=True)
