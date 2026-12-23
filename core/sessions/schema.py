@@ -853,6 +853,10 @@ CREATE TABLE archive_entries (
 CREATE INDEX archive_entries_by_archived
   ON archive_entries (archived_at DESC, entry_id DESC);
 
+-- Kind-filtered archive pages and bulk purge previews, newest first.
+CREATE INDEX archive_entries_by_kind
+  ON archive_entries (kind, archived_at DESC, entry_id DESC);
+
 -- Archive list pages of one Agent or Project scope, newest first.
 CREATE INDEX archive_entries_by_scope
   ON archive_entries (project_id, agent_id, archived_at DESC, entry_id DESC);

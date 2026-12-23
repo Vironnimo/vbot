@@ -759,6 +759,7 @@ def test_archive_entry_reads_and_transitions_use_their_indexes(manager) -> None:
 
         filters = {
             "archive_entries_by_archived": ArchiveEntryFilter(),
+            "archive_entries_by_kind": ArchiveEntryFilter(kind="project"),
             "archive_entries_by_scope": ArchiveEntryFilter(project_id="project"),
         }
         cursor = ArchiveEntryCursor(utc_now_timestamp(), "arc_zzzz")
