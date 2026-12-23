@@ -1008,15 +1008,18 @@ describe('ChatComposer', () => {
       expect(getHistory('gamma')).toEqual(['send this once']);
     });
 
-    it('waits for an upload started by the previous composer before submitting', async () => {
+    it('waits for uploads from the previous composer and submits in selection order', async () => {
       const upload = deferred();
       const onSendMessage = vi.fn().mockResolvedValue(true);
-      uploadAttachment.mockReturnValue(upload.promise);
+      uploadAttachment
+        .mockReturnValueOnce(upload.promise)
+        .mockResolvedValueOnce(uploaded('second', 'notes.txt', 'text/plain'));
       const props = { draftKey: 'alpha::session', onSendMessage };
       composer.mount(props);
       typeInComposer('Send with the file');
       await selectFilesFromPicker(
         new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
+        new File(['notes'], 'notes.txt', { type: 'text/plain' }),
       );
       await composer.unmount();
       composer.mount(props);
@@ -1029,7 +1032,7 @@ describe('ChatComposer', () => {
       await settle(2);
       submitComposer();
       await settle();
-      expect(uploadAttachment).toHaveBeenCalledOnce();
+      expect(uploadAttachment).toHaveBeenCalledTimes(2);
       expect(onSendMessage).toHaveBeenCalledWith([
         { type: 'text', text: 'Send with the file' },
         {
@@ -1037,6 +1040,12 @@ describe('ChatComposer', () => {
           attachment_id: 'uploaded',
           filename: 'brief.pdf',
           media_type: 'application/pdf',
+        },
+        {
+          type: 'file',
+          attachment_id: 'second',
+          filename: 'notes.txt',
+          media_type: 'text/plain',
         },
       ]);
     });

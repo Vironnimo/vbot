@@ -128,11 +128,9 @@ export function createComposerMedia(context) {
     const scope = attachmentScopeForDraftKey(key);
     if (!key) return;
     const current = cachedAttachmentsForScope(scope);
+    const saved = getPendingAttachments(key);
     const stored = Object.fromEntries(
-      getPendingAttachments(key).map((attachment) => [
-        attachment.attachment_id,
-        attachment,
-      ]),
+      saved.map((attachment) => [attachment.attachment_id, attachment]),
     );
     const restored = current.filter((attachment) => {
       if (!attachment.attachment_id) return true;
@@ -140,23 +138,30 @@ export function createComposerMedia(context) {
         safeRevokeObjectUrl(attachment.preview_url);
         return false;
       }
-      const saved = stored[attachment.attachment_id];
+      const entry = stored[attachment.attachment_id];
       // Keep identity: an admitted send removes its captured attachments by
       // reference, and a still-mounted preview keeps its local object URL.
-      attachment.filename = saved.filename;
-      attachment.media_type = saved.media_type;
+      attachment.filename = entry.filename;
+      attachment.media_type = entry.media_type;
       delete stored[attachment.attachment_id];
       return true;
     });
-    for (const attachment of Object.values(stored)) {
-      restored.push({
-        ...attachment,
-        local_id: nextAttachmentLocalId(),
-        preview_url: getAttachmentUrl(
-          encodeURIComponent(attachment.attachment_id),
-        ),
-        uploading: false,
-      });
+    // An earlier file can finish in the previous composer after a later
+    // one is already visible here. Keep local uploads in their own slots.
+    let index = 0;
+    for (const attachment of saved) {
+      while (restored[index] && !restored[index].attachment_id) index++;
+      if (Object.hasOwn(stored, attachment.attachment_id)) {
+        restored.splice(index, 0, {
+          ...attachment,
+          local_id: nextAttachmentLocalId(),
+          preview_url: getAttachmentUrl(
+            encodeURIComponent(attachment.attachment_id),
+          ),
+          uploading: false,
+        });
+      }
+      index++;
     }
     if (
       scope in pendingAttachmentsByScope &&
@@ -201,6 +206,10 @@ export function createComposerMedia(context) {
     }
     if (change?.fromAgent) {
       pendingAttachmentsByScope = change.keys(pendingAttachmentsByScope);
+      // The shared store already moved parked recordings. Park this mounted
+      // take under its new owner before the view leaves the old draft.
+      const moved = change.key(context.draftKey);
+      if (pendingRecording && moved !== context.draftKey) leaveDraft(moved);
     }
     if (destroyed) return;
     for (const scope of Object.keys(pendingAttachmentsByScope)) {
