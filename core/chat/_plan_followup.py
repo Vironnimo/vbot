@@ -26,6 +26,14 @@ COMPACTED_PLAN_NOTE = (
 )
 
 
+def is_compaction_plan_note(message: ChatMessage) -> bool:
+    """Recognize the persisted plan snapshot that each checkpoint refreshes."""
+    if message.role != "note" or not isinstance(message.content, str):
+        return False
+    prefix, _, suffix = COMPACTED_PLAN_NOTE.partition("{steps}")
+    return message.content.startswith(prefix) and message.content.endswith(suffix)
+
+
 def with_plan_sentence(
     reminder: str, plan: StoredPlan | None, run_id: str, *, continues_work: bool
 ) -> str:

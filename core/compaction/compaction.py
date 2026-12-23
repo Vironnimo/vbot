@@ -254,6 +254,14 @@ class CompactionContext:
             server_files=self.server_files,
         )
 
+    def compacted_token_count(
+        self, head: list[ChatMessage], uncovered: tuple[ChatMessage, ...]
+    ) -> int:
+        """Add only the part of the summarized Head that actually leaves Context."""
+        summarized = self.history_tokens(_summarized_messages(head, uncovered))
+        restored = self.history_tokens(_restored_head_batch(self.messages, len(head)))
+        return self.previous_compacted_token_count + max(0, summarized - restored)
+
 
 @dataclass(frozen=True)
 class _PreparedCompaction:
@@ -326,10 +334,7 @@ class SummarizationStrategy:
             model_target="summary",
             after_summary=(*uncovered, *tail_plan.retained_messages),
             user_quote=_summary_user_quote(head, tail_plan.retained_messages),
-            compacted_token_count=(
-                context.previous_compacted_token_count
-                + context.history_tokens(_summarized_messages(head, uncovered))
-            ),
+            compacted_token_count=context.compacted_token_count(head, uncovered),
         )
 
 
@@ -356,17 +361,11 @@ class ContinuationStrategy:
         uncovered = _notes_outside_request(
             messages, context.request_messages, server_files=context.server_files
         )
-        retained = project_compaction_messages(messages, [])
-        newly_compacted = context.history_tokens(_summarized_messages(messages, uncovered))
         return CompactionPlan(
             model_messages=tuple(model_messages),
             model_target="active",
             after_summary=uncovered,
-            # The last unconsumed Tool batch still follows this checkpoint on replay.
-            compacted_token_count=(
-                context.previous_compacted_token_count
-                + max(0, newly_compacted - context.history_tokens(retained))
-            ),
+            compacted_token_count=context.compacted_token_count(messages, uncovered),
         )
 
 
@@ -434,7 +433,7 @@ class CompactionService:
     ) -> bool:
         """Return whether automatic Compaction has new Context worth a Model call.
 
-        Summary+Tail needs a non-summary Head before the Tail boundary. Continuation
+        Summary+Tail needs new content in the Head beyond any restored Tool batch. Continuation
         replaces the whole effective Context with a new summary, so it needs content
         added since the latest checkpoint, and that content must be able to reclaim
         *minimum_reclaim_tokens*: the new summary is assumed to be no smaller than
@@ -482,10 +481,14 @@ class CompactionService:
         )
         if not new_context:
             return False
+        restored = _restored_head_batch(effective, len(head))
         if strategy.id == STRATEGY_SUMMARY_TAIL:
-            return True
+            if not restored:
+                return True
+            # Only Continuation applies the reclaim floor before the Model call.
+            minimum_reclaim_tokens = 0
         reclaimable = estimate(new_context) - _history_tokens(
-            project_compaction_messages(effective, []),
+            restored,
             request or (),
             estimate,
             canonical_history=effective,
@@ -960,6 +963,16 @@ def _notes_outside_request(
         )
         if not _is_compaction_checkpoint_note(note)
     )
+
+
+def _restored_head_batch(messages: Sequence[ChatMessage], head_size: int) -> list[ChatMessage]:
+    """Return the pending Tool batch that replay adds back from the Head.
+
+    Even a non-empty Tail can start after the last Tool Result, for example
+    at a new User message. A whole-step Tail never splits that batch.
+    """
+    tail = list(messages[head_size:])
+    return project_compaction_messages(messages, tail)[len(tail) :]
 
 
 def _summarized_messages(

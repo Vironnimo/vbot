@@ -149,6 +149,7 @@ _FINISHED_RUN = ChatMessage.run_summary(
         ),
         ("summary_tail", [_EMPTY_CHECKPOINT, _FINISHED_RUN, _TURN_USER], 0, False),
         ("summary_tail", [_EMPTY_CHECKPOINT, _LATE_NOTE, _TURN_USER], 0, False),
+        ("summary_tail", [_EMPTY_CHECKPOINT, *_FIRST_STEP, _TURN_USER], 0, False),
         (
             "continuation",
             [_EMPTY_CHECKPOINT, _TURN_USER, _LATE_NOTE],
@@ -201,6 +202,7 @@ _FINISHED_RUN = ChatMessage.run_summary(
         "summary-tail-skips-empty-assistant-omitted-from-request",
         "summary-tail-ignores-completed-run-metadata",
         "summary-tail-carries-undelivered-note",
+        "summary-tail-must-keep-the-unconsumed-tool-result-before-a-new-user",
         "continuation-cannot-reclaim-undelivered-note",
         "continuation-without-checkpoint",
         "continuation-must-keep-the-unconsumed-tool-result",

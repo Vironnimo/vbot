@@ -10,6 +10,7 @@ import pytest
 from core.chat import ChatMessage
 from core.chat._effort_epoch import EffortPin, EffortState
 from core.chat._message_history import effective_compaction_messages
+from core.chat._plan_followup import retain_plan
 from core.chat.content_blocks import MediaBlock
 from core.chat.messages import COMPACTION_SUMMARY_NOTE_PREFIX
 from core.chat.wire_shaping import _embed_notes_into_request
@@ -18,8 +19,13 @@ from core.compaction import (
     CompactionService,
     CompactionSettings,
 )
-from core.compaction.compaction import COMPACTION_REFERENCE_PREFIX, COMPACTION_SUMMARY_END_MARKER
+from core.compaction.compaction import (
+    COMPACTION_REFERENCE_PREFIX,
+    COMPACTION_SUMMARY_END_MARKER,
+    COMPACTION_TRIGGER_MANUAL,
+)
 from core.providers.effort_updates import EFFORT_BASE_KWARG, effort_update_message
+from core.tools.update_plan import PlanStep, StoredPlan
 from tests.core.compaction.compaction_test_support import (
     StubAdapter,
     _tail_token_span,
@@ -190,6 +196,23 @@ async def test_next_compaction_consumes_previous_projection_not_hidden_history()
     assert "<retained_tail>" not in str(compact_request)
     assert str(compact_request).count("kept") == 1
     assert "new" not in str(compact_request)
+
+
+@pytest.mark.asyncio
+async def test_repeated_compaction_refreshes_the_plan_instead_of_retaining_it_in_the_tail() -> None:
+    plan = StoredPlan("run", "call", (PlanStep("Verify the change", "pending"),))
+    finished = replace(plan, steps=(PlanStep("Verify the change", "completed"),))
+    history = [retain_plan(checkpoint([user("u2", "Please continue")]), plan)]
+    for current, expected in ((plan, 1), (finished, 0)):
+        request = _embed_notes_into_request(effective_compaction_messages(history))
+        assert not CompactionService().has_new_compactable_context(
+            history, CompactionSettings(tail_tokens=1), request_messages=request
+        )
+        result = await compact(history, trigger=COMPACTION_TRIGGER_MANUAL, request_messages=request)
+        history.append(retain_plan(result, current, history))
+        replay = _embed_notes_into_request(effective_compaction_messages(history))
+        assert str(replay).count("Verify the change") == expected
+        assert replay[-1]["content"] == "Please continue"
 
 
 @pytest.mark.asyncio

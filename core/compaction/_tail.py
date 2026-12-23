@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core.chat import note_request_messages
+from core.chat import is_compaction_plan_note, note_request_messages
 from core.chat.messages import (
     COMPACTION_ACTIVE_WORK_NOTE_PREFIX,
     COMPACTION_SKILL_NOTE_PREFIX,
@@ -295,6 +295,7 @@ def _is_compaction_checkpoint_note(message: ChatMessage) -> bool:
     return (
         _is_compaction_summary_note(message)
         or _is_compaction_user_quote(message)
+        or is_compaction_plan_note(message)
         or (
             message.role == "note"
             and isinstance(message.content, str)
