@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-18T16:23:57.840578+00:00",
+  "fetched_at": "2026-12-23T12:37:27.956083+00:00",
   "models": {
     "gemini-2.5-computer-use-preview-10-2025": {
       "canonical": "google/gemini-2.5-computer-use-preview-10-2025",
@@ -524,9 +524,9 @@
       "name": "Gemini 2.5 Pro",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-2.5-pro"
       }
@@ -1397,7 +1397,7 @@
         "rates": {
           "cache_read": 0.15,
           "input": 1.5,
-          "output": 9.0
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.5-flash"
       }
@@ -1623,9 +1623,9 @@
       "name": "Gemini 3.6 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.6-flash"
       }
@@ -1662,9 +1662,9 @@
       "name": "Gemini 3.7 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.7-flash"
       }
@@ -1701,9 +1701,9 @@
       "name": "Gemini 3.8 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-3.8-flash"
       }
@@ -2597,9 +2597,9 @@
       "name": "Gemini Flash Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.75,
-          "output": 3.75
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:google/gemini-flash-latest"
       }
@@ -2644,17 +2644,19 @@
       }
     },
     "gemini-helium": {
+      "canonical": "google/gemini-helium",
       "capabilities": {
         "input_modalities": [
-          "text"
+          "text",
+          "image",
+          "video",
+          "audio",
+          "pdf"
         ],
         "json_mode": true,
         "output_modalities": [
           "text"
         ],
-        "reasoning": {
-          "supported": true
-        },
         "supported_parameters": [],
         "supported_voices": [],
         "task_types": [
@@ -2662,14 +2664,23 @@
           "text_output"
         ],
         "tools": true,
-        "vision": false
+        "vision": true
       },
       "connections": [
         "api-key"
       ],
       "context_window": 1048576,
+      "family": "gemini",
       "max_output_tokens": 65536,
-      "name": "Gemini Helium"
+      "name": "Gemini Helium",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.075,
+          "input": 1.5,
+          "output": 7.5
+        },
+        "source": "models.dev:google/gemini-helium"
+      }
     },
     "gemini-nano-banana-2.1": {
       "capabilities": {

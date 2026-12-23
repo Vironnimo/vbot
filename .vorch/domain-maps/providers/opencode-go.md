@@ -122,6 +122,12 @@ The **override** (`resources/models/opencode-go.overrides.json`) carries only ve
 
 `step-5`, `beam-contributor` and `hy4-flash` completed streamed chat and Tool continuations. Step 5 accepts low through max and suppresses reasoning with explicit none. Beam Contributor still reasons with none, so vBot requests low. Hy4 Flash uses its discovered controls.
 
+### Kimi K3.2 Flash (2026-12-23)
+
+The public and authenticated [Go lists](https://opencode.ai/docs/console/api/models/) include `kimi-k3.2-flash` on `POST /inference/go/openai/v1/chat/completions`. On `api-key`, the description says always-on Reasoning but explicit `reasoning_effort: "none"` returned no Reasoning in direct requests and Adapter streams, including a raw parallel Tool exchange. Keep the Kimi family off switch. Omission, `low`, `high` and `max` returned `reasoning_content`. The gateway reports fixed sampling and a 1,048,576-token window and output limit. Oversized allowances were accepted, so the actual generation ceiling remains unmeasured. The [inference API](https://opencode.ai/docs/console/api/inference/) worked with a stable synthetic Session header, JSON Schema and a PNG.
+
+Replay keeps readable `reasoning_content` across Runs. A/B/C inputs count the request without Reasoning, with the original field and with the same text in visible content. Raw Tool continuation measured 329/335/335, later Tool history 395/401/401, later answer 397/401/401 and a Tool-free later answer 150/166/166. Production streams through Chat and reopened SQLite Sessions measured 297/330/330, 400/433/433 and 404/433/433 for the three Tool-enabled cases.
+
 ### Kimi K3.1 Pro and catalog refresh (2026-11-04)
 
 The refresh adds `hy4` alongside `hy4-preview`; the new exact id retains inferred Chat defaults and has no new live replay evidence. `kimi-k3.1-pro` was already listed with Context 1,048,576, output 131,072 and the `low/high/max` ladder. Verification used `opencode-go:api-key`, Bearer authentication, the existing `POST https://opencode.ai/inference/go/v1/chat/completions` route, `User-Agent: vBot` and a stable synthetic `x-opencode-session`. The current [Go table](https://opencode.ai/v2/docs/console/go/) advertises its protocol-qualified `/inference/go/openai/v1/chat/completions` route; the existing route remained operational in these tests. [Inference API](https://opencode.ai/v2/docs/console/api/inference/) and the Go table were read on the same date.

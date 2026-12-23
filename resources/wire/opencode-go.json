@@ -352,6 +352,13 @@
         "evidence": "scripts/verify_wire_profile.py: send, stream, effort:low, effort:medium, effort:high, effort:none, sampling, tool_replay, replay"
       }
     },
+    "kimi-k3.2-flash": {
+      "verified": {
+        "date": "2026-12-23",
+        "connections": ["api-key"],
+        "evidence": "scripts/verify_wire_profile.py: send, stream, effort:low, effort:high, effort:max, effort:none, sampling, tool_replay, replay, image"
+      }
+    },
     "kimi-k2.6": {
       "set": {
         "response": {"reasoning_fields": ["reasoning", "reasoning_content", "reasoning_text", "thinking"]}

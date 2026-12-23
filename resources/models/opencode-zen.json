@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-18T16:23:57.835870+00:00",
+  "fetched_at": "2026-12-23T12:37:27.953438+00:00",
   "models": {
     "amazon-ergo-1.0": {
       "capabilities": {
@@ -65,7 +65,7 @@
           "input": 1.1,
           "output": 3.3
         },
-        "source": "models.dev:opencode/amazon-ergo-1.0"
+        "source": "opencode-zen:amazon-ergo-1.0"
       }
     },
     "bge-m3": {
@@ -162,7 +162,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/big-pickle"
+        "source": "opencode-zen:big-pickle"
       }
     },
     "claude-fable-5": {
@@ -241,7 +241,7 @@
           "input": 10.0,
           "output": 50.0
         },
-        "source": "models.dev:opencode/claude-fable-5"
+        "source": "opencode-zen:claude-fable-5"
       }
     },
     "claude-fable-5-1": {
@@ -320,7 +320,7 @@
           "input": 10.0,
           "output": 50.0
         },
-        "source": "models.dev:opencode/claude-fable-5-1"
+        "source": "opencode-zen:claude-fable-5-1"
       }
     },
     "claude-fable-5-2": {
@@ -399,7 +399,7 @@
           "input": 8.0,
           "output": 40.0
         },
-        "source": "models.dev:opencode/claude-fable-5-2"
+        "source": "opencode-zen:claude-fable-5-2"
       }
     },
     "claude-haiku-4-5": {
@@ -474,7 +474,7 @@
           "input": 1.0,
           "output": 5.0
         },
-        "source": "models.dev:opencode/claude-haiku-4-5"
+        "source": "opencode-zen:claude-haiku-4-5"
       }
     },
     "claude-haiku-5-5": {
@@ -567,7 +567,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/claude-haiku-5-5"
+        "source": "opencode-zen:claude-haiku-5-5"
       }
     },
     "claude-opus-4-5": {
@@ -647,7 +647,7 @@
           "input": 5.0,
           "output": 25.0
         },
-        "source": "models.dev:opencode/claude-opus-4-5"
+        "source": "opencode-zen:claude-opus-4-5"
       }
     },
     "claude-opus-4-6": {
@@ -728,7 +728,7 @@
           "input": 5.0,
           "output": 25.0
         },
-        "source": "models.dev:opencode/claude-opus-4-6"
+        "source": "opencode-zen:claude-opus-4-6"
       }
     },
     "claude-opus-4-7": {
@@ -807,7 +807,7 @@
           "input": 5.0,
           "output": 25.0
         },
-        "source": "models.dev:opencode/claude-opus-4-7"
+        "source": "opencode-zen:claude-opus-4-7"
       }
     },
     "claude-opus-4-8": {
@@ -886,7 +886,7 @@
           "input": 5.0,
           "output": 25.0
         },
-        "source": "models.dev:opencode/claude-opus-4-8"
+        "source": "opencode-zen:claude-opus-4-8"
       }
     },
     "claude-opus-5": {
@@ -965,7 +965,7 @@
           "input": 5.0,
           "output": 25.0
         },
-        "source": "models.dev:opencode/claude-opus-5"
+        "source": "opencode-zen:claude-opus-5"
       }
     },
     "claude-opus-5-5": {
@@ -1044,7 +1044,86 @@
           "input": 4.0,
           "output": 20.0
         },
-        "source": "models.dev:opencode/claude-opus-5-5"
+        "source": "opencode-zen:claude-opus-5-5"
+      }
+    },
+    "claude-opus-5-6": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "file_input",
+          "file_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1000000,
+      "family": "claude-opus",
+      "max_output_tokens": 128000,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "messages",
+          "npm": "@ai-sdk/anthropic",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": false
+          }
+        }
+      },
+      "name": "Claude Opus 5.6",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.2,
+          "cache_write": 5.0,
+          "input": 4.0,
+          "output": 20.0
+        },
+        "source": "opencode-zen:claude-opus-5-6"
       }
     },
     "claude-sonnet-4-6": {
@@ -1125,7 +1204,7 @@
           "input": 3.0,
           "output": 15.0
         },
-        "source": "models.dev:opencode/claude-sonnet-4-6"
+        "source": "opencode-zen:claude-sonnet-4-6"
       }
     },
     "claude-sonnet-5": {
@@ -1204,7 +1283,7 @@
           "input": 2.0,
           "output": 10.0
         },
-        "source": "models.dev:opencode/claude-sonnet-5"
+        "source": "opencode-zen:claude-sonnet-5"
       }
     },
     "claude-sonnet-5-5": {
@@ -1283,7 +1362,86 @@
           "input": 2.0,
           "output": 10.0
         },
-        "source": "models.dev:opencode/claude-sonnet-5-5"
+        "source": "opencode-zen:claude-sonnet-5-5"
+      }
+    },
+    "claude-sonnet-5-6": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "file_input",
+          "file_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1000000,
+      "family": "claude-sonnet",
+      "max_output_tokens": 128000,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "messages",
+          "npm": "@ai-sdk/anthropic",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": false
+          }
+        }
+      },
+      "name": "Claude Sonnet 5.6",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.1,
+          "cache_write": 2.5,
+          "input": 2.0,
+          "output": 10.0
+        },
+        "source": "opencode-zen:claude-sonnet-5-6"
       }
     },
     "codestral-embed": {
@@ -1457,7 +1615,7 @@
           "input": 1.74,
           "output": 3.48
         },
-        "source": "models.dev:opencode/deepseek-v4-pro"
+        "source": "opencode-zen:deepseek-v4-pro"
       }
     },
     "deepseek-v4.1-flash": {
@@ -1534,7 +1692,7 @@
           "input": 0.12,
           "output": 0.48
         },
-        "source": "models.dev:opencode/deepseek-v4.1-flash"
+        "source": "opencode-zen:deepseek-v4.1-flash"
       }
     },
     "deepseek-v4.1-flash-fast": {
@@ -1611,7 +1769,7 @@
           "input": 0.6,
           "output": 2.4
         },
-        "source": "models.dev:opencode/deepseek-v4.1-flash-fast"
+        "source": "opencode-zen:deepseek-v4.1-flash-fast"
       }
     },
     "deepseek-v4.1-flash-free": {
@@ -1688,7 +1846,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/deepseek-v4.1-flash-free"
+        "source": "opencode-zen:deepseek-v4.1-flash-free"
       }
     },
     "deepseek-v4.1-flash-ultra-fast": {
@@ -1765,7 +1923,7 @@
           "input": 1.2,
           "output": 4.8
         },
-        "source": "models.dev:opencode/deepseek-v4.1-flash-ultra-fast"
+        "source": "opencode-zen:deepseek-v4.1-flash-ultra-fast"
       }
     },
     "flint-v1.1-free": {
@@ -1827,7 +1985,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/flint-v1.1-free"
+        "source": "opencode-zen:flint-v1.1-free"
       }
     },
     "gemini-3.5-flash": {
@@ -1938,7 +2096,7 @@
           "input": 1.5,
           "output": 9.0
         },
-        "source": "models.dev:opencode/gemini-3.5-flash"
+        "source": "opencode-zen:gemini-3.5-flash"
       }
     },
     "gemini-3.5-flash-lite": {
@@ -2049,7 +2207,7 @@
           "input": 0.3,
           "output": 2.5
         },
-        "source": "models.dev:opencode/gemini-3.5-flash-lite"
+        "source": "opencode-zen:gemini-3.5-flash-lite"
       }
     },
     "gemini-3.6-flash": {
@@ -2160,7 +2318,7 @@
           "input": 0.75,
           "output": 3.75
         },
-        "source": "models.dev:opencode/gemini-3.6-flash"
+        "source": "opencode-zen:gemini-3.6-flash"
       }
     },
     "gemini-3.7-flash": {
@@ -2270,7 +2428,7 @@
           "input": 0.75,
           "output": 3.75
         },
-        "source": "models.dev:opencode/gemini-3.7-flash"
+        "source": "opencode-zen:gemini-3.7-flash"
       }
     },
     "gemini-3.8-flash": {
@@ -2380,7 +2538,7 @@
           "input": 0.75,
           "output": 3.75
         },
-        "source": "models.dev:opencode/gemini-3.8-flash"
+        "source": "opencode-zen:gemini-3.8-flash"
       }
     },
     "gemini-4-argon": {
@@ -2487,7 +2645,7 @@
           "input": 4.0,
           "output": 20.0
         },
-        "source": "models.dev:opencode/gemini-4-argon"
+        "source": "opencode-zen:gemini-4-argon"
       }
     },
     "gemini-4-carbon": {
@@ -2594,7 +2752,7 @@
           "input": 4.0,
           "output": 20.0
         },
-        "source": "models.dev:opencode/gemini-4-carbon"
+        "source": "opencode-zen:gemini-4-carbon"
       }
     },
     "gemini-4-hydrogen": {
@@ -2702,7 +2860,7 @@
           "input": 1.5,
           "output": 7.5
         },
-        "source": "models.dev:opencode/gemini-4-hydrogen"
+        "source": "opencode-zen:gemini-4-hydrogen"
       }
     },
     "gemini-4-neon": {
@@ -2810,7 +2968,7 @@
           "input": 3.0,
           "output": 15.0
         },
-        "source": "models.dev:opencode/gemini-4-neon"
+        "source": "opencode-zen:gemini-4-neon"
       }
     },
     "gemini-decision-1": {
@@ -2953,6 +3111,115 @@
         "source": "opencode-zen:gemini-embedding-2"
       }
     },
+    "gemini-helium": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio",
+          "pdf"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "file_input",
+          "file_understanding",
+          "audio_input",
+          "speech_to_text",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1048576,
+      "family": "gemini",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "gemini",
+          "npm": "@ai-sdk/google",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/png",
+              "image/jpeg",
+              "image/webp",
+              "image/heic",
+              "image/heif",
+              "video/mp4",
+              "video/mpeg",
+              "video/mov",
+              "video/avi",
+              "video/x-flv",
+              "video/mpg",
+              "video/webm",
+              "video/wmv",
+              "video/3gpp",
+              "audio/wav",
+              "audio/mp3",
+              "audio/aiff",
+              "audio/aac",
+              "audio/ogg",
+              "audio/flac",
+              "audio/mpeg",
+              "audio/m4a",
+              "audio/l16",
+              "audio/opus",
+              "audio/alaw",
+              "audio/mulaw",
+              "audio/webm",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": false
+          },
+          "structured_output": true
+        }
+      },
+      "name": "Gemini Helium",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.075,
+          "input": 1.5,
+          "output": 7.5
+        },
+        "source": "opencode-zen:gemini-helium"
+      }
+    },
     "gemini-nano-banana-2.1": {
       "capabilities": {
         "input_modalities": [
@@ -3088,7 +3355,77 @@
           "input": 0.56,
           "output": 1.76
         },
-        "source": "models.dev:opencode/glm-5.3"
+        "source": "opencode-zen:glm-5.3"
+      }
+    },
+    "glm-5.3-fast": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "temperature",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1000000,
+      "family": "glm",
+      "max_output_tokens": 131072,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "reported_modalities": {
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": true,
+            "top_p": true
+          },
+          "structured_output": true
+        }
+      },
+      "name": "GLM-5.3 Fast",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.52,
+          "input": 2.8,
+          "output": 8.8
+        },
+        "source": "opencode-zen:glm-5.3-fast"
       }
     },
     "glm-5.3-flash": {
@@ -3166,7 +3503,7 @@
           "input": 0.15,
           "output": 0.5
         },
-        "source": "models.dev:opencode/glm-5.3-flash"
+        "source": "opencode-zen:glm-5.3-flash"
       }
     },
     "gpt-5": {
@@ -3242,7 +3579,7 @@
           "input": 1.07,
           "output": 8.5
         },
-        "source": "models.dev:opencode/gpt-5"
+        "source": "opencode-zen:gpt-5"
       }
     },
     "gpt-5.1": {
@@ -3320,7 +3657,7 @@
           "input": 1.07,
           "output": 8.5
         },
-        "source": "models.dev:opencode/gpt-5.1"
+        "source": "opencode-zen:gpt-5.1"
       }
     },
     "gpt-5.2": {
@@ -3399,7 +3736,7 @@
           "input": 1.75,
           "output": 14.0
         },
-        "source": "models.dev:opencode/gpt-5.2"
+        "source": "opencode-zen:gpt-5.2"
       }
     },
     "gpt-5.3-codex": {
@@ -3479,7 +3816,7 @@
           "input": 1.75,
           "output": 14.0
         },
-        "source": "models.dev:opencode/gpt-5.3-codex"
+        "source": "opencode-zen:gpt-5.3-codex"
       }
     },
     "gpt-5.3-codex-spark": {
@@ -3548,7 +3885,7 @@
           "input": 1.75,
           "output": 14.0
         },
-        "source": "models.dev:opencode/gpt-5.3-codex-spark"
+        "source": "opencode-zen:gpt-5.3-codex-spark"
       }
     },
     "gpt-5.4": {
@@ -3639,7 +3976,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-5.4"
+        "source": "opencode-zen:gpt-5.4"
       }
     },
     "gpt-5.4-mini": {
@@ -3719,7 +4056,7 @@
           "input": 0.75,
           "output": 4.5
         },
-        "source": "models.dev:opencode/gpt-5.4-mini"
+        "source": "opencode-zen:gpt-5.4-mini"
       }
     },
     "gpt-5.4-nano": {
@@ -3799,7 +4136,7 @@
           "input": 0.2,
           "output": 1.25
         },
-        "source": "models.dev:opencode/gpt-5.4-nano"
+        "source": "opencode-zen:gpt-5.4-nano"
       }
     },
     "gpt-5.4-pro": {
@@ -3874,7 +4211,7 @@
           "input": 30.0,
           "output": 180.0
         },
-        "source": "models.dev:opencode/gpt-5.4-pro"
+        "source": "opencode-zen:gpt-5.4-pro"
       }
     },
     "gpt-5.5": {
@@ -3965,7 +4302,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-5.5"
+        "source": "opencode-zen:gpt-5.5"
       }
     },
     "gpt-5.5-pro": {
@@ -4040,7 +4377,7 @@
           "input": 30.0,
           "output": 180.0
         },
-        "source": "models.dev:opencode/gpt-5.5-pro"
+        "source": "opencode-zen:gpt-5.5-pro"
       }
     },
     "gpt-5.6-luna": {
@@ -4118,13 +4455,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.02,
-          "cache_write": 0.25,
           "input": 0.2,
           "output": 1.2,
           "tiers": [
             {
               "cache_read": 0.04,
-              "cache_write": 0.5,
               "input": 0.4,
               "output": 1.8,
               "tier": {
@@ -4134,7 +4469,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-5.6-luna"
+        "source": "opencode-zen:gpt-5.6-luna"
       }
     },
     "gpt-5.6-sol": {
@@ -4212,13 +4547,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.4,
-          "cache_write": 5.0,
           "input": 4.0,
           "output": 20.0,
           "tiers": [
             {
               "cache_read": 0.8,
-              "cache_write": 10.0,
               "input": 8.0,
               "output": 30.0,
               "tier": {
@@ -4228,7 +4561,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-5.6-sol"
+        "source": "opencode-zen:gpt-5.6-sol"
       }
     },
     "gpt-5.6-terra": {
@@ -4306,13 +4639,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.2,
-          "cache_write": 2.5,
           "input": 2.0,
           "output": 12.0,
           "tiers": [
             {
               "cache_read": 0.4,
-              "cache_write": 5.0,
               "input": 4.0,
               "output": 18.0,
               "tier": {
@@ -4322,7 +4653,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-5.6-terra"
+        "source": "opencode-zen:gpt-5.6-terra"
       }
     },
     "gpt-6-astra": {
@@ -4397,13 +4728,11 @@
       "pricing": {
         "rates": {
           "cache_read": 1.0,
-          "cache_write": 12.5,
           "input": 10.0,
           "output": 50.0,
           "tiers": [
             {
               "cache_read": 2.0,
-              "cache_write": 25.0,
               "input": 20.0,
               "output": 75.0,
               "tier": {
@@ -4413,7 +4742,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6-astra"
+        "source": "opencode-zen:gpt-6-astra"
       }
     },
     "gpt-6-luna": {
@@ -4491,13 +4820,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.01,
-          "cache_write": 0.125,
           "input": 0.1,
           "output": 0.5,
           "tiers": [
             {
               "cache_read": 0.02,
-              "cache_write": 0.25,
               "input": 0.2,
               "output": 0.75,
               "tier": {
@@ -4507,7 +4834,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6-luna"
+        "source": "opencode-zen:gpt-6-luna"
       }
     },
     "gpt-6-luna-decision": {
@@ -4639,13 +4966,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.2,
-          "cache_write": 2.5,
           "input": 2.0,
           "output": 10.0,
           "tiers": [
             {
               "cache_read": 0.4,
-              "cache_write": 5.0,
               "input": 4.0,
               "output": 15.0,
               "tier": {
@@ -4655,7 +4980,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6-sol"
+        "source": "opencode-zen:gpt-6-sol"
       }
     },
     "gpt-6.1-sol": {
@@ -4730,13 +5055,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.1,
-          "cache_write": 2.5,
           "input": 2.0,
           "output": 10.0,
           "tiers": [
             {
               "cache_read": 0.2,
-              "cache_write": 5.0,
               "input": 4.0,
               "output": 15.0,
               "tier": {
@@ -4746,7 +5069,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6.1-sol"
+        "source": "opencode-zen:gpt-6.1-sol"
       }
     },
     "gpt-6.2-astra": {
@@ -4821,13 +5144,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.4,
-          "cache_write": 10.0,
           "input": 8.0,
           "output": 40.0,
           "tiers": [
             {
               "cache_read": 0.8,
-              "cache_write": 20.0,
               "input": 16.0,
               "output": 60.0,
               "tier": {
@@ -4837,7 +5158,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6.2-astra"
+        "source": "opencode-zen:gpt-6.2-astra"
       }
     },
     "gpt-6.2-sol": {
@@ -4912,13 +5233,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.1,
-          "cache_write": 2.5,
           "input": 2.0,
           "output": 10.0,
           "tiers": [
             {
               "cache_read": 0.2,
-              "cache_write": 5.0,
               "input": 4.0,
               "output": 15.0,
               "tier": {
@@ -4928,7 +5247,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6.2-sol"
+        "source": "opencode-zen:gpt-6.2-sol"
       }
     },
     "gpt-6.3-astra": {
@@ -5009,13 +5328,11 @@
       "pricing": {
         "rates": {
           "cache_read": 0.4,
-          "cache_write": 10.0,
           "input": 8.0,
           "output": 40.0,
           "tiers": [
             {
               "cache_read": 0.8,
-              "cache_write": 20.0,
               "input": 16.0,
               "output": 60.0,
               "tier": {
@@ -5025,7 +5342,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/gpt-6.3-astra"
+        "source": "opencode-zen:gpt-6.3-astra"
       }
     },
     "gpt-image-2.5-sunburst": {
@@ -5145,7 +5462,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/grok-4.5"
+        "source": "opencode-zen:grok-4.5"
       }
     },
     "grok-4.6": {
@@ -5232,7 +5549,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/grok-4.6"
+        "source": "opencode-zen:grok-4.6"
       }
     },
     "grok-4.7": {
@@ -5319,7 +5636,7 @@
             }
           ]
         },
-        "source": "models.dev:opencode/grok-4.7"
+        "source": "opencode-zen:grok-4.7"
       }
     },
     "grok-build-0.1": {
@@ -5388,7 +5705,7 @@
           "input": 1.0,
           "output": 2.0
         },
-        "source": "models.dev:opencode/grok-build-0.1"
+        "source": "opencode-zen:grok-build-0.1"
       }
     },
     "grok-imagine-image-2.0": {
@@ -5424,6 +5741,81 @@
         }
       },
       "name": "Grok Imagine Image 2.0"
+    },
+    "hy4": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "high"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1048576,
+      "family": "hy",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "max_input_tokens": 983040,
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/webp",
+              "image/gif"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": true,
+            "top_p": true
+          }
+        }
+      },
+      "name": "Hy4",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.042,
+          "input": 0.834,
+          "output": 2.501
+        },
+        "source": "opencode-zen:hy4"
+      }
     },
     "hy4-flash-free": {
       "capabilities": {
@@ -5496,7 +5888,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/hy4-flash-free"
+        "source": "opencode-zen:hy4-flash-free"
       }
     },
     "iceman-free": {
@@ -5548,7 +5940,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/iceman-free"
+        "source": "opencode-zen:iceman-free"
       }
     },
     "jev-1.13": {
@@ -5656,6 +6048,41 @@
         "source": "opencode-zen:jev-1.14"
       }
     },
+    "jev-1.16": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "decisions"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "decision"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 64000,
+      "max_output_tokens": null,
+      "name": "Jev 1.16",
+      "pricing": {
+        "rates": {
+          "input": 0.021,
+          "output": 0.0
+        },
+        "source": "opencode-zen:jev-1.16"
+      }
+    },
     "kimi-k3": {
       "capabilities": {
         "input_modalities": [
@@ -5740,7 +6167,7 @@
           "input": 3.0,
           "output": 15.0
         },
-        "source": "models.dev:opencode/kimi-k3"
+        "source": "opencode-zen:kimi-k3"
       }
     },
     "kimi-k3.1-pro": {
@@ -5827,7 +6254,94 @@
           "input": 2.0,
           "output": 10.0
         },
-        "source": "models.dev:opencode/kimi-k3.1-pro"
+        "source": "opencode-zen:kimi-k3.1-pro"
+      }
+    },
+    "kimi-k3.1-pro-fast": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1048576,
+      "family": "kimi-pro",
+      "max_output_tokens": 1048576,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "image/bmp",
+              "image/heic",
+              "image/heif",
+              "video/mp4",
+              "video/mpeg",
+              "video/mov",
+              "video/avi",
+              "video/x-flv",
+              "video/mpg",
+              "video/webm",
+              "video/wmv",
+              "video/3gpp"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": false
+          },
+          "structured_output": true
+        }
+      },
+      "name": "Kimi K3.1 Pro Fast",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.4,
+          "cache_write": 4.0,
+          "input": 4.0,
+          "output": 20.0
+        },
+        "source": "opencode-zen:kimi-k3.1-pro-fast"
       }
     },
     "minimax-m2.7": {
@@ -5888,7 +6402,7 @@
           "input": 0.3,
           "output": 1.2
         },
-        "source": "models.dev:opencode/minimax-m2.7"
+        "source": "opencode-zen:minimax-m2.7"
       }
     },
     "minimax-m3": {
@@ -5961,7 +6475,88 @@
           "input": 0.3,
           "output": 1.2
         },
-        "source": "models.dev:opencode/minimax-m3"
+        "source": "opencode-zen:minimax-m3"
+      }
+    },
+    "minimax-m3.1-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature",
+          "tools",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1000000,
+      "family": "minimax-m-flash",
+      "max_output_tokens": 524288,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "video/mp4",
+              "video/x-msvideo",
+              "video/quicktime",
+              "video/x-matroska"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": false,
+            "top_p": true
+          }
+        }
+      },
+      "name": "MiniMax M3.1 Flash",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.015,
+          "cache_write": 0.15,
+          "input": 0.15,
+          "output": 0.6
+        },
+        "source": "opencode-zen:minimax-m3.1-flash"
       }
     },
     "mistral-embed": {
@@ -6071,7 +6666,7 @@
           "input": 0.68,
           "output": 2.09
         },
-        "source": "models.dev:opencode/mistral-large-4"
+        "source": "opencode-zen:mistral-large-4"
       }
     },
     "muse-ember-1.0": {
@@ -6165,7 +6760,88 @@
             }
           ]
         },
-        "source": "models.dev:opencode/muse-ember-1.0"
+        "source": "opencode-zen:muse-ember-1.0"
+      }
+    },
+    "muse-ember-1.1": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "temperature",
+          "tools",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1048576,
+      "family": "muse-ember",
+      "max_output_tokens": 270000,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "responses",
+          "npm": "@ai-sdk/openai",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "video/mp4",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": false,
+            "top_p": true
+          },
+          "structured_output": true
+        }
+      },
+      "name": "Muse Ember 1.1",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.002,
+          "input": 0.07,
+          "output": 0.35
+        },
+        "source": "opencode-zen:muse-ember-1.1"
       }
     },
     "muse-ember-1.1-free": {
@@ -6246,7 +6922,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/muse-ember-1.1-free"
+        "source": "opencode-zen:muse-ember-1.1-free"
       }
     },
     "muse-image-2.0": {
@@ -6362,7 +7038,7 @@
           "input": 1.25,
           "output": 4.25
         },
-        "source": "models.dev:opencode/muse-spark-1.2"
+        "source": "opencode-zen:muse-spark-1.2"
       }
     },
     "muse-spark-1.3": {
@@ -6444,7 +7120,7 @@
           "input": 1.25,
           "output": 4.25
         },
-        "source": "models.dev:opencode/muse-spark-1.3"
+        "source": "opencode-zen:muse-spark-1.3"
       }
     },
     "muse-wonder-1.0": {
@@ -6527,7 +7203,7 @@
           "input": 4.0,
           "output": 20.0
         },
-        "source": "models.dev:opencode/muse-wonder-1.0"
+        "source": "opencode-zen:muse-wonder-1.0"
       }
     },
     "nemotron-3.5-lightning-free": {
@@ -6591,7 +7267,76 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/nemotron-3.5-lightning-free"
+        "source": "opencode-zen:nemotron-3.5-lightning-free"
+      }
+    },
+    "nemotron-3.5-super-vl": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 262144,
+      "family": "nemotron-super",
+      "max_output_tokens": 262144,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": true,
+            "top_p": true
+          }
+        }
+      },
+      "name": "Nemotron 3.5 Super VL",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.02,
+          "input": 0.15,
+          "output": 0.5
+        },
+        "source": "opencode-zen:nemotron-3.5-super-vl"
       }
     },
     "nemotron-3.5-super-vl-free": {
@@ -6667,7 +7412,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/nemotron-3.5-super-vl-free"
+        "source": "opencode-zen:nemotron-3.5-super-vl-free"
       }
     },
     "qwen3-embedding-8b": {
@@ -6781,7 +7526,7 @@
           "input": 0.2,
           "output": 1.2
         },
-        "source": "models.dev:opencode/qwen3.5-plus"
+        "source": "opencode-zen:qwen3.5-plus"
       }
     },
     "qwen3.6-plus": {
@@ -6860,7 +7605,7 @@
           "input": 0.5,
           "output": 3.0
         },
-        "source": "models.dev:opencode/qwen3.6-plus"
+        "source": "opencode-zen:qwen3.6-plus"
       }
     },
     "qwen3.8-flash": {
@@ -6946,7 +7691,7 @@
           "input": 0.15,
           "output": 0.47
         },
-        "source": "models.dev:opencode/qwen3.8-flash"
+        "source": "opencode-zen:qwen3.8-flash"
       }
     },
     "qwen3.8-max": {
@@ -7024,7 +7769,7 @@
           "input": 2.0,
           "output": 6.0
         },
-        "source": "models.dev:opencode/qwen3.8-max"
+        "source": "opencode-zen:qwen3.8-max"
       }
     },
     "qwen3.8-omni-flash": {
@@ -7116,7 +7861,7 @@
           "input": 0.113,
           "output": 0.382
         },
-        "source": "models.dev:opencode/qwen3.8-omni-flash"
+        "source": "opencode-zen:qwen3.8-omni-flash"
       }
     },
     "subq-savant-1.4-free": {
@@ -7190,7 +7935,7 @@
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/subq-savant-1.4-free"
+        "source": "opencode-zen:subq-savant-1.4-free"
       }
     },
     "text-embedding-3-large": {

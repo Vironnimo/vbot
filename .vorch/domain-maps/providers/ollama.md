@@ -71,6 +71,10 @@ On `api-key`, the production Adapter completed Chat, streaming, all three effort
 
 The Adapter correctly read the digits and background colors on distinct 512x512 PNG, JPEG and WebP images. Direct GIF input returned HTTP 400. vBot's existing conversion to PNG delivered a single-frame GIF correctly. The 64x64 red PNG in `verify_wire_profile.py` produced an incorrect answer in two runs. Independent raw requests also misidentified solid red and blue at 64x64 and identified both at 256x256. The profile carries no blanket verification badge.
 
+### Kimi K3.2 Flash (2026-12-23)
+
+Direct Cloud omitted `kimi-k3.2-flash` from [the Cloud list](https://ollama.com/search?c=cloud) and `/api/tags`. Its `/api/show` returned 404. Keep availability, limits and thinking controls with discovery. If the id appears, the inferred Kimi default uses `reasoning` for replies and replay on a fresh Adapter, as on K3.1 Pro. Catalog and live observations can supersede it. No Cloud inference was verified. [Ollama compatibility](https://docs.ollama.com/api/openai-compatibility)
+
 ### Kimi K3.1 Pro (2026-11-04)
 
 The shared catalog lists `kimi-k3.1-pro` on `ollama-cloud:api-key`. Its `/api/show` facts supply images, Tools, Context 1,048,576 and the exact `low/medium/high/max` ladder. The Override joins `moonshotai/kimi-k3.1-pro` and fixes the display name. The 2026-11-17 catalog records an output limit of 1,048,576, matching the ceiling from the earlier oversized request rejection. Normal requests are still bounded by the shared output allowance and the remaining Context.

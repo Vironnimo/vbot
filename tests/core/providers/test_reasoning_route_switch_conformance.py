@@ -495,6 +495,7 @@ def _persist_and_restore(data_dir: Path, messages: list[ChatMessage]) -> list[Ch
         pytest.param("ollama-cloud", "deepseek-v4.1-flash", "api-key", id="chat-reasoning"),
         pytest.param("ollama-cloud", "kimi-k3.1-pro", "api-key", id="ollama-kimi-k31"),
         pytest.param("opencode-go", "kimi-k3.1-pro", "api-key", id="go-kimi-k31"),
+        pytest.param("opencode-go", "kimi-k3.2-flash", "api-key", id="go-kimi-k32-flash"),
         pytest.param("opencode-go", "iceman-contributor-free", "api-key", id="go-iceman-opaque"),
     ],
 )

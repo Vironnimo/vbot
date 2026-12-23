@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-18T16:23:57.795736+00:00",
+  "fetched_at": "2026-12-23T12:37:27.951218+00:00",
   "models": {
     "bigcode/starcoder2-15b": {
       "capabilities": {
@@ -290,6 +290,11 @@
       "context_window": 256000,
       "family": "nemotron-nano",
       "max_output_tokens": 65536,
+      "metadata": {
+        "nvidia": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
       "name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
       "pricing": {
         "rates": {
@@ -332,6 +337,11 @@
       "context_window": 1000000,
       "family": "nemotron-ultra",
       "max_output_tokens": 65536,
+      "metadata": {
+        "nvidia": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
       "name": "nvidia/nemotron-3-ultra-550b-a55b",
       "pricing": {
         "rates": {
@@ -421,7 +431,8 @@
           "text"
         ],
         "reasoning": {
-          "control": "on_off",
+          "budget_max": 32768,
+          "control": "budget",
           "supported": true
         },
         "supported_parameters": [],
@@ -436,9 +447,14 @@
       "connections": [
         "api-key"
       ],
-      "context_window": 262144,
+      "context_window": 1048576,
       "family": "nemotron-lightning",
-      "max_output_tokens": 262144,
+      "max_output_tokens": 1048576,
+      "metadata": {
+        "nvidia": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
       "name": "nvidia/nemotron-3.5-lightning-30b-a3b",
       "pricing": {
         "rates": {
@@ -455,12 +471,17 @@
           "image",
           "video"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
         "reasoning": {
-          "control": "on_off",
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "high"
+          ],
           "supported": true
         },
         "supported_parameters": [],
@@ -477,7 +498,7 @@
       ],
       "context_window": 1048576,
       "family": "nemotron-super",
-      "max_output_tokens": 8192,
+      "max_output_tokens": 131072,
       "metadata": {
         "nvidia": {
           "interleaved_field": "reasoning_content"
@@ -557,10 +578,14 @@
         "input_modalities": [
           "text"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
         "supported_parameters": [],
         "supported_voices": [],
         "task_types": [
@@ -576,6 +601,11 @@
       "context_window": 262144,
       "family": "laguna-xs",
       "max_output_tokens": 16384,
+      "metadata": {
+        "nvidia": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
       "name": "poolside/laguna-xs-2.1",
       "pricing": {
         "rates": {

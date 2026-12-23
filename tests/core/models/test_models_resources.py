@@ -338,6 +338,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "kimi-k3",
             "kimi-k3.1-pro",
             "kimi-k3.1-pro-fast",
+            "kimi-k3.2-flash",
             "longcat-2.5",
             "deepseek-v4.1-flash-fast",
             "deepseek-v4-pro",
@@ -375,6 +376,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
         ("qwen4-max", sampling),
         ("kimi-k3", set()),
         ("kimi-k3.1-pro", set()),
+        ("kimi-k3.2-flash", set()),
     ):
         model = registry.get("opencode-go", model_id)
         assert sampling.intersection(model.capabilities.supported_parameters) == effective

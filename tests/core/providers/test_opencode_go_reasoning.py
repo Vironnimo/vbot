@@ -63,6 +63,8 @@ def _sent_payload(route: respx.Route) -> dict[str, Any]:
         ("kimi-k3", "none", None, "max", ("effort", "max")),
         ("kimi-k3.1-pro", "none", None, "none", ("off", "none")),
         ("kimi-k3.1-pro", "max", None, "max", ("effort", "max")),
+        ("kimi-k3.2-flash", "none", None, "none", ("off", "none")),
+        ("kimi-k3.2-flash", "medium", None, "low", ("effort", "low")),
         ("glm-99", "medium", None, "low", ("effort", "low")),
         ("glm-99", "max", None, "max", ("effort", "max")),
         ("glm-5.3", "none", None, "low", ("effort", "low")),
