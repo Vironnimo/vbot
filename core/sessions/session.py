@@ -635,17 +635,13 @@ class ChatSession:
         require_latest: bool = False,
     ) -> SessionRunResult | None:
         """Read a finished Run in this Session generation."""
-        result = self._store.run_result(
+        return self._store.run_result(
             self.address,
             run_id=run_id,
             work_id=work_id,
             require_latest=require_latest,
             expected_generation_id=self.generation_id,
         )
-        if result is None:
-            return None
-        assistant, summary, latest_tool_name = result
-        return SessionRunResult(assistant, summary, latest_tool_name)
 
     async def load_run_result_async(
         self,

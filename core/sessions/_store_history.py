@@ -29,6 +29,7 @@ from core.sessions._types import (
     SessionReadBatch,
     SessionReadCursor,
     SessionRunRecord,
+    SessionRunResult,
 )
 from core.sessions.errors import SessionNotFoundError
 from core.sessions.search_content import RECALL_SOURCE_SQL
@@ -769,8 +770,8 @@ def run_result(
     work_id: str | None = None,
     require_latest: bool = False,
     expected_generation_id: str | None = None,
-) -> Callable[[], tuple[ChatMessage | None, ChatMessage, str | None] | None]:
-    """Project one finished Run: its last text answer, summary and latest Tool."""
+) -> Callable[[], SessionRunResult | None]:
+    """Project a finished Run's last text answer, summary, latest Tool and response settings."""
     if run_id is not None and work_id is not None:
         raise ChatSessionError("run_id and work_id cannot be combined")
     state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
@@ -805,10 +806,20 @@ def run_result(
         "WHERE e.run_key = ? ORDER BY e.seq DESC, c.ordinal DESC LIMIT 1",
         (run["run_key"],),
     ).fetchone()
-    return lambda: (
-        None if not assistant.rows else assistant.message(assistant.rows[0]),
-        summary.message(summary.rows[0]),
-        None if latest_tool is None else str(latest_tool[0]),
+    # Keep the last text answer intact even if the Run stopped during a later
+    # Tool call. Only the Model and effort of that response are needed here.
+    latest = connection.execute(
+        "SELECT e.model, a.thinking_effort FROM entries AS e "
+        "JOIN assistant_entries AS a ON a.entry_key = e.entry_key "
+        "WHERE e.run_key = ? AND e.role = 'assistant' ORDER BY e.seq DESC LIMIT 1",
+        (run["run_key"],),
+    ).fetchone()
+    return lambda: SessionRunResult(
+        assistant=None if not assistant.rows else assistant.message(assistant.rows[0]),
+        summary=summary.message(summary.rows[0]),
+        latest_tool_name=None if latest_tool is None else str(latest_tool[0]),
+        latest_model=latest["model"] if latest is not None else None,
+        latest_thinking_effort=latest["thinking_effort"] if latest is not None else None,
     )
 
 

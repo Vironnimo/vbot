@@ -609,6 +609,9 @@ class SessionRunResult:
     assistant: ChatMessage | None
     summary: ChatMessage
     latest_tool_name: str | None
+    # The latest response can be a Tool call after the last text answer.
+    latest_model: str | None
+    latest_thinking_effort: str | None
 
 
 # How Session Recall treats one live Session: an ordinary conversation, a

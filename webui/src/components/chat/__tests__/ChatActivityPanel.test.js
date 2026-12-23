@@ -106,6 +106,13 @@ function rowContaining(text) {
   return taskRows().find((row) => row.textContent.includes(text));
 }
 
+function tooltipRows() {
+  return Array.from(document.querySelectorAll('#app-tooltip dt'), (term) => [
+    term.textContent,
+    term.nextElementSibling.textContent,
+  ]);
+}
+
 const status = (key) => t(`chat.activity.status.${key}`);
 
 // Panel rows of finished reviews, as Chat projects them from its Session
@@ -900,6 +907,72 @@ describe('ChatActivityPanel', () => {
     });
   });
 
+  it('inspects a nested Sub-Agent on focus and updates its open card only for the selected Run', () => {
+    const onSubAgentWorkWanted = vi.fn();
+    const props = reactiveProps({
+      open: true,
+      onSubAgentWorkWanted,
+      subAgentTree: [
+        {
+          id: 'outer',
+          title: 'Lead',
+          agent_id: 'lead',
+          session_id: 'a',
+          status: 'working',
+        },
+        {
+          id: 'inner',
+          title: 'Check',
+          agent_id: 'helper@vbot',
+          session_id: 'b',
+          parent_id: 'outer',
+          status: 'idle',
+        },
+      ],
+      subAgentStatuses: {},
+      subAgentWork: {},
+    });
+    mountPanel(props);
+    rowContaining('Lead')
+      .querySelector('.chat-activity__nested-toggle')
+      .click();
+    flushSync();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    rowContaining('Check').querySelector('.chat-activity__task-link').focus();
+    expect(onSubAgentWorkWanted).toHaveBeenCalledWith({
+      target: { agentId: 'helper@vbot', sessionId: 'b' },
+      subAgentId: 'inner',
+    });
+    expect(tooltipRows()).toEqual([[t('chat.details.agent'), 'helper@vbot']]);
+
+    props.subAgentStatuses = {
+      'session:helper@vbot::b': 'completed',
+      'sessionRun:helper@vbot::b': 'last',
+    };
+    props.subAgentWork = {
+      inner: {
+        runId: 'last',
+        model: 'test/fallback',
+        thinkingEffort: '',
+        repliesToUser: true,
+        running: [],
+      },
+    };
+    flushSync();
+    expect(tooltipRows()).toEqual([
+      [t('chat.details.agent'), 'helper@vbot'],
+      [t('chat.details.model'), 'test/fallback'],
+      [t('chat.details.thinkingEffort'), t('chat.details.providerDefault')],
+      [t('chat.details.replyTarget'), t('chat.role.user')],
+    ]);
+    props.subAgentStatuses = {
+      'session:helper@vbot::b': 'running',
+      'sessionRun:helper@vbot::b': 'next',
+    };
+    flushSync();
+    expect(tooltipRows()).toEqual([[t('chat.details.agent'), 'helper@vbot']]);
+  });
+
   it('folds finished work until asked and then shows its newest entries', () => {
     const finished = Array.from({ length: 7 }, (_, index) =>
       backgroundCommandTask({
@@ -1122,7 +1195,15 @@ describe('ChatActivityPanel', () => {
     openPanel({
       onSubAgentWorkWanted,
       subAgentWork: {
-        'sub-a': [{ kind: 'subagent', id: 'sub_inner', label: 'Inner worker' }],
+        'sub-a': {
+          runId: 'run-a',
+          model: 'test/reviewer',
+          thinkingEffort: 'high',
+          repliesToUser: false,
+          running: [
+            { kind: 'subagent', id: 'sub_inner', label: 'Inner worker' },
+          ],
+        },
       },
       timelineItems: [
         runItem([
@@ -1134,7 +1215,10 @@ describe('ChatActivityPanel', () => {
           }),
         ]),
       ],
-      subAgentStatuses: { 'runTool:run-a': 'bash' },
+      subAgentStatuses: {
+        'runTool:run-a': 'bash',
+        'sessionRun:alba::session-a': 'run-a',
+      },
     });
 
     vi.useFakeTimers();
@@ -1155,10 +1239,15 @@ describe('ChatActivityPanel', () => {
     expect(
       tooltipElement.querySelector('.app-tooltip__text')?.textContent,
     ).toBe('Module check');
-    const rows = Array.from(tooltipElement.querySelectorAll('dt'), (term) => [
-      term.textContent,
-      term.nextElementSibling.textContent,
+    const rows = tooltipRows();
+    expect(rows.slice(0, 3)).toEqual([
+      [t('chat.details.agent'), 'alba'],
+      [t('chat.details.model'), 'test/reviewer'],
+      [t('chat.details.thinkingEffort'), 'high'],
     ]);
+    expect(rows.map(([label]) => label)).not.toContain(
+      t('chat.details.replyTarget'),
+    );
     expect(rows).toContainEqual([t('chat.details.latestTool'), 'bash']);
     expect(rows).toContainEqual([
       t('chat.details.runningSubAgent'),
@@ -1184,7 +1273,12 @@ describe('ChatActivityPanel', () => {
       subAgentCommands: { 'sub-a': [devServer] },
       // Its last inspection found the same command and a terminal.
       subAgentWork: {
-        'sub-a': [devServer, { kind: 'terminal', id: 'term_1', label: 'bash' }],
+        'sub-a': {
+          running: [
+            devServer,
+            { kind: 'terminal', id: 'term_1', label: 'bash' },
+          ],
+        },
       },
       onStopSubAgentWork,
       onCancelSubAgent,
@@ -1212,10 +1306,7 @@ describe('ChatActivityPanel', () => {
     expect(
       tooltipElement.querySelector('.app-tooltip__title')?.textContent,
     ).toBe(status('commandsRunning'));
-    const details = Array.from(
-      tooltipElement.querySelectorAll('dt'),
-      (term) => [term.textContent, term.nextElementSibling.textContent],
-    );
+    const details = tooltipRows();
     expect(details).toContainEqual([t('chat.details.openTerminal'), 'bash']);
     // The command its inspection found too shows once.
     expect(

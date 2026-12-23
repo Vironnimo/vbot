@@ -79,6 +79,7 @@ if TYPE_CHECKING:
         SessionReadBatch,
         SessionReadCursor,
         SessionRunRecord,
+        SessionRunResult,
         SessionWorkingProject,
         SubagentLinkSnapshot,
         ToolResultFacts,
@@ -1202,7 +1203,7 @@ class SessionStore:
         work_id: str | None = None,
         require_latest: bool = False,
         expected_generation_id: str | None = None,
-    ) -> tuple[ChatMessage | None, ChatMessage, str | None] | None:
+    ) -> SessionRunResult | None:
         return self._read_decoded(
             lambda connection: _store_history.run_result(
                 connection,

@@ -45,6 +45,8 @@ The operator-only `subagent.stop` RPC takes the child address, public `id`, `exp
 
 `inspect` matches the public Sub-Agent id against the live Parent link of the addressed child generation. A mismatch returns no inspection. A matching Session without work or a settled Run reports `idle`. A Silent answer has a null result and retains its Run status, timing and Usage.
 
+The active Run supplies its current Model and rendered thinking effort, including after fallback. A settled Run supplies the latest recorded response settings (`sessions/history-api.md`). Inspection omits Connection and Account pins and never substitutes Agent defaults. The reply target comes from the live link or, for a settled Run, its recorded summary when available.
+
 `inspect(agent_id, session_id, subagent_id, project_id=None)` returns the WebUI projection of one Sub-Agent Session (active Run, queued, or its latest persisted Run result) plus `running`, what it still runs besides its own Run, from `running_entries`: `{kind, id, label}` with kind `subagent` (working; label its title), `command` or `terminal` (label its name or command line); `chat_methods.py` serves it.
 
 ## Tree projections and events

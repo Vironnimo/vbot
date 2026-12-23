@@ -1,9 +1,5 @@
 <script>
-  import {
-    backgroundCommandStatusDetails,
-    subAgentStatusDetails,
-    subAgentSessionStatusDetails,
-  } from '$lib/chatTimelinePresentation.js';
+  import { backgroundCommandStatusDetails } from '$lib/chatTimelinePresentation.js';
   import { t } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
   import Button from '../ui/Button.svelte';
@@ -11,7 +7,7 @@
   import CommandOutput from './CommandOutput.svelte';
   import CopyableValueCard from './CopyableValueCard.svelte';
   import ActivityStatus from './ActivityStatus.svelte';
-  import { taskLabel } from './activityPresentation.js';
+  import { subAgentRowDetails, taskLabel } from './activityPresentation.js';
 
   let {
     task,
@@ -30,52 +26,12 @@
     onOpenTaskMenu,
   } = $props();
 
-  // Details behind a status icon: the state in words, since when, how long,
-  // and for a command its command id.
-  const statusDetails = (task) => {
-    const details =
-      task.kind === 'command'
-        ? backgroundCommandStatusDetails(task.tool, task.rowState, Date.now())
-        : task.sessionEntry
-          ? subAgentSessionStatusDetails(
-              task.sessionEntry,
-              subAgentStatuses,
-              Date.now(),
-              remainingWork(task),
-            )
-          : subAgentStatusDetails(
-              task.tool,
-              task.runDotStatus,
-              subAgentStatuses,
-              Date.now(),
-              remainingWork(task),
-            );
-    // A Sub-Agent's title shows on one line; its card carries it in full.
-    const text =
-      task.kind === 'subagent' && task.description
-        ? task.description
-        : details.text;
-    const title = task.workRunning
-      ? t('chat.activity.status.commandsRunning')
-      : details.title;
-    return { ...details, title, text, placement: 'left' };
+  // Refresh an open card when inspection or a live event changes the row.
+  const rowDetails = (task) => {
+    const work = subAgentWork[task.subAgentId];
+    const statuses = subAgentStatuses;
+    return () => subAgentRowDetails(task, statuses, work);
   };
-
-  // What a Sub-Agent still runs besides its Run: the commands below it that
-  // still run, and what its last inspection found.
-  const remainingWork = (task) => {
-    const commandIds = new Set(task.runningCommands.map((work) => work.id));
-    return [
-      ...task.runningCommands,
-      ...(subAgentWork[task.subAgentId] ?? []).filter(
-        (work) => work.kind !== 'command' || !commandIds.has(work.id),
-      ),
-    ];
-  };
-
-  // The row's card; `_work` only marks which reading of the Sub-Agent's work
-  // the card belongs to.
-  const rowDetails = (task, _work) => () => statusDetails(task);
 
   const cancelTaskLabel = (task) => {
     if (task.kind === 'command') {
@@ -181,7 +137,14 @@
     <span class="chat-activity__task-meta">
       <span
         class="chat-activity__task-state"
-        use:tooltip={() => statusDetails(task)}
+        use:tooltip={() => ({
+          ...backgroundCommandStatusDetails(
+            task.tool,
+            task.rowState,
+            Date.now(),
+          ),
+          placement: 'left',
+        })}
       >
         <ActivityStatus dotStatus={task.dotStatus} />
         <span class="chat-activity__task-kind"
@@ -266,7 +229,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="chat-activity__task-row"
-      use:tooltip={rowDetails(task, subAgentWork[task.subAgentId])}
+      use:tooltip={rowDetails(task)}
       onpointerenter={() => onSubAgentWorkWanted(subAgentRequest(task))}
       onfocusin={() => onSubAgentWorkWanted(subAgentRequest(task))}
     >
@@ -350,8 +313,21 @@
   <ul id={nestedListId(parentId)} class="chat-activity__nested">
     {#each childrenOf(parentId) as child (child.id)}
       {@const name = child.title || child.agent_id}
+      {@const nested = {
+        subAgentId: child.id,
+        sessionEntry: child,
+        agentId: child.agent_id,
+        description: child.title,
+        target: { agentId: child.agent_id, sessionId: child.session_id },
+      }}
       <li>
-        <div class="chat-activity__task-row chat-activity__task-row--nested">
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="chat-activity__task-row chat-activity__task-row--nested"
+          use:tooltip={rowDetails(nested)}
+          onpointerenter={() => onSubAgentWorkWanted(subAgentRequest(nested))}
+          onfocusin={() => onSubAgentWorkWanted(subAgentRequest(nested))}
+        >
           <Button
             variant="tertiary"
             class="chat-activity__task-link"
@@ -359,21 +335,10 @@
               agent: child.agent_id,
               status: treeStatusLabel(child.status),
             })}
-            onClick={() =>
-              onNavigateToSubAgent({
-                agentId: child.agent_id,
-                sessionId: child.session_id,
-              })}
+            onClick={() => onNavigateToSubAgent(nested.target)}
           >
             <span class="chat-activity__task-copy">
-              <span
-                class="chat-activity__task-title"
-                use:tooltip={{
-                  text: name,
-                  whenTruncated: true,
-                  placement: 'left',
-                }}>{name}</span
-              >
+              <span class="chat-activity__task-title">{name}</span>
               <span class="chat-activity__task-meta">
                 <ActivityStatus dotStatus={treeDotStatus(child.status)} />
                 <span class="chat-activity__task-kind"

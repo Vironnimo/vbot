@@ -1119,6 +1119,8 @@ class RunExecution:
         )
         run.model = parse_bare_model(to_route.binding)
         run.model_reference = target.model_reference
+        # The next request resolves the effort for the new Model.
+        run.thinking_effort = None
         if failure is None and retry_at is not None:
             _LOGGER.info(
                 "Model route cooling down; Run starts on fallback (run=%s from=%s to=%s until=%s)",
