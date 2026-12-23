@@ -97,6 +97,13 @@ def _list_lines(message: str) -> dict[int, _ListItem]:
     return lines
 
 
+def utf16_length(text: str) -> int:
+    """Count code units, including one for each unpaired surrogate."""
+    if text.isascii():
+        return len(text)
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 def split_message(
     message: str,
     limit: int,
@@ -122,7 +129,10 @@ def split_message(
     fence: _Fence | None = None
     while rest:
         prefix = f"{fence.opener}\n" if fence is not None else ""
-        if measure(prefix) + measure(rest) <= limit:
+        # A longer suffix cannot fit in UTF-16. Avoid encoding it on every cut.
+        if (measure is not utf16_length or len(rest) <= limit) and measure(prefix) + measure(
+            rest
+        ) <= limit:
             _append(chunks, prefix + rest)
             break
         chunk, tail, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
@@ -197,6 +207,19 @@ def _choose_cut(
 
 
 def _fitting_length(text: str, budget: int, measure: Callable[[str], int]) -> int:
+    if measure is utf16_length:
+        # Each code point takes one or two units. Probe only within this chunk.
+        high = max(0, min(len(text), budget))
+        if utf16_length(text[:high]) <= budget:
+            return high
+        low = max(0, budget // 2)
+        while high - low > 1:
+            middle = (low + high) // 2
+            if utf16_length(text[:middle]) <= budget:
+                low = middle
+            else:
+                high = middle
+        return low
     used = 0
     for index, character in enumerate(text):
         used += measure(character)
