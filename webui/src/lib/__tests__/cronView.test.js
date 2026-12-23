@@ -662,6 +662,12 @@ describe('cron expressions and the schedule planner', () => {
     const parsed = cronScheduleFields('0 9 * * 7,1,2,3');
     expect(parsed.weekdays).toEqual([1, 2, 3, 0]);
     expect(buildCronExpression(parsed)).toBe('0 9 * * 0-3');
+
+    const fullWeek = cronScheduleFields('0 9 * * 1-1');
+    expect(fullWeek.weekdays).toEqual([1, 2, 3, 4, 5, 6, 0]);
+    expect(buildCronExpression({ ...fullWeek, time: '10:00' })).toBe(
+      '0 10 * * 0-6',
+    );
   });
 
   it.each([
