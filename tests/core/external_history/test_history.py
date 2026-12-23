@@ -809,7 +809,12 @@ def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> No
     path = tmp_path / "source.json"
     payload: dict[str, Any] = {
         "session": {"id": "s"},
-        "messages": [{"role": "user", "content": "hello"}],
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "reply", "timestamp": True},
+            {"role": "user", "content": "again", "timestamp": "2026-12-01T12:00:00+01:72"},
+            {"role": "assistant", "content": "done", "timestamp": "2026-12-01T12:00:00z"},
+        ],
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
     reader = ExternalHistory()
@@ -817,6 +822,8 @@ def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> No
     os.utime(path, (1700000000, 1700000000))
     second = reader.read("hermes", "s", path=str(path))
     assert first.entries[0].timestamp != second.entries[0].timestamp
+    assert all(entry.timestamp == "2023-11-14T22:13:20.000000Z" for entry in second.entries[:3])
+    assert second.updated_at == first.updated_at == "2026-12-01T12:00:00.000000Z"
     assert import_metadata(first)["digest"] == import_metadata(second)["digest"]
     payload["messages"][0]["content"] = "changed"
     path.write_text(json.dumps(payload), encoding="utf-8")

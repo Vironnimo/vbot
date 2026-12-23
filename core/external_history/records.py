@@ -12,7 +12,7 @@ from core.chat.messages import ChatMessage
 from core.external_history.errors import ExternalHistoryError
 from core.utils.ids import new_id
 from core.utils.surrogates import replace_lone_surrogates
-from core.utils.timestamps import format_canonical_timestamp
+from core.utils.timestamps import canonical_timestamp
 
 SOURCES = {
     "codex": "Codex",
@@ -32,16 +32,13 @@ def text(value: Any) -> str:
 
 
 def timestamp(value: Any, fallback: str) -> str:
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return fallback
     try:
-        if isinstance(value, (int, float)):
-            date = datetime.fromtimestamp(value / 1000 if value > 10**11 else value, UTC)
-        elif isinstance(value, str):
-            date = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if date.tzinfo is None:
-                return fallback
-        else:
-            return fallback
-        return format_canonical_timestamp(date)
+        if isinstance(value, str):
+            return canonical_timestamp(value)
+        date = datetime.fromtimestamp(value / 1000 if value > 10**11 else value, UTC)
+        return canonical_timestamp(date)
     except ValueError, OverflowError, OSError:
         return fallback
 

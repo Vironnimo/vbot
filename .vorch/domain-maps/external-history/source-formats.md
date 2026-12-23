@@ -16,6 +16,8 @@ Unrecognized schemas, malformed transcripts, Hermes cross-Session compression li
 
 Source-format evidence: [Claude Sessions](https://code.claude.com/docs/en/sessions), [Codex app server](https://learn.chatgpt.com/docs/app-server), [OpenCode source](https://github.com/anomalyco/opencode), [Hermes source](https://github.com/NousResearch/hermes-agent), [OpenClaw source](https://github.com/openclaw/openclaw). These are evolving external formats, not vBot's persisted-format compatibility contract.
 
+Readers convert numeric epoch values and offset-aware ISO timestamps to UTC. Missing or invalid timestamps, including booleans and overflowing offset fields, use the source fallback time. Raw records keep the original values.
+
 An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. Conflicting Session ids in these logs require a complete export of the selected conversation. Both OpenCode database layouts require their corresponding message and part tables. Hermes SQLite text that parses as a JSON array is treated as content blocks only for a nonempty array of recognized blocks. Ordinary JSON lists, including `[]`, stay literal conversation text.
 
 SQLite projections name the columns discovered in the source snapshot, including unknown and generated visible columns, so raw provenance keeps source fields without depending on column positions. Listings skip individual Session rows with unreadable SQLite text or unusable ids and report a warning. An invalid optional message count is unknown.
