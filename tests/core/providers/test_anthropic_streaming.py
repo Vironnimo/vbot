@@ -296,6 +296,18 @@ _INPUT_WITH_CACHE = {"input_tokens": 1225, "cache_read_tokens": 1000, "cache_wri
             id="terminal-keeps-start-cache",
         ),
         pytest.param(
+            {**_START_WITH_CACHE, "output_tokens_details": {"thinking_tokens": 3}},
+            {
+                "input_tokens": False,
+                "cache_read_input_tokens": -1,
+                "cache_creation_input_tokens": 2**62,
+                "output_tokens": 10,
+                "output_tokens_details": {"thinking_tokens": None},
+            },
+            [_INPUT_WITH_CACHE, {**_INPUT_WITH_CACHE, "output_tokens": 10, "reasoning_tokens": 3}],
+            id="invalid-terminal-counters-keep-earlier-measurements",
+        ),
+        pytest.param(
             {"input_tokens": 0, "output_tokens": 0},
             {
                 "input_tokens": 648,
