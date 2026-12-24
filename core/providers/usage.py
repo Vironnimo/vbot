@@ -18,10 +18,9 @@ import asyncio
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +87,11 @@ from core.providers.usage_history import (
 )
 from core.secrets import SecretStore
 from core.utils.errors import ConfigError
+from core.utils.http_status import (
+    MAX_HTTP_COOLDOWN_SECONDS,
+    parse_rate_limit_retry_after,
+    parse_retry_after,
+)
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
@@ -184,6 +188,7 @@ class _Measurement:
 
     snapshot: ProviderUsageSnapshot
     login: str | None = field(default=None, repr=False)
+    retry_after: float = 0
 
 
 _Fetcher = Callable[[_SupportedConnection], Awaitable[_Measurement]]
@@ -238,6 +243,7 @@ class ProviderUsageService:
         self._clock = clock
         self._claude_usage = claude_usage
         self._cache: dict[str, tuple[float, float, _Measurement]] = {}
+        self._key_retry_at: dict[str, float] = {}
         self._observations: dict[tuple[str, str], dict[str, Any]] = {}
         self._observation_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._fetch_locks: dict[str, asyncio.Lock] = {}
@@ -355,6 +361,7 @@ class ProviderUsageService:
             return
         self._credential_versions[target.target_id] = object()
         self._cache.pop(target.target_id, None)
+        self._key_retry_at.pop(target.target_id, None)
         self._fetch_locks.pop(target.target_id, None)
         # An empty observation also prevents a startup history read that was
         # already underway from restoring the previous credential's measurement.
@@ -643,7 +650,12 @@ class ProviderUsageService:
         except TimeoutError:
             return self._error_snapshot(connection, "Timeout")
         except UsageFetchError as exc:
-            return self._error_snapshot(connection, str(exc))
+            if not exc.retry_after:
+                return self._error_snapshot(connection, str(exc))
+            delay = max(self._error_cache_ttl, exc.retry_after)
+            resume = self._now() + timedelta(seconds=delay)
+            message = f"{exc}. Next check no earlier than {resume:%Y-%m-%d %H:%M:%S UTC}."
+            return replace(self._error_snapshot(connection, message), retry_after=delay)
         except Exception as exc:  # noqa: BLE001 — fail-open: one fetcher must not break siblings
             # Resolver errors can contain Account names and credential keys.
             _LOGGER.warning(
@@ -681,7 +693,7 @@ class ProviderUsageService:
 
     def _store_cache(self, connection: _SupportedConnection, measurement: _Measurement) -> None:
         if measurement.snapshot.error:
-            ttl = self._error_cache_ttl
+            ttl = max(self._error_cache_ttl, measurement.retry_after)
         else:
             ttl = max(self._cache_ttl, _MIN_CACHE_TTL_SECONDS.get(connection.connection_id, 0.0))
         self._cache[connection.target_id] = (self._monotonic(), ttl, measurement)
@@ -839,6 +851,8 @@ class ProviderUsageService:
         return _Measurement(snapshot, credential_fingerprint(token))
 
     async def _fetch_openrouter(self, connection: _SupportedConnection) -> _Measurement:
+        target = connection.target_id
+        version = self._credential_versions.get(target)
         provider = self._runtime.providers.get(connection.provider_id)
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
@@ -852,8 +866,12 @@ class ProviderUsageService:
         # The key spending-cap endpoint is supplementary: when it fails, degrade
         # to a credits-only snapshot instead of failing the whole fetch.
         key_body: Any = None
-        with suppress(UsageFetchError):
-            key_body = await self._get_json(_join_url(base_url, OPENROUTER_KEY_PATH), headers)
+        if self._monotonic() >= self._key_retry_at.get(target, 0):
+            try:
+                key_body = await self._get_json(_join_url(base_url, OPENROUTER_KEY_PATH), headers)
+            except UsageFetchError as exc:
+                if exc.retry_after and version is self._credential_versions.get(target):
+                    self._key_retry_at[target] = self._monotonic() + exc.retry_after
         snapshot = _parse_openrouter_usage(
             connection.connection_id,
             self._display_name(connection),
@@ -884,7 +902,16 @@ class ProviderUsageService:
                 if response.status_code == 401:
                     classify_http_status(401, idempotent=True)
             if response.status_code >= 400:
-                raise UsageFetchError(f"HTTP {response.status_code}")
+                parse_wait = (
+                    parse_rate_limit_retry_after
+                    if response.status_code == 429
+                    else parse_retry_after
+                )
+                wait = parse_wait(response.headers, now=self._now())
+                raise UsageFetchError(
+                    f"HTTP {response.status_code}",
+                    retry_after=min(wait or 0, MAX_HTTP_COOLDOWN_SECONDS),
+                )
             try:
                 return response.json()
             except ValueError as exc:

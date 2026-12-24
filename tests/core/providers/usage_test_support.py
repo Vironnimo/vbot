@@ -15,9 +15,12 @@ from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfi
 
 
 class FakeResponse:
-    def __init__(self, status_code: int = 200, payload: Any = None) -> None:
+    def __init__(
+        self, status_code: int = 200, payload: Any = None, *, headers: dict[str, str] | None = None
+    ) -> None:
         self.status_code = status_code
         self._payload = payload
+        self.headers = headers or {}
 
     def json(self) -> Any:
         if self._payload is None:
