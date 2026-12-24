@@ -774,9 +774,10 @@ def test_unreadable_history_lines_are_skipped(
     # The new revision is a line of its own, so it is read back after a restart.
     last = json.loads(history_file.read_bytes().splitlines()[-1])
     assert (last["id"], last["actor"], last["run_id"]) == (2, "tool", "r-1")
+    assert service.entries_at(workspace, "coder", 2)["agent"] == ["A", "B"]
 
 
-@pytest.mark.parametrize("damaged_baseline", [b"{torn revision}", b'{"v": 2, "id": 1}'])
+@pytest.mark.parametrize("damaged_baseline", [b"", b"{torn revision}", b'{"v": 2, "id": 1}'])
 def test_history_sync_recovers_current_entries_after_a_skipped_revision(
     service: MemoryService, workspace: Path, agents_root: Path, damaged_baseline: bytes
 ) -> None:
@@ -784,19 +785,30 @@ def test_history_sync_recovers_current_entries_after_a_skipped_revision(
     memory_file = workspace / "MEMORY.md"
     memory_file.write_text("- Existing fact.\n", encoding="utf-8")
     service.add_entry(workspace, "agent", "Added fact.", writer=_TOOL)
+    service.add_entry(workspace, "user", "Preference.", writer=_TOOL)
     history_file = agents_root / "coder" / "memory-history.jsonl"
-    baseline, edit = history_file.read_bytes().splitlines()
+    baseline, edit, other_scope = history_file.read_bytes().splitlines()
     assert json.loads(baseline)["kind"] == "baseline"
-    original_history = damaged_baseline + b"\n" + edit + b"\n"
+    original_history = b"\n".join((damaged_baseline, edit, other_scope, b""))
     history_file.write_bytes(original_history)
     original_memory = memory_file.read_bytes()
 
     revisions = service.history(workspace, "coder")
 
-    assert [(r.id, r.kind) for r in revisions] == [(2, "edit"), (3, "external")]
+    assert [(r.id, r.kind) for r in revisions] == [(2, "edit"), (3, "edit"), (4, "external")]
     assert revisions[-1].entries == ("Existing fact.", "Added fact.")
+    with pytest.raises(MemoryError, match="2"):
+        service.entries_at(workspace, "coder", 2)
+    # A verified change to the user scope cannot prove the Agent scope intact.
+    with pytest.raises(MemoryError, match="3"):
+        service.entries_at(workspace, "coder", 3)
+    with pytest.raises(MemoryError, match="2"):
+        service.compare(workspace, "coder", 2)
+    with pytest.raises(MemoryError, match="2"):
+        service.compare(workspace, "coder", 4, 2)
+    assert service.entries_at(workspace, "coder", 4)["agent"] == list(revisions[-1].entries)
     assert service.entries_at(workspace, "coder") == {
-        "user": [],
+        "user": ["Preference."],
         "agent": ["Existing fact.", "Added fact."],
     }
     assert service.history(workspace, "coder") == revisions
