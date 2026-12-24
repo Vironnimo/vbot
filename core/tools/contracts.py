@@ -390,24 +390,13 @@ class ToolContract:
         return "\n".join(lines)
 
     def validate_success_data(self, data: Any) -> None:
-        """Raise an actionable error when successful Tool data violates its schema.
-
-        Every successful result can carry ``note``, a sentence about how the call
-        was read (``with_call_note``); a result schema that does not declare it
-        is checked without it.
-        """
-        if self.result_validator is None:
+        """Check the Tool's data before dispatch adds any ignored-field note."""
+        validator = self.result_validator
+        if validator is None:
             if not isinstance(data, dict):
                 raise ToolContractError("data must be an object")
             return
-        properties = (self.result_schema or {}).get("properties")
-        if (
-            isinstance(data, dict)
-            and CALL_NOTE_FIELD in data
-            and not (isinstance(properties, dict) and CALL_NOTE_FIELD in properties)
-        ):
-            data = {key: value for key, value in data.items() if key != CALL_NOTE_FIELD}
-        _validate_instance(self.result_validator, data, label="data")
+        _validate_result_data(validator, data)
 
 
 def compile_tool_contract(
@@ -942,14 +931,29 @@ def _received(value: Any) -> str:
     return text
 
 
-def _validate_instance(
-    validator: Draft202012Validator,
-    instance: Any,
-    *,
-    label: str,
-) -> None:
-    error = next(iter(validator.iter_errors(instance)), None)
+def _validate_result_data(validator: Draft202012Validator, data: Any) -> None:
+    errors = iter(validator.iter_errors(data))
+    error = next(errors, None)
     if error is None:
+        return
+
+    # A handler can supply a call note, and Chat rechecks dispatch results after
+    # with_call_note. Allow the reserved string only as an extra root field, never
+    # to hide a constraint on the actual data (including through a local $ref).
+    def extra_field(problem: ValidationError) -> bool:
+        return (
+            not problem.absolute_path
+            and problem.validator in ("additionalProperties", "unevaluatedProperties")
+            and problem.validator_value is False
+        )
+
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get(CALL_NOTE_FIELD), str)
+        and extra_field(error)
+        and all(extra_field(problem) for problem in errors)
+        and validator.is_valid({k: v for k, v in data.items() if k != CALL_NOTE_FIELD})
+    ):
         return
     best = _best_validation_error(error)
     path = _format_path(best.absolute_path)
@@ -959,7 +963,7 @@ def _validate_instance(
         if best.validator == "type"
         else best.message
     )
-    raise ToolContractError(f"{label}{path}: {message} [{keyword}]")
+    raise ToolContractError(f"data{path}: {message} [{keyword}]")
 
 
 def _format_type_validation_error(root_schema: Any, error: ValidationError) -> str:

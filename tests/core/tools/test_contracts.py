@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from core.tools import (
+    InvalidToolResultError,
     ToolContext,
     ToolContractError,
     ToolRegistry,
@@ -395,6 +396,48 @@ async def test_dispatch_rejects_invalid_arguments_before_handler(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["inline", "allOf", "$ref"])
+@pytest.mark.parametrize("required", [True, False])
+async def test_result_notes_obey_the_complete_schema(shape: str, required: bool) -> None:
+    fields: JsonObject = {
+        "type": "object",
+        "properties": {"note": {"type": "string", "maxLength": 7}},
+        "required": ["note"] if required else [],
+        "additionalProperties": False,
+    }
+    schema = {
+        "inline": fields,
+        "allOf": {"type": "object", "allOf": [fields]},
+        "$ref": {"type": "object", "$ref": "#/$defs/doc", "$defs": {"doc": fields}},
+    }[shape]
+    registry = ToolRegistry()
+    payload: JsonObject = {}
+    registry.register(
+        "sample",
+        "Sample.",
+        _input_schema(),
+        lambda _c, _a: tool_success(payload),
+        result_schema=schema,
+    )
+
+    async def call() -> JsonObject:
+        return await registry.dispatch(make_context("sample"), {"count": 1}, ["sample"])
+
+    if required:
+        with pytest.raises(InvalidToolResultError):
+            await call()
+    else:
+        assert await call() == tool_success({})
+    for note in ("Meeting", ""):
+        payload["note"] = note
+        assert await call() == tool_success({"note": note})
+    for invalid in (123, "too long"):
+        payload["note"] = invalid
+        with pytest.raises(InvalidToolResultError):
+            await call()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
@@ -446,7 +489,9 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
             await registry.dispatch(make_context("sample"), arguments, ["sample"])
         assert str(exc_info.value) == str(expected)
     else:
-        assert await registry.dispatch(make_context("sample"), arguments, ["sample"]) == expected
+        result = await registry.dispatch(make_context("sample"), arguments, ["sample"])
+        assert result == expected
+        assert registry.validate_result("sample", result) == expected
     assert received == [{"count": 2}]
 
 
