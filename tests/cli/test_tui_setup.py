@@ -257,6 +257,46 @@ async def test_setup_masks_key_and_finishes_after_assigning_first_agent_model(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "saved", "action"),
+    [
+        ("model", "second/two::local", "setup-next"),
+        ("provider", "second/two", "setup-finish"),
+    ],
+)
+async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
+    step: str,
+    saved: str,
+    action: str,
+) -> None:
+    server = SetupServer(step)
+    server.connected = True
+    server.model = saved
+    server.extra_providers = [
+        {
+            "id": "second",
+            "name": "Second Provider",
+            "connections": [
+                {"id": "local", "type": "api_key", "connectable": True, "usable": True}
+            ],
+        }
+    ]
+    server.models = [{"id": "test/one"}, {"id": "second/two", "wire_profiles": {"local": {}}}]
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        if step == "provider":
+            await pilot.click("#setup-next")
+            await pilot.pause()
+        assert isinstance(app.screen, SetupScreen)
+        assert app.screen.query_one("#setup-provider-select", Select).value == "second"
+        assert app.screen.selected_model == saved
+        await pilot.click(f"#{action}")
+        await pilot.pause()
+    assert not any(method == "agent.update" for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
 async def test_setup_add_another_provider_stays_on_provider_and_filters_models() -> None:
     server = SetupServer()
     server.extra_providers = [

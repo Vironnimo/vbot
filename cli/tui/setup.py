@@ -101,6 +101,7 @@ class SetupScreen(ModalScreen[bool]):
         self.usable_providers: list[tuple[str, str]] = []
         self.has_connected_provider = False
         self.preferred_provider_id = ""
+        self.active_provider_id = ""
         self.selected_provider_methods: list[JsonObject] = []
         self.filtered: list[tuple[str, Any]] = []
         self.choices: list[tuple[str, Any]] = []
@@ -274,7 +275,7 @@ class SetupScreen(ModalScreen[bool]):
         self.usable_providers = usable
         self.has_connected_provider = bool(usable)
         if not any(pid == self.preferred_provider_id for pid, _ in usable):
-            self.preferred_provider_id = usable[0][0] if usable else ""
+            self.preferred_provider_id = ""
 
     async def _load_providers(self, body: VerticalScroll) -> None:
         result = await self.client.rpc("settings.get")
@@ -326,19 +327,24 @@ class SetupScreen(ModalScreen[bool]):
         self.saved_model = saved if isinstance(saved, str) and saved.strip() else None
         self.only_free = False
 
-        # If the saved Model belongs to a connected Provider and no Provider was
-        # freshly picked during this session, prefer that Provider.
-        if self.saved_model and not self.preferred_provider_id:
+        # Only an explicit selection or connection outranks the saved Model.
+        self.active_provider_id = self.preferred_provider_id
+        if self.saved_model and not self.active_provider_id:
             prefix = self.saved_model.partition("/")[0]
-            if any(pid == prefix for pid, _ in self.usable_providers):
-                self.preferred_provider_id = prefix
+            if any(pid == prefix for pid, _ in self.usable_providers) and any(
+                value == self.saved_model
+                for _, value in model_choices(self.raw_models, current=self.saved_model)
+            ):
+                self.active_provider_id = prefix
+        if not self.active_provider_id and self.usable_providers:
+            self.active_provider_id = self.usable_providers[0][0]
 
         widgets: list[Any] = []
         if len(self.usable_providers) > 1:
             widgets.append(
                 Select(
                     [(name, pid) for pid, name in self.usable_providers],
-                    value=self.preferred_provider_id,
+                    value=self.active_provider_id,
                     allow_blank=False,
                     id="setup-provider-select",
                 )
@@ -352,7 +358,7 @@ class SetupScreen(ModalScreen[bool]):
         self._update_title_and_actions()
 
     def _refresh_model_choices(self, *, auto_pick: bool) -> None:
-        provider_id = self.preferred_provider_id
+        provider_id = self.active_provider_id
         provider_models = (
             [row for row in self.raw_models if _model_matches_provider(row, provider_id)]
             if provider_id
@@ -452,8 +458,9 @@ class SetupScreen(ModalScreen[bool]):
 
     @on(Select.Changed, "#setup-provider-select")
     def provider_select_changed(self, event: Select.Changed) -> None:
-        if isinstance(event.value, str) and event.value != self.preferred_provider_id:
+        if isinstance(event.value, str) and event.value != self.active_provider_id:
             self.preferred_provider_id = event.value
+            self.active_provider_id = event.value
             self.selected_model = None
             self.only_free = False
             self.query_one("#setup-free-only", Checkbox).value = False
