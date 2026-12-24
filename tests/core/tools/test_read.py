@@ -1349,7 +1349,8 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         (
             "form.pdf",
             pdf_bytes(["Total"], form=True),
-            "(PDF document)]:\n# Page 1\nTotal\nAmount: 27 EURO",
+            "(PDF document)]:\n# Page 1\nTotal\n"
+            "East.Amount: 27 EURO\nWest.Amount: 13 EURO\nTotal: 40 EURO",
         ),
         # A file without an extension is recognized by its content.
         ("download", pdf_bytes(["Hello PDF"]), "(PDF document)]:\n# Page 1\nHello PDF"),

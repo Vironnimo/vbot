@@ -298,16 +298,21 @@ def pdf_bytes(lines: list[str], *, compressed: bool = False, form: bool = False)
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
     if form:
-        objects[0] = objects[0][:-2] + b"/AcroForm << /Fields [6 0 R 8 0 R 9 0 R 10 0 R] >> >>"
-        objects[2] = objects[2][:-2] + b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>"
+        fields = b"[8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 14 0 R]"
+        objects[0] = objects[0][:-2] + b"/AcroForm << /Fields " + fields + b" >> >>"
+        objects[2] = objects[2][:-2] + b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R 13 0 R 14 0 R] >>"
         widget = b"<< /Subtype /Widget /Rect [72 600 172 620] "
         objects.extend(
             [
-                b"<< /FT /Tx /T (Amount) /V (27 EURO) /Kids [7 0 R] >>",
+                b"<< /FT /Tx /T (Amount) /V (27 EURO) /Parent 11 0 R /Kids [7 0 R] >>",
                 widget + b"/Parent 6 0 R /F 4 >>",
                 widget + b"/FT /Tx /T (Hidden) /V (28 EURO) /F 2 >>",
                 widget + b"/FT /Tx /T (Password) /V (secret) /Ff 8192 >>",
                 widget + b"/FT /Tx /T (Blank) /V () >>",
+                b"<< /T (East) /Kids [6 0 R] >>",
+                b"<< /T (West) /Kids [13 0 R] >>",
+                widget + b"/FT /Tx /T (Amount) /V (13 EURO) /Parent 12 0 R >>",
+                widget + b"/FT /Tx /T (Total) /V (40 EURO) >>",
             ]
         )
     pdf = bytearray(b"%PDF-1.4\n")

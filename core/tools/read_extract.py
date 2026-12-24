@@ -29,6 +29,7 @@ from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
     from pypdf import PageObject
+    from pypdf.generic import DictionaryObject
 
 # Human label per document kind, used in the extraction header the callers build.
 _DOCUMENT_LABELS = {
@@ -272,11 +273,35 @@ def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> str:
         value = widget.get_inherited("/V")
         if not isinstance(value, str) or not value.strip():
             continue
-        name = widget.get_inherited("/T")
-        field_text = f"{name}: {value}" if isinstance(name, str) and name else value
-        output.consume(len(field_text.encode("utf-8")) + 1)
-        parts.append(field_text)
+        name = _pdf_field_name(widget, output)
+        output.consume(len(value.encode("utf-8")) + (3 if name else 1))
+        parts.append(f"{name}: {value}" if name else value)
     return "\n".join(parts)
+
+
+def _pdf_field_name(widget: DictionaryObject, output: _ExtractionBudget) -> str:
+    """Each local /T contributes one component, not an inherited name per widget."""
+    from pypdf.generic import DictionaryObject
+
+    names: list[str] = []
+    seen: set[int] = set()
+    current = widget
+    while True:
+        if id(current) in seen:
+            raise ExtractionError("cycle in PDF field parents")
+        seen.add(id(current))
+        if "/T" in current:
+            name = current["/T"]
+            if isinstance(name, str) and name:
+                output.consume(len(name.encode("utf-8")) + bool(names))
+                names.append(name)
+        if "/Parent" not in current:
+            break
+        parent = current["/Parent"]
+        if not isinstance(parent, DictionaryObject):
+            break
+        current = parent
+    return ".".join(reversed(names))
 
 
 def _bounded_pdf_decompress(data: bytes, budget: _ExtractionBudget) -> bytes:
