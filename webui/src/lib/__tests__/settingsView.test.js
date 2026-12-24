@@ -310,6 +310,12 @@ describe('general and appearance', () => {
     expect(
       formatServerHost({ listen_host: '127.0.0.1', listen_port: 8420 }),
     ).toBe('127.0.0.1:8420');
+    expect(formatServerHost({ listen_host: '::', listen_port: 80 })).toBe(
+      '[::]:80',
+    );
+    expect(formatServerHost({ listen_host: '[::1]', listen_port: 8420 })).toBe(
+      '[::1]:8420',
+    );
 
     const roster = [
       {

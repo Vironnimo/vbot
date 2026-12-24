@@ -134,4 +134,20 @@ describe('Desktop zoom', () => {
     await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(zoom.zoom.percent).toBe(100));
   });
+
+  it('keeps the latest request after failure and rolls back to the last acknowledgement if offline', async () => {
+    setDesktopZoom.mockRejectedValueOnce(new Error('disk full'));
+    zoom.set(110);
+    zoom.set(125);
+    zoom.set(150);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(setDesktopZoom.mock.calls).toEqual([[110], [150]]);
+    expect(zoom.zoom.percent).toBe(150);
+
+    setDesktopZoom.mockRejectedValueOnce(new Error('offline'));
+    getDesktopZoom.mockRejectedValueOnce(new Error('offline'));
+    zoom.set(175);
+    await vi.waitFor(() => expect(zoom.zoom.percent).toBe(150));
+    expect(setDesktopZoom.mock.calls).toEqual([[110], [150], [175]]);
+  });
 });

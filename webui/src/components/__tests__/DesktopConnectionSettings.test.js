@@ -118,6 +118,44 @@ describe('DesktopConnectionSettings', () => {
     await waitForCondition(() => document.querySelector('form') === null);
   });
 
+  it('does not restore a removed IPv6 server from an older add reply', async () => {
+    const alpha = { host: '::1', port: 8420 };
+    const bravo = { host: 'bravo.lan', port: 22332 };
+    const delayed = Promise.withResolvers();
+    const listServers = vi
+      .fn()
+      .mockResolvedValueOnce([alpha])
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValue([bravo]);
+    const removeServer = vi.fn().mockResolvedValue({ removed: true });
+    window.pywebview = {
+      api: {
+        listServers,
+        removeServer,
+        addServer: vi.fn().mockResolvedValue(bravo),
+      },
+    };
+    mountedComponent = mount(DesktopConnectionSettings, {
+      target: document.body,
+    });
+    flushSync();
+    await waitForText('8420');
+    const original = document.body.textContent;
+    buttonsByText(t('settings.desktop.connection.addAction'))[0].click();
+    await settle();
+    setInput('desktop-settings-server-host', bravo.host);
+    document.querySelector('form button[type="submit"]').click();
+    await waitForCondition(() => listServers.mock.calls.length === 2);
+    buttonsByText(t('common.remove'))[0].click();
+    await settle();
+    expect(removeServer).toHaveBeenCalledWith('::1', 8420);
+    delayed.resolve([alpha, bravo]);
+    await waitForCondition(() => document.querySelector('form') === null);
+    expect(document.body.textContent).toContain('bravo.lan:22332');
+    expect(document.body.textContent).not.toContain('8420');
+    expect(original).toContain('[::1]:8420');
+  });
+
   it('shows https servers by their address and saves one with its own port', async () => {
     const cloud = {
       host: 'https://vbot.example.com',

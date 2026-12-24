@@ -48,6 +48,7 @@ function wheelPixels(event) {
  */
 export function createDesktopZoom({ onError = () => {} } = {}) {
   let zoom = $state(null);
+  let confirmed = null;
   // The latest level still to send; changes made while one is under way
   // collapse into it, so the Desktop ends at the last level asked for.
   let wanted = null;
@@ -57,10 +58,11 @@ export function createDesktopZoom({ onError = () => {} } = {}) {
 
   async function load() {
     try {
-      zoom = await getDesktopZoom();
+      confirmed = await getDesktopZoom();
     } catch {
-      // Keep the current level; the next change or start reads it again.
+      // A failed read cannot confirm an optimistic change.
     }
+    if (wanted === null) zoom = confirmed;
   }
 
   async function flush() {
@@ -71,12 +73,11 @@ export function createDesktopZoom({ onError = () => {} } = {}) {
         const percent = wanted;
         wanted = null;
         try {
-          const status = await setDesktopZoom(percent);
-          if (wanted === null) zoom = status;
+          confirmed = await setDesktopZoom(percent);
+          if (wanted === null) zoom = confirmed;
         } catch (error) {
-          wanted = null;
           onError(error);
-          await load();
+          if (wanted === null) await load();
         }
       }
     } finally {

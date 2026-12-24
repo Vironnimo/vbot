@@ -26,6 +26,7 @@
     selectDesktopServer,
   } from '$lib/desktopBridge.js';
   import { t } from '$lib/i18n.js';
+  import { formatHostPort } from '$lib/settingsView/appearance.js';
 
   const noop = () => {};
   const URL_MARKER = '://';
@@ -62,7 +63,7 @@
   function serverAddress(server) {
     return String(server.host ?? '').includes(URL_MARKER)
       ? server.host
-      : `${server.host}:${server.port}`;
+      : formatHostPort(String(server.host ?? ''), server.port);
   }
 
   function serverName(server) {
@@ -191,6 +192,8 @@
     try {
       await removeDesktopServer(server.host, server.port);
       servers = servers.filter((entry) => serverKey(entry) !== key);
+      // Supersede any list snapshot taken during an overlapping add.
+      if (adding) await loadServers();
       onToast({
         title: t('settings.desktop.connection.removeSuccess'),
         variant: 'success',

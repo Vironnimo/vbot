@@ -173,6 +173,50 @@ it('plays simultaneous Session outputs in order and uses durable audio after wai
   );
 });
 
+it.each(['file', 'stream'])(
+  'ends loading when both speech sources fail (%s first)',
+  async (first) => {
+    owner.handleServerEvent(speechEvent());
+    streams[0].report({ currentTime: 4 });
+    owner.handleServerEvent(speechEvent('one', 'tool_call_result'));
+    const { audio, state } = owner.active.resource;
+    const failFile = () => audio.dispatchEvent(new Event('error'));
+    if (first === 'file') {
+      failFile();
+      expect(state.streaming).toBe(true);
+      expect(state.error).toBe('');
+    }
+    streams[0].report({ error: 'lost', paused: true, currentTime: 4 });
+    if (first === 'stream') failFile();
+    await flush();
+    expect(state.error).toBe(t('audio.loadFailed'));
+    expect(state.paused).toBe(true);
+    expect(state.loading).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+    owner.handleServerEvent(speechEvent('two'));
+    expect(owner.active.sessionId).toBe('session-two');
+    expect(owner.pending).toBe(0);
+  },
+);
+
+it('continues from the last live position on a replacement for a failed file', async () => {
+  owner.handleServerEvent(speechEvent());
+  streams[0].report({ currentTime: 4 });
+  owner.handleServerEvent(speechEvent('one', 'tool_call_result'));
+  const resource = owner.active.resource;
+  const { audio } = resource;
+  audio.dispatchEvent(new Event('error'));
+  resource.update({ src: '/api/speech/artifacts/replacement' });
+  expect(streams[0].stop).not.toHaveBeenCalled();
+  streams[0].report({ error: 'lost', paused: true, currentTime: 4 });
+  expect(play).not.toHaveBeenCalled();
+  audio.dispatchEvent(new Event('canplay'));
+  audio.dispatchEvent(new Event('canplay'));
+  await flush();
+  expect(play).toHaveBeenCalledOnce();
+  expect(audio.currentTime).toBe(4);
+});
+
 it('waits for files after two recovered streams, then tries live playback again', async () => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(5000);
   for (const id of ['one', 'two']) {

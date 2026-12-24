@@ -286,7 +286,7 @@ backpressure during Pause. The media resource keeps the stream through
 the final artifact and History handoff without replaying audio. Seeking and speed
 become available after streaming ends, download when the artifact arrives;
 manual replay uses that artifact from the beginning unless the user selected a
-position, which survives an artifact or metadata that arrives later. If the transient stream fails during playback, the same resource continues at the last heard position when the completed artifact is playable. Pause, Stop and cancellation suppress automatic continuation. Two stream failures recovered through successful file playback make the App prefer the final artifact for five minutes; a healthy stream clears the failure count. The Settings preview and ordinary
+position, which survives an artifact or metadata that arrives later. If the transient stream fails during playback, the same resource continues at the last heard position when the completed artifact is playable. A load failure of that artifact does not interrupt a healthy stream. If both sources fail in either order, playback stops with a retryable error instead of waiting for readiness; replacing the artifact clears its failure. Pause, Stop and cancellation suppress automatic continuation. Two stream failures recovered through successful file playback make the App prefer the final artifact for five minutes; a healthy stream clears the failure count. The Settings preview and ordinary
 audio attachments own local resources, which their component teardown releases;
 the preview uses its NDJSON `playback` notification. Without App context, live
 speech rows retain their per-Session autoplay claim fallback.
