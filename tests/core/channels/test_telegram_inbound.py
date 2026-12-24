@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import telegram
 
 import core.channels._telegram_inbound as telegram_inbound
 from core.attachments import AttachmentStore
@@ -452,6 +453,26 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
 # --- Location, contact and poll messages; unsupported types --------------------------
 
 
+def _quiz(*correct: int, closed: bool = True) -> telegram.Poll:
+    return telegram.Poll(
+        id="p1",
+        question="Direction?",
+        options=[
+            telegram.PollOption("North", 7, persistent_id="n"),
+            telegram.PollOption("South", 2, persistent_id="s"),
+        ],
+        total_voter_count=9,
+        is_closed=closed,
+        is_anonymous=True,
+        type="quiz",
+        allows_multiple_answers=True,
+        allows_revoting=False,
+        members_only=False,
+        correct_option_ids=correct,
+        explanation="See map.",
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content", "rendered"),
@@ -532,6 +553,25 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
             },
             "[poll] Lunch? (open)\n- Yes (0 votes)\n- No",
         ),
+        (
+            {"poll": _quiz(1)},
+            "[quiz] Direction? (closed)\n- North (7 votes)\n- South (2 votes) [correct]\n"
+            'Explanation: "See map."',
+        ),
+        (
+            {"poll": _quiz(0, 1)},
+            "[quiz] Direction? (closed)\n- North (7 votes) [correct]\n- South (2 votes) [correct]\n"
+            'Explanation: "See map."',
+        ),
+        (
+            {"poll": _quiz()},
+            "[quiz] Direction? (closed)\n- North (7 votes)\n- South (2 votes)\n"
+            'Explanation: "See map."',
+        ),
+        (
+            {"poll": _quiz(1, closed=False)},
+            "[quiz] Direction? (open)\n- North (7 votes)\n- South (2 votes)",
+        ),
         ({}, None),
     ],
     ids=[
@@ -543,6 +583,10 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
         "poll",
         "closed-poll",
         "open-poll",
+        "quiz-minority-correct",
+        "quiz-multiple-correct",
+        "quiz-key-absent",
+        "quiz-open",
         "nothing-renderable",
     ],
 )

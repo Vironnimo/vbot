@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import timedelta
 from typing import Any, TypeGuard
@@ -228,15 +229,26 @@ def _render_poll(poll: Any, *, results: bool = True) -> str | None:
         return None
     closed = getattr(poll, "is_closed", None) if results else None
     status = " (closed)" if closed is True else " (open)" if closed is False else ""
-    lines = [f"[poll] {question.strip()}{status}"]
-    for option in getattr(poll, "options", ()) or ():
+    quiz = results and getattr(poll, "type", None) == "quiz"
+    show_key = quiz and closed is True
+    correct_indices: set[int] = set()
+    if show_key:
+        correct = getattr(poll, "correct_option_ids", ()) or ()
+        correct_indices = {value for value in correct if _is_integer(value)}
+    lines = [f"[{'quiz' if quiz else 'poll'}] {question.strip()}{status}"]
+    for index, option in enumerate(getattr(poll, "options", ()) or ()):
         text = getattr(option, "text", None)
         if isinstance(text, str) and text.strip():
             count = getattr(option, "voter_count", None) if results else None
             votes = ""
             if _is_integer(count) and count >= 0:
                 votes = f" ({count} {'vote' if count == 1 else 'votes'})"
-            lines.append(f"- {text.strip()}{votes}")
+            marker = " [correct]" if index in correct_indices else ""
+            lines.append(f"- {text.strip()}{votes}{marker}")
+    if show_key:
+        explanation = getattr(poll, "explanation", None)
+        if isinstance(explanation, str) and explanation.strip():
+            lines.append(f"Explanation: {json.dumps(explanation, ensure_ascii=False)}")
     return "\n".join(lines)
 
 
