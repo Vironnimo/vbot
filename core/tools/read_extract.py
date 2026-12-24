@@ -58,6 +58,7 @@ _EXTENSION_KINDS = {
 # Far-right spreadsheet cells are rendered with their address rather than
 # padding up to the last column with tabs.
 _MAX_COLUMNS = 256
+_LAST_XLSX_COLUMN = 16_384  # XFD, including columns rendered as sparse cells.
 _MAX_DOCUMENT_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_DOCUMENT_EXTRACTED_SIZE_LABEL = "128 MB"
 _PDF_DECOMPRESSION_LOCK = RLock()
@@ -529,6 +530,13 @@ class _Unreadable:
         return ", ".join(self.examples) + (f" and {extra} more" if extra else "")
 
 
+@dataclass(frozen=True, slots=True)
+class _Worksheet:
+    name: str
+    member: str
+    hidden: str = ""
+
+
 def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     """Render each worksheet as tab-separated rows, sheets separated by headers."""
     shared_strings = _load_shared_strings(data, budget)
@@ -540,23 +548,26 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     rendered_sheets: list[str] = []
     missing = _Unreadable()
     invalid = _Unreadable()
-    for sheet_name, member in sheets:
+    for sheet in sheets:
         try:
-            sheet_xml = _read_zip_member(data, member, budget) if member else None
+            sheet_xml = _read_zip_member(data, sheet.member, budget) if sheet.member else None
             if sheet_xml is None:
-                missing.add(sheet_name)
+                missing.add(sheet.name)
                 continue
             root = _parse_xml(sheet_xml)
         except ExtractionLimitExceededError:
             raise
         except ExtractionError:
-            missing.add(sheet_name)
+            missing.add(sheet.name)
             continue
+        hidden_columns = _hidden_columns(root)
         body = "\n".join(
-            _render_row_cells(row, number, sheet_name, shared_strings, output, invalid)
+            _render_row_cells(row, number, sheet, hidden_columns, shared_strings, output, invalid)
             for number, row in _worksheet_rows(root)
         )
-        rendered_sheets.append(f"# Sheet: {sheet_name}\n{body}")
+        header = f"# Sheet: {sheet.name}" + (f" [{sheet.hidden}]" if sheet.hidden else "")
+        output.consume(len(header.encode("utf-8")) + (3 if rendered_sheets else 1))
+        rendered_sheets.append(f"{header}\n{body}")
 
     if missing.count and not rendered_sheets:
         raise ExtractionError(
@@ -594,7 +605,7 @@ def _load_shared_strings(data: bytes, budget: _ExtractionBudget) -> list[str]:
     return [_spreadsheet_text(item) for item in _parse_xml(member) if _local_name(item.tag) == "si"]
 
 
-def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[tuple[str, str]]:
+def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[_Worksheet]:
     """Map sheet display names to their archive members in workbook order.
 
     Falls back to the raw ``xl/worksheets/sheet*.xml`` members (sorted) when the
@@ -608,7 +619,7 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[t
     relationship_targets = (
         _relationship_targets(_parse_xml(relationships)) if relationships is not None else {}
     )
-    sheets: list[tuple[str, str]] = []
+    sheets: list[_Worksheet] = []
     for sheet in _parse_xml(workbook).iter():
         if _local_name(sheet.tag) != "sheet":
             continue
@@ -616,9 +627,11 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[t
         relationship_id = _sheet_relationship_id(sheet.attrib)
         target = relationship_targets.get(relationship_id) if relationship_id else None
         member = posixpath.normpath(posixpath.join("/xl", target)).lstrip("/") if target else ""
-        sheets.append((name, member))
+        state = sheet.get("state")
+        hidden = state if state in ("hidden", "veryHidden") else ""
+        sheets.append(_Worksheet(name, member, hidden))
 
-    if not any(member for _, member in sheets):
+    if not any(sheet.member for sheet in sheets):
         sheets.extend(_fallback_worksheet_targets(data))
     return sheets
 
@@ -640,7 +653,7 @@ def _relationship_targets(root: ElementTree.Element) -> dict[str, str]:
     return targets
 
 
-def _fallback_worksheet_targets(data: bytes) -> list[tuple[str, str]]:
+def _fallback_worksheet_targets(data: bytes) -> list[_Worksheet]:
     from zipfile import BadZipFile, ZipFile
 
     try:
@@ -655,7 +668,22 @@ def _fallback_worksheet_targets(data: bytes) -> list[tuple[str, str]]:
             f"cannot open archive: {error}", cause=_archive_damage(data)
         ) from error
 
-    return [(Path(member).stem, member) for member in sorted(members)]
+    return [_Worksheet(Path(member).stem, member) for member in sorted(members)]
+
+
+def _hidden_columns(root: ElementTree.Element) -> bytearray:
+    """Index inclusive column ranges once, bounded even for a malformed maximum."""
+    hidden = bytearray(_LAST_XLSX_COLUMN + 1)
+    for col in root.iterfind("{*}cols/{*}col"):
+        try:
+            first = int(col.get("min", ""))
+            last = min(int(col.get("max", "")), _LAST_XLSX_COLUMN)
+        except ValueError:
+            continue
+        if 1 <= first <= last:
+            flag = col.get("hidden") in ("1", "true")
+            hidden[first : last + 1] = bytes([flag]) * (last - first + 1)
+    return hidden
 
 
 def _worksheet_rows(root: ElementTree.Element) -> Iterator[tuple[int, ElementTree.Element]]:
@@ -677,13 +705,15 @@ def _worksheet_rows(root: ElementTree.Element) -> Iterator[tuple[int, ElementTre
 def _render_row_cells(
     row: ElementTree.Element,
     number: int,
-    sheet_name: str,
+    sheet: _Worksheet,
+    hidden_columns: bytearray,
     shared_strings: list[str],
     output: _ExtractionBudget,
     invalid: _Unreadable,
 ) -> str:
     cells_by_column: dict[int, str] = {}
     outside: list[str] = []
+    hidden: list[str] = []
     max_column = 0
     column = 0
     for cell in row:
@@ -701,7 +731,7 @@ def _render_row_cells(
         if not address and (value is None or column > _MAX_COLUMNS):
             address = f"{_column_name(column)}{number}"
         if value is None:
-            invalid.add(f"{sheet_name}!{address}")
+            invalid.add(f"{sheet.name}!{address}")
             value = ""
         # Rows and columns are separated by actual line breaks and tabs.
         # Escape a literal backslash too, so "A\nB" and two lines stay distinct.
@@ -711,7 +741,12 @@ def _render_row_cells(
             .replace("\r", "\\r")
             .replace("\n", "\\n")
         )
+        if column == 1 and value.startswith(("[hidden ", "[veryHidden ")):
+            # A literal first cell must not look like the row's visibility prefix.
+            value = "\\" + value
         output.consume(len(value.encode("utf-8")))
+        if value and column < len(hidden_columns) and hidden_columns[column]:
+            hidden.append(_column_name(column))
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
             if value and address:
@@ -723,7 +758,16 @@ def _render_row_cells(
 
     output.consume(max(1, max_column))
     fields = [cells_by_column.get(column, "") for column in range(1, max_column + 1)]
-    return "\t".join([*fields, *outside])
+    # A search or a page can show just this row, without its sheet header.
+    visibility = [f"{sheet.hidden} sheet"] if sheet.hidden else []
+    if row.get("hidden") in ("1", "true"):
+        visibility.append(f"hidden row {number}")
+    if hidden:
+        label = "column" if len(hidden) == 1 else "columns"
+        visibility.append(f"hidden {label} {', '.join(hidden)}")
+    prefix = f"[{'; '.join(visibility)}] " if visibility else ""
+    output.consume(len(prefix))
+    return prefix + "\t".join([*fields, *outside])
 
 
 def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | None:

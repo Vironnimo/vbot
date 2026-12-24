@@ -197,6 +197,8 @@ def xlsx_bytes(
     *,
     worksheet_target: str | None = "worksheets/sheet1.xml",
     extra_rows: str = "",
+    sheet_state: str = "visible",
+    columns: str = "",
     missing_sheet: bool = False,
 ) -> bytes:
     """A one-sheet workbook; ``worksheet_target=None`` omits the workbook parts."""
@@ -210,7 +212,7 @@ def xlsx_bytes(
         )
         archive.writestr(
             "xl/worksheets/sheet1.xml",
-            f'<worksheet xmlns="{main}"><sheetData>'
+            f'<worksheet xmlns="{main}">{columns}<sheetData>'
             '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
             '<row r="2"><c r="A2" t="str"><v>Bob</v></c><c r="B2"><v>42</v></c>'
             '<c r="C2"><f>1+2</f></c><c r="IW2"><v>9</v></c></row>'
@@ -222,7 +224,8 @@ def xlsx_bytes(
                 "xl/workbook.xml",
                 f'<workbook xmlns="{main}" xmlns:r="http://schemas.openxmlformats.org/'
                 'officeDocument/2006/relationships"><sheets>'
-                f'<sheet name="People" sheetId="1" r:id="rId1"/>{missing}</sheets></workbook>',
+                f'<sheet name="People" sheetId="1" r:id="rId1" state="{sheet_state}"/>'
+                f"{missing}</sheets></workbook>",
             )
             archive.writestr(
                 "xl/_rels/workbook.xml.rels",
