@@ -218,10 +218,8 @@ const REFLECTION_RUN_KINDS = [
   'reflection',
 ];
 
-// What kind of Session a row lists, most specific first: why the Session
-// exists (a reflection, a Subagent, a Channel conversation, a Schedule)
-// before how it began (a fork). A reflection is itself a fork, so the fork
-// only marks Sessions without a more specific kind.
+// List the most specific markers first. Run kinds cover the whole Session,
+// so an Automation can appear here even when the user started the chat.
 export function sessionKinds(session) {
   const kinds = REFLECTION_RUN_KINDS.filter((runKind) =>
     session.run_kinds.includes(runKind),

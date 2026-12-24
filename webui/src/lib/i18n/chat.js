@@ -858,7 +858,7 @@ export default Object.freeze({
   'sessions.awaitingApproval': 'Waiting for your approval',
   'sessions.unreadCompletionHint': 'This Session has an unread result.',
   'sessions.fork': 'Fork',
-  'sessions.runKind.cron': 'Started by an Automation',
+  'sessions.runKind.cron': 'Includes Automation runs',
   'sessions.runKind.reflection': 'Reflection',
   'sessions.runKind.memory_reflection': 'Memory reflection',
   'sessions.runKind.skill_reflection': 'Skill reflection',

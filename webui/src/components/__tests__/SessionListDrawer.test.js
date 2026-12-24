@@ -354,7 +354,10 @@ describe('SessionListDrawer list', () => {
           fork_source: { agent_id: 'alpha', session_id: 'origin-session' },
           run_kinds: ['skill_reflection', 'cron'],
         }),
-        session('origin-session', { title: 'Release planning' }),
+        session('origin-session', {
+          title: 'Release planning',
+          run_kinds: ['user', 'cron'],
+        }),
       ],
     });
     drawer.mount({
@@ -370,7 +373,7 @@ describe('SessionListDrawer list', () => {
     const parent = t('sessions.subagent_parent');
     const originId = t('sessions.details.originId');
     const forkedFrom = t('sessions.details.forkedFrom');
-    const [childButton, forkButton] = document.querySelectorAll(
+    const [childButton, forkButton, originButton] = document.querySelectorAll(
       '.session-row__select',
     );
     expect(childButton.textContent).toContain('Child session title');
@@ -444,6 +447,9 @@ describe('SessionListDrawer list', () => {
           .querySelector('[data-session-marker] svg'),
       ),
     );
+
+    const origin = await detailsOf(originButton);
+    expect(origin.legend).toEqual([t('sessions.runKind.cron')]);
   });
 
   it('reveals labelled execution Sessions through the filters and selects them with their sub-agent flag', async () => {
