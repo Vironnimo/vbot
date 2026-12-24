@@ -140,7 +140,8 @@ WEB_FETCH_TOOL_PARAMETERS: JsonObject = {
             "minItems": 1,
             "maxItems": MAX_FIND_TERMS,
             "description": (
-                "Search url or ref for literal, case-insensitive terms. Omit to read the page."
+                "Search url or ref for literal terms, ignoring case. In Markdown link targets, "
+                "only scheme and host ignore case. Omit to read the page."
             ),
         },
     },

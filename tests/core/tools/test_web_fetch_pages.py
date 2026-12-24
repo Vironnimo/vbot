@@ -367,6 +367,28 @@ async def test_find_reads_the_page_text_past_its_markdown(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_find_respects_link_target_case_regardless_of_label_formatting(
+    tmp_path, monkeypatch, programmatic
+):
+    target = "https://docs.example/Mai?sku=Ab#Pos_A"
+    body = f"[Plan]({target}) and [**Map**]({target})"
+    install_http_get(
+        monkeypatch,
+        lambda url: make_result(text=body, headers={"content-type": "text/markdown"}, url=url),
+    )
+    tool = web_fetch_registry()
+    context = replace(make_context(tmp_path), programmatic=programmatic)
+    ref = (await tool.dispatch(context, {"url": "https://example.com/"}))["data"]["ref"]
+    for label in ("PLAN", "MAP"):
+        for part in ("https://docs.example", "Mai", "sku", "Ab", "Pos_A"):
+            address = target.replace(part, part.swapcase())
+            result = await tool.dispatch(context, {"ref": ref, "find": f"[{label}]({address})"})
+            assert result["ok"]
+            assert ("shown" in result["data"]) == (part == "https://docs.example")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("media_type", ["text/html", "text/markdown"])
 async def test_find_fragment_matches_only_the_saved_page(tmp_path, monkeypatch, media_type):
     url = "https://example.com/iron?lang=en&utm_source=mail"
