@@ -31,7 +31,7 @@ Both list projections and `model.get` report canonical Thinking effort levels th
 
 ## Favorites
 
-Adding a new favorite appends it. Setting an existing favorite again keeps its position; removing one keeps the remaining ids in their saved order.
+Adding a new favorite appends it. Removing one keeps the remaining ids in their saved order. `StorageManager.set_model_favorite` checks membership under the Settings file lock. Adding an existing favorite or removing an absent one returns the unchanged list without saving Settings or publishing a `model_favorites` change.
 
 Favorite Models are the user's own, kept as Model ids in the `model_favorites` setting (public path `models.favorites`), so they follow the user across windows and Devices and cover every Connection of a Model. An id that left the catalog stays stored and counts again when the Model returns. `model.favorites` reads them; `model.set_favorite {model, favorite}` changes one id under the settings mutation lock, because two windows that saved their whole list would lose each other's change. Picker behavior: `webui/shared-controls.md` (`test_model_favorites_change_one_id_at_a_time_and_reach_other_windows`).
 
