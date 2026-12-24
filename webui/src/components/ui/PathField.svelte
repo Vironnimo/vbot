@@ -41,6 +41,7 @@
     listingFailureText,
     listingPathFor,
     matchingEntries,
+    needsServerSeparator,
     normalizeServerPath,
     parentMayList,
     splitTypedPath,
@@ -164,6 +165,10 @@
   // The server lists only the names the typed prefix can complete to, so a
   // huge folder still offers them; the cache answers longer prefixes.
   function listingParams(text) {
+    // The places read reports the server's separator without guessing a
+    // directory. A wrongly split path might not exist or might name a peer.
+    if (!listings.separator && needsServerSeparator(text, root))
+      return { path: null };
     const { parent, prefix } = splitTypedPath(text, listings.separator);
     const path = listingPathFor(parent, {
       root,
@@ -203,6 +208,17 @@
     let listing = null;
     let reason = '';
     try {
+      if (params.path === null) {
+        if (!listings.separator) await listings.list(params);
+        if (
+          context !== currentCompletion?.context ||
+          !isFocused() ||
+          !listings.separator
+        )
+          return;
+        params = listingParams(value);
+        if (!params) return;
+      }
       listing = await listings.list(params);
     } catch (error) {
       reason = listingErrorReason(error);
