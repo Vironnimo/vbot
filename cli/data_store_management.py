@@ -501,7 +501,7 @@ def _describe_config_restore(restored: ConfigRestore) -> str:
         parts.append(
             "new files that restoring the previous backup will keep: " + ", ".join(restored.created)
         )
-    elif restored.interrupted:
+    if restored.interrupted:
         parts.append(
             "restoring the previous backup keeps any files created by the interrupted restore"
         )
