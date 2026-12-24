@@ -435,7 +435,11 @@
     // and the text as typed.
     if (!isFocused()) {
       if (pendingTrim === value) {
-        const trimmed = trimTrailingSeparator(value, listings.separator);
+        // Blur can beat the first places reply. Only '/' is unambiguous then.
+        const separator =
+          listings.separator ??
+          (needsServerSeparator(value, root) ? '/' : undefined);
+        const trimmed = trimTrailingSeparator(value, separator);
         if (trimmed !== value) onInput(trimmed);
       }
       pendingTrim = null;

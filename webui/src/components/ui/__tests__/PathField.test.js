@@ -556,6 +556,15 @@ describe('PathField', () => {
     },
   );
 
+  it('keeps a possible literal backslash on blur before the first server reply', () => {
+    const input = render({ listDirectory: fakeServer({}, '/') });
+    input.focus();
+    type(input, '/work/plan\\');
+    input.blur();
+    flushSync();
+    expect(props.value).toBe('/work/plan\\');
+  });
+
   it('uses the current relative Windows path when a pending separator read settles', async () => {
     const places = Promise.withResolvers();
     const listDirectory = fakeServer({
