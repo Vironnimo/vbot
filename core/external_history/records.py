@@ -51,8 +51,11 @@ class ExternalEntry:
     raw: dict[str, Any]
     kind: str = "message"
     # A source can store authored text and activity in the same User or Assistant row.
-    # The preview and source digest still describe that row as it was exported.
+    # The source digest and fallback title still use the original content.
     parts: tuple[tuple[str, str, str], ...] = ()
+    # Source records such as standalone images can add context to the preview
+    # without changing the identity of a previously imported row.
+    preview: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {

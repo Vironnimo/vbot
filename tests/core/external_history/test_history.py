@@ -199,7 +199,13 @@ def test_codex_event_images_are_ordered_source_records_not_user_text(tmp_path: P
     assert first and second and first != second and "base64" not in first + second
     assert both.split("\n\n") == ["question", first, second]
     assert reverse.split("\n\n") == ["question", second, first]
-    messages = reader.read("codex", "s", path=str(path)).messages()
+    session = reader.read("codex", "s", path=str(path))
+    # The same export imported before image hints reuses the same Session.
+    assert session.title == "s"
+    assert import_metadata(session)["digest"] == (
+        "5c169f15f5c7f0eb217351c0bad71346b83b0b5fc4830909015587beebafc63c"
+    )
+    messages = session.messages()
     assert [m.content for m in messages if message_is_searchable(m)] == ["question", "question"]
     assert [
         m.external_history["raw"]
