@@ -1281,7 +1281,11 @@ class ToolRegistry:
                 raise
             raise ToolContractError(f"{error}\n{note}") from error
         result = self.validate_result(context.tool_name, result, contract=tool.contract)
-        return result if note is None else with_call_note(result, note)
+        if note is None:
+            return result
+        annotated = with_call_note(result, note)
+        context._retain_result_contract(tool.contract.for_annotated_result(result, annotated))
+        return annotated
 
     def _require_current(
         self,

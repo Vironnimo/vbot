@@ -10,7 +10,7 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -213,6 +213,10 @@ class ToolContract:
     parallel_safe: bool
     schema_fingerprint: str
     _direct_parameters: frozenset[str] | None = None
+    # Only the call-local copy retained for revalidation can carry this edit.
+    _dispatch_note: tuple[str, bool, str | None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @cached_property
     def input_validator(self) -> Draft202012Validator:
@@ -389,13 +393,31 @@ class ToolContract:
             lines.append(parameter_line)
         return "\n".join(lines)
 
+    def for_annotated_result(self, original: JsonObject, annotated: JsonObject) -> ToolContract:
+        """Remember the one edit made by dispatch, never on the cached contract."""
+        if self.result_schema is None or not original["ok"] or original is annotated:
+            return self
+        data = original["data"]
+        after = annotated["data"][CALL_NOTE_FIELD]
+        return replace(
+            self, _dispatch_note=(after, CALL_NOTE_FIELD in data, data.get(CALL_NOTE_FIELD))
+        )
+
     def validate_success_data(self, data: Any) -> None:
-        """Check the Tool's data before dispatch adds any ignored-field note."""
+        """Check the Tool's own data, even when Chat rechecks an annotated result."""
         validator = self.result_validator
         if validator is None:
             if not isinstance(data, dict):
                 raise ToolContractError("data must be an object")
             return
+        if self._dispatch_note is not None and isinstance(data, dict):
+            annotated, present, original = self._dispatch_note
+            if data.get(CALL_NOTE_FIELD) == annotated:
+                data = dict(data)
+                if present:
+                    data[CALL_NOTE_FIELD] = original
+                else:
+                    del data[CALL_NOTE_FIELD]
         _validate_result_data(validator, data)
 
 
@@ -937,9 +959,8 @@ def _validate_result_data(validator: Draft202012Validator, data: Any) -> None:
     if error is None:
         return
 
-    # A handler can supply a call note, and Chat rechecks dispatch results after
-    # with_call_note. Allow the reserved string only as an extra root field, never
-    # to hide a constraint on the actual data (including through a local $ref).
+    # A handler can supply its own call note. Allow the reserved string only as
+    # an extra root field, never to hide a constraint (including through a $ref).
     def extra_field(problem: ValidationError) -> bool:
         return (
             not problem.absolute_path

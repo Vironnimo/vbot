@@ -431,6 +431,17 @@ async def test_result_notes_obey_the_complete_schema(shape: str, required: bool)
     for note in ("Meeting", ""):
         payload["note"] = note
         assert await call() == tool_success({"note": note})
+    context = make_context("sample")
+    annotated = await registry.dispatch(context, {"count": 1, "transition": "test"}, ["sample"])
+    assert annotated["data"]["note"] == _IGNORED
+    assert (
+        registry.validate_result("sample", annotated, contract=context.result_contract) == annotated
+    )
+    # A hook that changes the note must still meet the actual field constraint.
+    with pytest.raises(InvalidToolResultError):
+        registry.validate_result(
+            "sample", tool_success({"note": "too long"}), contract=context.result_contract
+        )
     for invalid in (123, "too long"):
         payload["note"] = invalid
         with pytest.raises(InvalidToolResultError):
@@ -481,6 +492,8 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
         "properties": {"value": {"type": "string"}},
         "additionalProperties": False,
     }
+    if isinstance(outcome, dict) and outcome.get("data") == {"value": "ok"}:
+        result_schema["maxProperties"] = 1
     registry.register("sample", "Sample.", _input_schema(), handler, result_schema=result_schema)
     arguments = {"count": 2, "transition": "support wiring", "commentary": "analysis"}
 
@@ -489,9 +502,12 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
             await registry.dispatch(make_context("sample"), arguments, ["sample"])
         assert str(exc_info.value) == str(expected)
     else:
-        result = await registry.dispatch(make_context("sample"), arguments, ["sample"])
+        context = make_context("sample")
+        result = await registry.dispatch(context, arguments, ["sample"])
         assert result == expected
-        assert registry.validate_result("sample", result) == expected
+        assert (
+            registry.validate_result("sample", result, contract=context.result_contract) == expected
+        )
     assert received == [{"count": 2}]
 
 
