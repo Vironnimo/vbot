@@ -340,7 +340,7 @@ class AgentRenames:
 
     def _rename_order_entry(self, rename: AgentRename) -> None:
         """Keep the renamed Agent at its roster position."""
-        order = self._owner._roster._load_agent_order()
+        order = self._owner._roster._load_agent_order(strict=True)
         if order is None or rename.source_id not in order.agent_ids:
             return
         agent_ids = _replace_list_item_once(

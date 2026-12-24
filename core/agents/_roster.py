@@ -84,6 +84,7 @@ class AgentRoster:
             return AgentListResult(agents=(), order_revision=0, complete=False)
 
         complete = True
+        invalid_ids: set[str] = set()
         loaded: list[tuple[Path, Agent]] = []
         owners: dict[str, Agent] = {}
         for entry in entries:
@@ -95,6 +96,7 @@ class AgentRoster:
                 if personal_only and agent.extension_owner is None and agent.builtin is None:
                     agent = ensure_incarnation(self._owner, agent)
             except (AgentError, OSError) as error:
+                invalid_ids.add(entry.name)
                 if (
                     isinstance(error, OSError)
                     or isinstance(error.__cause__, JsonDocumentWriteError)
@@ -133,6 +135,10 @@ class AgentRoster:
                 _LOGGER.warning("Skipping invalid Agent config %s: %s", agent_path, error)
 
         order = self._load_agent_order(strict=strict_order)
+        # A malformed directory that never joined the roster does not block
+        # bootstrap. A saved member, however, still owns its slot until removed.
+        if order is not None and not invalid_ids.isdisjoint(order.agent_ids):
+            complete = False
         ordered_agents = apply_order(
             agents, order.agent_ids if order is not None else (), item_id=lambda agent: agent.id
         )
@@ -146,6 +152,22 @@ class AgentRoster:
             if personal_only
             else {}
         )
+        effective_ids = tuple(agent.id for agent in ordered_agents)
+        if (
+            order is not None
+            and order.agent_ids != effective_ids
+            and self._owner._renames._rename_record_path() in entries
+        ):
+            # The tree may have moved ahead of the order. Only rename recovery
+            # can replace the old id without losing its position.
+            try:
+                reserved = self._owner._renames._pending_rename_paths()
+            except AgentError, OSError:
+                complete = False
+            else:
+                missing = set(order.agent_ids).difference(effective_ids)
+                if any(agents_dir / agent_id in reserved for agent_id in missing):
+                    complete = False
         if not complete or (not agents and order is None):
             return AgentListResult(
                 agents=listed_agents,
@@ -155,7 +177,6 @@ class AgentRoster:
                 complete=complete,
             )
 
-        effective_ids = tuple(agent.id for agent in ordered_agents)
         order_path = self._owner._agent_order_path()
         try:
             order_is_invalid = order is None and exists_strict(order_path)

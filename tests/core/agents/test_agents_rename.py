@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from core import config_validation
 from core.agents import (
     SKILL_AGENT_CREATED_AT_KEY,
     SKILL_AGENT_ID_KEY,
@@ -310,7 +311,10 @@ def test_rename_supports_case_only_id_change(store: AgentStore) -> None:
     ]
 
 
-def test_rename_preserves_agent_order_position(store: AgentStore) -> None:
+@pytest.mark.parametrize("phase", ["success", "direct", "recovery", "rollback", "missing"])
+def test_rename_preserves_agent_order_position(
+    store: AgentStore, phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store.create("alpha", "Alpha")
     store.create("beta", "Beta")
     store.create("gamma", "Gamma")
@@ -320,9 +324,48 @@ def test_rename_preserves_agent_order_position(store: AgentStore) -> None:
         expected_revision=listing.order_revision,
     )
 
-    store.rename("alpha", "renamed")
+    order_path = store.data_dir / "agents/order.json"
+    if phase == "missing":
+        order_path.unlink()
+    if phase in {"success", "missing"}:
+        store.finish_rename(store.rename("alpha", "renamed").rename)
+        expected = (
+            ["gamma", "renamed", "beta"] if phase == "success" else ["beta", "gamma", "renamed"]
+        )
+        assert [agent.id for agent in store.list()] == expected
+        return
 
-    assert [agent.id for agent in store.list()] == ["gamma", "renamed", "beta"]
+    if phase == "recovery":
+        with _killed_at(store, "before-order"):
+            store.rename("alpha", "renamed")
+    elif phase == "rollback":
+        forward = store.rename("alpha", "renamed").rename
+
+    original_read = config_validation.read_replaced_text
+    failed = False
+
+    def fail_once(path: Path, **kwargs: Any) -> str:
+        nonlocal failed
+        if not failed and path == order_path and _record(store).exists():
+            failed = True
+            raise PermissionError(path)
+        return original_read(path, **kwargs)
+
+    monkeypatch.setattr(config_validation, "read_replaced_text", fail_once)
+    if phase == "direct":
+        with pytest.raises(AgentError):
+            store.rename("alpha", "renamed")
+    else:
+        if phase == "rollback":
+            with pytest.raises(AgentError):
+                store.revert_rename(forward)
+            # A listing before restart must not append the restored Agent at the end.
+            store.list()
+        recovered = store.recover_rename()
+        assert recovered is not None and recovered.rollback
+        store.finish_rename(recovered)
+    assert failed and not _record(store).exists()
+    assert [agent.id for agent in store.list()] == ["gamma", "alpha", "beta"]
 
 
 def _occupy_with_agent(store: AgentStore) -> tuple[str, ...]:
