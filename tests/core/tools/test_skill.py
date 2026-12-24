@@ -14,7 +14,7 @@ from core.computers.ssh import SshDirectory
 from core.providers._tool_result_text import tool_result_text
 from core.runs import RunKind
 from core.sessions.history import skill_tool_activation
-from core.skills import ArchivedSkill, SkillAuthoringService
+from core.skills import HUMAN_WRITER, ArchivedSkill, SkillAuthoringService
 from core.skills.policy import SkillPackageRef
 from core.skills.skills import SkillRegistry, project_skill_origin
 from core.tools import SKILL_TOOL_NAME, ToolContractError, definition_change_announced, tool_failure
@@ -318,6 +318,42 @@ def test_archived_names_load_their_merged_skill_or_explain_the_archive(
     assert lookups == [("coder", archived.name)]
     assert tool.call({"name": "debugging"})["ok"] is True
     assert len(lookups) == 1
+
+
+def test_package_addresses_follow_merges_only_for_instruction_loads(tmp_path: Path) -> None:
+    root = debugging_skills(tmp_path)
+    write_skill(root, "notes", "---\nname: notes\ndescription: My notes.\n---\nOriginal.")
+    (root / "notes/references").mkdir()
+    (root / "notes/references/guide.md").write_text("Original guide.")
+    service = SkillAuthoringService()
+    tool = SkillTool(
+        tmp_path,
+        lambda _p, _a: SkillRegistry.load(root),
+        archived=lambda _a, name: service.archived_skill(root, name),
+    )
+    assert tool.call({"name": "notes/SKILL.md"})["data"]["content"] == "Original."
+    path = "notes/references/guide.md"
+    assert tool.call({"file_path": path})["data"]["content"] == "Original guide."
+    service.delete(root, "notes", writer=HUMAN_WRITER, reason="absorbed", absorbed_into="debugging")
+    merged = tool.call({"name": "notes"})
+    assert merged["data"]["name"] == "debugging"
+    for address in ("notes/SKILL.md", ".agents/skills/notes/SKILL.md", r"skills\notes\SKILL.md"):
+        assert tool.call({"name": address}) == merged
+    refused = tool.call({"name": "notes", "file_path": "references/guide.md"})
+    assert refused["error"]["code"] == "skill_not_found"
+    recorder = ActivationRecorder()
+    for call in (
+        {"name": path},
+        {"file_path": path},
+        {"file_path": "notes/SKILL.md"},
+        {"name": "notes/debugging/SKILL.md"},
+    ):
+        assert tool.call(dict(call), activation_hook=recorder) == refused
+    assert not tool.call({"name": "missing/debugging/SKILL.md"}, activation_hook=recorder)["ok"]
+    assert not tool.call({"name": "notes/SKILL.md"}, allowed_skills=[], activation_hook=recorder)[
+        "ok"
+    ]
+    assert recorder.activations == {}
 
 
 @pytest.mark.parametrize(
