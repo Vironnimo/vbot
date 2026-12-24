@@ -96,13 +96,19 @@ export function buildLanguageOptions(appearance) {
   }));
 }
 
+export function formatHostPort(host, port) {
+  const address =
+    host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `${address}:${port}`;
+}
+
 export function formatServerHost(server) {
   if (
     typeof server?.listen_host === 'string' &&
     server.listen_host.length > 0 &&
     Number.isFinite(server.listen_port)
   ) {
-    return `${server.listen_host}:${server.listen_port}`;
+    return formatHostPort(server.listen_host, server.listen_port);
   }
 
   return t('common.unknown');
