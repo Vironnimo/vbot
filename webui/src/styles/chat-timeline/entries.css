@@ -63,6 +63,21 @@
   stroke-width: 1.7;
 }
 
+/* A native scrollbar drag needs a stable range even as the column inside
+   it changes height. Clip only while dragging, without another scrollport. */
+.messages__range {
+  display: contents;
+}
+
+.messages__range[data-dragging] {
+  display: flow-root;
+  overflow: clip;
+}
+
+.messages__range[data-dragging] > .messages__content {
+  min-height: 0;
+}
+
 /* Let the column grow to its actual height so the scroll controller sees
    resizes of everything inside it, including feedback and transient cards. */
 .messages__content {
