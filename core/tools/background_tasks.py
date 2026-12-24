@@ -225,13 +225,36 @@ class BackgroundTasksTool:
             return tool_failure(
                 "invalid_arguments", "read needs id. Copy the result_id from the Tool result."
             )
-        tree = await self._tree(caller) if _can_manage_processes(context) else _Tree((), {})
+        tree = _Tree((), {})
+        unavailable = False
+        if _can_manage_processes(context):
+            try:
+                tree = await self._tree(caller, strict=True)
+            except Exception:
+                _LOGGER.warning(
+                    "Sub-Agent tree read failed (session=%s)", caller.session_id, exc_info=True
+                )
+                unavailable = True
+                tree = _Tree((), {caller: None})
         if context.ssh_directory is not None:
             await context.revalidate_permissions(force_refresh=True)
             tree = replace(
                 tree,
                 ssh_host=context.ssh_directory.host,
                 ssh_allowed=not context.permissions.restricted,
+            )
+        # The caller's own command needs no descendant link to prove ownership.
+        if unavailable and (
+            action == "list"
+            or not isinstance(task_id, str)
+            or not task_id.startswith(COMMAND_ID_PREFIX)
+            or self._visible(task_id, tree) is None
+        ):
+            prefix = "Nothing was stopped. " if action == "stop" else ""
+            return tool_failure(
+                "task_unavailable",
+                prefix + "vBot could not read the full Sub-Agent tree. "
+                "Retry list or status once. If it fails again, tell the user.",
             )
         requested_page = (
             COMMAND_OFFSET in arguments or "offset" in arguments or "limit" in arguments
@@ -395,8 +418,12 @@ class BackgroundTasksTool:
             can_send=True,
         )
 
-    async def _tree(self, caller: SessionAddress) -> _Tree:
-        everyone = await self._subagents.subagents(caller) if self._subagents is not None else ()
+    async def _tree(self, caller: SessionAddress, *, strict: bool = False) -> _Tree:
+        everyone = (
+            await self._subagents.subagents(caller, strict=strict)
+            if self._subagents is not None
+            else ()
+        )
         sessions: dict[SessionAddress, str | None] = {caller: None}
         sessions.update((item.session, item.id) for item in everyone)
         return _Tree(subagents=everyone, sessions=sessions)

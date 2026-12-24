@@ -75,8 +75,10 @@ class SubAgentTree(Protocol):
     terminal. The complete tree stays visible and controllable.
     """
 
-    async def subagents(self, caller: SessionAddress) -> Sequence[SubAgentState]:
-        """*caller*'s Sub-Agents at every depth, breadth first, as they are now."""
+    async def subagents(
+        self, caller: SessionAddress, *, strict: bool = False
+    ) -> Sequence[SubAgentState]:
+        """The caller's descendants, breadth first. Strict reads refuse incomplete trees."""
         ...
 
     async def running_work(self, subagent: SubAgentState) -> Sequence[str]:

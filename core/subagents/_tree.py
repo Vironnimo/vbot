@@ -351,7 +351,9 @@ class SubAgentTreeControl:
             snapshot["running"] = running
             return snapshot
 
-    async def subagents(self, caller: SessionAddress) -> list[SubAgentState]:
+    async def subagents(
+        self, caller: SessionAddress, *, strict: bool = False
+    ) -> list[SubAgentState]:
         """Return *caller*'s Sub-Agents at every depth, breadth first, as they are now.
 
         ``background_tasks`` lists, checks and stops them, and shows the caller
@@ -359,7 +361,7 @@ class SubAgentTreeControl:
         """
         runtime = self._runtime
         sessions = runtime.chat_sessions
-        tree = await sessions.run_async(descendants, sessions, caller)
+        tree = await sessions.run_async(descendants, sessions, caller, strict=strict)
         activity_paths = await self._activities.paths(tree)
         ids = {link.session: link.id for link in tree}
         states: list[SubAgentState] = []
