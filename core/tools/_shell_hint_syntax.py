@@ -54,6 +54,14 @@ _DOUBLED_QUOTE = re.compile(r"''\w")
 _BASH_SYNTAX = re.compile(
     r"(?:^|[;&|])[ \t]*+(?:(?:then|fi|done)\b|do\b(?![ \t]*+\{)|\[\[?[ \t])", re.M
 )
+# bash's src/{a,b}.py. PowerShell reads the braces as a script block and then
+# misses an argument after the first word in them.
+_BRACE_EXPANSION = re.compile(
+    r"(?<![\w./\\:$*-])[\w./\\:$*-]{1,200}+\{[\w./*-]{1,80}+(?:,[\w./*-]{1,80}+)+\}[\w./*-]{0,80}"
+)
+_MISSING_LIST_ARGUMENT = re.compile(
+    r"Missing argument in parameter list|Fehlendes Argument in Parameterliste"
+)
 # PowerShell's parser refuses a here-string written on one line, such as
 # @'import re ... '@, or one whose closing '@ does not start its line.
 _HERE_STRING_LAYOUT = re.compile(
@@ -200,6 +208,12 @@ def _hint_powershell_syntax(failure: _Failure) -> str | None:
                 return loop
         if _BASH_SYNTAX.search(outside):
             return _BASH_SYNTAX_HINT
+        braces = _BRACE_EXPANSION.search(_powershell_code(command).text)
+        if braces is not None and _MISSING_LIST_ARGUMENT.search(output):
+            return (
+                f"PowerShell has no brace expansion like bash. Write out each path of "
+                f"`{braces[0]}`: separated by spaces for a program, by commas for a cmdlet."
+            )
         if _has_bash_quote_idiom(outside):
             return _BASH_QUOTE_HINT
         return quote_hint
@@ -286,6 +300,104 @@ def _closing_bracket(code: str, opening: int) -> int | None:
     return None
 
 
+# PowerShell's one- and two-letter aliases and the plain words among the others:
+# the names an Agent gives a helper function by chance.
+_BUILT_IN_ALIASES = {
+    "ac": "Add-Content",
+    "cat": "Get-Content",
+    "compare": "Compare-Object",
+    "copy": "Copy-Item",
+    "cp": "Copy-Item",
+    "del": "Remove-Item",
+    "diff": "Compare-Object",
+    "dir": "Get-ChildItem",
+    "echo": "Write-Output",
+    "erase": "Remove-Item",
+    "fc": "Format-Custom",
+    "fl": "Format-List",
+    "ft": "Format-Table",
+    "fw": "Format-Wide",
+    "gc": "Get-Content",
+    "gi": "Get-Item",
+    "gl": "Get-Location",
+    "gm": "Get-Member",
+    "gp": "Get-ItemProperty",
+    "group": "Group-Object",
+    "gu": "Get-Unique",
+    "gv": "Get-Variable",
+    "h": "Get-History",
+    "history": "Get-History",
+    "ii": "Invoke-Item",
+    "kill": "Stop-Process",
+    "ls": "Get-ChildItem",
+    "measure": "Measure-Object",
+    "mi": "Move-Item",
+    "mount": "New-PSDrive",
+    "move": "Move-Item",
+    "mp": "Move-ItemProperty",
+    "mv": "Move-Item",
+    "ni": "New-Item",
+    "nv": "New-Variable",
+    "oh": "Out-Host",
+    "ps": "Get-Process",
+    "r": "Invoke-History",
+    "rd": "Remove-Item",
+    "ren": "Rename-Item",
+    "ri": "Remove-Item",
+    "rm": "Remove-Item",
+    "rp": "Remove-ItemProperty",
+    "rv": "Remove-Variable",
+    "select": "Select-Object",
+    "set": "Set-Variable",
+    "si": "Set-Item",
+    "sl": "Set-Location",
+    "sleep": "Start-Sleep",
+    "sort": "Sort-Object",
+    "sp": "Set-ItemProperty",
+    "start": "Start-Process",
+    "sv": "Set-Variable",
+    "tee": "Tee-Object",
+    "type": "Get-Content",
+    "where": "Where-Object",
+    "write": "Write-Output",
+}
+_FUNCTION = re.compile(r"(?:^|[;{}\n])[ \t]*+function[ \t]++(?:\w++:)?(\w++)[ \t]*+(?=[({])", re.I)
+
+
+def _hint_function_behind_alias(command: str) -> str | None:
+    """Name a helper function that a built-in alias of the same name hides.
+
+    PowerShell looks for an alias before a function. ``function R($a,$b) {...}``
+    followed by ``R "old" "new"`` ran Invoke-History, so no replacement was made
+    and later statements still wrote their part, with exit code 0.
+    """
+    if not _common._POWERSHELL or "function" not in command.lower():
+        return None
+    if "alias:" in command.lower() or "remove-alias" in command.lower():
+        return None
+    flat = _powershell_code(command).flat
+    for function in _FUNCTION.finditer(flat):
+        name = function[1]
+        cmdlet = _BUILT_IN_ALIASES.get(name.lower())
+        body = None if cmdlet is None else flat.find("{", function.end(1))
+        end = None if body is None or body < 0 else _closing_bracket(flat, body)
+        if end is None:
+            continue
+        # The body can use the alias on purpose; a call after it means the function.
+        rest = flat[end + 1 :]
+        if any(
+            _program_name(rest, rest, start, len(rest)) == name.lower()
+            for start in _run_starts(rest)
+        ):
+            return (
+                f"`{name}` is PowerShell's built-in alias for {cmdlet}, and an alias wins over a "
+                f"function of the same name, so the function {name} never ran. Give it another "
+                "name, and check what the rest of the command already changed before running it "
+                "again."
+            )
+    return None
+
+
 _STRING_SHOWN_CHARS = 40
 # A statement that starts with \", as bash quotes a whole string it prints.
 _LEADING_ESCAPED_QUOTE = re.compile(r'(?:^|[;{(\n|]|&&)[ \t]*+\\"')
@@ -364,7 +476,7 @@ def _hint_escaped_quote(
         return None
     fix = _escaped_quote_fix(restricted)
     quote_hint = f"{_ESCAPED_QUOTE_CAUSE} {fix}"
-    if exit_code == 2 and window.strip().replace("\r\n", "\n") == _RG_BACKSLASH_ERROR:
+    if exit_code == 2 and _RG_BACKSLASH_ERROR in window.replace("\r\n", "\n"):
         opening = code.escaped_end - 2
         start = max(code.flat.rfind(mark, 0, opening) for mark in "|;\n") + 1
         if command[opening : code.escaped_end] == '"\\' and _RG_PATTERN_START.fullmatch(
@@ -615,7 +727,14 @@ def _hint_nested_powershell(command: str) -> str | None:
 
 # A program reports a wildcard word it was given; at most this many such words are checked.
 _NATIVE_GLOB_WORDS = 20
-_PROGRAM_PATH_ERROR = re.compile(r"^([\w.-]+): ([^\r\n]+?): [^\r\n]*\(os error \d+\)\r?$", re.M)
+_PROGRAM_PATH_ERROR = re.compile(
+    r"^([\w.-]{1,80}): ([^\r\n]{1,400}?): [^\r\n]{0,400}\(os error \d+\)\r?$", re.M
+)
+# PowerShell's own file commands, which expand a wildcard themselves.
+_EXPANDING_COMMAND = re.compile(
+    r"(?:get|set|add|clear|copy|move|remove|rename|test|resolve|select|import|export|join|split)-[a-z]+"
+    r"|cat|cd|copy|cp|del|dir|erase|gc|gci|gi|ls|move|mv|ren|ri|rm|rmdir|rvpa|sls|type"
+)
 
 
 def _rg_glob_hint(word: str) -> str:
@@ -623,11 +742,24 @@ def _rg_glob_hint(word: str) -> str:
     # More complex paths can change meaning in rg or when quoted in PowerShell.
     folder, pattern = ntpath.split(word)
     folder = folder or "."
-    if not re.fullmatch(r"[\w./:\\-]+", folder) or not re.fullmatch(r"[\w.*?][\w.*?-]*", pattern):
+    # A name without a dot, such as test*, can match folders, which -g would not search.
+    if not re.fullmatch(r"[\w./:\\-]+", folder) or not re.fullmatch(
+        r"(?=[^.]*\.)[\w.*?][\w.*?-]*", pattern
+    ):
         return ""
     return (
         f"For files directly in `{folder}`, use `--max-depth 1 -g '{pattern}'` "
         f"with `'{folder}'` as the search path. "
+    )
+
+
+def program_path_errors(output: str) -> frozenset[tuple[str, str]]:
+    """Each (program, path) of the ``<program>: <path>: ... (os error N)`` lines in *output*."""
+    if "(os error " not in output:
+        return frozenset()
+    return frozenset(
+        (error[1].casefold().removesuffix(".exe"), error[2])
+        for error in _PROGRAM_PATH_ERROR.finditer(output)
     )
 
 
@@ -639,7 +771,9 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
     failed with ``[Errno 22] Invalid argument: 'minidb/*.py'``. A program that
     reports the word as written was given it; a cmdlet reports the resolved path.
     Quoted text was meant for the program as written, such as the regular
-    expression ``"Melting point : .*"``, and git matches pathspecs itself.
+    expression ``"Melting point : .*"``, and git matches pathspecs itself. A word
+    without a path mark, such as ``test*``, counts only when the program's own
+    ``(os error N)`` line names it.
     """
     command, output = failure.command, failure.output
     if not _common._POWERSHELL or "ParserError" in output or "did not match any file" in output:
@@ -647,12 +781,11 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
     # Behind a successful exit, the path must occur in the failing child's
     # own path diagnostic and be an argument to that program. Another stage
     # can print arbitrary paths, including lines read from a log or source file.
-    path_errors: set[tuple[str, str]] = set()
+    path_errors = failure.path_errors
     if failed_programs:
-        for path_error in _PROGRAM_PATH_ERROR.finditer(output):
-            name = path_error[1].casefold().removesuffix(".exe")
-            if _exit_codes(failed_programs, name):
-                path_errors.add((name, path_error[2]))
+        path_errors = frozenset(
+            error for error in path_errors if _exit_codes(failed_programs, error[0])
+        )
         if not path_errors:
             return None
     code = _powershell_code(command)
@@ -661,15 +794,20 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
     # Strings, here-strings and comments are blanked: no word comes from inside them.
     for match in _COMMAND_WORD.finditer(code.text):
         word = match[0]
-        if "*" in word and not word.startswith("-") and any(mark in word for mark in "/\\."):
+        if "*" in word and not word.startswith("-"):
             program = _element_program(command, code.flat, starts, match.start())
-            if failed_programs and (program, word) not in path_errors:
+            if program is not None and _EXPANDING_COMMAND.fullmatch(program):
+                continue
+            own_error = (program, word) in path_errors
+            if not own_error and (failed_programs or not any(mark in word for mark in "/\\.")):
                 continue
             words[word] = program
             if len(words) == _NATIVE_GLOB_WORDS:
                 break
     for word, program in words.items():
-        if re.search(rf"(?:^|[\s'\"`]){re.escape(word)}(?=[\s'\"`:,]|$)", output, re.M):
+        if (program, word) in path_errors or re.search(
+            rf"(?:^|[\s'\"`]){re.escape(word)}(?=[\s'\"`:,]|$)", output, re.M
+        ):
             # A nested (Get-ChildItem ...).FullName can be refused as a computed path.
             example = _rg_glob_hint(word) if program == "rg" else ""
             return (

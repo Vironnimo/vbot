@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from core.utils.edit_distance import edit_distance
 
@@ -20,6 +20,7 @@ from ._shell_hint_common import (
     _BASH_SYNTAX_HINT,
     _READ_TOOL,
     _TERMINAL_TOOL,
+    _exit_codes,
     _Failure,
     _scan_window,
 )
@@ -576,4 +577,19 @@ def _hint_gh_unknown_json_field(failure: _Failure) -> str | None:
     return (
         f"The installed gh has no JSON field '{match.group(1)}'. Use only fields from the "
         "list of valid fields in the output."
+    )
+
+
+_PIPED_SC = re.compile(r"\|[ \t]*+sc(?=[ \t])", re.I)
+
+
+def _hint_sc_program(command: str, failed_programs: Sequence[str]) -> str | None:
+    """Name Set-Content for output piped into ``sc``, its alias in older PowerShell versions."""
+    if not _common._POWERSHELL or not _exit_codes(failed_programs, "sc"):
+        return None
+    if not _PIPED_SC.search(_powershell_code(command).flat):
+        return None
+    return (
+        "`sc` ran the Windows service program sc.exe, not Set-Content, so the file was not "
+        "written. Use `| Set-Content <file>`."
     )

@@ -643,6 +643,54 @@ def _hint_combined_listings(command: str, output: str) -> str | None:
     )
 
 
+# The dashes under a table's column names.
+_TABLE_RULE = re.compile(r"^-+(?:[ \t]+-+)*[ \t]*\r?$", re.M)
+_BLANK_ROWS = re.compile(r"^[ \t]*\r?\n[ \t]*\r?\n", re.M)
+_SELECT_STAGE = re.compile(r"[ \t]*(?:select-object|select)(?=[ \t])", re.I)
+# What a Select-Object without a property list consists of: such a stage hands
+# its input on and prints no table of its own.
+_SELECT_OPTIONS = re.compile(
+    r"[ \t\r\n]+(?:-(?:first|last|skip|skiplast)[ \t]+[^\s|;]++|-(?:unique|wait)\b)", re.I
+)
+_MATCH_STAGE = re.compile(r"[ \t]*(?:select-string|sls)(?=[ \t])(?!.*[ \t]-(?:raw|q))", re.I | re.S)
+
+
+def _prints_table(stage: str) -> bool:
+    """Whether the pipeline stage selects properties, which PowerShell prints as a table."""
+    if not _SELECT_STAGE.match(stage) or re.search(r"[ \t]-(?:exp|ind)", stage, re.I):
+        return False
+    return bool(_SELECT_OPTIONS.sub("", _SELECT_STAGE.sub("", stage, count=1)).strip())
+
+
+def _hint_blank_matches(command: str, output: str) -> str | None:
+    """Say where Select-String matches went that follow a projected table.
+
+    PowerShell formats every later object with the columns of the first
+    ``Select-Object Name`` table. A match has no such property, so its row is
+    blank, and Agents read the result as no match.
+    """
+    if not _common._POWERSHELL:
+        return None
+    rule = _TABLE_RULE.search(output)
+    if rule is None or not _BLANK_ROWS.search(output, rule.end() + 1):
+        return None
+    flat = _powershell_code(command).flat
+    table = False
+    for start, end in _top_level_statements(flat):
+        pipes = _top_level_split(flat, start, end, _PIPE)
+        if not pipes and not table:
+            continue
+        last = flat[pipes[-1] + 1 if pipes else start : end]
+        if table and _MATCH_STAGE.match(last):
+            return (
+                "PowerShell prints Select-String matches that follow a Select-Object table as "
+                "blank rows of that table. To see them, run the Select-String in its own command, "
+                "or end the Select-Object statement with `| Out-String`."
+            )
+        table = table or _prints_table(last)
+    return None
+
+
 def _hint_discarded_errors(
     command: str, exit_code: int | None, output: str, failed_programs: Sequence[str]
 ) -> str | None:
@@ -759,7 +807,8 @@ def ended_jobs_hint(command: str) -> str | None:
 
 # A shell command that waits, then reads the log file of a vBot background command.
 _SLEEP = re.compile(r"(?<![\w-])(?:Start-Sleep|sleep)(?![\w-])", re.I)
-_COMMAND_LOG = re.compile(r"[/\\]commands[/\\]tmp_[0-9a-z]{12}\.log", re.I)
+# Logs lie in a folder per owner: commands/s<hex>/tmp_<id>.log.
+_COMMAND_LOG = re.compile(r"[/\\]commands[/\\](?:[\w-]++[/\\])?tmp_[0-9a-z]{12}\.log", re.I)
 
 
 def sleeps(command: str) -> bool:

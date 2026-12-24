@@ -398,13 +398,14 @@ def test_a_missing_relative_program_path_names_where_it_was_resolved(
     ("command", "hinted"),
     [
         (
-            "Start-Sleep -Seconds 90; Get-Content C:\\vbot\\commands\\tmp_k3x9a0b2c4d1.log -Tail 5",
+            "Start-Sleep -Seconds 90; "
+            "Get-Content C:\\vbot\\commands\\s2db0\\tmp_k3x9a0b2c4d1.log -Tail 5",
             True,
         ),
-        ("sleep 60 && tail -n 5 /home/u/.vbot/commands/tmp_k3x9a0b2c4d1.log", True),
+        ("sleep 60 && tail -n 5 /home/u/.vbot/commands/s2db0/tmp_k3x9a0b2c4d1.log", True),
         # Waiting for something else, or reading the log without waiting.
         ("Start-Sleep 5; Get-Content server.log -Tail 5", False),
-        ("Get-Content C:\\vbot\\commands\\tmp_k3x9a0b2c4d1.log -Tail 5", False),
+        ("Get-Content C:\\vbot\\commands\\s2db0\\tmp_k3x9a0b2c4d1.log -Tail 5", False),
     ],
 )
 def test_waiting_to_read_a_background_command_log_names_the_result_message(

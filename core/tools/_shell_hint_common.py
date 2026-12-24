@@ -36,6 +36,8 @@ class _Failure:
     # Where the output reports the failure: from the last Python traceback's
     # exception line on, else all of it.
     error_start: int = 0
+    # Each (program, path) of the "(os error N)" lines in the whole output.
+    path_errors: frozenset[tuple[str, str]] = frozenset()
     # The Session's boundary: a hint names only paths it may read.
     permissions: PermissionBoundary = field(kw_only=True)
 

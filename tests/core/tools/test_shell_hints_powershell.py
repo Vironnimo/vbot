@@ -37,6 +37,78 @@ def test_projected_directory_listings_can_share_one_header(monkeypatch: pytest.M
     assert annotate_failure(command, 0, output) is None
 
 
+@pytest.mark.parametrize(
+    ("command", "output", "hinted"),
+    [
+        (
+            "Get-ChildItem a | Select-Object Name; Get-Content b | Select-String 'x|y'",
+            "\nName\n----\none\ntwo\n    \n    \n    \n",
+            True,
+        ),
+        # A selection without properties prints its input, not a table of its own;
+        # -ExpandProperty and Out-String leave no table open.
+        (
+            "Get-ChildItem a | Select-Object -First 2; Get-Content b | Select-String x",
+            "\nMode Name\n---- ----\n-a-- one\n\n\nb:1:x\n",
+            False,
+        ),
+        (
+            "Get-ChildItem a | Select-Object Name | Out-String; Get-Content b | Select-String x",
+            "\nName\n----\none\n\n\n\nx\n",
+            False,
+        ),
+        # The matches came first, or nothing followed the table.
+        (
+            "Get-Content b | Select-String x; Get-ChildItem a | Select-Object Name",
+            "\nx\n\nName\n----\none\n\n\n",
+            False,
+        ),
+        (
+            "Get-ChildItem a | Select-Object Name; Get-Content b | Select-String x",
+            "\nName\n----\none\ntwo\n\n",
+            False,
+        ),
+    ],
+)
+def test_matches_printed_as_blank_rows_of_an_earlier_table_are_named(
+    monkeypatch: pytest.MonkeyPatch, command: str, output: str, hinted: bool
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    hint = annotate_failure(command, 0, output)
+    assert (hint is not None and "blank rows" in hint) is hinted
+
+
+@pytest.mark.parametrize(
+    ("command", "hinted"),
+    [
+        ("$t='a'\nfunction R($a,$b){ $a }\nR 'x' 'y'", True),
+        ("function Sort-Name($a){ $a | sort }; Sort-Name x", False),
+        # The body uses the alias itself, or the function is never called.
+        ("function sort($a){ $a | sort }; Get-Date", False),
+        ("Remove-Item alias:r; function R($a){ $a }; R x", False),
+        ("Write-Output 'function R($a){}; R x'", False),
+    ],
+)
+def test_a_function_hidden_by_a_built_in_alias_is_named(
+    monkeypatch: pytest.MonkeyPatch, command: str, hinted: bool
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    hint = annotate_failure(command, 0, "")
+    assert (hint is not None and "Invoke-History" in hint) is hinted
+
+
+@pytest.mark.parametrize(
+    ("command", "hinted"),
+    [("(gc a -Raw).Trim() | sc a", True), ("sc query nosuch", False)],
+)
+def test_output_piped_into_sc_names_set_content(
+    monkeypatch: pytest.MonkeyPatch, command: str, hinted: bool
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    hint = annotate_failure(command, 0, "", failed_programs=("sc.exe exited with code 1639",))
+    assert (hint is not None and "Set-Content" in hint) is hinted
+
+
 _UNASSIGNED = (
     "ParserError: \nLine |\n   1 |  {command}\n     | The variable '${name}' cannot be "
     "retrieved because it has not been set."
@@ -198,7 +270,30 @@ def test_rg_regex_escape_preserves_a_literal_dollar_instead_of_reading_the_envir
             "Get-Content: Cannot find path 'C:\\work\\logs\\*.log' because it does not exist.",
             None,
         ),
+        ("Get-Content src/*.py; rg x a", "src/*.py: No files matched", None),
         ("git add src/*.py", "fatal: pathspec 'src/*.py' did not match any files", None),
+        # Without a path mark, only the program's own error line shows a wildcard,
+        # also between long results.
+        (
+            "rg -n todo docs test*",
+            f"{'docs/a.md:1:todo' * 400}\nrg: test*: Invalid name (os error 123)\n"
+            f"{'docs/b.md:1:todo' * 400}",
+            "PowerShell passes `test*` to programs as written",
+        ),
+        ("python calc.py 2 * test*", "usage: calc.py 2 * test*", None),
+        # bash's brace expansion; a script block with a list is no path.
+        (
+            "rg -n x src/{a,b}.py",
+            "ParserError:\nLine |\n   1 |  rg -n x src/{a,b}.py\n     |  ~\n"
+            "     | Missing argument in parameter list.",
+            "PowerShell has no brace expansion like bash. Write out each path of `src/{a,b}.py`",
+        ),
+        (
+            "Get-Item a,; Invoke-Command {a,b}",
+            "ParserError:\nLine |\n   1 |  Get-Item a,\n     |  ~\n"
+            "     | Missing argument in parameter list.",
+            None,
+        ),
         ("rg -g '*.py' todo", "rg: *.py: No such file or directory (os error 2)", None),
         # A regular expression in a string is the program's own pattern.
         (
@@ -584,6 +679,14 @@ def test_powershell_hints_offer_inline_python_only_with_full_access(
             "rg: regex parse error:\n    (?:x|\\)\n    ^\nerror: unclosed group\ndone",
             ("rg.exe exited with code 2",),
             '`"x|\\"`',
+        ),
+        # rg's error follows what earlier statements printed.
+        (
+            'rg -n todo docs; rg -n "\\"services\\"|x=" src',
+            2,
+            "docs/a.md:1:todo\nrg: regex parse error:\n    (?:\\)\n    ^\nerror: unclosed group",
+            (),
+            "rg received only a backslash",
         ),
         # A literal regex error, one from another stage, a valid escaped backslash,
         # or an expandable argument is not evidence that this quote cut the pattern.
