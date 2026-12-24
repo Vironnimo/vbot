@@ -342,6 +342,47 @@ async def test_native_poll_reaches_the_run_with_or_without_text(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [True, False])
+async def test_group_reply_attributes_the_selected_text_to_its_author(
+    tmp_path: Path, cached: bool
+) -> None:
+    channel = FakeChannel(100, guild=SimpleNamespace(id=1))
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    try:
+        for index, proposal in enumerate(("Tuesday 09:00", "Friday 15:00")):
+            original = make_message(
+                channel, message_id=190 + index, author_id=77, display_name="Mira", content=proposal
+            )
+            channel.fetch_message.side_effect = None
+            channel.fetch_message.return_value = original
+            await h.receive(
+                make_message(
+                    channel,
+                    message_id=200 + index,
+                    author_id=50,
+                    display_name="Jonas",
+                    content="This one, <@999>",
+                    mentions=[BOT_MENTION],
+                    reference=SimpleNamespace(
+                        message_id=original.id, cached_message=original if cached else None
+                    ),
+                )
+            )
+            await h.drain()
+            assert h.trigger.await_args is not None
+            assert h.trigger.await_args.args[1] == [
+                TextBlock(type="text", text="This one, <@999>"),
+                TextBlock(type="text", text="[quoted-message] [Mira|77|member]:"),
+                TextBlock(type="text", text=proposal),
+            ]
+            assert h.trigger.await_args.kwargs["sender"].id == "50"
+        assert h.trigger.await_count == 2
+        assert channel.fetch_message.await_count == (0 if cached else 2)
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("file_count", [0, 1, 2])
 async def test_addressed_group_reply_downloads_quoted_attachment_on_demand(
     tmp_path: Path,

@@ -280,7 +280,7 @@ class DiscordChannelAdapter(ChannelAdapter):
             return None
 
     async def build_quoted_message(self, raw_message: Any) -> QuotedMessageFacts | None:
-        """Fetch and download attachments from the Discord message being replied to."""
+        """Quote another participant's message and download any attached files."""
         reference = _local_reply(raw_message)
         if reference is None:
             return None
@@ -294,14 +294,10 @@ class DiscordChannelAdapter(ChannelAdapter):
             )
         if user_id == self._effective_bot_id():
             return None
-        attachments = _message_attachments(replied_message)
-        if not attachments and getattr(replied_message, "poll", None) is None:
-            return None
-
         blocks: list[ContentBlock] = []
         if content := _rendered_content(replied_message):
             blocks.append(TextBlock(type="text", text=content))
-        for attachment in attachments:
+        for attachment in _message_attachments(replied_message):
             try:
                 blocks.extend(
                     await self.build_media_blocks(_InboundAttachment(replied_message, attachment))
@@ -318,7 +314,7 @@ class DiscordChannelAdapter(ChannelAdapter):
         return QuotedMessageFacts(
             user_id=user_id,
             user_display_name=_user_display_name(getattr(replied_message, "author", None)),
-            content=blocks,
+            content=blocks or None,
             message_id=_snowflake_string(getattr(replied_message, "id", None)),
         )
 
