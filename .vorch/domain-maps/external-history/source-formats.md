@@ -8,6 +8,8 @@ What each reader accepts from Codex, Claude Code, OpenCode, Hermes and OpenClaw,
 
 ## Formats and limits
 
+Standalone Codex User events keep their images as ordered, inert source records. The preview and conversation identify each reference by a short digest; raw provenance retains its data. When a matching response item exists, its original content blocks win in either order.
+
 Import by directory requires a complete scan. A preview can show the only readable match with warnings; importing it requires selecting its exact file or resolving the scan failures. A failed lookup with no readable matches reports the scan problem rather than claiming absence.
 
 Claude Code projects whose directory name ends in `-vbot-` plus 32 lowercase hexadecimal digits and which contain a regular `.vbot-lease` file belong to the Claude Agent Provider's temporary Session cache. Claude Code discovery skips these directories for both Sessions and Memory. Explicit paths into these projects are also excluded.

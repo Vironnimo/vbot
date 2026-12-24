@@ -9,6 +9,8 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Those tool definitions no longer apply; use the tools provided with this request and their current names and parameters.` | Directs execution to the actual request's definitions, without inventing a separate Tool-list read capability. |
 | `Previous working directories, permissions, and running processes do not establish the current environment.` | Prevents resuming old process handles or assuming the imported source's permissions and paths apply. |
 | `Historical ... from ...` | Keeps foreign Tool/system/context records recognizable after the one-time note is compacted. |
+| `Source image: ...` | Distinguishes standalone Codex image references without presenting embedded bytes as authored User text. |
+| `The Codex message contains invalid image references.` | A malformed image list cannot be treated as a text-only message. |
 | Skill description: `Read saved Sessions and Memories ...` | Routes lookups in any of the five named applications here; vBot history and import stay with vbot-docs. |
 | `Read saved Sessions and Memory documents ... without importing them or changing the source.` | Gives the shared supported reader instead of asking the Agent to reverse-engineer each source. |
 | `These read-only CLI commands read files on the vBot server ...` | Prevents confusing a remote CLI client's filesystem with the source location or assuming a read resumes work. |

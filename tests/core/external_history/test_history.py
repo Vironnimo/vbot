@@ -181,6 +181,35 @@ def test_codex_keeps_unmirrored_messages_in_file_order(tmp_path: Path) -> None:
     assert [entry.raw for entry in entries] == [*rows[:3], *rows[4:9], rows[10], rows[11]]
 
 
+def test_codex_event_images_are_ordered_source_records_not_user_text(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    a, b = "data:image/png;base64,QQ==", "data:image/png;base64,Qg=="
+    rows = [
+        {
+            "type": "event_msg",
+            "payload": {"type": "user_message", "images": images, "message": words},
+        }
+        for images, words in [([a], ""), ([b], ""), ([a, b], "question"), ([b, a], "question")]
+    ]
+    path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    reader = ExternalHistory()
+    first, second, both, reverse = [
+        item["content"] for item in reader.show("codex", "s", path=str(path))["items"]
+    ]
+    assert first and second and first != second and "base64" not in first + second
+    assert both.split("\n\n") == ["question", first, second]
+    assert reverse.split("\n\n") == ["question", second, first]
+    messages = reader.read("codex", "s", path=str(path)).messages()
+    assert [m.content for m in messages if message_is_searchable(m)] == ["question", "question"]
+    assert [
+        m.external_history["raw"]
+        for m in messages
+        if m.external_history and "raw" in m.external_history
+    ] == rows
+    assert all("base64" not in str(m.content) for m in messages)
+    assert str(messages[-1].content).endswith(f"{second}\n\n{first}")
+
+
 @pytest.mark.parametrize(
     ("source", "variant"),
     [("hermes", ""), ("opencode", "v2"), ("opencode", "v1"), ("openclaw", "")],
