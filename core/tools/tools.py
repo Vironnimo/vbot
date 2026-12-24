@@ -801,25 +801,32 @@ class ToolRegistry:
             self._tools = {key: tool for key, tool in self._tools.items() if key != name}
             self._changed()
 
+    def target_name(self, name: str, arguments: Any) -> str | None:
+        """Return the Tool that handles a call, looking through a proxy.
+
+        ``None`` for an unknown Tool and for a proxy without a known target.
+        """
+        tool = self._tools.get(name)
+        if tool is None or tool.scheduling_target is None:
+            return tool.name if tool is not None else None
+        target = tool.scheduling_target(arguments)
+        if target is None:
+            return None
+        tool = self._tools.get(called_tool_name(target, self._tools, registered=self._tools))
+        return tool.name if tool is not None and tool.scheduling_target is None else None
+
     def scheduling_policy(self, name: str, arguments: Any) -> ToolScheduling | None:
         """Resolve the handler's policy, including calls through a proxy.
 
         An unknown direct call has no handler and never splits a group.
         A proxy without a known target keeps its serial fallback.
         """
-        tool = self._tools.get(name)
-        if tool is None:
+        if name not in self._tools:
             return None
-        if tool.scheduling_target is not None:
-            target = tool.scheduling_target(arguments)
-            if target is None:
-                return "serial"
-            tool = self._tools.get(called_tool_name(target, self._tools, registered=self._tools))
-            if tool is None or tool.scheduling_target is not None:
-                return "serial"
-        if not tool.parallel_safe:
+        target = self.target_name(name, arguments)
+        if target is None or not self._tools[target].parallel_safe:
             return "serial"
-        return "file_change" if tool.name in EDIT_TOOL_NAMES else "parallel"
+        return "file_change" if target in EDIT_TOOL_NAMES else "parallel"
 
     def schema_fingerprint(self, name: str) -> str:
         """Return the deterministic canonical schema fingerprint for a Tool."""

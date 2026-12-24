@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import re
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,7 @@ import pytest
 
 from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
+from core.runs import Run
 from core.tools import _command_output as command_output_module
 from core.tools import _shell_results as shell_results
 from core.tools import command_manager
@@ -329,6 +331,59 @@ async def test_output_a_pipe_stage_holds_back_is_explained_while_running_and_aft
         assert f"Output piped into {stage} appears only once" in running["next"]
         # The stop lost what the stage held.
         assert stage in stopped["hint"] and "lost" in stopped["hint"]
+
+
+@pytest.mark.parametrize("ending", ["ends", "runs-on", "steer-withdrawn", "user-moves"])
+@pytest.mark.asyncio
+async def test_a_steer_moves_a_command_only_two_seconds_after_its_start(
+    shell: Shell, ending: str
+) -> None:
+    steered = True
+    run = Run(
+        run_id="run-a",
+        agent_id="agent-a",
+        session_id="session-a",
+        steering_pending=lambda _run: steered,
+    )
+    context = dataclasses.replace(
+        shell.context(),
+        _background_wait_hook=partial(run.register_tool_background, "call-a"),
+    )
+    call = asyncio.create_task(
+        dispatch_as_executor(
+            shell.registry, context, {"command": "build"}, [SHELL_TOOL_NAME, *COMPANIONS]
+        )
+    )
+    process = await shell.started()
+
+    def movable() -> bool:
+        return "call-a" in list(run.controls()["background_tool_call_ids"])
+
+    await eventually(movable)
+    await shell.commands.advance(1.5)
+    # A Steer that arrives meanwhile starts no grace of its own.
+    run.release_tool_waits_for_steering()
+    assert not call.done() and movable()
+
+    if ending == "ends":
+        process.exit(0)
+        assert data(await shell.returned(call))["status"] == "exited"
+        return
+    if ending == "steer-withdrawn":
+        steered = False
+        await shell.commands.advance(2)
+        assert not call.done() and movable()
+        # Past its first two seconds, a command makes way for a Steer at once.
+        steered = True
+        run.release_tool_waits_for_steering()
+    elif ending == "user-moves":
+        assert run.background_tool_call("call-a")
+    else:
+        await shell.commands.advance(0.5)
+    assert run.controls()["background_tool_call_ids"] == []
+    async with asyncio.timeout(10):
+        assert data(await call)["status"] == "running"
+    process.exit(0)
 
 
 @pytest.mark.parametrize(
