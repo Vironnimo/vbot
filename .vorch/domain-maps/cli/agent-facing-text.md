@@ -83,6 +83,8 @@ Session preferences and message search:
 | Log read's `--cursor` with `--before`, "The log file changed. Restart from the newest page." and the Next command in diagnostics.md | A byte offset alone can silently join entries from two different files after rotation. |
 | Log read's `--query` and invalid older-page cursor error | Finds a message, logger or traceback across page boundaries. A stalled or invalid cursor cannot confirm the search reached the start of the file. |
 | `config-backup list` help and `references/data-store.md` name the next older readable backup, the comparison id and unreadable manifests | Retention and failed reads can change the baseline. A difference between two retained backups cannot identify the original operation. |
+| `configuration backup before this restore: ...` | Identifies where to find earlier versions without promising that all changes are reversible. |
+| `Restoring that backup does not delete ...` / `new files that restoring the previous backup will keep: ...` / `restoring the previous backup keeps ...` | Files absent before the restore stay present after restoring the earlier backup, including files created in a previous attempt. |
 | `Oversized log entries were split.` and the unfiltered `--all` read | A fragment cannot prove its original level or a query crossing the split. Zero filtered matches therefore cannot exclude a hit. |
 | `RPC result missing Settings document` | A broken response cannot confirm an empty configuration. |
 | Statistics `period show/start/clear` help and `Shared measurement period started at ...` | Identifies the server-wide start point and reports its effective time, so the caller can see the effect on other clients. |

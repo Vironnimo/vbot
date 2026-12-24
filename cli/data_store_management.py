@@ -496,9 +496,14 @@ def _describe_config_restore(restored: ConfigRestore) -> str:
             f"it replaces the unfinished restore of configuration backup {restored.replaced}"
         )
     if restored.before_restore is not None:
+        parts.append(f"configuration backup before this restore: {restored.before_restore}")
+    if restored.created:
         parts.append(
-            f"the replaced state is configuration backup {restored.before_restore}; "
-            "restore it to take this restore back"
+            "new files that restoring the previous backup will keep: " + ", ".join(restored.created)
+        )
+    elif restored.interrupted:
+        parts.append(
+            "restoring the previous backup keeps any files created by the interrupted restore"
         )
     return "; ".join(parts)
 

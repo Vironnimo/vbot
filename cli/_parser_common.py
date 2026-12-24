@@ -334,7 +334,7 @@ DATA_STORE_CONFIG_BACKUP_HELP = {
     "show": "Show one configuration backup's files compared with the current ones",
     "restore": (
         "Restore named files, or every file, of one configuration backup; the state it "
-        "replaces is backed up first"
+        "replaces is backed up first. Restoring that backup does not delete newly created files"
     ),
 }
 
