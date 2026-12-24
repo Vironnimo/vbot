@@ -162,6 +162,44 @@ def search_tools(
         d["group"]: d.get("group_summary") or "" for d in definitions.values() if d.get("group")
     }
     selected, terms, names = _scope(query, {**known, **(groups or {})})
+    ranked = _rank(lookup, definitions, selected, terms, names)
+    first = _written_names(query, definitions, selected)
+    return first + [key for key in ranked if key not in first]
+
+
+def _written_names(
+    query: str, definitions: Mapping[str, Mapping[str, Any]], selected: set[str]
+) -> list[str]:
+    """Return the Tools the query spells out, such as "web_fetch" in "web_fetch page".
+
+    Only an underscored name is certain. A plain one such as "status" can be an
+    ordinary word. An app in the query excludes the other apps' actions, but not
+    a Tool outside the apps: "computer_apps for Godot" still means computer_apps.
+    """
+
+    written = {
+        word.casefold(): position
+        for position, word in enumerate(_IDENTIFIER.findall(query))
+        if "_" in word
+    }
+    found: dict[str, int] = {}
+    for key, definition in definitions.items():
+        group = definition.get("group")
+        if group and selected and group not in selected:
+            continue
+        for name in (key, definition["name"]):
+            if (position := written.get(name.casefold())) is not None:
+                found[key] = position
+    return sorted(found, key=lambda key: (found[key], key))
+
+
+def _rank(
+    lookup: str,
+    definitions: Mapping[str, Mapping[str, Any]],
+    selected: set[str],
+    terms: set[str],
+    names: list[set[str]],
+) -> list[str]:
     named: set[str] = set().union(*names)
     if selected:
         # A Tool outside the apps competes when it answers to the same name.

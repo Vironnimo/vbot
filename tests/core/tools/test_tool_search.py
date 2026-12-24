@@ -51,6 +51,10 @@ def test_group_restricts_action_matches_even_when_another_app_has_the_requested_
     assert search_tools("mcp_blender", definitions) == ["b", "e"]
     assert search_tools("mcp_blender get_scene_info", definitions) == ["e"]
     assert search_tools("mcp_blender scene", definitions) == ["e"]
+    # A Tool spelled out in the query comes first, also next to an app's name.
+    # Another app's action of that name stays out.
+    assert search_tools("render_screenshot for godot", definitions) == ["c", "a"]
+    assert search_tools("godot get_scene_info", definitions) == ["a"]
 
 
 def test_an_app_named_like_a_common_word_does_not_hide_other_tools() -> None:
