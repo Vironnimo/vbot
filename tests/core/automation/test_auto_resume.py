@@ -777,7 +777,7 @@ async def test_hold_completion_wakes_lets_recovered_command_join_resumed_run(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("evicted", [False, True])
 async def test_command_wake_requires_the_original_automation_at_admission(
-    tmp_path: Path, evicted: bool
+    tmp_path: Path, evicted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sessions = _make_sessions(tmp_path)
     manager = ChatRunManager(persistence=sessions, completed_run_retention_limit=1)
@@ -809,8 +809,8 @@ async def test_command_wake_requires_the_original_automation_at_admission(
         started: list[Run] = []
         manager.add_run_started_callback(started.append)
 
-        async def result(name: str) -> None:
-            await service.submit_completion(
+        def result(name: str) -> asyncio.Future[None]:
+            return service.submit_completion(
                 address,
                 notice_id=f"command:{name}",
                 origin_run_id=origin.id,
@@ -819,9 +819,23 @@ async def test_command_wake_requires_the_original_automation_at_admission(
             )
 
         if evicted:
-            await result("early result")
+            # A second command finishes while the first recovers the shared origin.
+            lookup = sessions.continuation_source
+            siblings: list[asyncio.Future[None]] = []
+
+            async def recover(*args: Any) -> RunContinuationSource:
+                if not siblings:
+                    siblings.append(result("sibling result"))
+                return await lookup(*args)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(sessions, "continuation_source", recover)
+                await result("early result")
+                await asyncio.gather(*siblings)
             [follow_up] = started
             await follow_up.wait()
+            content = loop.calls[-1]["content"]
+            assert "early result" in content and "sibling result" in content
             assert follow_up.schedule_id == job.id
             assert follow_up.refuses_approvals and not follow_up.contributes_to_agent_activity
             started.clear()

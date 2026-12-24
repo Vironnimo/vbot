@@ -535,23 +535,43 @@ class _CompletionDeliveryCoordinator:
 
         generation_id = first.expected_session_generation_id
         assert generation_id is not None
+
+        def same_origin(notice: _CompletionNotice) -> bool:
+            return (
+                notice.origin_run_id == first.origin_run_id
+                and notice.expected_session_generation_id == generation_id
+            )
+
+        # A sibling may already be bound while we looked up another origin.
+        # Rebinding would give the same Schedule distinct delivery callbacks.
+        options = next(
+            (
+                n.schedule_options
+                for n in pending
+                if not n.restore_command_source
+                and n.execution_owner is None
+                and n.id.startswith("command:")
+                and same_origin(n)
+            ),
+            None,
+        )
+        if options is None and self._sessions is not None:
+            with suppress(ChatSessionError, CronServiceError):
+                source = await restore_continuation_source(
+                    self._sessions, self._cron(), bucket.address, generation_id, first.origin_run_id
+                )
+                # Older Schedules can still lack a configuration digest after
+                # binding. They cannot prove this command belongs to today's job.
+                self._check_command_source(source)
+                options = _schedule_options(source)
+
+        # Collect after the await: siblings may have arrived or been withdrawn.
         notices = [
             notice
-            for notice in pending
-            if notice.restore_command_source
-            and notice.origin_run_id == first.origin_run_id
-            and notice.expected_session_generation_id == generation_id
+            for notice in bucket.notices.values()
+            if notice.restore_command_source and same_origin(notice)
         ]
-        try:
-            if self._sessions is None:
-                raise ChatSessionError("The original Session is unavailable.")
-            source = await restore_continuation_source(
-                self._sessions, self._cron(), bucket.address, generation_id, first.origin_run_id
-            )
-            # Older Schedules can still lack a configuration digest after
-            # binding. They cannot prove this command belongs to today's job.
-            self._check_command_source(source)
-        except ChatSessionError, CronServiceError:
+        if options is None:
             # A move can invalidate the address during lookup. Retry in the
             # destination bucket before treating the origin as unverifiable.
             if error := await self._follow_moved_sessions(bucket, notices):
@@ -560,8 +580,8 @@ class _CompletionDeliveryCoordinator:
                 notice.suppress_run = True
             self._changed(bucket.address)
         else:
-            for notice in self._still_pending(bucket, notices):
-                notice.schedule_options = _schedule_options(source)
+            for notice in notices:
+                notice.schedule_options = options.copy()
                 notice.restore_command_source = False
 
     def _check_command_source(self, source: RunContinuationSource | None) -> None:
