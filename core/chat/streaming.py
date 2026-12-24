@@ -66,6 +66,10 @@ _LOGGER = get_logger("chat")
 STREAM_CHUNK_TIMEOUT_SECONDS = 180.0
 STREAM_PROGRESS_TIMEOUT_SECONDS = 900.0
 STREAM_EVENT_EMIT_INTERVAL_SECONDS = 0.04
+# A broken Model can stream almost empty opaque Reasoning items without end:
+# 5,594 in one response were observed on 2026-12-23, while 16,135 other stored
+# responses carried at most 17. This many already reserve about 131k tokens.
+MAX_REASONING_ITEMS = 256
 
 
 class StreamingError(VBotError):
@@ -79,7 +83,7 @@ class StreamingDeltaError(StreamingError):
 
 
 class StreamingRepetitionError(StreamingDeltaError):
-    """A text channel entered a long exact loop; its repeated suffix was removed."""
+    """Generation looped in one channel; the looping output was removed."""
 
     def __init__(self, channel: Literal["content", "reasoning"]) -> None:
         super().__init__(
@@ -835,15 +839,25 @@ class StreamingAccumulator:
     ) -> None:
         if (span := guard.feed(text)) is None:
             return
+        self._discard_looping_generation()
+        parts[:] = [before_repetition(parts, span)]
+        raise StreamingRepetitionError(channel)
+
+    def _discard_looping_generation(self) -> None:
+        """Count what the loop generated, then drop its replay and display state."""
         if "output_tokens" not in (self._usage or {}):
             from core.utils.tokens import estimate_output_tokens
 
-            # The discarded suffix still consumed generation. Preserve an
-            # explicitly estimated count before removing it from replayable text.
+            # The discarded output still consumed generation. Preserve an
+            # explicitly estimated count before removing it from the response.
             usage = dict(self._usage or {})
             reported_reasoning = usage.get("reasoning_tokens")
             usage["output_tokens"] = estimate_output_tokens(
-                {"content": self.partial_content, "reasoning": self.partial_reasoning},
+                {
+                    "content": self.partial_content,
+                    "reasoning": self.partial_reasoning,
+                    "reasoning_meta": self._reasoning_meta,
+                },
                 reasoning_tokens=(
                     reported_reasoning if isinstance(reported_reasoning, int) else None
                 ),
@@ -851,14 +865,12 @@ class StreamingAccumulator:
             usage[USAGE_OUTPUT_TOKENS_ESTIMATED_FIELD] = True
             usage["estimated"] = True
             self._usage = usage
-        parts[:] = [before_repetition(parts, span)]
         # An altered response cannot replay its signed Reasoning, and display
         # sections from the rejected output must not reintroduce its loop.
         self._reasoning_meta = None
         self._meta_text_field = None
         self._meta_text_parts.clear()
         self._reasoning_summary.clear()
-        raise StreamingRepetitionError(channel)
 
     def _record_reasoning_activity(self) -> None:
         now_perf = time.monotonic()
@@ -975,6 +987,12 @@ class StreamingAccumulator:
         if hidden_count > self._hidden_reasoning_count:
             self._hidden_reasoning_count = hidden_count
             self._output_timer.pause_for_hidden_reasoning()
+        # Each Responses item is complete, never a fragment, so a runaway count
+        # is a loop the text guards cannot see. Kept, it could exceed any window.
+        items = self._reasoning_meta.get("reasoning_items")
+        if isinstance(items, list) and len(items) > MAX_REASONING_ITEMS:
+            self._discard_looping_generation()
+            raise StreamingRepetitionError("reasoning")
 
     def _reasoning_snapshot(self) -> JsonObject | None:
         if self._reasoning_meta is None:

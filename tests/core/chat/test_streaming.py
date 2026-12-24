@@ -14,6 +14,7 @@ import pytest
 from core.chat import _output_speed as output_speed_module
 from core.chat import streaming as streaming_module
 from core.chat.streaming import (
+    MAX_REASONING_ITEMS,
     StreamBrokenAfterToolCallsError,
     StreamingAccumulator,
     StreamingDeltaBatcher,
@@ -134,6 +135,30 @@ def test_stream_repetition_removes_only_the_degenerate_suffix(
     assert fields.reasoning_summary is None
     assert fields.usage is not None
     assert fields.usage["output_tokens"] > 100  # Includes the removed generation.
+    assert fields.usage["output_tokens_estimated"] is True
+
+
+def test_endless_opaque_reasoning_items_stop_the_stream_and_are_not_replayed() -> None:
+    accumulator = StreamingAccumulator()
+    accumulator.add_delta({"type": "reasoning_delta", "text": "Useful plan."})
+
+    def add_item(index: int) -> None:
+        item = _reasoning_item(f"rs_{index}", encrypted_content=f"{index:04d}" + "x" * 200)
+        accumulator.add_delta(
+            {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [item]}}
+        )
+
+    for index in range(MAX_REASONING_ITEMS):
+        add_item(index)
+    # A later snapshot of a known item is no further item.
+    add_item(0)
+    with pytest.raises(StreamingRepetitionError):
+        add_item(MAX_REASONING_ITEMS)
+
+    fields = accumulator.finalize_partial_fields()
+    assert (fields.reasoning, fields.reasoning_meta) == ("Useful plan.", None)
+    assert fields.usage is not None
+    assert fields.usage["output_tokens"] > MAX_REASONING_ITEMS
     assert fields.usage["output_tokens_estimated"] is True
 
 
