@@ -16,6 +16,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from core.config_validation import JsonDiagnostic, load_validated_json_file
 from core.sessions._archive_types import ARCHIVE_KIND_AGENT, ARCHIVE_STATE_ARCHIVED
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import has_id_entry
@@ -143,26 +144,28 @@ def _project_exists(data_dir: Path, project_id: str) -> bool:
 
 
 def _agent_root_project(path: Path) -> str | None:
-    """A missing default means Workspace; an undecodable one must not settle the migration."""
-    try:
-        with path.open(encoding="utf-8") as stream:
-            value = json.load(stream)
-    except FileNotFoundError:
+    """Validate the live owner's default without loading a roster or repairing Agent files."""
+    from core.agents import AGENT_FORMAT_VERSION, validate_agent_data
+
+    agent_id = path.parent.name
+
+    def validate(data: Any) -> list[JsonDiagnostic]:
+        # Only the minimal unversioned migration input may omit the directory id.
+        # Never supply a missing id for a versioned Agent document.
+        if isinstance(data, dict) and data.keys() <= {"id", "root_project_id"}:
+            data = {"format_version": AGENT_FORMAT_VERSION, "id": agent_id, **data}
+        return validate_agent_data(data)
+
+    value = load_validated_json_file(path, validate, missing_ok=True)
+    if value is None:
         return None
-    except (ValueError, RecursionError) as error:
+    if value.get("id", agent_id) != agent_id:
         raise ValueError(
-            f"Cannot read {path} as UTF-8 JSON. Repair the Agent configuration and retry"
-        ) from error
-    if not isinstance(value, dict):
-        raise ValueError(
-            f"Expected a JSON object in {path}. Repair the Agent configuration and retry"
+            f"Agent id in {path} does not match its directory. "
+            "Repair the Agent configuration and retry"
         )
-    project_id = value.get("root_project_id")
-    if project_id is not None and (not isinstance(project_id, str) or not project_id.strip()):
-        raise ValueError(
-            f"Invalid root_project_id in {path}. Repair the Agent configuration and retry"
-        )
-    return project_id
+    # Built-in Agents have no Default Project, regardless of the stored field.
+    return None if value.get("builtin") is not None else _root_project(value)
 
 
 def _facts(payload: str) -> dict[str, Any] | None:

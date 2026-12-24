@@ -51,6 +51,8 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
         ("coder", "coder-archived"),
         ("gone", "gone-1"),
         ("plain", "plain-1"),
+        ("absent", "absent-1"),
+        ("librarian", "builtin-1"),
         ("retired", "retired-1"),
         ("unrooted", "unrooted-1"),
         ("member", "member-1"),
@@ -99,10 +101,15 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
     _write(tmp_path / "agents/fixed/agent.json", [])  # No default needed for this Agent.
     _write(tmp_path / "agents/gone/agent.json", {"root_project_id": "missing"})
     _write(tmp_path / "agents/plain/agent.json", {"root_project_id": None})
+    (tmp_path / "agents/absent").mkdir()
+    _write(
+        tmp_path / "agents/librarian/agent.json",
+        {"format_version": 1, "id": "librarian", "builtin": "librarian", "root_project_id": "beta"},
+    )
     _write(tmp_path / "agents/retired/agent.json", {"root_project_id": "beta"})
     _write(tmp_path / "agents/unrooted/agent.json", {"root_project_id": "beta"})
     _write(tmp_path / "agents/member/agent.json", {"root_project_id": "beta"})
-    _write(tmp_path / "agents/reviewer/agent.json", {"root_project_id": "gamma"})
+    _write(tmp_path / "agents/reviewer/agent.json", {"id": "reviewer", "root_project_id": "gamma"})
     _write(tmp_path / "projects/alpha/project.json", {"cwd": str(tmp_path)})
     _write(tmp_path / "projects/beta/project.json", {"cwd": str(tmp_path)})
     _write(tmp_path / "projects/gamma/project.json", {"cwd": str(tmp_path)})
@@ -121,6 +128,8 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
         # Without its root Project, a Session keeps working in the Workspace.
         "gone-1": None,
         "plain-1": None,
+        "absent-1": None,
+        "builtin-1": None,
         "retired-1": "alpha",
         "unrooted-1": None,
         "replacement-1": "beta",
@@ -141,6 +150,19 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
     _write(tmp_path / "projects/beta/project.json", {"cwd": str(tmp_path)})
     assert _rerun_migration(tmp_path) == stored
 
+    # Once the migration is recorded, new defaults cannot claim Workspace Sessions.
+    _write(
+        tmp_path / "agents/absent/agent.json",
+        {"format_version": 1, "id": "absent", "root_project_id": "alpha"},
+    )
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
+    try:
+        assert (
+            manager.working_project(SessionAddress(None, "absent", "absent-1")).project_id is None
+        )
+    finally:
+        manager.close()
+
 
 @pytest.mark.parametrize(
     "unavailable",
@@ -151,6 +173,11 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
         b"[]",
         b"\xff",
         b'{"root_project_id": 5}',
+        b'{"format_version": 1, "id": "someone-else", "root_project_id": "beta"}',
+        b'{"id": "Coder", "root_project_id": "beta"}',
+        b'{"format_version": 1, "root_project_id": "beta"}',
+        b'{"format_version": 2, "id": "coder", "root_project_id": "beta"}',
+        b'{"format_version": 1, "id": "coder", "temperature": "bad", "root_project_id": "beta"}',
     ],
 )
 def test_working_project_migration_retries_after_a_configuration_read_failure(
@@ -162,13 +189,15 @@ def test_working_project_migration_retries_after_a_configuration_read_failure(
 ) -> None:
     for name in ("data-store.json", "sessions.db"):
         shutil.copy2(current_session_store_template / name, tmp_path)
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     address = manager.create("coder", session_id="existing", working_project_id=None).address
-    control = manager.create("control", session_id="other", working_project_id=None).address
+    # The control sorts first so a later Project read failure must roll its update back.
+    control = manager.create("alice", session_id="other", working_project_id=None).address
     manager.close()
-    _write(tmp_path / "agents/control/agent.json", {"root_project_id": "beta"})
+    _write(tmp_path / "agents/alice/agent.json", {"root_project_id": "beta"})
     _write(tmp_path / "projects/beta/project.json", {"cwd": str(tmp_path)})
-    _write(tmp_path / "agents/coder/agent.json", {"root_project_id": "alpha"})
+    valid = {"format_version": 1, "id": "coder", "root_project_id": "alpha", "future_field": True}
+    _write(tmp_path / "agents/coder/agent.json", valid)
     _write(tmp_path / "projects/alpha/project.json", {"cwd": str(tmp_path)})
     with sqlite3.connect(tmp_path / "sessions.db") as connection:
         connection.execute("DELETE FROM kernel_migrations WHERE name = ?", (_MIGRATION,))
@@ -179,7 +208,7 @@ def test_working_project_migration_retries_after_a_configuration_read_failure(
     else:
         deny_access(tmp_path / unavailable)
     with pytest.raises(DatabaseFormatError) as exc:
-        ChatSessionManager(tmp_path).close()
+        ChatSessionManager(tmp_path, maintain_search=False).close()
     with sqlite3.connect(tmp_path / "sessions.db") as connection:
         assert (
             connection.execute(
@@ -194,8 +223,8 @@ def test_working_project_migration_retries_after_a_configuration_read_failure(
     monkeypatch.undo()
     if isinstance(unavailable, bytes):
         assert "coder" in str(exc.value)
-        _write(config, {"root_project_id": "alpha"})
-    manager = ChatSessionManager(tmp_path)
+        _write(config, valid)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         assert manager.working_project(address).project_id == "alpha"
         assert manager.working_project(control).project_id == "beta"
