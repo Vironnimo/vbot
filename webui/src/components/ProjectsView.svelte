@@ -134,20 +134,15 @@
     const projectId = navigation.place[0] ?? '';
     untrack(() => {
       if (!projectsState.projectsLoaded) return;
-      const listed = (id) =>
-        Boolean(id) &&
-        projectsState.projects.some((project) => project.project_id === id);
       if (!projectId) {
         const fallback =
-          [preferredProjectId, projectsState.selectedProjectId].find(listed) ??
-          projectsState.projects[0]?.project_id ??
-          '';
+          projectsController.resolveProjectId(preferredProjectId);
         if (fallback && fallback !== projectsState.selectedProjectId)
           projectsController.selectProject(fallback);
         showSelectionInPlace();
         return;
       }
-      if (listed(projectId)) {
+      if (projectsController.resolveProjectId(projectId) === projectId) {
         if (projectId !== projectsState.selectedProjectId)
           projectsController.selectProject(projectId);
         return;

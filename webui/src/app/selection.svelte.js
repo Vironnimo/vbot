@@ -1,4 +1,4 @@
-import { firstChatAgent } from '$lib/agentPlacement.js';
+import { reconcileChatAgent } from '$lib/agentPlacement.js';
 import { identityAgentRename } from '$lib/agentAddress.js';
 import { listProjects, listAgents, reorderProjects } from '$lib/api.js';
 import { catalogEntries } from '$lib/values.js';
@@ -77,6 +77,7 @@ export function createAppSelection() {
     serverAgents = [];
   }
   let agentsLoaded = $state(false);
+  let agentsIncomplete = $state(false);
   let agentsError = $state(null);
   let agentsLoadRequestId = 0;
   let agentsSnapshotVersion = 0;
@@ -90,8 +91,7 @@ export function createAppSelection() {
   // the Agent picker's Project groups; `selectedProjectId` is the Project of
   // the active Project Agent (empty = an Identity Agent is active).
   let projects = $state([]);
-  // False until the first catalog read succeeds: an empty `projects` before
-  // then says nothing about which Projects exist.
+  // Only a complete read can establish that a missing Project is gone.
   let projectsLoaded = $state(false);
   let projectsSettled = $state(false);
 
@@ -218,7 +218,8 @@ export function createAppSelection() {
       projectOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
         : 0;
-      projectsLoaded = true;
+      projectsLoaded = result.incomplete !== true;
+      if (!projectsLoaded) return true;
       // Drop a stale persisted selection if its project no longer exists. The
       // remembered project agent goes with it — it only means anything within a
       // live project.
@@ -300,23 +301,17 @@ export function createAppSelection() {
     projectAgentId: selectedProjectAgentId,
   });
 
-  const syncAgents = (nextAgents) => {
+  // Local Session pointer updates republish the same roster, not new
+  // evidence about an Agent omitted from it.
+  const syncAgents = (nextAgents, incomplete = agentsIncomplete) => {
     // A published roster (including a child view's mutation result) replaces
     // the baseline of any older read still in flight from this owner.
     agents = catalogEntries(nextAgents, (row) => row?.id, 'Agent');
     agentsSnapshotVersion += 1;
     agentsLoaded = true;
+    agentsIncomplete = incomplete;
     agentsError = null;
-    if (
-      selectedAgentId &&
-      !agents.some((agent) => agent.id === selectedAgentId)
-    ) {
-      selectedAgentId = (firstChatAgent(agents) ?? agents[0])?.id ?? '';
-      return;
-    }
-    if (!selectedAgentId && agents.length > 0) {
-      selectedAgentId = (firstChatAgent(agents) ?? agents[0]).id;
-    }
+    selectedAgentId = reconcileChatAgent(agents, selectedAgentId, incomplete);
   };
 
   const selectAgent = (agentOrId) => {
@@ -356,8 +351,8 @@ export function createAppSelection() {
     }
   };
 
-  const refreshAgents = (nextAgents) => {
-    syncAgents(nextAgents);
+  const refreshAgents = (nextAgents, incomplete = false) => {
+    syncAgents(nextAgents, incomplete);
     agentsRefreshToken += 1;
   };
 
@@ -374,7 +369,7 @@ export function createAppSelection() {
         // A child published while we were reading. Read again so the pending
         // invalidation still reaches every surface with a canonical roster.
         if (snapshotVersion !== agentsSnapshotVersion) continue;
-        refreshAgents(result.agents);
+        refreshAgents(result.agents, result.complete === false);
         if (epoch === rosterEpoch) serverAgents = agents;
         return;
       } catch (error) {
@@ -399,7 +394,7 @@ export function createAppSelection() {
         requestId === agentsLoadRequestId &&
         snapshotVersion === agentsSnapshotVersion
       ) {
-        syncAgents(result.agents);
+        syncAgents(result.agents, result.complete === false);
         if (epoch === rosterEpoch) serverAgents = agents;
       }
     } catch (error) {
@@ -453,6 +448,9 @@ export function createAppSelection() {
     },
     get agentsLoaded() {
       return agentsLoaded;
+    },
+    get agentsIncomplete() {
+      return agentsIncomplete;
     },
     get agentsError() {
       return agentsError;

@@ -1,4 +1,4 @@
-import { firstChatAgent } from '../agentPlacement.js';
+import { reconcileChatAgent } from '../agentPlacement.js';
 import { identityAgentRename } from '../agentAddress.js';
 import { isTerminalRunEvent } from '../runEventTypes.js';
 import {
@@ -86,6 +86,8 @@ export function applyRunTokenUsage(session, runId, sequence, payload) {
 export function createChatState() {
   return {
     agents: [],
+    agentsIncomplete: false,
+    unlistedAgentSessions: [],
     selectedAgentId: '',
     sessions: {},
     loadingAgents: false,
@@ -117,30 +119,32 @@ export function createChatState() {
 export function setAgents(
   state,
   agents,
-  { preserveSessionSelection = false } = {},
+  {
+    preserveSessionSelection = false,
+    incomplete = state.agentsIncomplete,
+  } = {},
 ) {
   // A preserved selection keeps this Chat area's current Session per Agent,
   // including an empty one: the Agent then shows an unsaved draft.
-  const previous = new Map(
-    state.agents.map((agent) => [agent.id, agent.current_session_id ?? '']),
-  );
-  state.agents = (Array.isArray(agents) ? agents : []).map((agent) =>
-    preserveSessionSelection && previous.has(agent.id)
-      ? { ...agent, current_session_id: previous.get(agent.id) }
-      : agent,
-  );
-  if (!state.selectedAgentId && state.agents.length > 0) {
-    state.selectedAgentId = (
-      firstChatAgent(state.agents) ?? state.agents[0]
-    ).id;
+  const previous = new Map(state.unlistedAgentSessions);
+  if (preserveSessionSelection) {
+    for (const agent of state.agents)
+      previous.set(agent.id, agent.current_session_id ?? '');
   }
-  if (
-    state.selectedAgentId &&
-    !state.agents.some((agent) => agent.id === state.selectedAgentId)
-  ) {
-    state.selectedAgentId =
-      (firstChatAgent(state.agents) ?? state.agents[0])?.id ?? '';
-  }
+  state.agents = (Array.isArray(agents) ? agents : []).map((agent) => {
+    if (!previous.has(agent.id)) return agent;
+    const held = previous.get(agent.id);
+    previous.delete(agent.id);
+    return { ...agent, current_session_id: held };
+  });
+  // Keep only the area's pointers, never stale, selectable Agent rows.
+  state.unlistedAgentSessions = incomplete ? [...previous] : [];
+  state.agentsIncomplete = incomplete;
+  state.selectedAgentId = reconcileChatAgent(
+    state.agents,
+    state.selectedAgentId,
+    incomplete,
+  );
   return state.selectedAgentId;
 }
 
@@ -205,6 +209,10 @@ export function renameAgentInState(
     roster,
   );
   const renamed = [];
+  state.unlistedAgentSessions = state.unlistedAgentSessions.map(
+    ([id, session]) =>
+      rename.moves(id, session) ? [newAgentId, session] : [id, session],
+  );
   const oldRow = state.agents.find((agent) => agent.id === oldAgentId);
   if (rename.movesSelection(state.selectedAgentId, shown, state.agents)) {
     state.selectedAgentId = newAgentId;

@@ -200,6 +200,7 @@
   // The first roster arrived / a roster read is in flight. A read in flight
   // decides the shown Agent from the place when it lands.
   let agentsLoaded = $state(Boolean(remembered));
+  let agentsIncomplete = $state(remembered?.agentsIncomplete ?? false);
   let rosterLoading = $state(false);
   let agentOrderRevision = $state(remembered?.agentOrderRevision ?? 0);
   let isReordering = $state(false);
@@ -356,7 +357,9 @@
     const [target = ''] = navigation.place;
     return (
       [target.startsWith('~') ? '' : target, ...candidates].find(
-        (agentId) => agentId && agents.some((agent) => agent.id === agentId),
+        (agentId) =>
+          agentId &&
+          (agentsIncomplete || agents.some((agent) => agent.id === agentId)),
       ) ??
       agents[0]?.id ??
       ''
@@ -373,6 +376,7 @@
     if (boundProfile || !agentsLoaded) return;
     memory.write({
       agents,
+      agentsIncomplete,
       agentOrderRevision,
       availableModels: rememberedModels,
       availableConnections,
@@ -577,6 +581,7 @@
         return;
       }
       agents = Array.isArray(result?.agents) ? result.agents : [];
+      agentsIncomplete = result?.complete === false;
       agentOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
         : 0;
@@ -825,7 +830,7 @@
   }
 
   function notifyAgentsChanged() {
-    onAgentsChanged?.(agents);
+    onAgentsChanged?.(agents, agentsIncomplete);
   }
 
   function viewErrorMessage(error, fallback) {
@@ -871,6 +876,8 @@
         {:else}<p class="agents-view__list-state loading-delayed" role="status">
             {t('common.loading')}
           </p>{/if}
+      {:else if agentsIncomplete && selectedAgentId && !selectedAgent}
+        <Banner variant="error" role="alert">{t('agents.loadError')}</Banner>
       {:else if boundProfile && !selectedAgent}
         {#if loadError}
           <Banner variant="error" role="alert">{loadError}</Banner>

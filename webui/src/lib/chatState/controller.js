@@ -195,6 +195,7 @@ export function createChatController({
       }
       selectedAgentId = setAgents(chatState, result.agents, {
         preserveSessionSelection,
+        incomplete: result.complete === false,
       });
       onAgentsChanged(result.agents);
       if (selectedAgentId) {
@@ -210,7 +211,11 @@ export function createChatController({
       }
     }
     const loadInitialHistory = initialHistoryPending;
-    initialHistoryPending = false;
+    initialHistoryPending = Boolean(
+      chatState.agentsIncomplete &&
+      selectedAgentId &&
+      !selectedAgent(chatState),
+    );
     if (selectedAgentId && loadInitialHistory && shouldLoadCurrentHistory()) {
       await loadCurrentHistory();
     }
