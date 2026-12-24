@@ -149,6 +149,7 @@ class SessionRunPersistence:
             completion_reason=completion_reason,
             notification_policy=run.notification_policy() if run.notification_policy else None,
             contributes_to_activity=run.contributes_to_agent_activity,
+            approval_pending_at_cancel=run.approval_pending_at_cancel,
             cancelled_by_user=(
                 status == RunStatus.CANCELLED
                 and completion_reason not in {"shutdown", "update", "process_restart"}

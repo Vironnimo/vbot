@@ -351,9 +351,10 @@ def finish_run(
         "UPDATE runs SET work_id = COALESCE(?, work_id), status = ?, completed_at = ?, "
         "duration_ms = ?, timing_started_at = ?, timing_extra_json = ?, iteration_count = ?, "
         "completion_reason = ?, end_entry_key = ?, "
-        # A Run waiting for approval when shutdown arrived must not auto-resume.
+        # A live cancellation knows about all requests, including those whose
+        # wait records were already cleared by cancellation cleanup.
         "auto_resume_checked = CASE WHEN ? IN ('shutdown', 'update') "
-        "AND approval_wait_json IS NOT NULL THEN 1 ELSE auto_resume_checked END, "
+        "AND COALESCE(?, approval_wait_json IS NOT NULL) THEN 1 ELSE auto_resume_checked END, "
         # Only a restart leaves the request it waited for: nobody answered it.
         "approval_wait_json = CASE WHEN ? = 'process_restart' THEN approval_wait_json END "
         "WHERE run_key = ?",
@@ -368,6 +369,7 @@ def finish_run(
             completion.completion_reason,
             entry_key,
             completion.completion_reason,
+            completion.approval_pending_at_cancel,
             completion.completion_reason,
             run_key,
         ),

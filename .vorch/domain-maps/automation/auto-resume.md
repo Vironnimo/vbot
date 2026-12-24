@@ -10,7 +10,7 @@ When enabled, a host-stopped Run qualifies when all hold:
 - Live Session, non-inherited, latest own Run of the Session, no newer conversation entry after it, and no queued durable Accessor input waiting in that Session.
 - Run kind in `user`, `channel`, `cron`, `subagent`, `system`, `session_message`, excluding system bootstrap Runs (`work_id` starting with `boot_work_`), Extension-owned Runs (`run_execution_owners`) and temporary Session bindings.
 - A `user` Run has its own non-superseded User entry after recovery. Manual Compaction has none, even when the Session has earlier User messages.
-- Not waiting on an approval (`approval_wait_json IS NULL`; clean `shutdown`/`update` marks approval-waiting Runs `auto_resume_checked = 1` at `finish_run`).
+- No outstanding approval. On clean shutdown or update, `Run.request_cancel` checks every live request before cancelling its waiters. If any still needs an answer, `finish_run` sets `auto_resume_checked = 1` even if cleanup cleared the stored wait. Crash recovery uses `approval_wait_json` (`sessions/runs.md`).
 - Did not already persist a complete non-interrupted Assistant answer without Tool Calls.
 - Stopped within `AUTO_RESUME_MAX_AGE_SECONDS` (30 minutes), measured from `completed_at` for `shutdown`/`update` and from `runs.pre_recovery_activity_at` (stored with interruption using the last activity before recovery, so another restart before selection keeps the same age) for `process_restart`.
 - Crash-loop guard: if the interrupted Run was itself started by Auto-Resume (`auto_resume_of IS NOT NULL`), it must have completed at least one Model step (`iteration_count > 0` or a non-interrupted non-programmatic Assistant entry).
