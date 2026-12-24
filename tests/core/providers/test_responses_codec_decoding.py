@@ -1430,6 +1430,37 @@ def test_reasoning_backfill_keeps_repeated_sections_and_suffixes_by_item(item_do
     assert fields.reasoning_summary == ["Need docs", "Need docs"]
 
 
+@pytest.mark.parametrize("runaway", [False, True])
+def test_endless_reasoning_items_without_output_end_the_response(runaway: bool) -> None:
+    call = _function_call("call_1", "bash", "{}", id="fc_1", status="completed")
+    lines = [sse_event("response.output_item.done", {"output_index": 0, "item": call})]
+    ids = [f"rs_{index}" for index in range(1, 1_000 if runaway else 61)]
+    for index, item_id in enumerate(ids, start=1):
+        item = {"type": "reasoning", "id": item_id, "summary": [], "encrypted_content": item_id}
+        lines.append(sse_event("response.output_item.done", {"output_index": index, "item": item}))
+    lines += [sse_event("response.output_text.delta", {"delta": "Done"}), _completed({})]
+    accumulator = StreamingAccumulator()
+    failure = None
+
+    try:
+        for delta in iter_responses_sse_deltas_with_state(lines, ResponsesStreamState()):
+            accumulator.add_delta(delta)
+    except ProviderError as error:
+        failure = error
+
+    fields = accumulator.finalize_assistant_fields()
+    assert fields.tool_calls == [{"id": "call_1", "name": "bash", "arguments": {}}]
+    assert fields.reasoning_meta is not None
+    kept = [item["id"] for item in fields.reasoning_meta["reasoning_items"]]
+    if runaway:
+        # Chat's recovery takes over, and the runaway part does not reach the Context.
+        assert failure is not None and failure.retryable
+        assert kept == ids[: len(kept)] and len(kept) < 50
+    else:
+        assert failure is None and fields.content == "Done"
+        assert kept == ids
+
+
 def test_stream_tool_call_accumulates_into_a_valid_chat_tool_call() -> None:
     lines = [
         _added(

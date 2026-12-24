@@ -59,6 +59,13 @@ from core.providers.http import (
 from core.providers.reasoning import merge_reasoning_meta
 from core.utils.http_status import parse_rate_limit_retry_after, parse_retry_after
 
+# A runaway Model can emit Reasoning items without readable text or other output for
+# as long as the response lasts: one response reached 5,594 of them in 14 minutes, and
+# replaying them overflowed the Context for good (seen 2026-12-24). Ordinary responses had
+# at most 17 Reasoning items in total.
+_SILENT_REASONING_ITEMS_KEPT = 20
+_SILENT_REASONING_ITEMS_LIMIT = 100
+
 
 @dataclass
 class _ReasoningPart:
@@ -158,6 +165,10 @@ class ResponsesStreamState:
     usage: dict[str, Any] | None = None
     completed_response: dict[str, Any] | None = None
     output_missing_text: bool = False
+    # Completed Reasoning items since the last readable text or other output, and
+    # the metadata of those beyond the kept ones until such output follows.
+    silent_reasoning_items: int = 0
+    held_reasoning_meta: list[dict[str, Any]] = field(default_factory=list)
 
     def normalized_response(self) -> dict[str, Any]:
         """Return canonical assistant fields accumulated across the SSE stream."""
@@ -282,10 +293,37 @@ def normalize_responses_stream_event(
     """Normalize one parsed Responses stream event.
 
     Unknown event names are ignored so Copilot can add new non-critical events
-    without leaking raw provider chunks to the chat layer.
+    without leaking raw provider chunks to the chat layer. A response that keeps
+    emitting Reasoning items without text or other output ends with a retryable error.
     """
 
     event_type = _event_type(event_name, event_data)
+    deltas = _stream_event_deltas(event_type, event_data, state)
+    if any(delta["type"] != "reasoning_meta" for delta in deltas):
+        held, state.held_reasoning_meta = state.held_reasoning_meta, []
+        state.silent_reasoning_items = 0
+        return [*held, *deltas]
+    hold = state.silent_reasoning_items >= _SILENT_REASONING_ITEMS_KEPT
+    if deltas and event_type == "response.output_item.done":
+        state.silent_reasoning_items += 1
+        if state.silent_reasoning_items >= _SILENT_REASONING_ITEMS_LIMIT:
+            raise ProviderError(
+                f"The Model produced {_SILENT_REASONING_ITEMS_LIMIT} Reasoning items in a row "
+                "without any output.",
+                retryable=True,
+            )
+    if deltas and hold:
+        # Chat keeps the Reasoning it received when Tool Calls already ran.
+        state.held_reasoning_meta.extend(deltas)
+        return [{"type": "model_progress"}]
+    return deltas
+
+
+def _stream_event_deltas(
+    event_type: str,
+    event_data: Mapping[str, Any],
+    state: ResponsesStreamState,
+) -> list[dict[str, Any]]:
     if event_type in {"codex.response.metadata", "response.metadata"}:
         headers = event_data.get("headers")
         if state.on_metadata_headers is not None and isinstance(headers, Mapping):
