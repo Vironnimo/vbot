@@ -27,7 +27,7 @@ function exactOptionNumber(value, source) {
 }
 
 export function parseNumberFieldValue(text, badInput) {
-  if (!badInput && text === '') return { value: '', error: '' };
+  if (!badInput && text === '') return { value: undefined, error: '' };
   const value = Number(text);
   return !badInput && exactOptionNumber(value, text)
     ? { value, error: '' }
