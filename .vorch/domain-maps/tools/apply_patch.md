@@ -196,7 +196,9 @@ Every parsed source and destination is preflighted together before the first ope
   or `MemoryError` instead says the change was applied but its syntax check could
   not finish; the completed write remains a successful Tool Result.
   JSON checks reject bare NaN and infinities and locate errors on the same LF,
-  CRLF or CR lines as `read`. YAML checks consume the entire document stream.
+  CRLF or CR lines as `read`. YAML checks compose every document in the stream
+  without invoking application tag constructors. Local tags are not syntax errors.
+  The standard timestamp scalar retains its calendar check.
   Python checks compile the written bytes without executing them.
   Python files whose first Python 3 parse error is syntax only Python 2 has
   (`print` or `exec` statements, backticks, `<>`, `0777`, `10L`, `ur''`,
