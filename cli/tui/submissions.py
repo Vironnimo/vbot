@@ -356,8 +356,21 @@ class SubmissionController:
             if self.app.conversation is not view:
                 return
             if choice == "review":
+                detail = pretty(original)
+                new_session = original_request.get("new_session")
+                if (
+                    isinstance(new_session, dict)
+                    and "@" not in original_request.get("agent_id", "")
+                    and not new_session.get("ssh_directory")
+                ):
+                    # The summary omits nulls. In this request an explicit null
+                    # selects the Workspace, distinct from inheriting the default.
+                    if "working_project_id" not in new_session:
+                        detail = f"Working Project: Agent default\n\n{detail}"
+                    elif new_session["working_project_id"] is None:
+                        detail = f"Working Project: Workspace (no Project)\n\n{detail}"
                 await self.app.push_screen_wait(
-                    TextDialog("Submission with unknown outcome", pretty(original), read_only=True)
+                    TextDialog("Submission with unknown outcome", detail, read_only=True)
                 )
                 return
             if choice == "retry":

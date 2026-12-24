@@ -71,6 +71,30 @@ def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(
 
 
 @pytest.mark.asyncio
+async def test_review_distinguishes_workspace_from_the_agent_default_without_replaying() -> None:
+    server = Server()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        for selected, project, expected in (
+            (False, None, "Agent default"),
+            (True, None, "Workspace"),
+            (True, "blue", "blue"),
+        ):
+            view = Conversation("main", project=project, project_selected=selected, uncertain=True)
+            request = view.submission("Review me")
+            view.uncertain_submission = {"request": copy.deepcopy(request), "text": "Review me"}
+            await app.navigation.open(view)
+            await pilot.press("ctrl+s", "down", "enter")
+            await pilot.pause()
+            review = app.screen.query_one("#text", TextArea)
+            assert review.read_only and expected in review.text and "Review me" in review.text
+            await pilot.press("escape")
+            assert view.uncertain_submission["request"] == request and view.uncertain
+        assert not any(method == "chat.stream" for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
 async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() -> None:
     class ReplacingServer(Server):
         generation = "original"
