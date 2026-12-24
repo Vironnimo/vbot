@@ -1130,15 +1130,20 @@ def _status_text(goal: dict[str, Any] | None) -> str:
     if goal is None:
         return "This session has no goal. Set one with /goal <objective>."
     status = goal["status"]
+    blocker = ""
     if status == "paused":
         reason = _PAUSE_STATUS_REASONS.get(str(goal.get("pause_reason")), "")
         label = f"paused ({reason})" if reason else "paused"
     elif status == "blocked":
         label = "blocked, waiting for your reply"
+        blocked_reason = goal.get("blocked_reason")
+        if isinstance(blocked_reason, str) and blocked_reason.strip():
+            blocker = f"Blocked by: {blocked_reason.strip()}\n"
     else:
         label = status
     return (
         f"Goal ({label}): {goal['objective']}\n"
+        f"{blocker}"
         f"Automatic turns: {goal.get('turns', 0)} of "
         f"{goal.get('max_turns', DEFAULT_GOAL_TURN_LIMIT)}."
     )

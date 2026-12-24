@@ -474,8 +474,10 @@ class SubAgentCoordinator:
     ) -> JsonObject:
         return await self._tree.work_snapshot(address, include_entries=include_entries)
 
-    async def subagents(self, caller: SessionAddress) -> list[SubAgentState]:
-        return await self._tree.subagents(caller)
+    async def subagents(
+        self, caller: SessionAddress, *, strict: bool = False
+    ) -> list[SubAgentState]:
+        return await self._tree.subagents(caller, strict=strict)
 
     async def running_work(self, subagent: SubAgentState) -> list[str]:
         return await self._tree.running_work(subagent)

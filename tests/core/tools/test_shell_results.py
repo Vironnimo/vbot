@@ -766,7 +766,9 @@ class _Tree:
     def __init__(self, *subagents: SubAgentState) -> None:
         self.items = list(subagents)
 
-    async def subagents(self, caller: SessionAddress) -> list[SubAgentState]:
+    async def subagents(
+        self, caller: SessionAddress, *, strict: bool = False
+    ) -> list[SubAgentState]:
         return self.items
 
     async def running_work(self, subagent: SubAgentState) -> list[str]:

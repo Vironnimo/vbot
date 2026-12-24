@@ -258,6 +258,34 @@ def test_list_skips_invalid_agent_without_hiding_valid_agents(
     assert caplog.records
 
 
+@pytest.mark.parametrize("damage", [b"{", b'{"format_version": 1, "id": 3}'])
+def test_roster_preserves_an_invalid_members_slot_until_repair(
+    store: AgentStore, damage: bytes
+) -> None:
+    for agent_id in ("gamma", "alpha", "beta"):
+        store.create(agent_id)
+    roster = store.personal_roster()
+    config = agent_path(store, "alpha")
+    original = config.read_bytes()
+    config.write_bytes(damage)
+
+    partial = store.personal_roster()
+    assert [agent.id for agent in partial.agents] == ["gamma", "beta"]
+    assert not partial.complete
+    with pytest.raises(AgentError):
+        store.reorder(["beta", "gamma"], expected_revision=partial.order_revision)
+
+    config.write_bytes(original)
+    repaired = store.personal_roster()
+    assert repaired.complete and repaired.order_revision == roster.order_revision
+    assert [agent.id for agent in repaired.agents] == ["gamma", "alpha", "beta"]
+
+    config.unlink()
+    removed = store.personal_roster()
+    assert removed.complete and removed.order_revision == roster.order_revision + 1
+    assert [agent.id for agent in removed.agents] == ["gamma", "beta"]
+
+
 def test_ensure_bootstrap_avoids_invalid_main_directory(store: AgentStore) -> None:
     invalid_dir = store.data_dir / "agents" / "main"
     invalid_dir.mkdir(parents=True)

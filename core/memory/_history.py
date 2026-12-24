@@ -435,12 +435,25 @@ class MemoryHistory:
 def state_at(
     revisions: Iterable[MemoryRevision], revision_id: int | None
 ) -> dict[MemoryScope, list[str]]:
-    """Replay *revisions* up to and including *revision_id* (all when ``None``)."""
+    """Replay to a verified historical state, or the file-synced state for ``None``."""
     log = _Log(signature=None)
+    latest: dict[MemoryScope, MemoryRevision] = {}
     for revision in revisions:
         _advance(log, revision)
+        latest[revision.scope] = revision
         if revision.id == revision_id:
             break
+    # Only the final state of each scope matters: a later complete revision
+    # can establish it again even when an earlier delta was lost.
+    if revision_id is not None:
+        for scope, last in latest.items():
+            if log.hashes[scope] != last.state:
+                from core.memory.memory import MemoryError
+
+                raise MemoryError(
+                    f"Memory history is incomplete at revision {revision_id}: "
+                    f"cannot verify {scope} Memory from revision {last.id}."
+                )
     return {scope: list(log.states.get(scope, [])) for scope in ("agent", "user", "project")}
 
 

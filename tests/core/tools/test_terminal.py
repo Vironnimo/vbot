@@ -696,7 +696,9 @@ class _SubAgents:
         self.answers_user = set(answers_user)
         self.callers: list[SessionAddress] = []
 
-    async def subagents(self, caller: SessionAddress) -> list[SubAgentState]:
+    async def subagents(
+        self, caller: SessionAddress, *, strict: bool = False
+    ) -> list[SubAgentState]:
         self.callers.append(caller)
         return [
             SubAgentState(

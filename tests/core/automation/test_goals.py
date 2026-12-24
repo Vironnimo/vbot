@@ -294,6 +294,24 @@ async def test_the_kernel_pauses_an_automatic_turn_that_cannot_go_on(
     )
 
 
+@pytest.mark.parametrize("reason", ["Choose Tuesday or Friday", "Provide the room number", None])
+async def test_goal_status_only_shows_the_current_blocker(
+    harness: _Harness, reason: str | None
+) -> None:
+    goal: dict[str, Any] = {"objective": "Prepare meeting", "turns": 3, "max_turns": 30}
+    if reason is not None:
+        goal["blocked_reason"] = reason
+    for status in ("blocked", "active", "paused", "complete"):
+        goal["status"] = status
+        harness.sessions.set_metadata(_ADDRESS, {SESSION_GOAL_META_KEY: goal})
+        text = await harness.command(None)
+        assert goal["objective"] in text
+        if reason is not None:
+            assert (reason in text) == (status == "blocked")
+        else:
+            assert "None" not in text
+
+
 async def test_a_user_reply_reactivates_a_blocked_goal_but_background_results_do_not(
     harness: _Harness,
 ) -> None:

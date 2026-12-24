@@ -84,7 +84,9 @@ class FakeSubAgents:
         self.running: list[str] = []
         self.stopped: list[str] = []
 
-    async def subagents(self, caller: SessionAddress) -> Sequence[SubAgentState]:
+    async def subagents(
+        self, caller: SessionAddress, *, strict: bool = False
+    ) -> Sequence[SubAgentState]:
         if caller == CHILD and self.grandchild:
             return [dataclasses.replace(self.grandchild, parent_id=None)]
         if caller != OWNER:

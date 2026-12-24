@@ -1269,7 +1269,7 @@ async def test_send_reaches_only_direct_subagents(harness: SubAgentHarness) -> N
 
 
 async def test_background_tasks_lists_and_checks_the_whole_tree(
-    harness: SubAgentHarness, commands: CommandHarness
+    harness: SubAgentHarness, commands: CommandHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     outer = await harness.spawn("outer")
     await harness.settle()
@@ -1277,6 +1277,23 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
     harness.loop.hold("inner")
     inner = await harness.spawn("inner", session=outer_session)
     tests = await _background_command(commands, outer_session, "Run the tests")
+
+    with monkeypatch.context() as patch:
+        snapshot = _store_queries._subagent_link_snapshot
+
+        def unreadable_parent(row: sqlite3.Row) -> SubagentLinkSnapshot:
+            if row["session_id"] == outer_session.session_id:
+                raise DatabaseUnavailableError("unavailable metadata")
+            return snapshot(row)
+
+        patch.setattr(_store_queries, "_subagent_link_snapshot", unreadable_parent)
+        for request in (
+            {"action": "list"},
+            {"action": "status", "id": inner["id"]},
+            {"action": "stop", "id": tests},
+        ):
+            result = await harness.background_tasks(request)
+            assert result["error"]["code"] == "task_unavailable"
 
     listed = await harness.background_tasks({"action": "list"})
     checked = await harness.background_tasks({"action": "status", "id": outer["id"]})
@@ -1303,6 +1320,12 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
     assert deeper["data"]["next"].startswith(
         f"The Sub-Agent is working for your Sub-Agent {outer['id']}"
     )
+
+    own = await _background_command(commands, harness.parent, "Serve files")
+    with monkeypatch.context() as patch:
+        patch.setattr(_store_queries, "_subagent_link_snapshot", unreadable_parent)
+        checked = await harness.background_tasks({"action": "status", "id": own})
+        assert checked["data"]["command_id"] == own
 
     # A Sub-Agent whose Run stopped on shutdown shows that outcome from durable history.
     harness.loop.hold("cut-off")
