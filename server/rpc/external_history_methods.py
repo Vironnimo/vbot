@@ -83,7 +83,11 @@ async def _import_session(state: Any, params: dict[str, Any]) -> dict[str, Any]:
     )
     try:
         session = await _WORKERS.run(
-            ExternalHistory().read, source, identity, path=_optional_string(params, "path")
+            ExternalHistory().read,
+            source,
+            identity,
+            path=_optional_string(params, "path"),
+            for_import=True,
         )
         messages, provenance = await _WORKERS.run(
             lambda: (session.messages(), import_metadata(session))

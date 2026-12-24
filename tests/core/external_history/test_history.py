@@ -705,6 +705,9 @@ def test_directory_session_lookup_isolates_malformed_exports_and_rejects_duplica
     session = reader.read("opencode", "wanted", path=str(tmp_path))
     assert session.entries[0].content == "available"
     assert session.warnings == page["warnings"]
+    with pytest.raises(ExternalHistoryError) as missing:
+        reader.read("opencode", "missing", path=str(tmp_path))
+    assert unreadable.as_posix() in str(missing.value)
 
     read_records = transcript_files.read_records
 

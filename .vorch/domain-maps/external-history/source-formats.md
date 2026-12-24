@@ -8,6 +8,8 @@ What each reader accepts from Codex, Claude Code, OpenCode, Hermes and OpenClaw,
 
 ## Formats and limits
 
+Import by directory requires a complete scan. A preview can show the only readable match with warnings; importing it requires selecting its exact file or resolving the scan failures. A failed lookup with no readable matches reports the scan problem rather than claiming absence.
+
 Claude Code projects whose directory name ends in `-vbot-` plus 32 lowercase hexadecimal digits and which contain a regular `.vbot-lease` file belong to the Claude Agent Provider's temporary Session cache. Claude Code discovery skips these directories for both Sessions and Memory. Explicit paths into these projects are also excluded.
 
 JSONL readers cover Codex rollout response items, Claude conversation envelopes and OpenClaw transcript events. Codex message events and response items collapse in pairs only within a turn, without intervening activity or conflicting phases. A token count alone does not split a pair. Matching uses authored text and any image URLs supplied by the event. The original response item retains attachments in order. JSON exports cover role/content conversations and both OpenCode wrapped info/parts and typed messages. SQLite readers open with `mode=ro`, `query_only` and a read transaction: Hermes sessions/messages with active/compacted display selection and generation order; OpenCode session/message/part and session_v2/session_message/session_part; OpenClaw session_windows/transcript_events with its active-event projection. OpenClaw lists and reads use the same session_id even when the source also stores an internal row id.
