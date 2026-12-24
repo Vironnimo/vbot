@@ -41,6 +41,7 @@ from core.model_tasks.speech_local import (
     LocalSpeechExecutor,
     LocalSpeechSetup,
 )
+from core.model_tasks.speech_loudness import SpeechPlaybackLevels, normalize_recording
 from core.model_tasks.speech_playback import SpeechPlaybackStore
 from core.model_tasks.speech_types import (
     SpeechAudioCallback,
@@ -504,14 +505,15 @@ class SpeechService:
         if not normalized_text:
             raise SpeechConfigurationError("Text to synthesize must not be empty")
 
+        playback = SpeechPlaybackLevels(on_audio) if on_audio is not None else None
+
         async def execute(attempt: TaskAttempt) -> SpeechSynthesisResult:
             _binding, options, target_ref = attempt.binding, attempt.options, attempt.target
 
             async def deliver_audio(chunk: SpeechAudioChunk) -> None:
-                if chunk.audio:
+                if chunk.audio and playback is not None:
                     attempt.seal()
-                if on_audio is not None:
-                    await on_audio(chunk)
+                    await playback.deliver(chunk)
 
             callback = deliver_audio if on_audio is not None else None
 
@@ -572,7 +574,19 @@ class SpeechService:
                 _LOGGER.error("Speech synthesis failed", exc_info=True)
                 raise SpeechExecutionError(str(exc)) from exc
 
-        return await self._resolver.execute(TASK_TEXT_TO_SPEECH, execute)
+        result = await self._resolver.execute(TASK_TEXT_TO_SPEECH, execute)
+        if playback is not None:
+            try:
+                await playback.finish()
+            except Exception as exc:
+                # A short reply can reach the consumer for the first time here.
+                # Synthesis has succeeded and must never be retried for this.
+                _LOGGER.warning(
+                    "Speech playback failed after synthesis (error=%s)", type(exc).__name__
+                )
+                raise SpeechExecutionError("Could not finish speech playback") from exc
+        audio_format = _extension_for_audio(result.media_type, result.format)
+        return replace(result, audio=await normalize_recording(result.audio, audio_format))
 
     async def synthesize_artifact(
         self,
@@ -630,7 +644,7 @@ def _extension_for_audio(media_type: str, fallback_format: str) -> str:
         return "aac"
     if media_type_lower == "audio/flac":
         return "flac"
-    if media_type_lower == "audio/opus":
+    if media_type_lower in {"audio/opus", "audio/ogg"}:
         return "opus"
     if media_type_lower == "audio/pcm":
         return "pcm"

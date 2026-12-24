@@ -933,12 +933,14 @@ async def test_synthesis_falls_back_only_before_delivering_audio(tmp_path, deliv
     )
     executor = LocalSpeechExecutor(engines=[])
     calls, chunks = [], []
+    # Enough PCM to start playback before the first engine fails.
+    lead_in = bytes(24_000)
 
     async def synthesize(local_id, text, *, options, progress=None, on_audio=None):
         calls.append((local_id, options["voice"]))
         if local_id == "primary":
             if delivered:
-                await on_audio(SpeechAudioChunk(b"\0\0", 24000))
+                await on_audio(SpeechAudioChunk(lead_in, 24000))
             raise LocalSpeechExecutionError("engine failed")
         await on_audio(SpeechAudioChunk(b"\1\0", 24000))
         return SpeechSynthesisResult(b"audio", "audio/wav", "wav")
@@ -956,7 +958,7 @@ async def test_synthesis_falls_back_only_before_delivering_audio(tmp_path, deliv
             with pytest.raises(SpeechExecutionError):
                 await service.synthesize("hello", on_audio=on_audio)
             assert calls == [("primary", "primary")]
-            assert chunks == [b"\0\0"]
+            assert chunks and not any(b"".join(chunks))
         else:
             assert (await service.synthesize("hello", on_audio=on_audio)).audio == b"audio"
             assert calls == [("primary", "primary"), ("backup", "backup")]

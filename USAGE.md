@@ -1153,6 +1153,13 @@ The pretrained Models are [Qwen3-ASR-1.7B-hf](https://huggingface.co/Qwen/Qwen3-
 (CC-BY-4.0), and [NVIDIA Nemotron 3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b)
 (OpenMDW-1.1). See [Third-party notices](THIRD_PARTY_NOTICES.md#local-speech-models).
 
+### Speech output volume
+
+vBot automatically adjusts new speech from local models and Providers toward
+the same listening level. The adjustment applies to the first playback in Chat,
+voice previews and downloaded recordings. The volume slider still controls
+playback. Previously generated recordings keep their original levels.
+
 ### Local speech synthesis
 
 In **Settings → Voice → Speech models → Text to speech**, search

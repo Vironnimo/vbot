@@ -12,7 +12,7 @@ This domain owns speech wire payloads and runtime artifacts; it does not own tas
 
 - `SpeechService.transcribe(audio, filename, media_type) -> SpeechTranscriptionResult` - validates non-empty bytes and the configured input-size limit, resolves the `speech_to_text` binding, and prepares audio for that target (Transcription input below). Besides the server transcribe endpoint, the chat layer's `ContentBlockResolver` uses this as its transcriber for incoming audio attachments before the user message persists (see `chat/request-building.md` -> Content Blocks).
 - Runtime injects the Debug-owned speech recorder into this admission boundary. When Debug is enabled it captures the original input before conversion, then the transcript/error, independently of local or Provider execution. Background storage, retention and inspection are owned by `debug/speech-recordings.md`; diagnostics never alter speech outcomes.
-- `SpeechService.synthesize(text) -> SpeechSynthesisResult` - trims and validates text, executes the `text_to_speech` chain, then returns raw synthesized audio. `transcribe` also executes its chain; input preparation uses each candidate target and the original recording. Recovery is shared (`model_tasks.md` -> Execution recovery).
+- `SpeechService.synthesize(text) -> SpeechSynthesisResult` - trims and validates text, executes the `text_to_speech` chain, then levels the returned recording (Synthesis loudness below). Both speech tasks use the shared recovery rules in `model_tasks/fallbacks.md`. Transcription prepares the original recording separately for each candidate.
 - `SpeechService.synthesize_artifact(text) -> SpeechArtifact` - calls `synthesize()` and persists one runtime artifact under the Runtime-injected canonical path `<data_dir>/artifacts/speech/`. Recognized response media types take precedence over the requested file format. Both `audio/wav` and `audio/x-wav` produce `.wav`.
 - Both synthesis methods accept an optional async `on_audio(SpeechAudioChunk)` callback. Chunks contain mono PCM16 little-endian `audio` bytes and `sample_rate_hz`; they arrive before the complete result and do not replace the final result/artifact. Playback consumers own presentation and cancellation.
 - `SpeechService.get_artifact(artifact_id) -> SpeechArtifact` - accepts bounded safe opaque IDs, reads the sidecar, recomputes `file_path`, and verifies the audio blob exists.
@@ -38,7 +38,7 @@ OpenRouter and Google transcription label `audio/wav`, `audio/x-wav` and `audio/
 
 On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Text media types return the transcript directly, regardless of type casing or parameters.
 
-`SpeechSynthesisResult` contains raw audio bytes, media type, response format, and optional generation id.
+`SpeechSynthesisResult` contains audio bytes, media type, response format, and optional generation id.
 
 Artifact writes settle before cancellation. Independent destinations have their own `task-artifacts` capacity and checks for a concrete path run after its admission.
 
@@ -373,6 +373,24 @@ that directory instead of probing a nested Hub cache. Native Chatterbox watermar
 SDK calls, playable WAV chunks, process boundaries, ending a child that stops answering,
 setup isolation, sizes sharing an environment with their own Models, and availability.
 
+## Synthesis loudness
+
+`SpeechService` applies `speech_loudness.py` to both local and Provider output.
+Early mono playback and the complete recording use the same running EBU R128
+measurement on workers. The meter starts after 400 ms of audio (500 ms if
+100 ms is a fractional sample count). Shorter replies repeat for measurement
+only. The target is -16 LUFS for stereo playback
+(including dual mono), with at most 18 dB of gain and an oversampled limiter
+at -2 dB before encoding. The first incoming PCM seals the attempt even while
+the meter buffers it. Failure while delivering the last buffered samples raises
+a non-retryable `SpeechExecutionError` outside the fallback chain.
+
+Recording processing runs after the fallback chain, before the ordinary HTTP
+response or artifact write. It preserves the selected WAV, MP3, FLAC, Ogg Opus
+or AAC format and channel count for mono and stereo. A recording the service
+cannot process keeps its original bytes without repeating synthesis. Reading
+an existing artifact applies no processing. Coverage: `test_speech_loudness.py`.
+
 ## Provider Wire Behavior
 
 Provider-backed speech execution does not call the chat provider adapters. `ProviderSpeechClient` subclasses `core.providers.task_client.ProviderTaskClient`, which owns the shared plumbing (constructor tuple, `from_runtime` target resolution, auth headers, POST/classify/parse cycle, retry policy - see `providers/request-policy.md` -> Provider-backed task clients); `core/model_tasks/speech_providers.py` owns only the speech payload shapes and response parsing.
@@ -491,7 +509,7 @@ decoded SSE audio chunks) through
 `ProviderTaskClient.post_and_parse(consume=...)`; endpoint payloads, authentication, Usage and retry
 policy stay shared. `speech_audio.py` demuxes the selected format with PyAV on a
 worker scoped to that playback, feeds the callback mono PCM16 at the source sample rate, and retains the
-original encoded bytes for the final artifact. Its input pipe is bounded to
+original encoded bytes for the service to level. Its input pipe is bounded to
 256 KiB; encoded and decoded audio are each bounded to 64 MiB. Cancellation
 closes the pipe/callback and joins that decoder. Spool reads, writes and cleanup also share a worker only within their playback. A transport or decoding failure
 never creates an artifact or automatically repeats a billed synthesis.
