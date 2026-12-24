@@ -507,6 +507,80 @@ describe('PathField', () => {
   });
 
   it.each(['file', 'directory'])(
+    'uses the server separator for the first pasted POSIX %s completion',
+    async (mode) => {
+      const entry = mode === 'file' ? file : dir;
+      const listDirectory = fakeServer(
+        {
+          places: { entries: [dir('/')] },
+          '/work': { entries: [entry('ab\\plan')] },
+          // The wrongly split folder may be absent or contain a tempting match.
+          '/work/ab':
+            mode === 'file'
+              ? { entries: [file('plan')] }
+              : listingFailure('not_found'),
+          '/work/ab\\plan': { entries: [] },
+        },
+        '/',
+      );
+      const onSelect = vi.fn();
+      const input = render({ mode, listDirectory, onSelect });
+      input.focus();
+      type(input, '/work/ab\\pl');
+      await settle();
+      expect(listDirectory.mock.calls.map(([params]) => params.path)).toEqual([
+        null,
+        '/work',
+      ]);
+      expect(suggestions()).toEqual([
+        mode === 'file' ? 'ab\\plan' : 'ab\\plan/',
+      ]);
+      expect(listDirectory).toHaveBeenLastCalledWith({
+        path: '/work',
+        prefix: 'ab\\pl',
+        include_files: mode === 'file',
+      });
+      if (mode === 'file') press(input, 'Tab');
+      else document.querySelector('.path-field__option').click();
+      await settle();
+      if (mode === 'file')
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('/work/ab\\plan');
+      else
+        expect(listDirectory).toHaveBeenLastCalledWith({
+          path: '/work/ab\\plan',
+          include_files: false,
+        });
+      input.blur();
+      flushSync();
+      expect(props.value).toBe('/work/ab\\plan');
+    },
+  );
+
+  it('uses the current relative Windows path when a pending separator read settles', async () => {
+    const places = Promise.withResolvers();
+    const listDirectory = fakeServer({
+      docs: { entries: [file('plan')] },
+    }).mockReturnValueOnce(places.promise);
+    const input = render({ root: 'C:/work', mode: 'file', listDirectory });
+    input.focus();
+    type(input, 'old\\pl');
+    await settle();
+    type(input, 'docs\\pl');
+    await settle();
+    places.resolve({ separator: '\\', entries: [] });
+    await settle();
+    expect(listDirectory).toHaveBeenCalledTimes(2);
+    expect(listDirectory).toHaveBeenLastCalledWith({
+      root: 'C:/work',
+      path: 'docs',
+      prefix: 'pl',
+      include_files: true,
+    });
+    press(input, 'Tab');
+    expect(props.value).toBe('docs\\plan');
+  });
+
+  it.each(['file', 'directory'])(
     'preserves a POSIX %s ending in literal backslashes on confirmation and blur',
     async (mode) => {
       const entry = mode === 'file' ? file : dir;

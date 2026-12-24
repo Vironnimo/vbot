@@ -52,6 +52,16 @@ export function splitTypedPath(text, nativeSeparator) {
   return { parent: value.slice(0, index + 1), prefix: value.slice(index + 1) };
 }
 
+/** A drive path already identifies Windows. Otherwise a backslash might
+ * name a POSIX character, even at the start of a root-relative name. */
+export function needsServerSeparator(text, root) {
+  return (
+    typeof text === 'string' &&
+    text.includes('\\') &&
+    (Boolean(root) || !DRIVE_PREFIX.test(text))
+  );
+}
+
 /**
  * An absolute typed path in the server's listing form: forward slashes, no
  * repeated or trailing separator except on a root (`/`, `C:/`).
