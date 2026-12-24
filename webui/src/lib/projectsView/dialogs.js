@@ -189,14 +189,16 @@ export function createProjectDialogs({
       flushPendingProjects();
       return;
     }
+    // Opening a second confirmation resets both choices while this runs.
+    const { copyRootedAgentIdentityFiles, removePermanently } = state;
     state.removingProjectId = project.project_id;
     state.statusMessage = '';
     state.listError = '';
     state.editError = '';
     try {
       const result = await operations.removeProject(project.project_id, {
-        copyRootedAgentIdentityFiles: state.copyRootedAgentIdentityFiles,
-        permanent: state.removePermanently,
+        copyRootedAgentIdentityFiles,
+        permanent: removePermanently,
       });
       if (!isActive()) {
         return;
@@ -209,10 +211,10 @@ export function createProjectDialogs({
       const affectedCount = Array.isArray(result?.affected_agent_ids)
         ? result.affected_agent_ids.length
         : 0;
-      const copyState = state.copyRootedAgentIdentityFiles
+      const copyState = copyRootedAgentIdentityFiles
         ? t('projects.remove.filesCopied')
         : t('projects.remove.filesNotCopied');
-      const removed = !state.removePermanently
+      const removed = !removePermanently
         ? t('projects.remove.archived')
         : permanentDeleteNotice(result, t('projects.remove.deletedPermanently'))
             .text;
