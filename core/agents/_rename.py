@@ -139,6 +139,8 @@ class AgentRenames:
             )
             if references:
                 raise AgentReferencedError(new_agent_id, references)
+            # Refuse before removing grants or repairing the current Session.
+            self._owner._roster._load_agent_order(strict=True)
             # Before the record, outside every rename direction: an interruption
             # leaves only fewer leftovers, and no revert brings them back.
             leftover_policy_agent_ids = self._owner._remove_from_allow_lists(new_agent_id)
@@ -174,7 +176,7 @@ class AgentRenames:
             )
 
     def revert_rename(self, rename: AgentRename) -> AgentRename:
-        """Reverse the pending ``rename`` and apply its Agent-owned half back.
+        """Start or resume the pending ``rename``'s rollback.
 
         Returns the reversed record, which stays pending until the caller has
         retargeted the other domains' references back and calls
@@ -183,10 +185,7 @@ class AgentRenames:
         """
         with self._owner._snapshot_barrier.compound_mutation(), self._owner._change():
             self._require_pending_rename(rename)
-            reverse = rename.reversed()
-            self._write_rename_record(reverse)
-            self._apply_rename(reverse)
-            return reverse
+            return self._apply_rollback(rename)
 
     def finish_rename(self, rename: AgentRename) -> None:
         """Remove the pending ``rename`` record once every reference is retargeted."""
@@ -197,13 +196,8 @@ class AgentRenames:
     def recover_rename(self) -> AgentRename | None:
         """Bring an interrupted rename's Agent-owned half to one consistent end.
 
-        Runs at startup before the roster is read. The pending record is applied
-        again in its direction; when that fails, it is reversed and applied back
-        instead. Returns the record whose Agent-owned half is now complete: the
-        caller retargets the other domains' references in its direction and calls
-        :meth:`finish_rename`. Returns ``None`` when no rename is pending, and when
-        the record cannot be read or neither direction completes; that record
-        stays for the next start and the failure is logged.
+        A failed forward attempt starts a rollback. A failed rollback keeps its
+        direction for the next start, even if the failure persists across starts.
         """
         with self._owner._snapshot_barrier.compound_mutation(), self._owner._change():
             try:
@@ -213,21 +207,20 @@ class AgentRenames:
                 return None
             if rename is None:
                 return None
+            if not rename.rollback:
+                try:
+                    self._apply_rename(rename)
+                    return rename
+                except Exception as error:
+                    _LOGGER.warning(
+                        "Agent rename could not be completed after restart; reverting it "
+                        "(agent=%s new_agent=%s): %s",
+                        rename.old_id,
+                        rename.new_id,
+                        error,
+                    )
             try:
-                self._apply_rename(rename)
-                return rename
-            except Exception as error:
-                _LOGGER.warning(
-                    "Agent rename could not be completed after restart; reverting it "
-                    "(agent=%s new_agent=%s): %s",
-                    rename.old_id,
-                    rename.new_id,
-                    error,
-                )
-            reverse = rename.reversed()
-            try:
-                self._write_rename_record(reverse)
-                self._apply_rename(reverse)
+                return self._apply_rollback(rename)
             except Exception as error:
                 _LOGGER.error(
                     "Agent rename recovery failed; the next start retries it "
@@ -237,14 +230,19 @@ class AgentRenames:
                     exc_info=(type(error), error, error.__traceback__),
                 )
                 return None
-            return reverse
+
+    def _apply_rollback(self, rename: AgentRename) -> AgentRename:
+        """Commit to rollback before moving anything back; never reverse it again."""
+        if not rename.rollback:
+            rename = rename.reversed()
+            self._write_rename_record(rename)
+        self._apply_rename(rename)
+        return rename
 
     def _roll_back_rename(self, rename: AgentRename, error: Exception) -> None:
         """Revert a rename whose Agent-owned half failed; the next start finishes a failure."""
-        reverse = rename.reversed()
         try:
-            self._write_rename_record(reverse)
-            self._apply_rename(reverse)
+            self._apply_rollback(rename)
             self._owner._renames._rename_record_path().unlink(missing_ok=True)
         except Exception as rollback_error:
             _LOGGER.error(
@@ -263,6 +261,9 @@ class AgentRenames:
         target state, so repeating the whole sequence after an interruption at any
         point finishes it.
         """
+        # Each direction, including startup recovery, needs a readable order
+        # before it can change the retirement journal, Sessions or Agent tree.
+        order = self._owner._roster._load_agent_order(strict=True)
         _delegation.retire(self._owner, rename.source_id)
         sessions = self._owner._session_manager()
         sessions.retarget_identity_agent_sessions(rename.source_id, rename.target_id)
@@ -283,7 +284,7 @@ class AgentRenames:
             )
         if workspace_ops._move_renamed_tree(self._owner._data_dir / "agents", rename):
             self._write_renamed_config(rename)
-            self._rename_order_entry(rename)
+            self._rename_order_entry(rename, order)
         else:
             _LOGGER.warning(
                 "Agent files missing during rename; only references were renamed "
@@ -338,9 +339,8 @@ class AgentRenames:
             replace(agent, id=rename.target_id, workspace=workspace, updated_at=utc_now_timestamp())
         )
 
-    def _rename_order_entry(self, rename: AgentRename) -> None:
+    def _rename_order_entry(self, rename: AgentRename, order: _AgentOrderDocument | None) -> None:
         """Keep the renamed Agent at its roster position."""
-        order = self._owner._roster._load_agent_order(strict=True)
         if order is None or rename.source_id not in order.agent_ids:
             return
         agent_ids = _replace_list_item_once(

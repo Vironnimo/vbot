@@ -136,12 +136,20 @@ def complete_pending_rename(services: AgentRenameServices, rename: AgentRename) 
     """Finish a rename whose Agent-owned half ``AgentStore.recover_rename`` completed.
 
     Runs during startup, before Channels and Cron start. References are
-    retargeted in the record's direction; when that fails, the rename is reverted
-    instead. A rename that reaches neither end keeps its record for the next start.
+    retargeted in the record's direction. Only a failed forward rename can
+    change direction; a failed rollback stays pending for the next start.
     """
     try:
         _retarget_references(services, rename)
     except Exception as error:
+        if rename.rollback:
+            _LOGGER.exception(
+                "Agent rename rollback failed after restart; the next start retries it "
+                "(agent=%s new_agent=%s)",
+                rename.old_id,
+                rename.new_id,
+            )
+            return
         _LOGGER.warning(
             "Agent rename could not be completed after restart; reverting it "
             "(agent=%s new_agent=%s): %s",

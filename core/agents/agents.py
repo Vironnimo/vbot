@@ -704,7 +704,7 @@ class AgentStore:
         )
 
     def revert_rename(self, rename: AgentRename) -> AgentRename:
-        """Reverse the pending ``rename`` and apply its Agent-owned half back.
+        """Start or resume the pending ``rename``'s rollback.
 
         Returns the reversed record, which stays pending until the caller has
         retargeted the other domains' references back and calls
@@ -720,12 +720,12 @@ class AgentStore:
     def recover_rename(self) -> AgentRename | None:
         """Bring an interrupted rename's Agent-owned half to one consistent end.
 
-        Runs at startup before the roster is read. The pending record is applied
-        again in its direction; when that fails, it is reversed and applied back
-        instead. Returns the record whose Agent-owned half is now complete: the
+        Runs at startup before the roster is read. A failed forward attempt
+        starts a rollback; a failed rollback never resumes the forward rename.
+        Returns the record whose Agent-owned half is now complete: the
         caller retargets the other domains' references in its direction and calls
         :meth:`finish_rename`. Returns ``None`` when no rename is pending, and when
-        the record cannot be read or neither direction completes; that record
+        the record cannot be read or rollback cannot complete; that record
         stays for the next start and the failure is logged.
         """
         return self._renames.recover_rename()
@@ -1252,6 +1252,14 @@ class AgentStore:
             removed = sessions.archive_ledger.pending_current_repair(
                 agent.id, agent.current_session_id
             )
+        if not removed:
+            # A failed startup recovery can leave Sessions and the Agent tree
+            # on opposite sides of the move. The selection is not dangling.
+            pending = self._renames._load_rename_record()
+            if pending and agent.id in (pending.source_id, pending.target_id):
+                other = pending.target_id if agent.id == pending.source_id else pending.source_id
+                if self._can_be_current(other, agent.current_session_id):
+                    raise AgentError("Current Session is waiting for Agent rename recovery")
         landing = sessions.newest_session_id(agent.id) if removed else None
         # A repair that a data snapshot defers retries after it (``_repairing_read``).
         with document_change(self._agent_path(agent.id), wait=False):
