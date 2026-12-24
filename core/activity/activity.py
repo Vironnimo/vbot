@@ -8,7 +8,7 @@ either it is ``waiting`` while something pending will wake it by itself:
   handed its answer to completion delivery;
 - its background commands with an armed result that still run, or whose result
   is on its way to completion delivery (``CommandManager.pending_wakes``; a
-  command serving on a TCP port never counts, nor does a Terminal);
+  detached command never counts, nor does a Terminal);
 - waking results completion delivery holds for it and the Model has not
   answered yet (``TriggerService.pending_completion_wakes``).
 

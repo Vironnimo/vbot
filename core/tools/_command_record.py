@@ -153,9 +153,6 @@ class CommandRecord:
         # When the last output arrived; None before the first.
         self._output_at: float | None = None
         self._background = False
-        # A process of the command listens on a TCP port: it serves and wakes
-        # nobody by itself. Sticky once found.
-        self._service = False
         self._exit_code: int | None = None
         self._stop_reason: StopReason | None = None
         # An ``agent`` stop failed once its kill was sent: its call showed no
@@ -236,30 +233,10 @@ class CommandRecord:
     def awaits_wake(self) -> bool:
         """Whether the command's end will wake its Session and the sink does not
         hold that result yet: a background command with an armed delivery that
-        still runs, or whose result is on its way to the sink. A service never
-        counts."""
-        if not self._background or not self.delivery_pending or self._service:
+        still runs, or whose result is on its way to the sink."""
+        if not self._background or not self.delivery_pending:
             return False
         return not self.ended or self._delivery.handing_over
-
-    @property
-    def service(self) -> bool:
-        return self._service
-
-    def mark_service(self) -> None:
-        """A process of the command listens on a TCP port: it is a service."""
-        if self._service:
-            return
-        self._service = True
-        _LOGGER.info(
-            "Command %s serves on a TCP port; its result no longer keeps its Session waiting",
-            self.command_id,
-        )
-        self._announce()
-
-    def process_ids(self) -> frozenset[int]:
-        """The ids of the command's processes running now. Blocks."""
-        return frozenset(process.pid for process in self._tree.facts().running)
 
     @property
     def delivery_body(self) -> str | None:

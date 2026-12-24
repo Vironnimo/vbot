@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import psutil  # type: ignore[import-untyped]
 import pytest
 
 from core.database import write_bootstrap_marker
@@ -27,7 +26,6 @@ from core.tools.command_manager import (
     COMMAND_RECENT_LINES,
     COMMAND_RETENTION_SECONDS,
     COMMAND_TAIL_CHARS,
-    SERVICE_POLL_SECONDS,
 )
 from core.utils.timestamps import parse_timestamp
 from tests.core.permissions.command_check_support import restricted
@@ -659,62 +657,6 @@ async def test_a_background_result_is_delivered_once_when_the_command_ends(
     foreground.exit(0)
     await harness.finish(foreground_id)
     assert len(harness.sink.submissions) == 1 and foreground_id not in harness.changes
-
-
-class _Sockets:
-    """The processes listening on a TCP port, as the service detection reads them."""
-
-    def __init__(self) -> None:
-        self.listening: set[int] = set()
-        self.denied = False
-        self.reads = 0
-
-    def __call__(self) -> frozenset[int]:
-        self.reads += 1
-        if self.denied:
-            raise psutil.AccessDenied()
-        return frozenset(self.listening)
-
-
-@pytest.mark.asyncio
-async def test_a_command_serving_on_a_tcp_port_stops_counting_as_a_pending_wake(
-    tmp_path: Path,
-) -> None:
-    sockets = _Sockets()
-    async with command_harness(tmp_path, read_listening=sockets) as harness:
-        manager = harness.manager
-        server_id, server = await harness.launch(command="serve")
-        watcher_id, watcher = await harness.launch(command="watch")
-        for command_id in (server_id, watcher_id):
-            manager.to_background(command_id, deliver=True)
-        # A process the server's shell started listens on a port.
-        server.tree.running.append(SERVER)
-        sockets.listening.add(SERVER.pid)
-        # Sockets the platform keeps private detect nothing.
-        sockets.denied = True
-        await harness.advance(SERVICE_POLL_SECONDS)
-        assert (sockets.reads, manager.pending_wakes(OWNER)) == (1, 2)
-
-        sockets.denied = False
-        harness.changes.clear()
-        await harness.advance(SERVICE_POLL_SECONDS)
-        # The server is a service; the watcher without a port still counts.
-        assert manager.pending_wakes(OWNER) == 1
-        assert harness.changes == [server_id]
-        # Goals keep counting every command whose result is armed.
-        assert manager.has_pending_delivery(OWNER)
-        # The classification is sticky.
-        sockets.listening.clear()
-        await harness.advance(SERVICE_POLL_SECONDS)
-        assert manager.pending_wakes(OWNER) == 1
-
-        watcher.exit(0)
-        await harness.finish(watcher_id)
-        assert manager.pending_wakes(OWNER) == 0
-        # Nothing is polled while no command it could find runs.
-        reads = sockets.reads
-        await harness.advance(3 * SERVICE_POLL_SECONDS, step=1.0)
-        assert sockets.reads == reads
 
 
 @pytest.mark.asyncio

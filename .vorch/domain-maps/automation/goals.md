@@ -78,11 +78,11 @@ supersedes the deferred decision.
 3. Not `active`: nothing.
 4. `turns >= max_turns`: pause `limit`.
 5. Queued input for the Session: nothing; that Run's end decides again.
-6. Pending wakes from `SessionActivity.pending_wakes` (`activity.md`), plus
-   `CommandManager.has_pending_delivery`: wait. This includes transitive
+6. Pending wakes from `SessionActivity.pending_wakes` (`activity.md`):
+   wait. This includes transitive
    Sub-Agent work, committed Parent answers after a recipient change, forwarding
    gaps and held completions; unlike UI activity, it excludes idle settle periods.
-   Goals deliberately still count service commands. An unavailable wake check
+   An unavailable wake check
    also defers, logging degradation once and recovery when reads succeed again.
    The result's Run decides again; the fallback continues after
    `GOAL_WAIT_FALLBACK_SECONDS` (10 minutes), including when the check stayed
@@ -200,7 +200,7 @@ in the `update_goal` definition; reasons for those sentences:
 - Grant and Compaction retention: `core/chat/_run_state.py`,
   `core/chat/_request_builder.py`, `core/chat/_scratch_context.py`;
   `tests/core/chat/test_chat_goal_session.py`.
-- Wiring: `core/runtime/_bootstrap_services.py` (`_goal_work_pending` delegates to Activity and adds service commands; `tests/core/runtime/test_runtime_wiring.py`), shutdown step
+- Wiring: `core/runtime/_bootstrap_services.py` (`_goal_work_pending` delegates to Activity; `tests/core/runtime/test_runtime_wiring.py`), shutdown step
   `goals`, server bridge in `server/_app_lifecycle.py`.
 - WebUI: `webui/src/components/chat/ComposerGoal.svelte`,
   `ChatView.sessionSettings.test.js`; rows: `goalEventLabel`

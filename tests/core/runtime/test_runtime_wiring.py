@@ -499,8 +499,8 @@ async def test_scratch_retention_preserves_files_when_a_run_starts_during_sweep(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["transitive-child", "reply-to-user", "held-result", "service"])
-async def test_goals_use_live_activity_wakes_and_keep_the_service_command_policy(
+@pytest.mark.parametrize("source", ["transitive-child", "reply-to-user", "held-result", "command"])
+async def test_goals_and_the_plan_reminder_wait_for_the_same_live_wakes(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     sessions = runtime.chat_sessions
@@ -546,17 +546,13 @@ async def test_goals_use_live_activity_wakes_and_keep_the_service_command_policy
             )
             receipt.add_done_callback(lambda done: None if done.cancelled() else done.exception())
         else:
-            # Services intentionally hold Goals, although they do not keep the
-            # Session activity waiting. No real server process is necessary.
             monkeypatch.setattr(
-                runtime.command_manager, "has_pending_delivery", lambda owner: owner == parent
+                runtime.command_manager, "pending_wakes", lambda owner: int(owner == parent)
             )
-            assert not await runtime.session_activity.pending_wakes(parent)
         assert await pending(parent) is (source != "reply-to-user")
-        # The open-plan reminder waits for the same wakes, but not for services.
         chat_pending = runtime.chat_loop._dependencies.work_pending  # noqa: SLF001
         assert chat_pending is not None
-        assert await chat_pending(parent) is (source in {"transitive-child", "held-result"})
+        assert await chat_pending(parent) is (source != "reply-to-user")
     finally:
         await runtime.aclose()
 

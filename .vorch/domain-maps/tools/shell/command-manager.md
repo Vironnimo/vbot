@@ -80,10 +80,6 @@ If only recognized helpers remain after the shell's exit, the manager terminates
 - `aclose()` (step `command_processes`) waits for launches in progress, kills the rest in parallel off the Event Loop, awaits their tasks, closes its output host and withdraws undelivered results. A command whose kill was not confirmed is released all the same and its survivors logged at WARNING, so Runtime stop never waits for them. `close()` is the blocking fallback without an Event Loop. Both raise `CommandManagerError` naming unconfirmed kills.
 - `start()` runs the sweeper that forgets a command 30 minutes after its last process ended (`COMMAND_RETENTION_SECONDS`).
 
-## Service detection
-
-User decision 3 of 2026-10-21 (`activity.md`). While a background command with armed delivery runs, one read off the Event Loop every `SERVICE_POLL_SECONDS` (5 s) collects the pids that listen on TCP. A command with one of them in its process tree is a service from then on. That changes only `pending_wakes`: a service still delivers its result. No poll runs without such a command, and unreadable sockets detect nothing. The reader is a constructor seam (`read_listening`), and the test harness reads none by default.
-
 ## Delivery, checkpoints and recovery
 
 `_command_checkpoint.py` over the Session-owned table `session_background_commands`.

@@ -95,11 +95,8 @@ async def _session_work_pending(runtime: Runtime, address: SessionAddress) -> bo
 
 
 async def _goal_work_pending(runtime: Runtime, address: SessionAddress) -> bool:
-    """Wait for activity's live wake sources and the Goal policy's service commands."""
-    if await runtime.session_activity.pending_wakes(address):
-        return True
-    commands = runtime._command_manager
-    return commands is not None and commands.has_pending_delivery(address)
+    """Like ``_session_work_pending``, but raises without Activity, so a Goal waits."""
+    return bool(await runtime.session_activity.pending_wakes(address))
 
 
 def _librarian_service(runtime: Runtime) -> LibrarianService:

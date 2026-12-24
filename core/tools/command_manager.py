@@ -83,9 +83,8 @@ from ._command_types import (
 )
 from ._interpreter_host import InterpreterHost
 from ._powershell import PowerShellRequest
-from ._service_detection import SERVICE_POLL_SECONDS, ListeningReader, ServiceDetection
 from ._shell_launch import HostShellStart
-from .process_tree import ProcessTreeTracker, listening_pids, track_process_tree
+from .process_tree import ProcessTreeTracker, track_process_tree
 
 _LOGGER = get_logger("tools.command_manager")
 
@@ -104,10 +103,8 @@ class CommandManager:
     it nothing is delivered. *temporary_files* holds the live log files; without
     it commands have none. The other parameters are seams for tests: the process
     *launcher* (by default a ``PipeLauncher``; the manager closes it with itself)
-    and *process_tracker*, the clock (*monotonic*, *sleep*), *run_blocking*,
-    which runs process queries, kills and log file writes off the Event Loop,
-    and *read_listening*, which reads the processes listening on a TCP port
-    (``_service_detection``).
+    and *process_tracker*, the clock (*monotonic*, *sleep*) and *run_blocking*,
+    which runs process queries, kills and log file writes off the Event Loop.
     """
 
     def __init__(
@@ -125,7 +122,6 @@ class CommandManager:
         sweep_interval_seconds: float = COMMAND_SWEEP_INTERVAL_SECONDS,
         output_host: InterpreterHost | None = None,
         checkpoint_store: CommandCheckpointStore | None = None,
-        read_listening: ListeningReader = listening_pids,
         secrets: AgentSecrets | None = None,
         ssh_output_allowed: SshOutputAllowed | None = None,
     ) -> None:
@@ -181,12 +177,6 @@ class CommandManager:
         self._closed_execution_groups: set[tuple[str, str, str]] = set()
         self._closed = False
         self._sweeper: asyncio.Task[None] | None = None
-        self._service_detection = ServiceDetection(
-            self._records.values,
-            read_listening=read_listening,
-            run_blocking=run_blocking or command_io_worker(object()),
-            sleep=sleep,
-        )
 
     # Manager lifecycle
 
@@ -273,7 +263,6 @@ class CommandManager:
         """
         self._closed = True
         self._stop_sweeper()
-        self._service_detection.close()
         if self._recovery_task is not None:
             self._recovery_task.cancel()
         try:
@@ -298,7 +287,6 @@ class CommandManager:
         """
         self._closed = True
         self._stop_sweeper()
-        await self._service_detection.aclose()
         # Launches in progress start their commands first, so their kill is not missed.
         await _settle(list(self._pending))
         await self._close_launcher()
@@ -718,23 +706,12 @@ class CommandManager:
             for record in self._records.values()
         )
 
-    def has_pending_delivery(self, owner: CommandOwner) -> bool:
-        """Whether a background command of *owner* still runs and delivers its result at its end."""
-        return any(
-            record.background
-            and record.owner == owner
-            and not record.ended
-            and record.delivery_pending
-            for record in self._records.values()
-        )
-
     def pending_wakes(self, owner: CommandOwner) -> int:
         """How many background commands of *owner* will still wake it by themselves.
 
         Each has its delivery armed and still runs, or its result is on its way
-        to ``TriggerService``, which counts it from then on. A command whose
-        process listens on a TCP port is a service and never counts (checked
-        every ``SERVICE_POLL_SECONDS``), unlike in ``has_pending_delivery``.
+        to ``TriggerService``, which counts it from then on. A detached command
+        is no background command and never counts.
         """
         return len(self.pending_wake_ids(owner))
 
@@ -953,7 +930,6 @@ class CommandManager:
         self._announce(command_id)
 
     def _announce(self, command_id: str) -> None:
-        self._service_detection.wake()
         for callback in list(self._callbacks):
             try:
                 callback(command_id)
@@ -995,7 +971,6 @@ __all__ = [
     "COMMAND_SWEEP_INTERVAL_SECONDS",
     "COMMAND_TAIL_CHARS",
     "COMMAND_TEMPORARY_CATEGORY",
-    "SERVICE_POLL_SECONDS",
     "CommandCapacityError",
     "CommandCheckpointError",
     "CommandChangedCallback",

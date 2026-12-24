@@ -60,7 +60,7 @@ Source paths are under `core/tools/`.
 | `_command_start.py`, `_command_launch.py`, `_command_detached.py` | Admitted startup and cancelled launches; pipes, containment, warm shells; detached launches |
 | `_command_record.py`, `_command_types.py` | One command: end detection, stop, background state; values, limits, errors, the `CompletionSink` contract |
 | `_command_decoding.py`, `_command_cleaning.py`, `_command_output.py` | Decoding (shared with `read`); clean bounded lines, off the Event Loop; transcript, raw log file, its recovery read |
-| `_command_delivery.py`, `_command_checkpoint.py`, `_service_detection.py` | Live completion delivery; durable state and restart delivery; commands that serve on a TCP port |
+| `_command_delivery.py`, `_command_checkpoint.py` | Live completion delivery; durable state and restart delivery |
 | `_interpreter_host.py`, `_hosted_objects.py` | Subinterpreter workers for command output and Terminal screens |
 | `background_tasks.py`, `_background_tasks_arguments.py` | Schema, texts and layout; its dialects. Dispatches to `CommandManager` and the Runtime's `SubAgentTree` (`subagents.md`), which keep their behavior |
 | `process_tree.py` | Process-tree liveness, CPU time, child exit codes and kill, shared with Terminals |
@@ -141,7 +141,7 @@ Checked in `ShellTool._check_permissions` with the Runtime's one `CommandChecker
 - `acknowledge(id)`: a persisted Tool result showed the end, so a delivery not yet claimed is withdrawn.
 - Scopes: `cancel_run` stops only the Run's commands still inside their call and refuses new ones, `release_run` forgets that marker; `close_scope`, `close_agent_scope`, `close_project_scope` and `close_execution_group` stop with reason `scope` and log an unconfirmed kill instead of raising; `transfer_scope` and `transfer_agent_scope` move commands and their deliveries. `has_execution_work` serves Extension execution groups.
 - `add_changed_callback(callback)`: the id of a background command when its status, its remaining processes or only `pending_wakes` may have changed.
-- `pending_wakes(owner)` (`activity.md`): background commands that will still wake that Session by themselves, except services, which serve on a TCP port and end only when stopped. `pending_wake_ids` names them; `has_pending_delivery` counts services too (Goals).
+- `pending_wakes(owner)` (`activity.md`): background commands that will still wake that Session by themselves. `pending_wake_ids` names them.
 - `busy_addresses()`: Sessions with pending launches or unfinished commands, for Scratch retention.
 - `shutdown()` stops everything and lets background commands submit their stopped result; `aclose()` kills the rest and never waits for a process that will not die. A command is forgotten 30 minutes after its last process ended; its log file stays 72 h.
 
@@ -267,7 +267,7 @@ Definitions, results, notes, hints, refusals and deliveries of `bash`/`powershel
 Read these only when your task matches - not by default.
 
 - Accepted spellings, `env` rules, start failures, result fields, output shaping or `background_tasks` dialects -> `tools/shell/calls-and-results.md`
-- Starting, tracking, cleaning, logging, stopping, delivering or recovering command processes; warm shells; service detection -> `tools/shell/command-manager.md`
+- Starting, tracking, cleaning, logging, stopping, delivering or recovering command processes; warm shells -> `tools/shell/command-manager.md`
 - The Windows runner, its request, variable checks, guarded cmdlets, exit status or host cache -> `tools/shell/powershell-bootstrap.md`
 - A failure hint's conditions, order or exclusions -> `tools/shell/failure-hints.md`
 - The environment of commands, Terminals or watch checks, `vbot` launchers, mailbox access or withheld credentials -> `tools/shell/environment.md`
