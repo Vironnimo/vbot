@@ -10,7 +10,7 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -213,6 +213,10 @@ class ToolContract:
     parallel_safe: bool
     schema_fingerprint: str
     _direct_parameters: frozenset[str] | None = None
+    # Only the call-local copy retained for revalidation can carry this edit.
+    _dispatch_note: tuple[str, bool, str | None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @cached_property
     def input_validator(self) -> Draft202012Validator:
@@ -389,25 +393,32 @@ class ToolContract:
             lines.append(parameter_line)
         return "\n".join(lines)
 
-    def validate_success_data(self, data: Any) -> None:
-        """Raise an actionable error when successful Tool data violates its schema.
+    def for_annotated_result(self, original: JsonObject, annotated: JsonObject) -> ToolContract:
+        """Remember the one edit made by dispatch, never on the cached contract."""
+        if self.result_schema is None or not original["ok"] or original is annotated:
+            return self
+        data = original["data"]
+        after = annotated["data"][CALL_NOTE_FIELD]
+        return replace(
+            self, _dispatch_note=(after, CALL_NOTE_FIELD in data, data.get(CALL_NOTE_FIELD))
+        )
 
-        Every successful result can carry ``note``, a sentence about how the call
-        was read (``with_call_note``); a result schema that does not declare it
-        is checked without it.
-        """
-        if self.result_validator is None:
+    def validate_success_data(self, data: Any) -> None:
+        """Check the Tool's own data, even when Chat rechecks an annotated result."""
+        validator = self.result_validator
+        if validator is None:
             if not isinstance(data, dict):
                 raise ToolContractError("data must be an object")
             return
-        properties = (self.result_schema or {}).get("properties")
-        if (
-            isinstance(data, dict)
-            and CALL_NOTE_FIELD in data
-            and not (isinstance(properties, dict) and CALL_NOTE_FIELD in properties)
-        ):
-            data = {key: value for key, value in data.items() if key != CALL_NOTE_FIELD}
-        _validate_instance(self.result_validator, data, label="data")
+        if self._dispatch_note is not None and isinstance(data, dict):
+            annotated, present, original = self._dispatch_note
+            if data.get(CALL_NOTE_FIELD) == annotated:
+                data = dict(data)
+                if present:
+                    data[CALL_NOTE_FIELD] = original
+                else:
+                    del data[CALL_NOTE_FIELD]
+        _validate_result_data(validator, data)
 
 
 def compile_tool_contract(
@@ -942,14 +953,28 @@ def _received(value: Any) -> str:
     return text
 
 
-def _validate_instance(
-    validator: Draft202012Validator,
-    instance: Any,
-    *,
-    label: str,
-) -> None:
-    error = next(iter(validator.iter_errors(instance)), None)
+def _validate_result_data(validator: Draft202012Validator, data: Any) -> None:
+    errors = iter(validator.iter_errors(data))
+    error = next(errors, None)
     if error is None:
+        return
+
+    # A handler can supply its own call note. Allow the reserved string only as
+    # an extra root field, never to hide a constraint (including through a $ref).
+    def extra_field(problem: ValidationError) -> bool:
+        return (
+            not problem.absolute_path
+            and problem.validator in ("additionalProperties", "unevaluatedProperties")
+            and problem.validator_value is False
+        )
+
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get(CALL_NOTE_FIELD), str)
+        and extra_field(error)
+        and all(extra_field(problem) for problem in errors)
+        and validator.is_valid({k: v for k, v in data.items() if k != CALL_NOTE_FIELD})
+    ):
         return
     best = _best_validation_error(error)
     path = _format_path(best.absolute_path)
@@ -959,7 +984,7 @@ def _validate_instance(
         if best.validator == "type"
         else best.message
     )
-    raise ToolContractError(f"{label}{path}: {message} [{keyword}]")
+    raise ToolContractError(f"data{path}: {message} [{keyword}]")
 
 
 def _format_type_validation_error(root_schema: Any, error: ValidationError) -> str:

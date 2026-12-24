@@ -282,8 +282,11 @@ async def _load_tools(
         }
     definitions = {**loadable, **deferred}
     lines = [f"- {name}: {reason}" for name, reason in failures.items() if context.can_call(name)]
-    if lines and not requested and not matches:
-        return tool_failure(_UNAVAILABLE_CODE, "\n".join(lines))
+    if lines and offset:
+        lines.append(
+            "Results are incomplete and may have shifted. "
+            "Search each available app separately from offset 0."
+        )
     sections: list[str] = []
     loaded: list[str] = []
     unknown: list[str] = []
@@ -321,6 +324,8 @@ async def _load_tools(
         lines.extend(_LOADED.format(name=display_name(name)) for name in results)
         lines.extend(hints_for_page)
     if not requested and not usable:
+        if lines:
+            return tool_failure(_UNAVAILABLE_CODE, "\n".join(lines))
         return tool_success({"content": nothing_found})
     if unknown and len(unknown) == len(lines):
         names_text = _joined(json.dumps(name, ensure_ascii=False) for name in unknown)

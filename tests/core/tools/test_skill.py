@@ -14,7 +14,7 @@ from core.computers.ssh import SshDirectory
 from core.providers._tool_result_text import tool_result_text
 from core.runs import RunKind
 from core.sessions.history import skill_tool_activation
-from core.skills import ArchivedSkill, SkillAuthoringService
+from core.skills import HUMAN_WRITER, ArchivedSkill, SkillAuthoringService
 from core.skills.policy import SkillPackageRef
 from core.skills.skills import SkillRegistry, project_skill_origin
 from core.tools import SKILL_TOOL_NAME, ToolContractError, definition_change_announced, tool_failure
@@ -119,6 +119,42 @@ def test_activation_separates_instructions_and_resource_files(tmp_path: Path) ->
     )
     assert "skill_package" not in result
     assert "skill_package" not in data
+
+
+def test_partial_resource_lists_keep_readable_files_and_recover_on_retry(
+    tmp_path: Path, deny_access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = debugging_tool(tmp_path)
+    directory = Path(debugging_directory(tmp_path))
+    (directory / "empty").mkdir()
+    load: dict[str, object] = {"name": "debugging"}
+    folder: dict[str, object] = {**load, "file_path": "references"}
+    empty: dict[str, object] = {**load, "file_path": "empty"}
+    healthy = tool.call(load)
+    empty_result = tool.call(empty)
+    deny_access(directory / "references")
+    recorder = ActivationRecorder()
+    partial = tool.call(load, activation_hook=recorder)
+    listing = partial["data"]["resource_files"]
+    assert "assets/checklist.txt" in listing["files"]
+    assert "references/guide.md" not in listing["files"]
+    assert '"references"' in listing["guidance"]
+    for rendered in (recorder.activations["debugging"], tool_result_text(json.dumps(partial))):
+        assert 'skill(name="debugging")' in rendered
+    assert 'file_path="references"' in tool.call(folder)["error"]["message"]
+    assert tool.call(empty) == empty_result
+    deny_access(directory / "assets")
+    deny_access(directory / "scripts")
+    partial = tool.call(load, activation_hook=recorder, programmatic=True)
+    assert partial["data"]["resource_files"]["files"] == []
+    assert '"references"' in recorder.activations["debugging"]
+    carrier = ChatMessage.tool(tool_call_id="load", name="skill", content=json.dumps(partial))
+    assert skill_tool_activation(carrier) == ("debugging", recorder.activations["debugging"])
+    missing = tool.call({**load, "file_path": "missing.md"})
+    assert '"references"' in missing["error"]["message"]
+    monkeypatch.undo()
+    assert tool.call(load) == healthy
+    assert "references/guide.md" in tool.call(folder)["error"]["message"]
 
 
 def test_env_requirements_add_environment_access_guidance(tmp_path: Path) -> None:
@@ -282,6 +318,42 @@ def test_archived_names_load_their_merged_skill_or_explain_the_archive(
     assert lookups == [("coder", archived.name)]
     assert tool.call({"name": "debugging"})["ok"] is True
     assert len(lookups) == 1
+
+
+def test_package_addresses_follow_merges_only_for_instruction_loads(tmp_path: Path) -> None:
+    root = debugging_skills(tmp_path)
+    write_skill(root, "notes", "---\nname: notes\ndescription: My notes.\n---\nOriginal.")
+    (root / "notes/references").mkdir()
+    (root / "notes/references/guide.md").write_text("Original guide.")
+    service = SkillAuthoringService()
+    tool = SkillTool(
+        tmp_path,
+        lambda _p, _a: SkillRegistry.load(root),
+        archived=lambda _a, name: service.archived_skill(root, name),
+    )
+    assert tool.call({"name": "notes/SKILL.md"})["data"]["content"] == "Original."
+    path = "notes/references/guide.md"
+    assert tool.call({"file_path": path})["data"]["content"] == "Original guide."
+    service.delete(root, "notes", writer=HUMAN_WRITER, reason="absorbed", absorbed_into="debugging")
+    merged = tool.call({"name": "notes"})
+    assert merged["data"]["name"] == "debugging"
+    for address in ("notes/SKILL.md", ".agents/skills/notes/SKILL.md", r"skills\notes\SKILL.md"):
+        assert tool.call({"name": address}) == merged
+    refused = tool.call({"name": "notes", "file_path": "references/guide.md"})
+    assert refused["error"]["code"] == "skill_not_found"
+    recorder = ActivationRecorder()
+    for call in (
+        {"name": path},
+        {"file_path": path},
+        {"file_path": "notes/SKILL.md"},
+        {"name": "notes/debugging/SKILL.md"},
+    ):
+        assert tool.call(dict(call), activation_hook=recorder) == refused
+    assert not tool.call({"name": "missing/debugging/SKILL.md"}, activation_hook=recorder)["ok"]
+    assert not tool.call({"name": "notes/SKILL.md"}, allowed_skills=[], activation_hook=recorder)[
+        "ok"
+    ]
+    assert recorder.activations == {}
 
 
 @pytest.mark.parametrize(
@@ -970,20 +1042,30 @@ def test_installed_package_exposes_nonconventional_resources(tmp_path: Path) -> 
         "---\nname: imported\ndescription: Imported guide\n---\n"
         "Read GUIDE.md and templates/example.md.\n"
     )
-    (source / "GUIDE.md").write_text("The complete guide.")
-    (source / "templates/example.md").write_text("Example text.")
+    resources = {
+        "GUIDE.md": "The complete guide.",
+        "'GUIDE.md'": "Literal apostrophes.",
+        "`GUIDE.md`": "Literal backticks.",
+        "Jonny's GUIDE.md": "An internal apostrophe.",
+        "templates/example.md": "Example text.",
+    }
+    for relative, text in resources.items():
+        (source / relative).write_text(text)
     SkillAuthoringService().install(tmp_path / "skills", str(source))
     tool = SkillTool(tmp_path, SkillRegistry.load(tmp_path / "skills"))
 
-    activated = tool.call({"name": "imported"})
-
-    assert activated["data"]["resource_files"]["files"] == ["GUIDE.md", "templates/example.md"]
-    for relative, text in [
-        ("GUIDE.md", "The complete guide."),
-        ("templates/example.md", "Example text."),
-    ]:
-        result = tool.call({"name": "imported", "file_path": relative})
-        assert (result["data"]["status"], result["data"]["content"]) == ("file_loaded", text)
+    for programmatic in (False, True):
+        activated = tool.call({"name": "imported"}, programmatic=programmatic)
+        files = activated["data"]["resource_files"]["files"]
+        assert files == sorted(resources)
+        for relative in files:
+            data = tool.call(
+                {"name": "imported", "file_path": relative}, programmatic=programmatic
+            )["data"]
+            assert data["status"] == "file_loaded"
+            assert (data["file_path"], data["content"]) == (relative, resources[relative])
+    copied = tool.call({"name": "imported", "file_path": "'templates/example.md'"})
+    assert copied["data"]["file_path"] == "templates/example.md"
 
 
 @pytest.mark.parametrize("resource_directory", [None, "/srv/app/.agents/skills/deploy"])

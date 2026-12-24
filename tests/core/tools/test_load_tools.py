@@ -294,6 +294,71 @@ async def test_only_named_apps_refresh_and_their_management_handlers_are_never_o
 
 
 @pytest.mark.asyncio
+async def test_paging_a_partial_catalog_distinguishes_a_failed_page_from_the_end() -> None:
+    registry = _registry()
+    offline = False
+
+    async def alpha(context: ToolContext) -> None:
+        if offline:
+            raise ValueError("Unavailable")
+
+    async def beta(context: ToolContext) -> None:
+        pass
+
+    apps = {"mcp_alpha": alpha, "mcp_beta": beta}
+    allowed = ["load_tools", *apps]
+    for app, refresh in apps.items():
+        registry.register(
+            app,
+            "App",
+            _SEARCH_PARAMETERS,
+            lambda _c, _a: {},
+            catalog_refresh=refresh,
+            open_input_schema=True,
+        )
+        for index in range(5):
+            name = f"{app}_{index}"
+            allowed.append(name)
+            registry.register(
+                name,
+                "Read data.",
+                _FETCH_PARAMETERS,
+                lambda _c, _a: {},
+                deferred=True,
+                activation="follows",
+                activation_source=app,
+                catalog_visible=False,
+                open_input_schema=True,
+            )
+    definitions = registry.provider_definitions(allowed, include_internal=True)
+    config = make_execution_config(
+        allowed_tools=allowed,
+        input_contracts=registry.contracts_for_provider_definitions(definitions),
+        loadable_tools={app: {"name": app} for app in apps},
+    )
+
+    async def search(offset: int, query: str = "mcp_alpha and mcp_beta") -> JsonObject:
+        arguments = {"query": query, "offset": offset}
+        [result] = await ToolExecutor(registry).execute_many(
+            [ToolCall(id="find", name="load_tools", arguments=arguments)], config
+        )
+        return result
+
+    assert "offset 5" in _text(await search(0))
+    second = _text(await search(5))
+    assert all(f"mcp_beta_{i}" in second for i in range(5))
+    assert (await search(10))["ok"]
+    offline = True
+    failed = await search(5)
+    assert failed["error"]["code"] == "tool_unavailable"
+    assert "mcp_alpha" in _text(failed) and "offset 0" in _text(failed)
+    assert _text(await search(0, "mcp_beta")) == second
+    assert "mcp_alpha" in _text(await search(0))
+    offline = False
+    assert _text(await search(5)) == second
+
+
+@pytest.mark.asyncio
 async def test_each_name_reports_its_outcome_in_call_order() -> None:
     result = await _load({"names": ["read", "WebSearch", "nope", "web_search"]})
 

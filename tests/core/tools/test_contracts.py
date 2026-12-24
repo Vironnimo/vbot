@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from core.tools import (
+    InvalidToolResultError,
     ToolContext,
     ToolContractError,
     ToolRegistry,
@@ -395,6 +396,59 @@ async def test_dispatch_rejects_invalid_arguments_before_handler(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["inline", "allOf", "$ref"])
+@pytest.mark.parametrize("required", [True, False])
+async def test_result_notes_obey_the_complete_schema(shape: str, required: bool) -> None:
+    fields: JsonObject = {
+        "type": "object",
+        "properties": {"note": {"type": "string", "maxLength": 7}},
+        "required": ["note"] if required else [],
+        "additionalProperties": False,
+    }
+    schema = {
+        "inline": fields,
+        "allOf": {"type": "object", "allOf": [fields]},
+        "$ref": {"type": "object", "$ref": "#/$defs/doc", "$defs": {"doc": fields}},
+    }[shape]
+    registry = ToolRegistry()
+    payload: JsonObject = {}
+    registry.register(
+        "sample",
+        "Sample.",
+        _input_schema(),
+        lambda _c, _a: tool_success(payload),
+        result_schema=schema,
+    )
+
+    async def call() -> JsonObject:
+        return await registry.dispatch(make_context("sample"), {"count": 1}, ["sample"])
+
+    if required:
+        with pytest.raises(InvalidToolResultError):
+            await call()
+    else:
+        assert await call() == tool_success({})
+    for note in ("Meeting", ""):
+        payload["note"] = note
+        assert await call() == tool_success({"note": note})
+    context = make_context("sample")
+    annotated = await registry.dispatch(context, {"count": 1, "transition": "test"}, ["sample"])
+    assert annotated["data"]["note"] == _IGNORED
+    assert (
+        registry.validate_result("sample", annotated, contract=context.result_contract) == annotated
+    )
+    # A hook that changes the note must still meet the actual field constraint.
+    with pytest.raises(InvalidToolResultError):
+        registry.validate_result(
+            "sample", tool_success({"note": "too long"}), contract=context.result_contract
+        )
+    for invalid in (123, "too long"):
+        payload["note"] = invalid
+        with pytest.raises(InvalidToolResultError):
+            await call()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
@@ -438,6 +492,8 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
         "properties": {"value": {"type": "string"}},
         "additionalProperties": False,
     }
+    if isinstance(outcome, dict) and outcome.get("data") == {"value": "ok"}:
+        result_schema["maxProperties"] = 1
     registry.register("sample", "Sample.", _input_schema(), handler, result_schema=result_schema)
     arguments = {"count": 2, "transition": "support wiring", "commentary": "analysis"}
 
@@ -446,7 +502,12 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
             await registry.dispatch(make_context("sample"), arguments, ["sample"])
         assert str(exc_info.value) == str(expected)
     else:
-        assert await registry.dispatch(make_context("sample"), arguments, ["sample"]) == expected
+        context = make_context("sample")
+        result = await registry.dispatch(context, arguments, ["sample"])
+        assert result == expected
+        assert (
+            registry.validate_result("sample", result, contract=context.result_contract) == expected
+        )
     assert received == [{"count": 2}]
 
 

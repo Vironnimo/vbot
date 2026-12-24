@@ -229,7 +229,8 @@ def _normalize_skill_arguments(context: ToolContext, arguments: Any) -> Any:
             repaired.pop("name")
     path = repaired.get("file_path")
     if isinstance(path, str):
-        if cleaned := clean_skill_file_path(path):
+        # A literal package file wins over stripping apparent copy marks.
+        if cleaned := clean_skill_file_path(path, literal="name" in repaired):
             repaired["file_path"] = cleaned
         else:
             repaired.pop("file_path")
@@ -284,15 +285,18 @@ def similar_skill_names(name: str, names: Iterable[str]) -> list[str]:
     return [candidate for _, candidate in sorted(scored)[:_SUGGESTION_LIMIT]]
 
 
-def _relative_skill_address(text: str) -> str:
+def _relative_skill_address(text: str) -> tuple[str, str] | None:
+    """Split only a relative package address or an invocation such as /name."""
+    if (PurePosixPath(text).is_absolute() and "/" in text[1:]) or PureWindowsPath(text).drive:
+        return None
     address = text.lstrip(_SKILL_NAME_MARKS)
     if address.casefold().startswith(".agents/skills/"):
         address = address.partition("/")[2]
     directory, _, relative = address.partition("/")
     # In skills/SKILL.md the directory names the package itself.
     if directory.casefold() == "skills" and relative and relative != "SKILL.md":
-        return relative
-    return address
+        directory, _, relative = relative.partition("/")
+    return directory, relative
 
 
 def _resolve_skill_address(
@@ -307,22 +311,9 @@ def _resolve_skill_address(
     """
     if requested in names:
         return requested, None
-    by_key: dict[str, list[str]] = {}
-    for candidate in names:
-        by_key.setdefault(skill_name_key(candidate), []).append(candidate)
-
-    def exact(segment: str) -> str | None:
-        if segment in names:
-            return segment
-        matches = by_key.get(skill_name_key(segment), [])
-        return matches[0] if len(matches) == 1 else None
-
     text = clean_skill_file_path(requested)
-    if text.startswith("/") and "/" not in text[1:]:
-        matched = exact(text[1:])
-        if matched is not None:
-            return matched, None
-    if PurePosixPath(text).is_absolute() or PureWindowsPath(text).drive:
+    address = _relative_skill_address(text)
+    if address is None:
         matches = []
         for name in names:
             try:
@@ -337,12 +328,13 @@ def _resolve_skill_address(
             _, name, relative = max(matches)
             return name, relative if relative != "." else None
         return None
-    segments = [segment for segment in _relative_skill_address(text).split("/") if segment]
-    for index, segment in enumerate(segments):
-        matched = exact(segment)
-        if matched is not None:
-            return matched, "/".join(segments[index + 1 :]) or None
-    return None
+    subject, file = address
+    # A folder inside an unknown or archived package cannot select another Skill.
+    if subject in names:
+        return subject, file or None
+    key = skill_name_key(subject)
+    equivalent = [name for name in names if skill_name_key(name) == key]
+    return (equivalent[0], file or None) if len(equivalent) == 1 else None
 
 
 def _missing_project_failure(project_id: str | None) -> JsonObject:
@@ -442,13 +434,19 @@ def make_skill_handler(
             except ProjectNotFoundError:
                 return _missing_project_failure(context.skill_project_id)
             located = _locate_skill(skill_registry, requested, context.allowed_skills)
-        if located is None and name is not None and resolve_archived is not None:
+        address = (
+            _relative_skill_address(clean_skill_file_path(requested)) if located is None else None
+        )
+        if (
+            address is not None
+            and resolve_archived is not None
+            and (name is not None or address[1])
+        ):
             from core.skills.authoring import SkillAuthoringError
 
+            package, resource = address
             try:
-                archived = await run_tool_worker(
-                    resolve_archived, identity_agent_id, requested.strip().lstrip(_SKILL_NAME_MARKS)
-                )
+                archived = await run_tool_worker(resolve_archived, identity_agent_id, package)
             except SkillAuthoringError, OSError:
                 return tool_failure(
                     "skill_archive_unavailable",
@@ -468,7 +466,11 @@ def make_skill_handler(
                 loadable = target is not None and _is_loadable(
                     skill_registry, target, context.allowed_skills
                 )
-                if target is not None and loadable and file_path is not None:
+                if (
+                    target is not None
+                    and loadable
+                    and (file_path is not None or resource not in ("", "SKILL.md"))
+                ):
                     return tool_failure(
                         "skill_not_found",
                         SKILL_ABSORBED_FILE_MESSAGE.format(
@@ -820,13 +822,10 @@ def _not_found_message(
 ) -> str:
     names = sorted(_allowed_skill_names(skill_registry, allowed_skills))
     lead = f"Skill not found: {requested}."
-    address = clean_skill_file_path(requested)
-    if (PurePosixPath(address).is_absolute() and "/" in address[1:]) or PureWindowsPath(
-        address
-    ).drive:
+    address = _relative_skill_address(clean_skill_file_path(requested))
+    if address is None:
         return f"{lead} Use the Skill name and a file_path relative to its package."
-    address = _relative_skill_address(address)
-    subject, _, named_file = address.partition("/")
+    subject, named_file = address
     if named_file:
         if file_path and file_path not in (requested, named_file):
             return f"{lead} Pass the Skill name and the one file_path you mean."
