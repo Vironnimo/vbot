@@ -229,7 +229,8 @@ def _normalize_skill_arguments(context: ToolContext, arguments: Any) -> Any:
             repaired.pop("name")
     path = repaired.get("file_path")
     if isinstance(path, str):
-        if cleaned := clean_skill_file_path(path):
+        # A literal package file wins over stripping apparent copy marks.
+        if cleaned := clean_skill_file_path(path, literal="name" in repaired):
             repaired["file_path"] = cleaned
         else:
             repaired.pop("file_path")

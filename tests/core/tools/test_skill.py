@@ -970,20 +970,30 @@ def test_installed_package_exposes_nonconventional_resources(tmp_path: Path) -> 
         "---\nname: imported\ndescription: Imported guide\n---\n"
         "Read GUIDE.md and templates/example.md.\n"
     )
-    (source / "GUIDE.md").write_text("The complete guide.")
-    (source / "templates/example.md").write_text("Example text.")
+    resources = {
+        "GUIDE.md": "The complete guide.",
+        "'GUIDE.md'": "Literal apostrophes.",
+        "`GUIDE.md`": "Literal backticks.",
+        "Jonny's GUIDE.md": "An internal apostrophe.",
+        "templates/example.md": "Example text.",
+    }
+    for relative, text in resources.items():
+        (source / relative).write_text(text)
     SkillAuthoringService().install(tmp_path / "skills", str(source))
     tool = SkillTool(tmp_path, SkillRegistry.load(tmp_path / "skills"))
 
-    activated = tool.call({"name": "imported"})
-
-    assert activated["data"]["resource_files"]["files"] == ["GUIDE.md", "templates/example.md"]
-    for relative, text in [
-        ("GUIDE.md", "The complete guide."),
-        ("templates/example.md", "Example text."),
-    ]:
-        result = tool.call({"name": "imported", "file_path": relative})
-        assert (result["data"]["status"], result["data"]["content"]) == ("file_loaded", text)
+    for programmatic in (False, True):
+        activated = tool.call({"name": "imported"}, programmatic=programmatic)
+        files = activated["data"]["resource_files"]["files"]
+        assert files == sorted(resources)
+        for relative in files:
+            data = tool.call(
+                {"name": "imported", "file_path": relative}, programmatic=programmatic
+            )["data"]
+            assert data["status"] == "file_loaded"
+            assert (data["file_path"], data["content"]) == (relative, resources[relative])
+    copied = tool.call({"name": "imported", "file_path": "'templates/example.md'"})
+    assert copied["data"]["file_path"] == "templates/example.md"
 
 
 @pytest.mark.parametrize("resource_directory", [None, "/srv/app/.agents/skills/deploy"])

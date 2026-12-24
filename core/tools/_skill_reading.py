@@ -24,7 +24,7 @@ from core.tools.tools import (
     tool_failure,
     tool_success,
 )
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 
 # Marks a Skill in a background Run's list that the Run cannot change.
 SKILL_READ_ONLY_MARKS = {
@@ -82,15 +82,15 @@ SKILL_PARTIAL_INSTRUCTIONS_NOTE = (
 _SKILL_NAME_MARKS = "/$@"
 
 
-def clean_skill_file_path(path: str) -> str:
-    """Remove quoting, leading ``./`` and Windows separators from a package path."""
-    text = path.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"', "`"):
+def clean_skill_file_path(path: str, *, literal: bool = False) -> str:
+    """Normalize separators and leading ``./``; defer unquoting a literal file name."""
+    text = path if literal else path.strip()
+    if not literal and len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"', "`"):
         text = text[1:-1].strip()
     text = text.replace("\\", "/")
     while text.startswith("./"):
         text = text[2:]
-    return text
+    return text if text.strip() else ""
 
 
 def skill_name_key(name: str) -> str:
@@ -380,6 +380,17 @@ def package_relative_path(
 ) -> str:
     file_path = file_path.replace("\\", "/")
     directory = skill_directory
+    cleaned = clean_skill_file_path(file_path)
+    if cleaned != file_path:
+        try:
+            literal = resolve_package_resource(directory, file_path)
+        except ValueError:
+            # An absolute path or a leading ./ needs normalization first.
+            pass
+        else:
+            if exists_strict(literal):
+                return file_path
+        file_path = cleaned
     base = resource_directory or directory.as_posix()
     if (relative := absolute_package_path(file_path, base)) is not None:
         return relative
