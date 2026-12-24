@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import datetime, tzinfo
 from functools import partial
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from core.automation import _cron_claims as _claims
@@ -281,6 +282,7 @@ class CronService:
         self._jobs: dict[str, CronJob] = {}
         self._invalid_job_entries: list[Any] = []
         self._storage_load_error: CronStorageError | None = None
+        self._retry_load_after = 0.0
         self._jobs_loaded = False
         self._job_tasks: dict[str, asyncio.Task[None]] = {}
         self._executing_jobs: set[str] = set()
@@ -1003,9 +1005,9 @@ class CronService:
     async def load_projection(self, *, allow_degraded: bool = True) -> None:
         """Load the catalog off the Event Loop or join an initial catalog read in progress."""
         startup = self._scheduler._startup
-        if not self._jobs_loaded or (startup is not None and not startup.done()):
+        if self._needs_catalog_read() or (startup is not None and not startup.done()):
             async with self._edits:
-                if not self._jobs_loaded:
+                if self._needs_catalog_read():
                     try:
                         jobs, invalid = await self._writer.call_async(self._load_jobs)
                     except CronStorageError as error:
@@ -1015,6 +1017,20 @@ class CronService:
 
         if not allow_degraded:
             self._ensure_jobs_loaded()
+
+    def _needs_catalog_read(self) -> bool:
+        # A running scheduler owns recovery, including once-claim reconciliation.
+        return not self._jobs_loaded or (
+            self._scheduler._startup is None
+            and self._storage_load_error is not None
+            and monotonic() >= self._retry_load_after
+        )
+
+    @property
+    def catalog_incomplete(self) -> bool:
+        """Whether a listing can have omitted jobs because the catalog was not fully readable."""
+        self._ensure_jobs_loaded(allow_degraded=True)
+        return self._storage_load_error is not None or bool(self._invalid_job_entries)
 
     async def wait_for_startup_catalog(self) -> None:
         """Wait for scheduler recovery before using the catalog for admission."""
@@ -2045,6 +2061,7 @@ class CronService:
         self._jobs = {}
         self._invalid_job_entries = []
         self._storage_load_error = error
+        self._retry_load_after = monotonic() + 30
         self._jobs_loaded = True
         _LOGGER.error("Cron storage is invalid; scheduling is disabled: %s", error)
 

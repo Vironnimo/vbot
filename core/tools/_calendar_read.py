@@ -39,10 +39,12 @@ class _CalendarRead:
         jobs: dict[str, str],
         now: datetime,
         *,
+        jobs_incomplete: bool = False,
         programmatic: bool = False,
     ) -> None:
         self._calendar = calendar
         self._jobs = jobs
+        self._jobs_incomplete = jobs_incomplete
         self._now = now
         self._visible_length = None if programmatic else _visible_length
 
@@ -80,14 +82,23 @@ class _CalendarRead:
     def _catalog_result(
         self, page: CalendarPage, records: Iterator[Record], data: JsonObject
     ) -> JsonObject:
-        incomplete = self._calendar.catalog_incomplete
-        if incomplete:
-            data["warning"] = (
+        warnings = []
+        if self._calendar.catalog_incomplete and page.arguments["action"] != "get":
+            warnings.append(
                 "Some calendar entries could not be read. Ask the user to check the calendar "
                 "data on the server before relying on availability."
             )
+        if self._jobs_incomplete:
+            data["cron_incomplete"] = True
+            warnings.append(
+                "Not all reminders and other event jobs could be checked. "
+                "Retry this read once after 30 seconds before adding a reminder. "
+                "If it is still incomplete, ask the user to check automation storage."
+            )
+        if warnings:
+            data["warning"] = " ".join(warnings)
         result = page.read(records, data, visible_length=self._visible_length)
-        if incomplete:
+        if warnings:
             result["complete"] = False
         return tool_success(result)
 
@@ -132,11 +143,7 @@ class _CalendarRead:
                 fields["changed_occurrences"] = ", ".join(
                     occurrence_id(event.id, key) for key in sorted(event.overrides)
                 )
-        return tool_success(
-            page.read(
-                iter([((item_id,), _fields_text(fields))]), {}, visible_length=self._visible_length
-            )
-        )
+        return self._catalog_result(page, iter([((item_id,), _fields_text(fields))]), {})
 
     def _search(self, arguments: JsonObject) -> JsonObject:
         page, _, _ = self._page(arguments)
@@ -194,6 +201,8 @@ class _CalendarRead:
         )
         if self._calendar.catalog_incomplete:
             identity = "partial:" + identity
+        if self._jobs_incomplete and arguments["action"] != "find_free_time":
+            identity = "partial-jobs:" + identity
         page = CalendarPage.resume(arguments, self._now, identity)
         self._now = page.now
         if "cursor" not in arguments:
@@ -341,7 +350,12 @@ def _matches(value: Any, query: str) -> bool:
 
 
 def _fields_text(fields: JsonObject) -> str:
-    return "\n".join(f"{name}: {value}" for name, value in fields.items())
+    # A value can contain blank lines and apparent field names. Only real fields
+    # start in column one; strip exactly two spaces to restore each continuation.
+    return "\n".join(
+        f"{name}: {'  '.join(str(value).splitlines(keepends=True))}"
+        for name, value in fields.items()
+    )
 
 
 def _visible_length(data: JsonObject) -> int:

@@ -15,6 +15,8 @@ from core.tools._calendar_arguments import DEFAULT_FREE_TIME_MINUTES, CalendarCa
 from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 
 PAGE_MAX_CHARACTERS = 30_000
+# A cursor's offset counts rendered characters, including field continuation prefixes.
+_CURSOR_VERSION = 3
 # Headers, the continuation token and its ready-to-send call are budgeted below.
 type Position = tuple[str, ...]
 type Record = tuple[Position, str]
@@ -50,7 +52,7 @@ class CalendarPage:
             position = payload["position"]
             offset = payload["offset"]
             if (
-                payload["version"] != 2
+                payload["version"] != _CURSOR_VERSION
                 or not isinstance(payload.get("identity"), str)
                 or not isinstance(request, dict)
                 or request.get("action") != arguments["action"]
@@ -108,7 +110,7 @@ class CalendarPage:
 
     def _token(self, position: Position, offset: int) -> str:
         payload = {
-            "version": 2,
+            "version": _CURSOR_VERSION,
             "request": self.arguments,
             "now": self.now.isoformat(),
             "identity": self.identity,

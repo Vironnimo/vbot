@@ -322,6 +322,7 @@ class _CalendarTool(_CalendarRead):
                     self._calendar.projection(),
                     self._jobs,
                     self._now,
+                    jobs_incomplete=self._cron is not None and self._cron.catalog_incomplete,
                     programmatic=context.programmatic,
                 )
                 return await _CALENDAR_READS.run(getattr(reader, "_" + action), arguments)
