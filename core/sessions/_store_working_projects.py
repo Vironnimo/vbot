@@ -22,6 +22,20 @@ from core.utils.ids import has_id_entry
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("sessions")
+_UNBOUND = "project_id = '' AND working_project_id IS NULL AND ssh_directory_json IS NULL"
+
+# A reused id belongs to a different live Agent. Its default must not claim
+# the Sessions an archived Agent still owns, including its Private Agents.
+_LIVE_OWNER = (
+    "agent_id = ? AND NOT EXISTS ("
+    "SELECT 1 FROM archive_entry_sessions AS member "
+    "JOIN archive_entries AS owner ON owner.entry_key = member.entry_key "
+    "WHERE member.session_key = sessions.session_key AND owner.kind = ? "
+    "AND (owner.subject_id = sessions.agent_id OR EXISTS ("
+    "SELECT 1 FROM archive_entry_trees AS tree "
+    "WHERE tree.entry_key = owner.entry_key AND tree.role = 'private_agent' "
+    "AND tree.source_path = 'agents/' || sessions.agent_id)))"
+)
 
 
 def adopt_agent_root_projects(connection: sqlite3.Connection, data_dir: Path) -> None:
@@ -39,9 +53,7 @@ def adopt_agent_root_projects(connection: sqlite3.Connection, data_dir: Path) ->
             missing.append(f"{agent_id}:{project_id}")
             continue
         cursor = connection.execute(
-            "UPDATE sessions SET working_project_id = ? "
-            "WHERE project_id = '' AND working_project_id IS NULL AND ssh_directory_json IS NULL "
-            f"AND {where}",
+            f"UPDATE sessions SET working_project_id = ? WHERE {_UNBOUND} AND {where}",
             (project_id, *parameters),
         )
         if cursor.rowcount:
@@ -76,26 +88,18 @@ def _rooted_agents(
         for agent_dir in sorted(agents_dir.iterdir(), key=lambda entry: entry.name):
             if not is_dir_strict(agent_dir):
                 continue
-            project_id = _root_project(_document(agent_dir / "agent.json"))
+            # An unrelated broken config must not block opening the entire store.
+            parameters = (agent_dir.name, ARCHIVE_KIND_AGENT)
+            if (
+                connection.execute(
+                    f"SELECT 1 FROM sessions WHERE {_UNBOUND} AND {_LIVE_OWNER} LIMIT 1", parameters
+                ).fetchone()
+                is None
+            ):
+                continue
+            project_id = _agent_root_project(agent_dir / "agent.json")
             if project_id is not None:
-                # A reused id belongs to a different live Agent. Its default
-                # must not claim the Sessions an archived Agent still owns,
-                # including an archived Agent that worked in its Workspace.
-                rooted.append(
-                    (
-                        agent_dir.name,
-                        project_id,
-                        "agent_id = ? AND NOT EXISTS ("
-                        "SELECT 1 FROM archive_entry_sessions AS member "
-                        "JOIN archive_entries AS owner ON owner.entry_key = member.entry_key "
-                        "WHERE member.session_key = sessions.session_key AND owner.kind = ? "
-                        "AND (owner.subject_id = sessions.agent_id OR EXISTS ("
-                        "SELECT 1 FROM archive_entry_trees AS tree "
-                        "WHERE tree.entry_key = owner.entry_key AND tree.role = 'private_agent' "
-                        "AND tree.source_path = 'agents/' || sessions.agent_id)))",
-                        (agent_dir.name, ARCHIVE_KIND_AGENT),
-                    )
-                )
+                rooted.append((agent_dir.name, project_id, _LIVE_OWNER, parameters))
     for row in connection.execute(
         "SELECT entry_key, subject_id, facts_json FROM archive_entries "
         "WHERE kind = ? AND state = ? ORDER BY entry_key",
@@ -125,8 +129,8 @@ def _rooted_agents(
     return rooted
 
 
-def _root_project(document: dict[str, Any] | None) -> str | None:
-    value = None if document is None else document.get("root_project_id")
+def _root_project(document: dict[str, Any]) -> str | None:
+    value = document.get("root_project_id")
     return value if isinstance(value, str) and value else None
 
 
@@ -138,13 +142,27 @@ def _project_exists(data_dir: Path, project_id: str) -> bool:
     )
 
 
-def _document(path: Path) -> dict[str, Any] | None:
+def _agent_root_project(path: Path) -> str | None:
+    """A missing default means Workspace; an undecodable one must not settle the migration."""
     try:
         with path.open(encoding="utf-8") as stream:
             value = json.load(stream)
-    except FileNotFoundError, ValueError:
+    except FileNotFoundError:
         return None
-    return value if isinstance(value, dict) else None
+    except (ValueError, RecursionError) as error:
+        raise ValueError(
+            f"Cannot read {path} as UTF-8 JSON. Repair the Agent configuration and retry"
+        ) from error
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"Expected a JSON object in {path}. Repair the Agent configuration and retry"
+        )
+    project_id = value.get("root_project_id")
+    if project_id is not None and (not isinstance(project_id, str) or not project_id.strip()):
+        raise ValueError(
+            f"Invalid root_project_id in {path}. Repair the Agent configuration and retry"
+        )
+    return project_id
 
 
 def _facts(payload: str) -> dict[str, Any] | None:

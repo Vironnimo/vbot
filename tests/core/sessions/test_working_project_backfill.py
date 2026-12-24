@@ -57,6 +57,7 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
     ):
         manager.create(agent_id, session_id=session_id, working_project_id=None)
     manager.create("coder", session_id="coder-own", working_project_id="beta")
+    manager.create("fixed", session_id="fixed-own", working_project_id="beta")
     manager.create("builder", session_id="team-1", project_id="alpha")
     asyncio.run(manager.archive(SessionAddress(None, "coder", "coder-archived")))
     # A moved source's review remains owned by the reviewing Agent.
@@ -95,6 +96,7 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
     manager.create("member", session_id="replacement-3", working_project_id=None)
     manager.close()
     _write(tmp_path / "agents/coder/agent.json", {"root_project_id": "alpha"})
+    _write(tmp_path / "agents/fixed/agent.json", [])  # No default needed for this Agent.
     _write(tmp_path / "agents/gone/agent.json", {"root_project_id": "missing"})
     _write(tmp_path / "agents/plain/agent.json", {"root_project_id": None})
     _write(tmp_path / "agents/retired/agent.json", {"root_project_id": "beta"})
@@ -113,6 +115,7 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
         "coder-archived": "alpha",
         # A Session that already works somewhere keeps it.
         "coder-own": "beta",
+        "fixed-own": "beta",
         # A Project Session works in its address Project and stores none.
         "team-1": None,
         # Without its root Project, a Session keeps working in the Workspace.
@@ -139,31 +142,62 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
     assert _rerun_migration(tmp_path) == stored
 
 
-@pytest.mark.parametrize("unavailable", ["agents/coder/agent.json", "projects/alpha/project.json"])
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        "agents/coder/agent.json",
+        "projects/alpha/project.json",
+        b"{",
+        b"[]",
+        b"\xff",
+        b'{"root_project_id": 5}',
+    ],
+)
 def test_working_project_migration_retries_after_a_configuration_read_failure(
     tmp_path: Path,
     current_session_store_template: Path,
     deny_access: Callable[[Path], None],
     monkeypatch: pytest.MonkeyPatch,
-    unavailable: str,
+    unavailable: str | bytes,
 ) -> None:
     for name in ("data-store.json", "sessions.db"):
         shutil.copy2(current_session_store_template / name, tmp_path)
     manager = ChatSessionManager(tmp_path)
     address = manager.create("coder", session_id="existing", working_project_id=None).address
+    control = manager.create("control", session_id="other", working_project_id=None).address
     manager.close()
+    _write(tmp_path / "agents/control/agent.json", {"root_project_id": "beta"})
+    _write(tmp_path / "projects/beta/project.json", {"cwd": str(tmp_path)})
     _write(tmp_path / "agents/coder/agent.json", {"root_project_id": "alpha"})
     _write(tmp_path / "projects/alpha/project.json", {"cwd": str(tmp_path)})
     with sqlite3.connect(tmp_path / "sessions.db") as connection:
         connection.execute("DELETE FROM kernel_migrations WHERE name = ?", (_MIGRATION,))
 
-    deny_access(tmp_path / unavailable)
-    with pytest.raises(DatabaseFormatError):
+    config = tmp_path / "agents/coder/agent.json"
+    if isinstance(unavailable, bytes):
+        config.write_bytes(unavailable)
+    else:
+        deny_access(tmp_path / unavailable)
+    with pytest.raises(DatabaseFormatError) as exc:
         ChatSessionManager(tmp_path).close()
+    with sqlite3.connect(tmp_path / "sessions.db") as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM kernel_migrations WHERE name = ?", (_MIGRATION,)
+            ).fetchone()
+            is None
+        )
+        assert not connection.execute(
+            "SELECT 1 FROM sessions WHERE working_project_id IS NOT NULL"
+        ).fetchall()
 
     monkeypatch.undo()
+    if isinstance(unavailable, bytes):
+        assert "coder" in str(exc.value)
+        _write(config, {"root_project_id": "alpha"})
     manager = ChatSessionManager(tmp_path)
     try:
         assert manager.working_project(address).project_id == "alpha"
+        assert manager.working_project(control).project_id == "beta"
     finally:
         manager.close()
