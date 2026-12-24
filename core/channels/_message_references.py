@@ -39,6 +39,7 @@ class InlineSpan:
     start: int
     end: int
     definition: str | None
+    in_place: str | None = None
 
 
 def fit_references(
@@ -76,24 +77,47 @@ def _definition(token: Token) -> str:
     return f"[{meta['label']}]: <{destination}>{suffix}\n"
 
 
-def resolve_references(message: str) -> tuple[str, list[InlineSpan]]:
-    """Remove standalone definitions and index only actual references, never examples."""
+def parse_markdown(message: str, *, references: bool) -> list[Token]:
+    """Parse the original block structure once, resolving inline uses only if needed."""
     from markdown_it import MarkdownIt
     from markdown_it.rules_inline import backtick, image, link
 
+    if not references:
+        return MarkdownIt("commonmark").disable("inline").parse(message)
     parser = MarkdownIt("commonmark", {"store_labels": True, "inline_definitions": True})
     parser.inline.ruler.at("link", _track(link))
     parser.inline.ruler.at("image", _track(image))
     # Splitting an inline code example could activate a literal [label] next
     # to a real link with that name in the next post.
     parser.inline.ruler.at("backticks", _track(backtick))
-    tokens = parser.parse(message)
+    return parser.parse(message)
+
+
+def _separates_lists(tokens: list[Token], index: int) -> bool:
+    """Blank lines alone cannot keep adjacent lists with the same delimiter apart."""
+    if index == 0 or tokens[index - 1].type != "ordered_list_close":
+        return False
+    previous = tokens[index - 1]
+    while index < len(tokens) and tokens[index].type == "definition":
+        index += 1
+    return (
+        index < len(tokens)
+        and tokens[index].type == "ordered_list_open"
+        and tokens[index].markup == previous.markup
+    )
+
+
+def resolve_references(message: str, tokens: list[Token]) -> tuple[str, list[InlineSpan]]:
+    """Relocate standalone definitions without changing the original line numbers."""
     definitions: dict[str, str] = {}
     lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", message)
-    for token in tokens:
+    separators: set[int] = set()
+    for position, token in enumerate(tokens):
         if token.type == "definition" and token.map:
             definitions.setdefault(token.meta["id"], _definition(token))
-            if token.level == 0:
+            if token.level == 0 and _separates_lists(tokens, position):
+                separators.add(position)
+            elif token.level == 0:
                 for index in range(*token.map):
                     lines[index] = "\n"
     if not definitions:
@@ -106,7 +130,18 @@ def resolve_references(message: str) -> tuple[str, list[InlineSpan]]:
         starts.append(offset)
         offset += len(line)
     refs: list[InlineSpan] = []
-    for token in tokens:
+    for position, token in enumerate(tokens):
+        if position in separators and token.map:
+            start, end = token.map
+            refs.append(
+                InlineSpan(
+                    starts[start],
+                    starts[end - 1] + len(lines[end - 1].rstrip("\r\n")),
+                    None,
+                    in_place=_definition(token),
+                )
+            )
+            continue
         if token.type != "inline" or not token.map or not token.children:
             continue
         hits = [child.meta for child in token.children if "span" in child.meta]
