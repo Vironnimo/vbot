@@ -390,17 +390,18 @@ def cron_events(
     rows: list[tuple[tuple[str, ...], str]] = []
     lines = [f"Calendar occurrences: {len(occurrences)} in the requested window."]
     for row in occurrences:
+        fields = [
+            inline_text(row["event_id"]),
+            inline_text(row.get("start")),
+            inline_text(row.get("timezone") or payload.data.get("system_timezone")),
+        ]
+        if not row.get("all_day") and row.get("start_utc"):
+            fields.append(f"start_utc={inline_text(row['start_utc'])}")
+        fields.append(inline_text(row.get("title")))
         rows.append(
             (
                 (str(row.get("start_utc") or row.get("start")), row["id"]),
-                record_fields(
-                    [
-                        inline_text(row["event_id"]),
-                        inline_text(row.get("start")),
-                        inline_text(row.get("timezone") or payload.data.get("system_timezone")),
-                        inline_text(row.get("title")),
-                    ]
-                ),
+                record_fields(fields),
             )
         )
     if payload.data.get("calendar_incomplete"):
