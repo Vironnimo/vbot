@@ -152,6 +152,11 @@ class ShellReviewer(Protocol):
     ) -> Awaitable[bool | Literal["no_reviewers"]]: ...
 
 
+# A pending Steer leaves a command this long after its start before it moves it
+# to the background: most commands end within it, and each moved one costs a
+# delivery message.
+_STEERING_GRACE_SECONDS = 2.0
+
 # On Windows a command's processes have a hidden console whose input nothing
 # writes: a program that reads it directly instead of stdin (Python's getpass,
 # $Host.UI.RawUI.ReadKey()) waits silently until stopped instead of failing.
@@ -899,14 +904,29 @@ class ShellTool:
         moved: asyncio.Future[tuple[CommandReport, ToolBackgroundReason]] = (
             asyncio.get_running_loop().create_future()
         )
+        grace: asyncio.Task[None] | None = None
+
+        async def end_grace(seconds: float) -> None:
+            nonlocal grace
+            outcome = await self._commands.wait(command_id, seconds=seconds)
+            grace = None
+            if outcome != "ended" and not moved.done():
+                # The Run moves the command now if the Steer is still pending.
+                context.register_background_wait(move_to_background)
 
         def move_to_background(reason: ToolBackgroundReason) -> bool:
+            nonlocal grace
             # A script can depend on the result. A restricted CLI invocation
             # can still need the active Run for approval after launch.
             if reason == "steering" and (context.programmatic or cli_grant is not None):
                 return False
             report = self._commands.report(command_id)
             if report.background or report.ended:
+                return False
+            remaining = _STEERING_GRACE_SECONDS - report.elapsed_seconds
+            if reason == "steering" and remaining > 0:
+                if grace is None:
+                    grace = asyncio.ensure_future(end_grace(remaining))
                 return False
             # Transfer ownership and arm delivery before acknowledging the move.
             moved.set_result((self._commands.to_background(command_id, deliver=True), reason))
@@ -938,8 +958,10 @@ class ShellTool:
             try:
                 await asyncio.wait((waiting, moved), return_when=asyncio.FIRST_COMPLETED)
             finally:
-                waiting.cancel()
-                await asyncio.gather(waiting, return_exceptions=True)
+                waits = [waiting] if grace is None else [waiting, grace]
+                for wait in waits:
+                    wait.cancel()
+                await asyncio.gather(*waits, return_exceptions=True)
         except asyncio.CancelledError:
             report = self._commands.report(command_id)
             if not report.background and not report.ended:

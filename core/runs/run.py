@@ -609,6 +609,10 @@ class Run:
             self.top_level_tool_call_count += 1
 
     def register_tool_background(self, tool_call_id: str, callback: ToolBackgroundCallback) -> None:
+        """Offer a Tool wait for release, to the user and to a pending Steer.
+
+        A Tool that declined a Steer for now registers again once it accepts one.
+        """
         if (
             self.status != RunStatus.RUNNING
             or self.cancel_requested
@@ -617,10 +621,16 @@ class Run:
             return
         # A Tool can reach its wait after the Steer, even while the Model is
         # still streaming. Consult the live selection in case it was withdrawn.
-        if self._has_pending_steering() and self._release_for_steering(tool_call_id, callback):
-            return
-        self._tool_background_callbacks[tool_call_id] = callback
-        self.emit("run_controls_changed", self.controls())
+        released = self._has_pending_steering() and self._release_for_steering(
+            tool_call_id, callback
+        )
+        offered = tool_call_id in self._tool_background_callbacks
+        if released:
+            self._tool_background_callbacks.pop(tool_call_id, None)
+        else:
+            self._tool_background_callbacks[tool_call_id] = callback
+        if released == offered:
+            self.emit("run_controls_changed", self.controls())
 
     def release_tool_waits_for_steering(self) -> None:
         """Release only waits whose Tool accepts an automatic handoff."""
