@@ -7,7 +7,7 @@ import inspect
 import json
 import os
 import re
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
 from types import MethodType
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from core.chat.messages import ReplySurface
     from core.computers.ssh import SshDirectory
     from core.memory import MemoryPromptMode
+    from core.sessions import SessionToolResultText
     from core.tools._line_diff import TextLineDiff
 
 _DISPLAY_MEDIA_KINDS = ("image", "video", "audio")
@@ -229,6 +230,9 @@ ToolWorkedPathsHook = Callable[[str, Sequence[WorkedPath]], None]
 # (tool_call_id, tool_name, payload) -> payload_id. Chat stages the payload and
 # persists it with this call's Tool Result in the same Session transaction.
 ToolResultPayloadHook = Callable[[str, str, Any], str]
+# The Session's stored Tool Results as the Model received them, newest first; with
+# a canonical timestamp, only those of calls that started after it.
+type ToolReceivedResultsHook = Callable[[str | None], Iterable[SessionToolResultText]]
 # What a Tool does with a path it resolves; see ``ToolContext.resolve_path``.
 type PathResolveAccess = Literal["read", "write", "start_dir", "display"]
 ToolHandler = Callable[["ToolContext", JsonObject], JsonObject | Awaitable[JsonObject]]
@@ -475,6 +479,10 @@ class ToolContext:
     presentation_portal: JsonObject = field(default_factory=dict, repr=False, compare=False)
     # Request-only media: never included in result envelopes or lifecycle events.
     result_media: list[JsonObject] = field(default_factory=list, repr=False, compare=False)
+    # Reads the Session store, so only a worker thread may call it.
+    received_results_hook: ToolReceivedResultsHook | None = field(
+        default=None, repr=False, compare=False
+    )
     # Session-scoped file-content tracker for git-style change statistics.
     # ``None`` keeps direct/legacy callers working without change tracking.
     change_tracker: ChangeTracker | None = field(
@@ -1314,6 +1322,10 @@ class ToolExecutionConfig:
     unloadable_tools: Collection[str] = frozenset()
     tool_load_registrar: ToolLoadHook | None = None
     worked_paths_registrar: ToolWorkedPathsHook | None = None
+    # See ``ToolContext.received_results_hook``.
+    received_results_hook: ToolReceivedResultsHook | None = field(
+        default=None, repr=False, compare=False
+    )
     # Session-scoped file-content tracker for git-style change statistics.
     # ``None`` keeps direct/legacy execution groups without change tracking.
     change_tracker: ChangeTracker | None = field(

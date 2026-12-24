@@ -219,6 +219,7 @@ class ToolExecutor:
                 tool_load_hook=config.tool_load_registrar,
                 worked_paths_hook=config.worked_paths_registrar,
                 change_tracker=config.change_tracker,
+                received_results_hook=config.received_results_hook,
             )
             return await self._dispatch_with_envelope(context, tool_call, config.allowed_tools)
 

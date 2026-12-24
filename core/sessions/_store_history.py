@@ -30,6 +30,7 @@ from core.sessions._types import (
     SessionReadCursor,
     SessionRunRecord,
     SessionRunResult,
+    SessionToolResultText,
 )
 from core.sessions.errors import SessionNotFoundError
 from core.sessions.search_content import RECALL_SOURCE_SQL
@@ -441,6 +442,75 @@ def latest_note(
         limit=1,
     )
     return lambda: None if not batch.rows else batch.message(batch.rows[0])
+
+
+def recent_tool_results(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    expected_generation_id: str | None,
+    *,
+    started_after: str | None,
+    limit: int,
+    max_characters: int,
+) -> Callable[[], Iterator[SessionToolResultText]]:
+    """Read the current view's Tool Results the Model received, newest first.
+
+    Results of calls a program made inside a Tool are left out: the Model never
+    saw them. Entries before a Compaction count. *started_after*, a canonical
+    timestamp, keeps only calls that started later. The iterator decodes one
+    result at a time and ends before content beyond *max_characters* in total.
+    """
+    _state, ranges = current_view(
+        connection, address, expected_generation_id=expected_generation_id
+    )
+    where = "e.role = 'tool' AND e.programmatic = 0"
+    params: list[Any] = []
+    if started_after is not None:
+        where += (
+            " AND EXISTS (SELECT 1 FROM tool_calls AS c "
+            "WHERE c.result_entry_key = e.entry_key AND c.started_at > ?)"
+        )
+        params.append(started_after)
+    keys = _store_lineage.ordered_rows(
+        connection,
+        ranges,
+        columns="e.entry_key",
+        where=where,
+        params=params,
+        descending=True,
+        limit=limit,
+        role_index=True,
+    )
+    rows = {
+        int(row["result_entry_key"]): row
+        for row in connection.execute(
+            "SELECT c.result_entry_key, t.content, t.content_zstd, "
+            "p.arguments_json, p.arguments_json_zstd FROM json_each(?) AS wanted "
+            "CROSS JOIN tool_calls AS c ON c.result_entry_key = wanted.value "
+            "JOIN tool_call_payloads AS p ON p.call_key = c.call_key "
+            "JOIN entry_text AS t ON t.entry_key = c.result_entry_key",
+            (json.dumps([int(row[0]) for row in keys]),),
+        )
+    }
+
+    def decode() -> Iterator[SessionToolResultText]:
+        characters = 0
+        for key in keys:
+            row = rows.get(int(key[0]))
+            if row is None:
+                continue
+            content = decode_payload(row["content"], row["content_zstd"])
+            if content is None:
+                continue
+            characters += len(content)
+            if characters > max_characters:
+                return
+            arguments = decode_payload(
+                row["arguments_json"], row["arguments_json_zstd"], placeholder="{}"
+            )
+            yield SessionToolResultText(arguments_json=arguments or "{}", content=content)
+
+    return decode
 
 
 def current_skill_activation_messages(

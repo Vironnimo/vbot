@@ -41,6 +41,7 @@ from core.tools._ssh_files import (
 from core.utils.atomic import preserve_windows_file_metadata
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
+from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
@@ -111,7 +112,8 @@ class FileReadState:
     """
 
     def __init__(self) -> None:
-        self._stamps: dict[tuple[str, FileKey], FileStamp] = {}
+        # Each stamp with the canonical time it was recorded.
+        self._stamps: dict[tuple[str, FileKey], tuple[FileStamp, str]] = {}
         # Stamped files whose current content holds changes the Session never read.
         self._unseen: set[tuple[str, FileKey]] = set()
         self._stamps_lock = threading.Lock()
@@ -215,7 +217,7 @@ class FileReadState:
         with self._stamps_lock:
             # Re-insert so a re-read counts as most-recently-used for eviction.
             self._stamps.pop(key, None)
-            self._stamps[key] = stamp
+            self._stamps[key] = (stamp, utc_now_timestamp())
             if unseen:
                 self._unseen.add(key)
             elif not keep_unseen:
@@ -237,6 +239,14 @@ class FileReadState:
                     break
         return recent
 
+    def recorded_at(self, generation_id: str | None, resolved: FileTarget) -> str | None:
+        """When the Session last read or changed ``resolved``; ``None`` without a stamp."""
+        if generation_id is None:
+            return None
+        with self._stamps_lock:
+            recorded = self._stamps.get((generation_id, file_key(resolved)))
+        return None if recorded is None else recorded[1]
+
     def check_stale(
         self, generation_id: str | None, resolved: FileTarget, *, observed: FileStamp | None = None
     ) -> StaleReason | None:
@@ -255,10 +265,11 @@ class FileReadState:
             return StaleReason.NEVER_READ
         key = (generation_id, file_key(resolved))
         with self._stamps_lock:
-            stamp = self._stamps.get(key)
+            recorded = self._stamps.get(key)
             unseen = key in self._unseen
-        if stamp is None:
+        if recorded is None:
             return StaleReason.NEVER_READ
+        stamp, _recorded_at = recorded
         current = observed if observed is not None else self.stamp(resolved)
         # A file that vanished between the caller's existence check and here is a
         # race, not staleness; let the write proceed and surface any real error.

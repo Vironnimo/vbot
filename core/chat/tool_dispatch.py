@@ -296,6 +296,9 @@ class ToolRound:
             tool_load_registrar=context.record_tool_load,
             worked_paths_registrar=context.record_worked_paths,
             change_tracker=context.change_tracker,
+            received_results_hook=lambda started_after: session.recent_tool_results(
+                started_after=started_after
+            ),
             tool_call_hook=self._call_tool,
         )
         self._config: ToolExecutionConfig | None = config
