@@ -100,18 +100,18 @@ async def run_shutdown_async(runtime: Runtime) -> None:
 def _steps(runtime: Runtime) -> Iterator[_Step]:
     """Yield every shutdown step in dependency order, each just before it runs.
 
-    Extensions shut down while the services their handlers call are live.
-    Producers stop before the work they feed drains, and active Runs drain
-    before the Decision, Speech and Provider services they call close. Tracked
-    processes and terminals end before the temporary files they may use are
-    swept, and the databases close last. Draining admitted Extension work, Runs,
-    Sub-Agent activity files and handed-off Debug traces needs the Event Loop,
-    so those steps have no synchronous operation.
+    Extensions shut down while the services their handlers call are live. Producers stop
+    before the work they feed drains, and active Runs drain before readiness is
+    withdrawn and the Decision, Speech and Provider services they call close. Tracked
+    processes and terminals end before the temporary files they may use are swept, and
+    the databases close last. Draining admitted Extension work, Runs, Sub-Agent activity
+    files and handed-off Debug traces needs the Event Loop, so those steps have no
+    synchronous operation.
     """
     extensions = runtime._extensions
     if runtime._extension_runtime is not None:
         # An admitted reload still needs the live Runtime refresh callbacks:
-        # drain it and close Extension admission before withdrawing readiness.
+        # drain it and close Extension admission first.
         yield _Step(
             "extensions",
             None if extensions is None else extensions.fire_shutdown_blocking,
@@ -123,19 +123,18 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("extension_services", host.close_services, host.close_services)
         yield _Step("extension_databases", host.databases.close, host.databases.aclose)
     if (provider_usage := runtime._provider_usage) is not None:
-        # A sample reads Provider credentials through the Runtime, which refuses
-        # once readiness is withdrawn; stop the sampler while they are readable.
+        # A sample reads Provider credentials through the Runtime; stop the
+        # sampler while they are readable.
         yield _Step("provider_usage_sampler", provider_usage.stop, provider_usage.astop)
     if (dispatcher := runtime._command_dispatcher) is not None:
         yield _Step("agent_takeovers", None, dispatcher.close_takeover_recovery)
     if (subagents := runtime._subagent_coordinator) is not None:
-        # Forwarding reads Runtime services, which refuse once readiness is withdrawn;
-        # completed answers survive via subagent_answer_handoffs.
+        # Before the Runs it follows are cancelled; completed answers survive via
+        # subagent_answer_handoffs.
         yield _Step("subagent_forwarding", None, subagents.close_forwarding)
     if (peer_replies := runtime._peer_replies) is not None:
         # Before triggers close; an answer not yet forwarded stays readable in its Session.
         yield _Step("peer_replies", None, peer_replies.close)
-    yield _Step("readiness", None, partial(_withdraw_readiness, runtime))
     if (activity := runtime._session_activity) is not None:
         # Before the work it follows ends, so shutdown publishes no finished work.
         yield _Step("session_activity", None, activity.aclose)
@@ -175,6 +174,10 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("session_titles", None, titles.aclose)
     if (runs := runtime._chat_run_manager) is not None:
         yield _Step("chat_runs", None, runs.aclose)
+    # A Run works on until its cancellation above, for example on the result of a
+    # command stopped before it, and reads Runtime services on the way. Refused,
+    # it would end as failed, and the next start would not resume it.
+    yield _Step("readiness", None, partial(_withdraw_readiness, runtime))
     if (subagents := runtime._subagent_coordinator) is not None:
         # Every Run has ended; each Sub-Agent activity file records its outcome.
         yield _Step("subagent_activity", None, subagents.drain_activity)

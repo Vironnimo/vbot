@@ -814,11 +814,28 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
     run_started = asyncio.Event()
     background_started = asyncio.Event()
     background_count = 0
+    commands_stopped = asyncio.Event()
+    run_continued = asyncio.Event()
 
     async def execute(_run: Run) -> str:
         run_started.set()
+        # A Run continues with the result of a command the shutdown stopped.
+        await commands_stopped.wait()
+        try:
+            _ = runtime.system_prompts, runtime.extensions
+        finally:
+            run_continued.set()
         await asyncio.Event().wait()
         return "unreachable"
+
+    stop_commands = runtime.command_manager.shutdown
+
+    async def stop_commands_while_the_run_continues() -> None:
+        await stop_commands()
+        commands_stopped.set()
+        await run_continued.wait()
+
+    monkeypatch.setattr(runtime.command_manager, "shutdown", stop_commands_while_the_run_continues)
 
     async def background_work() -> None:
         nonlocal background_count
