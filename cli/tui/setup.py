@@ -747,6 +747,11 @@ class SetupScreen(ModalScreen[bool]):
         if not self._state_loaded:
             await self._initialize()
             return
+        if self.step == "provider" and direction > 0:
+            connection = self.selected_connection
+            if connection and connection.get("usable") is True:
+                # Continuing with a connected method chooses its Provider, not a new pin.
+                self.preferred_provider_id = connection["provider_id"]
         await self._save_step(save_model=direction > 0)
         step = STEPS[max(0, min(len(STEPS) - 1, STEPS.index(self.step) + direction))]
         self.state = await self.client.rpc("setup.update", {"step": step})

@@ -258,15 +258,21 @@ async def test_setup_masks_key_and_finishes_after_assigning_first_agent_model(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("step", "saved", "action"),
+    ("step", "saved", "selection", "expected", "action"),
     [
-        ("model", "second/two::local", "setup-next"),
-        ("provider", "second/two", "setup-finish"),
+        ("model", "second/two::local", None, "second/two::local", "setup-next"),
+        ("provider", "second/two", None, "second/two", "setup-finish"),
+        ("provider", "second/two::local", "test", "test/one", "setup-finish"),
+        ("provider", "test/one", "local", "second/two", "setup-finish"),
+        ("provider", "second/two::local", "local", "second/two::local", "setup-finish"),
+        ("provider", "test/one", "offline", "test/one", "setup-finish"),
     ],
 )
 async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
     step: str,
     saved: str,
+    selection: str | None,
+    expected: str,
     action: str,
 ) -> None:
     server = SetupServer(step)
@@ -277,7 +283,8 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
             "id": "second",
             "name": "Second Provider",
             "connections": [
-                {"id": "local", "type": "api_key", "connectable": True, "usable": True}
+                {"id": "offline", "type": "api_key", "connectable": True, "usable": False},
+                {"id": "local", "type": "none", "connectable": True, "usable": True},
             ],
         }
     ]
@@ -286,14 +293,28 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
     async with app.run_test(size=(110, 40)) as pilot:
         await pilot.pause()
         if step == "provider":
+            if selection:
+                choices = app.screen.query_one("#setup-choices", OptionList)
+                choices.focus()
+                choices.highlighted = 1 if selection == "test" else 0
+                await pilot.press("enter")
+                if selection != "test":
+                    methods = app.screen.query_one("#setup-methods", OptionList)
+                    methods.highlighted = 1 if selection == "local" else 0
+                    await pilot.press("enter")
             await pilot.click("#setup-next")
             await pilot.pause()
         assert isinstance(app.screen, SetupScreen)
-        assert app.screen.query_one("#setup-provider-select", Select).value == "second"
-        assert app.screen.selected_model == saved
+        assert (
+            app.screen.query_one("#setup-provider-select", Select).value
+            == expected.partition("/")[0]
+        )
+        assert app.screen.selected_model == expected
         await pilot.click(f"#{action}")
         await pilot.pause()
-    assert not any(method == "agent.update" for method, _ in server.calls)
+    assert [params["model"] for method, params in server.calls if method == "agent.update"] == (
+        [expected] if expected != saved else []
+    )
 
 
 @pytest.mark.asyncio
