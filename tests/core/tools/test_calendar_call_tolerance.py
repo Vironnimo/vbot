@@ -587,8 +587,61 @@ def test_when_and_start_must_describe_the_same_time_before_writing(tool: Calenda
     update = {"action": "update", "id": event.id, "start": "2030-01-04T00:00"}
     tool.refused({**update, "when": "2030-01-03T11:00"})
     tool.refused({**update, "when": "2030-01-04"})
+    tool.refused({"action": "update", "id": event.id, "title": "Moved", "when": "next week"})
+    tool.refused({**create, "when": "next week", "start": "2030-01-04T11:00"})
+    tool.refused({"action": "delete", "id": event.id, "when": "next week"})
     tool.succeeded({**update, "when": "2030-01-04T00:00:00"})
     assert tool.only_event().start == "2030-01-04T00:00:00"
+
+
+@pytest.mark.parametrize(
+    ("start", "instant", "end"),
+    [
+        ("2026-03-29T01:00", "2026-03-29T01:00+01:00", "2026-03-29T04:00+02:00"),
+        ("2026-10-25T01:00", "2026-10-24T23:00Z", "2026-10-25T04:00+01:00"),
+    ],
+)
+def test_duration_uses_event_clock_for_local_and_exact_starts(
+    tool: CalendarTool, start: str, instant: str, end: str
+) -> None:
+    create = {"action": "create", "title": "Window", "start": start, "duration": 180}
+    local, _ = tool.call(create)
+    assert local["data"]["end"] == end
+    update = {"action": "update", "id": tool.only_event().id, "start": instant, "duration": 180}
+    exact, _ = tool.call(update)
+    assert exact["data"]["end"] == end
+    tool.succeeded({**update, "end": end})
+    tool.refused({**update, "end": start})
+
+
+def test_duration_uses_the_stored_series_zone_and_preserves_a_selected_fold(
+    tool: CalendarTool,
+) -> None:
+    create = {
+        "action": "create",
+        "title": "Window",
+        "start": "2026-03-08T06:00Z",
+        "duration": 180,
+        "timezone": "America/New_York",
+        "rrule": "FREQ=DAILY",
+    }
+    event, _ = tool.call(create)
+    assert event["data"]["end"] == "2026-03-08T04:00-04:00"
+    update = {
+        "action": "update",
+        "id": tool.only_event().id + "_20261101T0100",
+        "start": "2026-11-01T01:10-05:00",
+        "duration": 30,
+    }
+    changed, _ = tool.call(update)
+    assert changed["data"]["end"] == "2026-11-01T01:40-05:00"
+
+
+def test_duration_checks_explicit_end_after_resolving_a_gap_start(tool: CalendarTool) -> None:
+    create = {"action": "create", "title": "Gap", "start": "2026-03-29T02:30", "duration": 60}
+    tool.refused({**create, "end": "2026-03-29T03:30+02:00"})
+    result, _ = tool.call({**create, "end": "2026-03-29T04:30+02:00"})
+    assert result["data"]["end"] == "2026-03-29T04:30+02:00"
 
 
 def test_conflicting_zone_aliases_do_not_choose_one_for_a_mutation(tool: CalendarTool) -> None:
@@ -642,6 +695,9 @@ def test_text_payloads_are_preserved_and_equivalent_end_formats_are_accepted(
     tool: CalendarTool,
 ) -> None:
     tool.refused({"action": "create", "title": "Trip", "start": "2030-01-01", "duration": "P1DT"})
+    tool.refused(
+        {"action": "create", "title": "Trip", "start": "9999-12-31T23:00", "duration": 180}
+    )
     tool.succeeded(
         {
             "action": "create",
