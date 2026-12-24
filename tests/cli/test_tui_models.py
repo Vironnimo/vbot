@@ -302,6 +302,7 @@ async def test_session_effort_uses_captured_model_and_keeps_the_confirmed_choice
         if method == "session.set_agent_overrides":
             assert app.conversation is not None
             assert params and params["expected_model"] == captured_model
+            assert params["expected_generation_id"] == "one"
             refresh = asyncio.create_task(app.navigation.refresh(app.conversation))
             await read_started.wait()
         response = await rpc(method, params)

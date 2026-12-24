@@ -322,7 +322,7 @@ def test_remembering_rolls_back_start_values_if_the_session_write_fails(
         current, resolver.resolve_agent(project_id, "worker")
     )
 
-    def refuse_write(address, _mutation):
+    def refuse_write(address, _mutation, **_options):
         assert address == current
         raise OSError("Session write failed")
 

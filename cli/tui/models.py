@@ -154,6 +154,7 @@ async def menu(app: ConversationApp) -> None:
     if view is None or not view.available:
         return
     key = view.key
+    generation = view.expected_generation_id
     current_model = model_reference(app, view)
 
     def model_unchanged() -> bool:
@@ -239,20 +240,28 @@ async def menu(app: ConversationApp) -> None:
         return
     changes: JsonObject = {operation: value}
     if view.session:
+        if not generation or view.expected_generation_id != generation:
+            app.navigation.schedule_refresh()
+            app._notice("Reopen the Session before changing its settings.", error=True)
+            return
         view.refresh_revision += 1
-        params = {**view.params(), "agent_overrides": changes}
+        params = {**view.params(), "agent_overrides": changes, "expected_generation_id": generation}
         if operation == "thinking_effort":
             params["expected_model"] = current_model
         try:
             result = await app.client.rpc("session.set_agent_overrides", params)
         except ClientError as exc:
+            if exc.code == "session_not_found":
+                if _current(app, view, key):
+                    app.navigation.schedule_refresh()
+                raise
             if operation != "thinking_effort" or exc.code != "settings_conflict":
                 raise
             if _current(app, view, key):
                 app.navigation.schedule_refresh()
                 app._notice(_MODEL_CHANGED, error=True)
             return
-        if view.key != key or not view.available:
+        if view.key != key or not view.available or view.expected_generation_id != generation:
             return
         # A read started while the mutation was pending can still contain the
         # previous settings. Its response must not replace this confirmed result.

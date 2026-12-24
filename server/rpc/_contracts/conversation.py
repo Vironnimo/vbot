@@ -665,6 +665,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 "expected_model": _nonempty(
                     "Exact Model binding for a Session-only settings change."
                 ),
+                "expected_generation_id": _nonempty("Session generation the user opened."),
             },
             (*_ADDRESS_REQUIRED, "agent_overrides"),
         ),

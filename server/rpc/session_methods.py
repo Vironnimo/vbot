@@ -311,8 +311,16 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
     expected_model = (
         _required_string(params, "expected_model") if "expected_model" in params else None
     )
-    if remember and expected_model is not None:
-        raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_model requires a Session-only change.")
+    expected_generation_id = (
+        _required_string(params, "expected_generation_id")
+        if "expected_generation_id" in params
+        else None
+    )
+    if remember and (expected_model is not None or expected_generation_id is not None):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "expected_model and expected_generation_id require a Session-only change.",
+        )
     await require_user_managed_session(state, address)
     try:
         if remember:
@@ -321,7 +329,10 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             )
         else:
             overrides = await state.runtime.agent_resolver.update_session_overrides_async(
-                address, changes, expected_model=expected_model
+                address,
+                changes,
+                expected_model=expected_model,
+                expected_generation_id=expected_generation_id,
             )
         effective = await state.runtime.chat_sessions.run_async(
             state.runtime.agent_resolver.effective_config,
@@ -330,6 +341,10 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             session_id=address.session_id,
         )
     except Exception as exc:
+        if expected_generation_id is not None and isinstance(exc, SessionNotFoundError):
+            raise RpcError(
+                "session_not_found", "The selected Session is no longer available."
+            ) from exc
         raise _map_expected_error(exc) from exc
     publish_session_changed(state, address)
     if remember:
