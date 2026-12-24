@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING
@@ -360,12 +361,20 @@ class ToolBatch:
         if barrier is not None:
             # Cancelling one waiter must not release or cancel its siblings.
             await asyncio.shield(barrier)
+        # A finished call's context can outlive it in a reference cycle; it must
+        # not keep the batch's results alive. A running call holds its batch.
+        batch_ref = weakref.ref(self)
+
+        def earlier_calls(tool_name: str) -> Callable[[], Awaitable[object]] | None:
+            batch = batch_ref()
+            return None if batch is None else batch._earlier_calls(index, tool_name)
+
         return await self._executor._execute_one(
             tool_call,
             index,
             self._config,
             self._per_run_semaphore,
-            self._config.earlier_calls_hook or partial(self._earlier_calls, index),
+            self._config.earlier_calls_hook or earlier_calls,
         )
 
     def _earlier_calls(self, index: int, tool_name: str) -> Callable[[], Awaitable[object]] | None:
