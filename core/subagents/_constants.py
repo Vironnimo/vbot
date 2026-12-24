@@ -178,8 +178,10 @@ FORWARDED_SECTION_TEMPLATE = (
 )
 FORWARDED_ANSWER_TEMPLATE = "#### {kind} {message_id}\n\n{content}"
 FORWARDED_NO_ANSWER_TEXT = "(The turn ended without an answer.)"
-FACTS_RUNNING_TEMPLATE = "Still running for this Sub-Agent: {entries}."
-FACTS_NOTHING_RUNNING_TEXT = "Nothing is still running for this Sub-Agent."
+FACTS_RUNNING_TEMPLATE = "When this answer was forwarded, the Sub-Agent had {entries}."
+FACTS_ACTIVE_TURN = "another turn in progress"
+FACTS_QUEUED_INPUT = "queued input"
+FACTS_PENDING_RESULT = "a pending result"
 # Only when the Parent has other Sub-Agents, so it knows whether more answers follow.
 FACTS_SIBLINGS_PENDING_TEMPLATE = "Answers still to come from your other Sub-Agents: {entries}."
 FACTS_NO_SIBLINGS_PENDING_TEXT = "No answers from your other Sub-Agents are still to come."

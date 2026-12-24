@@ -12,7 +12,8 @@ import hashlib
 import logging
 import secrets
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,8 +33,10 @@ from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.storage.temp_files import artifact_owner
 from core.subagents._constants import (
+    FACTS_ACTIVE_TURN,
     FACTS_NO_SIBLINGS_PENDING_TEXT,
-    FACTS_NOTHING_RUNNING_TEXT,
+    FACTS_PENDING_RESULT,
+    FACTS_QUEUED_INPUT,
     FACTS_RUNNING_TEMPLATE,
     FACTS_SIBLINGS_PENDING_TEMPLATE,
     FORWARDED_ANSWER_TEMPLATE,
@@ -464,27 +467,31 @@ class SubAgentForwarding:
                 run.id,
             )
             return
-        entries = await self._optional_fact(
-            address, "activity", lambda: running_entries(self._runtime, address, strict=True)
-        )
-        siblings = await self._optional_fact(
-            address, "siblings", lambda: self._siblings_text(link, run.id)
-        )
-        facts = (facts_text(entries) if entries is not None else None, siblings, continuation)
-        body = FORWARDED_SECTION_TEMPLATE.format(
-            id=link.id,
-            title=link.title or link.id,
-            run_id=run.id,
-            outcome=outcome,
-            answer=answer,
-            facts="\n".join(line for line in facts if line),
-        ).rstrip("\n")
+        siblings = None
+        with self._optional_fact(address, "siblings"):
+            siblings = await self._siblings_text(link, run.id)
+        child_links: list[SubAgentLink] = []
+        with self._optional_fact(address, "children"):
+            child_links = await sessions.run_async(children, sessions, address, strict=True)
         parent = link.parent
         # A tree stop decides whether to silence this answer after withdrawing
         # queued inputs. If withdrawal fails, the running child still owes it.
         async with self._admission_lock:
             if run.id in self._silenced:
                 return
+            # A follow-up can start while we read links or wait for the lock.
+            # Sample live work without yielding again before submission.
+            work = None
+            with self._optional_fact(address, "activity"):
+                work = self._work_text(address, run.id, child_links)
+            body = FORWARDED_SECTION_TEMPLATE.format(
+                id=link.id,
+                title=link.title or link.id,
+                run_id=run.id,
+                outcome=outcome,
+                answer=answer,
+                facts="\n".join(line for line in (work, siblings, continuation) if line),
+            ).rstrip("\n")
             delivery = self._trigger_service.submit_completion(
                 parent,
                 notice_id=f"subagent:{run.id}",
@@ -521,13 +528,12 @@ class SubAgentForwarding:
             lambda: sessions.run_async(read_link, sessions, address, strict=True),
         )
 
-    async def _optional_fact[T](
-        self, address: SessionAddress, source: str, read: Callable[[], Awaitable[T]]
-    ) -> T | None:
+    @contextmanager
+    def _optional_fact(self, address: SessionAddress, source: str) -> Iterator[None]:
         """An unavailable activity snapshot cannot hold up a verified answer."""
         key = (address, source)
         try:
-            result = await read()
+            yield
         except Exception:
             if self._fact_errors.started(key):
                 _LOGGER.warning(
@@ -536,10 +542,38 @@ class SubAgentForwarding:
                     address,
                     exc_info=True,
                 )
+        else:
+            if self._fact_errors.ended(key):
+                _LOGGER.info("Sub-Agent answer %s available again (session=%s)", source, address)
+
+    def _work_text(
+        self, address: SessionAddress, run_id: str, child_links: list[SubAgentLink]
+    ) -> str | None:
+        """Report observed work of the answering Session, never infer that it is idle."""
+        manager = self._runtime.chat_run_manager
+        active = manager.active_run(
+            agent_id=address.agent_id, session_id=address.session_id, project_id=address.project_id
+        )
+        work = []
+        if active is not None and active.id != run_id:
+            work.append(FACTS_ACTIVE_TURN)
+        if manager.list_queued(address.agent_id, address.session_id, project_id=address.project_id):
+            work.append(FACTS_QUEUED_INPUT)
+
+        entries = _live_entries(self._runtime, address, child_links)
+        # Count incoming results, not this answer to the Parent. A command
+        # can already have ended before its result reaches the coordinator.
+        pending = self._trigger_service.pending_completion_wakes(address)
+        if (commands := self._runtime.command_manager) is not None:
+            running = {entry.id for entry in entries if entry.kind == "background command"}
+            pending += len(set(commands.pending_wake_ids(address)) - running)
+        if pending:
+            work.append(FACTS_PENDING_RESULT if pending == 1 else f"{pending} pending results")
+        work.extend(f"{entry.describe()} still running" for entry in entries)
+        if not work:
             return None
-        if self._fact_errors.ended(key):
-            _LOGGER.info("Sub-Agent answer %s available again (session=%s)", source, address)
-        return result
+        listed = work[0] if len(work) == 1 else f"{', '.join(work[:-1])} and {work[-1]}"
+        return FACTS_RUNNING_TEMPLATE.format(entries=listed)
 
     async def _siblings_text(self, link: SubAgentLink, run_id: str) -> str | None:
         """Name the Parent's other Sub-Agents whose answers are still to come, as of now.
@@ -667,14 +701,20 @@ async def _read_for_forwarding[T](
             return result
 
 
-async def running_entries(
-    runtime: RuntimeServices, address: SessionAddress, *, strict: bool = False
-) -> list[RunningEntry]:
+async def running_entries(runtime: RuntimeServices, address: SessionAddress) -> list[RunningEntry]:
     """Return what of the Sub-Agent at *address* is still running, as of now.
 
     Its unfinished background commands, attached terminals, and its own
     Sub-Agents that are working (a Run or queued input).
     """
+    sessions = runtime.chat_sessions
+    links = await sessions.run_async(children, sessions, address)
+    return _live_entries(runtime, address, links)
+
+
+def _live_entries(
+    runtime: RuntimeServices, address: SessionAddress, links: list[SubAgentLink]
+) -> list[RunningEntry]:
     entries: list[RunningEntry] = []
     command_manager = runtime.command_manager
     if command_manager is not None:
@@ -692,18 +732,10 @@ async def running_entries(
             command = " ".join((info.command, *info.arguments)).strip()
             label = f"{info.call_name}, {command}" if info.call_name else command
             entries.append(RunningEntry("terminal", info.terminal_id, _single_line(label)))
-    sessions = runtime.chat_sessions
-    for link in await sessions.run_async(children, sessions, address, strict=strict):
+    for link in links:
         if is_working(runtime, link.session):
             entries.append(RunningEntry("Sub-Agent", link.id, _single_line(link.title)))
     return entries
-
-
-def facts_text(entries: list[RunningEntry]) -> str:
-    """Render the facts line that ends each forwarded answer."""
-    if not entries:
-        return FACTS_NOTHING_RUNNING_TEXT
-    return FACTS_RUNNING_TEMPLATE.format(entries="; ".join(entry.describe() for entry in entries))
 
 
 def is_working(runtime: RuntimeServices, address: SessionAddress) -> bool:
@@ -936,7 +968,6 @@ __all__ = [
     "RunningEntry",
     "SubAgentActivities",
     "SubAgentForwarding",
-    "facts_text",
     "is_working",
     "running_entries",
 ]

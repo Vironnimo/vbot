@@ -59,8 +59,10 @@ from core.sessions import (
 )
 from core.sessions.errors import SessionNotFoundError
 from core.subagents._constants import (
+    FACTS_ACTIVE_TURN,
     FACTS_NO_SIBLINGS_PENDING_TEXT,
-    FACTS_NOTHING_RUNNING_TEXT,
+    FACTS_PENDING_RESULT,
+    FACTS_QUEUED_INPUT,
     MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE,
 )
 from core.subagents.links import descendants, link_session
@@ -827,8 +829,8 @@ async def test_every_answer_reaches_the_parent_with_what_is_still_running(
     assert child.session_id not in notice.body
     assert run.id in notice.body
     assert "Its turn completed." in notice.body
-    assert "Found two bugs." in notice.body
-    assert notice.body.endswith(FACTS_NOTHING_RUNNING_TEXT)
+    # No other work is known. The forwarded answer itself is not pending work.
+    assert notice.body.endswith("Found two bugs.")
 
     # Background completions and peer input keep the Session's answer recipient.
     await harness.start_turn(child, "background result arrived", kind=continuation_kind)
@@ -1094,8 +1096,14 @@ async def test_rejected_continuation_does_not_notify_parent(
     assert harness.triggers.to(harness.parent) == notices
 
 
+@pytest.mark.parametrize(
+    "follow_up", ["none", "handoff", "pending", "running", "running-and-queued"]
+)
 async def test_answer_names_the_work_the_subagent_still_runs(
-    harness: SubAgentHarness, commands: CommandHarness
+    harness: SubAgentHarness,
+    commands: CommandHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    follow_up: str,
 ) -> None:
     outer = await harness.spawn("outer")
     await harness.settle()
@@ -1107,14 +1115,37 @@ async def test_answer_names_the_work_the_subagent_still_runs(
     commands.launcher.processes[-1].exit(0)
     await commands.finish(ended)
 
-    await harness.start_turn(outer_session, "status please")
-    await harness.until(lambda: len(harness.triggers.to(harness.parent)) == 2)
+    # Delay forwarding until the result is pending or has already started
+    # another turn. The Parent must not mistake the first answer for completion.
+    async with harness.coordinator._admission_lock:  # noqa: SLF001
+        status = await harness.start_turn(outer_session, "status please")
+        await status.wait()
+        if follow_up == "handoff":
+            # The finished command still owes a result. The live command
+            # already appears by name and must not count twice.
+            monkeypatch.setattr(
+                commands.manager,
+                "pending_wake_ids",
+                lambda a: [ended, tests] if a == outer_session else [],
+            )
+        elif follow_up == "pending":
+            monkeypatch.setattr(
+                harness.triggers, "pending_completion_wakes", lambda a: int(a == outer_session)
+            )
+        elif follow_up in {"running", "running-and-queued"}:
+            harness.loop.hold("build result")
+            active = await harness.start_turn(outer_session, "build result")
+            await active.wait_admitted()
+            if follow_up == "running-and-queued":
+                await harness.manager.enqueue(outer_session, harness.loop.run_executor("more"))
 
-    body = harness.triggers.to(harness.parent)[1].body
-    assert (
-        f"Still running for this Sub-Agent: background command {tests} (Run the tests); "
-        f"Sub-Agent {inner['id']} (Do inner)."
-    ) in body
+    notice = await harness.triggers.wait_for_notice(f"subagent:{status.id}")
+    assert tests in notice.body and "Run the tests" in notice.body
+    assert inner["id"] in notice.body and "Do inner" in notice.body
+    assert ended not in notice.body
+    assert (FACTS_PENDING_RESULT in notice.body) is (follow_up in {"handoff", "pending"})
+    assert (FACTS_ACTIVE_TURN in notice.body) is (follow_up in {"running", "running-and-queued"})
+    assert (FACTS_QUEUED_INPUT in notice.body) is (follow_up == "running-and-queued")
 
 
 @pytest.mark.parametrize("redirect_after_answer", [False, True])
@@ -1137,15 +1168,12 @@ async def test_answer_names_the_parents_other_subagents_whose_answers_are_still_
     await harness.until(lambda: len(harness.triggers.to(harness.parent)) == 1)
 
     first = harness.triggers.to(harness.parent)[0].body
-    assert first.endswith(
-        f"{FACTS_NOTHING_RUNNING_TEXT}\n"
-        f"Answers still to come from your other Sub-Agents: {slow['id']} (Do slow)."
-    )
+    assert slow["id"] in first and "Do slow" in first
 
     gate.set()
     await harness.settle()
     last = harness.triggers.to(harness.parent)[1].body
-    assert last.endswith(f"{FACTS_NOTHING_RUNNING_TEXT}\n{FACTS_NO_SIBLINGS_PENDING_TEXT}")
+    assert last.endswith(FACTS_NO_SIBLINGS_PENDING_TEXT)
 
 
 @pytest.mark.parametrize("content", ["also tests", "?"])
