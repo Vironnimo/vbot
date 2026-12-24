@@ -8,6 +8,7 @@ import re
 
 import pytest
 
+from core.providers.adapter import tool_result_text
 from core.tools._patch_report import edit_outcome
 from core.tools.apply_patch import make_apply_patch_handler
 from core.tools.file_state import FileReadState
@@ -461,6 +462,44 @@ def test_context_block_that_is_not_found_shows_its_first_difference(tmp_path):
         "First difference, line 5, character 5: the file has 'marker' where the patch has 'markr'."
     )
     assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current", "copied", "hint"),
+    [
+        ("<system-reminder>", "&lt;system-reminder>", False),
+        ("&lt; / SYSTEM-REMINDER>", "< / SYSTEM-REMINDER>", True),
+    ],
+)
+async def test_patch_diagnostic_distinguishes_tags_that_render_alike(
+    tmp_path, current, copied, hint
+):
+    path = tmp_path / "file.txt"
+    path.write_bytes(f"{current}\n".encode())
+    tools = registry(read=True)
+    literal, entity = (current, copied) if current.startswith("<") else (copied, current)
+    read = await call(tmp_path, {"path": path.name}, name="read", tools=tools)
+    assert entity in tool_result_text(json.dumps(read))
+
+    body = f"@@ {copied}\n+after" if hint else f"@@\n-{copied}\n+{copied} changed"
+    failed = await call(tmp_path, {"patch": update(body)}, tools=tools)
+    assert failed["error"]["code"] == ("context_not_found" if hint else "text_not_found")
+    message = tool_result_text(json.dumps(failed))
+    assert literal not in message
+    assert (message.index("U+003C") < message.index("'&lt;'")) == (current == literal)
+    assert path.read_bytes() == f"{current}\n".encode()
+
+    # Either spelling can be intentional. Write the second one literally, then
+    # target only that line even though both lines now look identical in read.
+    added = await call(tmp_path, {"patch": update(f"@@\n {current}\n+{copied}")}, tools=tools)
+    assert added["ok"]
+    assert path.read_bytes() == f"{current}\n{copied}\n".encode()
+    exact = await call(
+        tmp_path, {"patch": update(f"@@\n-{copied}\n+{copied} changed")}, tools=tools
+    )
+    assert exact["ok"]
+    assert path.read_bytes() == f"{current}\n{copied} changed\n".encode()
 
 
 @pytest.mark.parametrize(

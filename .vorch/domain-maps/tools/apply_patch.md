@@ -417,8 +417,13 @@ Every parsed source and destination is preflighted together before the first ope
   hunks in one Swarm said `No similar text` although most copied lines were in
   the file, and 10 of 76 checkable first differences named a line one to seven
   lines too early (Sessions, 2026-09). The first difference always names the
-  file line's 1-based character. A differing line of more than 48 characters
-  shows a 48-character window from 16 characters before the first substantive
+  file line's 1-based character. When a patch's first difference is `<` versus
+  `&lt;` at the start of a System Reminder tag, the report identifies each
+  spelling instead of quoting two excerpts that render alike. This applies
+  to single-line `@@` hints too. The comparison uses
+  `neutralize_system_reminder_tags` for diagnostics only. It does not rewrite
+  the patch or change how a target is selected. Otherwise a differing line of
+  more than 48 characters shows a 48-character window from 16 characters before the first substantive
   mismatch (`_first_difference_window`), with 1-based file/copied-line character
   coordinates and explicit truncation (Swarm run 2026-10-20: two whole
   120-character lines hid that only their last quote differed; `edit.md` ->
@@ -989,6 +994,9 @@ replacements still went through Delete File plus Add File (agent-eval
 | `eof_not_found` next step: `That marker changes only the end of the file; to change these lines where they are, leave it out.` | The error named the mismatch but no next step (Errors: three parts); the lines are in the file, so leaving out the marker is the call that applies the change where the excerpt shows them. |
 | `eof_after_hint`: `*** End of File adds the lines at the end of the file, but the @@ line "..." is not the last line. To add them after that line, leave out *** End of File; to add them at the end of the file, leave out the @@ line.` | Replaces `the file does not end with the lines before *** End of File` plus `No similar text is in the file`, a misleading cause for added lines, which are never in the file. Both next steps are safe as written. |
 | `context_block_not_found`: `the lines of the @@ block "..." above the lines to replace were not found together.` | Names the block by its first line: a patch can hold several `@@` blocks, and without candidates nothing else in the error said which one failed. |
+| `First difference at line 1, character 1.` / `The file has '<' (U+003C) where the patch has the four characters '&lt;'.` (or the reverse) | Identifies the exact position and which side used each spelling. Both looked identical in a rendered failure, so the Agent had to choose different context (Agent Feedback, 2026-12-24). |
+| `Tool output shows both as '&lt;' at the start of a system-reminder tag.` | Explains why reading the same file again cannot establish which spelling it holds. |
+| `Match the file in context and - lines.` / `In + lines, use the spelling you want.` | A copied escape can occur in both the old and new lines. Fixing the locator alone can write an unintended escape, and replacing every escape can change deliberate text. |
 | Literal reading note (shared with `edit`): `Kept {{secret:API}} as text: the file holds that text, not the Secret's value.` | The Agent wrote a reference and vBot did not insert the value; without the note an Agent that meant the value believes it is in the file (Tolerance: report every interpretation). It names the reference, so it needs no edit label. |
 | Truncated excerpt (shared with `edit`): `Excerpt truncated. Continue with read(path="X", offset="12:241", limit=3).` | Names the call that shows the cut text, in the form `read` takes. The read call is included only when offered. |
 | `Used the replaced line's indentation for the added block.` | Identifies the file line used as the base when the copied indentation has several meanings. |

@@ -125,6 +125,11 @@ def first_difference(
                 "file": file_text,
                 "copy": copy_text,
                 "truncated": len(file_text) < len(actual) or len(copy_text) < len(wanted),
+                **(
+                    _reminder_tag_difference(actual, file_position, wanted, copy_position)
+                    if whole_lines
+                    else {}
+                ),
                 **_break_difference(
                     actual[skip:],
                     wanted,
@@ -134,6 +139,23 @@ def first_difference(
                 ),
             }
     return None
+
+
+def _reminder_tag_difference(
+    actual: str, file_position: int, wanted: str, copy_position: int
+) -> dict[str, str]:
+    """Name the side whose literal < will look like &lt; in the patch diagnostic."""
+    if actual.startswith("<", file_position) and wanted.startswith("&lt;", copy_position):
+        side, raw = "file", actual[file_position:]
+    elif wanted.startswith("<", copy_position) and actual.startswith("&lt;", file_position):
+        side, raw = "patch", wanted[copy_position:]
+    else:
+        return {}
+
+    from core.providers.adapter import neutralize_system_reminder_tags
+
+    # Use the same test as Tool output, before the diagnostic windows cut the tag.
+    return {"reminder_tag": side} if neutralize_system_reminder_tags(raw).startswith("&lt;") else {}
 
 
 def line_differences(content: str, copy: str, start: int, *, limit: int) -> LineDifferences | None:

@@ -450,6 +450,17 @@ def _difference_text(difference: JsonObject, after: str = "") -> list[str]:
     )
     if difference.get("break"):
         return [_break_text(difference, source, after), *unprefixed]
+    if side := difference.get("reminder_tag"):
+        angle, escaped = "'<' (U+003C)", "the four characters '&lt;'"
+        held, sent = (angle, escaped) if side == "file" else (escaped, angle)
+        file = f"After {after}, the file" if after else "The file"
+        return [
+            f"First difference at line {difference['line']}, character {difference['character']}. "
+            f"{file} has {held} where the patch has {sent}. "
+            "Tool output shows both as '&lt;' at the start of a system-reminder tag. "
+            "Match the file in context and - lines. In + lines, use the spelling you want.",
+            *unprefixed,
+        ]
     # A copy that starts or ends inside a line keeps the file's whitespace at its line breaks.
     spacing = (
         f"only the whitespace at the {difference['spacing']} of the line differs"
