@@ -664,7 +664,7 @@ def _rule_text(value: Any, problems: _Problems) -> Any:
             parts.append(f"{name}={text.replace('-', '') if name == 'UNTIL' else text}".upper())
         value = ";".join(sorted(parts, key=lambda part: not part.startswith("FREQ=")))
     if isinstance(value, str) and value.strip().upper().startswith("RRULE:"):
-        return value.strip()[6:].strip()
+        return value.strip()[6:].strip() or value
     return value
 
 

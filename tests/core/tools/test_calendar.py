@@ -450,6 +450,7 @@ class TestUpdate:
     def test_empty_rrule_stops_repeating(self, tool: CalendarTool) -> None:
         standup = _standup(tool)
 
+        tool.refused({"action": "update", "id": standup, "recurrence": ["RRULE:"]})
         text = tool.succeeded({"action": "update", "id": standup, "rrule": ""})
 
         assert tool.only_event().rrule is None
