@@ -561,7 +561,7 @@ def test_revert_refuses_to_overwrite_later_changes_and_changes_nothing(
         ]
         assert "revision 5 changed it since" in str(conflict.value)
     assert (workspace / "MEMORY.md").read_text(encoding="utf-8") == before
-    with pytest.raises(MemoryError, match="where the history starts"):
+    with pytest.raises(MemoryError, match="Memory baseline"):
         service.revert(workspace, [1], writer=_RPC)
     with pytest.raises(MemoryError, match="revision 9 does not exist; revisions run from 1 to 5"):
         service.revert(workspace, [9], writer=_RPC)
@@ -775,6 +775,68 @@ def test_unreadable_history_lines_are_skipped(
     last = json.loads(history_file.read_bytes().splitlines()[-1])
     assert (last["id"], last["actor"], last["run_id"]) == (2, "tool", "r-1")
     assert service.entries_at(workspace, "coder", 2)["agent"] == ["A", "B"]
+
+
+@pytest.mark.parametrize("missing", [1, 2])
+def test_gap_hides_unconfirmed_scope_until_its_next_verified_state(
+    service: MemoryService, workspace: Path, agents_root: Path, missing: int
+) -> None:
+    if missing == 2:
+        service.add_entry(workspace, "agent", "A", writer=_TOOL)
+    service.add_entry(workspace, "agent", "B", writer=_TOOL)
+    service.add_entry(workspace, "user", "C", writer=_TOOL)
+    path = agents_root / "coder" / "memory-history.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    lines[missing - 1] = b"{torn revision}\n" if missing == 2 else b""
+    damaged = b"".join(lines)
+    path.write_bytes(damaged)
+
+    target = missing + 1
+    if missing == 2:
+        assert service.entries_at(workspace, "coder", 1) == {"agent": ["A"], "user": []}
+        with pytest.raises(MemoryError, match="revision 3.*agent"):
+            service.compare(workspace, "coder", 1, 3)
+    with pytest.raises(MemoryError, match=rf"revision {target}.*agent"):
+        service.entries_at(workspace, "coder", target)
+    assert path.read_bytes() == damaged
+    with pytest.raises(MemoryError, match=rf"revision {target}.*agent"):
+        service.compare(workspace, "coder", target)
+
+    current = {"agent": ["A", "B"] if missing == 2 else ["B"], "user": ["C"]}
+    assert service.entries_at(workspace, "coder") == current
+    assert service.entries_at(workspace, "coder", target + 1) == current
+    with pytest.raises(MemoryError, match=rf"revision {target}.*agent"):
+        service.entries_at(workspace, "coder", target)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_sync_confirms_unchanged_scope_once_after_gap(
+    service: MemoryService, workspace: Path, agents_root: Path, existing: bool
+) -> None:
+    if existing:
+        service.add_entry(workspace, "user", "Preference", writer=_TOOL)
+    service.add_entry(workspace, "agent", "Temporary", writer=_TOOL)
+    service.remove_entry(workspace, "agent", 1, writer=_TOOL)
+    path = agents_root / "coder" / "memory-history.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:-2] + lines[-1:]))
+    # The removal still replays to the right Agent hash, but that does not
+    # confirm the User state, including an initially empty one.
+    with pytest.raises(MemoryError, match="user"):
+        service.entries_at(workspace, "coder", len(lines))
+    revisions = service.history(workspace, "coder")
+    confirmation = revisions[-1]
+    assert (confirmation.id, confirmation.scope, confirmation.kind, confirmation.changes) == (
+        len(lines) + 1,
+        "user",
+        "baseline",
+        (),
+    )
+    assert service.entries_at(workspace, "coder", confirmation.id) == {
+        "agent": [],
+        "user": ["Preference"] if existing else [],
+    }
+    assert service.history(workspace, "coder") == revisions
 
 
 @pytest.mark.parametrize("damaged_baseline", [b"", b"{torn revision}", b'{"v": 2, "id": 1}'])

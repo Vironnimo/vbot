@@ -5,7 +5,7 @@ outside its Workspace: file Tools do not see it, and it moves and archives with
 the Agent. Every line is one revision of one scope with a sequential id. A
 revision records its changed entries, not the whole file; replaying them gives
 any earlier state. Two kinds carry the complete state instead: ``baseline``, the
-entries found when a scope's history starts, and ``external``, a change made to
+entries when a scope's history starts or resumes, and ``external``, a change made to
 the file outside the Memory service (a file Tool, a shell, an editor), which is
 noticed on the next Memory operation and dated by the file's modification time.
 
@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import threading
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
@@ -136,6 +137,7 @@ class _Log:
     highest_id: int = 0
     states: dict[str, list[str]] = field(default_factory=dict)
     hashes: dict[str, str] = field(default_factory=dict)
+    unverified: set[str] = field(default_factory=set)
 
 
 class MemoryHistory:
@@ -155,9 +157,8 @@ class MemoryHistory:
     def sync(self, agent_id: str, scope: MemoryScope, entries: Sequence[str], file: Path) -> None:
         """Record the scope's current entries when the history does not know them yet.
 
-        A scope without history starts with a ``baseline`` of its entries; a
-        state that differs from the last recorded one was changed outside the
-        service and becomes an ``external`` revision.
+        A ``baseline`` starts a scope's history or confirms an unchanged state
+        after a gap. A difference from the replay becomes an ``external`` revision.
         """
         path = self._path(agent_id)
         if path is None:
@@ -166,20 +167,20 @@ class MemoryHistory:
             log = self._load(path)
             current = list(entries)
             known = log.states.get(scope)
-            if known is None:
-                if current:
+            if known is None or log.hashes[scope] == _state_hash(current):
+                # A gap can hide even a scope's first edit. Confirm an unchanged
+                # or empty file once, without claiming it was edited externally.
+                if (known is None and current) or scope in log.unverified:
                     self._append(
                         path,
                         log,
                         scope=scope,
                         kind="baseline",
                         actor="external",
-                        at=_modified_at(file),
+                        at=utc_now_timestamp() if scope in log.unverified else _modified_at(file),
                         entries=current,
-                        changes=diff_entries([], current),
+                        changes=diff_entries(known or [], current),
                     )
-                return
-            if log.hashes[scope] == _state_hash(current):
                 return
             self._append(
                 path,
@@ -353,9 +354,8 @@ class MemoryHistory:
                 if revision is None:
                     skipped += 1
                     continue
-                log.highest_id = max(log.highest_id, revision.id)
                 log.revisions.append(revision)
-                _advance(log, revision)
+            _replay(log)
             if skipped:
                 _LOGGER.warning("Skipped %d unreadable Memory history lines in %s", skipped, path)
         cls._logs[key] = log
@@ -428,33 +428,26 @@ class MemoryHistory:
         log.highest_id = revision.id
         log.states[scope] = after
         log.hashes[scope] = revision.state
+        log.unverified.discard(scope)
         log.signature = _signature(path)
         return revision
 
 
 def state_at(
-    revisions: Iterable[MemoryRevision], revision_id: int | None
+    revisions: list[MemoryRevision], revision_id: int | None, scopes: Sequence[MemoryScope]
 ) -> dict[MemoryScope, list[str]]:
     """Replay to a verified historical state, or the file-synced state for ``None``."""
-    log = _Log(signature=None)
-    latest: dict[MemoryScope, MemoryRevision] = {}
-    for revision in revisions:
-        _advance(log, revision)
-        latest[revision.scope] = revision
-        if revision.id == revision_id:
-            break
-    # Only the final state of each scope matters: a later complete revision
-    # can establish it again even when an earlier delta was lost.
-    if revision_id is not None:
-        for scope, last in latest.items():
-            if log.hashes[scope] != last.state:
-                from core.memory.memory import MemoryError
+    log = _Log(signature=None, revisions=revisions)
+    _replay(log, revision_id)
+    unverified = [scope for scope in scopes if scope in log.unverified]
+    if revision_id is not None and unverified:
+        from core.memory.memory import MemoryError
 
-                raise MemoryError(
-                    f"Memory history is incomplete at revision {revision_id}: "
-                    f"cannot verify {scope} Memory from revision {last.id}."
-                )
-    return {scope: list(log.states.get(scope, [])) for scope in ("agent", "user", "project")}
+        raise MemoryError(
+            f"Memory history is incomplete at revision {revision_id}: "
+            f"cannot verify {' and '.join(unverified)} Memory."
+        )
+    return {scope: log.states.get(scope, []) for scope in scopes}
 
 
 def diff_entries(before: Sequence[str], after: Sequence[str]) -> tuple[MemoryChange, ...]:
@@ -897,6 +890,24 @@ def _position(entries: Sequence[str], text: str | None, hint: int) -> int | None
         return None
 
 
+def _replay(log: _Log, through: int | None = None) -> None:
+    """Reconstruct in file order, requiring fresh evidence after a missing revision."""
+    numbers = None
+    for revision in log.revisions:
+        if revision.id > log.highest_id + 1:
+            # Older histories can count backwards. A jump over numbers present
+            # later in the file is not a gap in a sequential run. Keep the
+            # normal path linear and never enumerate a possibly huge ID range.
+            if numbers is None:
+                numbers = sorted(row.id for row in log.revisions)
+            if numbers[bisect_right(numbers, log.highest_id)] == revision.id:
+                log.unverified.update(_SCOPES)
+        log.highest_id = max(log.highest_id, revision.id)
+        _advance(log, revision)
+        if revision.id == through:
+            break
+
+
 def _advance(log: _Log, revision: MemoryRevision) -> None:
     if revision.entries is not None:
         state = list(revision.entries)
@@ -908,6 +919,10 @@ def _advance(log: _Log, revision: MemoryRevision) -> None:
     # latest readable line claims the current file's hash. Sync must compare
     # what we actually reconstructed before deciding that no repair is needed.
     log.hashes[revision.scope] = _state_hash(state)
+    if log.hashes[revision.scope] == revision.state:
+        log.unverified.discard(revision.scope)
+    else:
+        log.unverified.add(revision.scope)
 
 
 def _state_hash(entries: Sequence[str]) -> str:

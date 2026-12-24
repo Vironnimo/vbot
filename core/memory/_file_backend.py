@@ -381,8 +381,7 @@ class FilePinnedMemoryBackend:
         )
         if revision_id is not None:
             _require_revisions(revisions, [revision_id])
-        replayed = state_at(revisions, revision_id)
-        return {scope: replayed[scope] for scope in self._scopes}
+        return state_at(revisions, revision_id, self._scopes)
 
     def compare(
         self, workspace: Path, agent_id: str, from_id: int, to_id: int | None = None
@@ -394,8 +393,8 @@ class FilePinnedMemoryBackend:
             else self.recorded_revisions(agent_id)
         )
         _require_revisions(revisions, [from_id] if to_id is None else [from_id, to_id])
-        before = state_at(revisions, from_id)
-        after = state_at(revisions, to_id)
+        before = state_at(revisions, from_id, self._scopes)
+        after = state_at(revisions, to_id, self._scopes)
         return {scope: diff_entries(before[scope], after[scope]) for scope in self._scopes}
 
     def recorded_revisions(self, agent_id: str) -> list[MemoryRevision]:
@@ -661,8 +660,8 @@ class FilePinnedMemoryBackend:
         baselines = [target.id for target in targets if target.kind == "baseline"]
         if baselines:
             raise MemoryError(
-                f"revision {baselines[0]} is where the history starts; it records the "
-                "entries that already existed and cannot be reverted"
+                f"revision {baselines[0]} records a Memory baseline, not a change, "
+                "and cannot be reverted"
             )
         if strict:
             exempt = {target.position for target in targets}
