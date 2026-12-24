@@ -40,7 +40,7 @@ from core.tools.file_state import os_error_reason
 from core.tools.model_names import called_tool_name
 from core.tools.process_tree import KillNotConfirmedError, RunningProcess
 from core.tools.shell import SHELL_TOOL_NAME, format_command_delivery, register_shell_tool
-from core.tools.tools import JsonObject, ToolContext, ToolRegistry, tool_success
+from core.tools.tools import JsonObject, ToolContext, ToolRegistry, tool_failure, tool_success
 from core.utils.config import Config
 from tests.core.tools.command_manager_helpers import (
     OWNER,
@@ -1125,10 +1125,10 @@ def test_background_tasks_follows_the_shell_subagent_and_task_groups() -> None:
 async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_private(
     tasks: Tasks,
 ) -> None:
-    calls: list[JsonObject] = []
+    requests: list[JsonObject] = []
 
     async def serve(context: ToolContext, arguments: JsonObject) -> JsonObject | None:
-        calls.append(arguments)
+        requests.append(arguments)
         if arguments["action"] == "list":
             row = {
                 "id": "etr_active",
@@ -1164,7 +1164,7 @@ async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_pr
         tools=group,
     )
     assert data(result) == {"value": 42}
-    assert calls[-1] == {
+    assert requests[-1] == {
         "action": "read",
         "id": "res_saved",
         "pointer": "/items",
@@ -1182,14 +1182,23 @@ async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_pr
     assert data(status)["command_id"] == command
 
     async def broken(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        if structured:
+            return tool_failure("unavailable", "private detail", retryable=True)
         raise OSError("private detail")
 
     tasks.registry.register(
         "broken", "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=broken
     )
-    listing = data(await tasks.call({"action": "list"}, tools=("broken", *group)))
-    assert [item["id"] for item in listing["tasks"]] == ["etr_active"]
-    assert any("broken" in note for note in listing["notes"])
+    for failure_mode in ("envelope", "exception"):
+        structured = failure_mode == "envelope"
+        listing = data(await tasks.call({"action": "list"}, tools=("broken", *group)))
+        assert [item["id"] for item in listing["tasks"]] == ["etr_active"]
+        assert any("broken" in note for note in listing["notes"])
+        partial = data(await tasks.call({"action": "list"}, tools=("broken",), programmatic=True))
+        assert partial["tasks"] == []
+        [notice] = partial["notes"]
+        assert "broken" in notice and "private detail" not in notice
+        assert calls(notice) == [{"action": "list"}]
     unknown = await tasks.call({"action": "read", "id": "etr_other"}, tools=("broken", *group))
     assert error(unknown)["code"] == "task_unavailable"
     assert "private detail" not in error(unknown)["message"]

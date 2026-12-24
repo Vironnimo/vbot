@@ -512,12 +512,21 @@ class BackgroundTasksTool:
         candidates: list[tuple[str, JsonObject]] = []
         failed: list[str] = []
         for group in await self._task_groups(context):
-            if context.can_call(group.name):
-                result, broken = await self._ask_group(group, context, {"action": "list"})
-                if broken:
+            if not context.can_call(group.name):
+                continue
+            result, broken = await self._ask_group(group, context, {"action": "list"})
+            match result:
+                case None if not broken:
+                    # The group no longer participates (e.g. a revoked grant).
+                    continue
+                case {"ok": True, "data": {"tasks": list(tasks)}}:
+                    for row in tasks:
+                        if isinstance(row, dict) and isinstance(row.get("_source_tool", ""), str):
+                            candidates.append((group.name, row))
+                        elif group.name not in failed:
+                            failed.append(group.name)
+                case _:
                     failed.append(group.name)
-                if result is not None and result["ok"]:
-                    candidates.extend((group.name, row) for row in result["data"]["tasks"])
         # A later group's lookup may outlive the grant for an earlier row.
         if not _can_manage_processes(context):
             tree = _Tree((), {})
@@ -531,18 +540,20 @@ class BackgroundTasksTool:
                 rows.append({key: value for key, value in row.items() if key != "_source_tool"})
         data: JsonObject = {"tasks": rows}
         notes: list[str] = []
-        if failed:
+        missing = [name for name in failed if context.can_call(name)]
+        if missing:
             notes.append(
-                f"The calls of {', '.join(failed)} are missing here because of an internal error."
+                f"Task list incomplete: could not list all calls of {', '.join(missing)}. "
+                'Retry background_tasks {"action": "list"} or use status with a known id.'
             )
-        if not rows and not tree.sessions:
+        elif not rows and not tree.sessions:
             notes.append("No Tool calls are running in this Session.")
-        elif not rows:
+        if not rows and tree.sessions:
             notes.append(
                 "You have no Sub-Agents, and no background commands ran in this Session or its "
                 "Sub-Agents in the last 30 minutes."
             )
-        else:
+        elif rows:
             if any(row.get("type") == "tool" for row in rows):
                 notes.append("Final Tool results arrive as messages in this Session.")
             if any(item.answer_pending for item in tree.subagents) or any(
