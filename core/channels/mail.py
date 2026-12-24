@@ -94,6 +94,8 @@ class InboundMail:
     # The Channel-configured receiving server that supplied the domain result.
     sender_authserv_id: str | None = None
     mailbox_reference: MailboxReference | None = None
+    # Read-only aliases for receipts from before folder normalization, not Run data.
+    receipt_aliases: tuple[str, ...] = ()
 
 
 class InboundMailSink(Protocol):

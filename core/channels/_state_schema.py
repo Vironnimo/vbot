@@ -294,6 +294,7 @@ CREATE TABLE channel_email_mailboxes (
 CREATE TABLE channel_email_messages (
   channel_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
+  has_message_id INTEGER,
   subject TEXT NOT NULL,
   reference_ids TEXT NOT NULL,
   outbound INTEGER NOT NULL,

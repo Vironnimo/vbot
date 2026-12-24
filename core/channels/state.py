@@ -957,14 +957,16 @@ class ChannelStateStore:
 
     # -- Inbound receipts -----------------------------------------------------------
 
-    async def has_received(self, channel_id: str, message_ref: str) -> bool:
+    async def has_received(self, channel_id: str, message_ref: str, *aliases: str) -> bool:
         """Return whether an inbound message was already handed to the conversation."""
         normalized_id = _normalize_channel_id(channel_id)
 
         def read(connection: sqlite3.Connection) -> bool:
+            placeholders = ",".join("?" for _ in range(1 + len(aliases)))
             row = connection.execute(
-                "SELECT 1 FROM channel_received WHERE channel_id = ? AND message_ref = ?",
-                (normalized_id, message_ref),
+                "SELECT 1 FROM channel_received WHERE channel_id = ? "
+                f"AND message_ref IN ({placeholders}) LIMIT 1",
+                (normalized_id, message_ref, *aliases),
             ).fetchone()
             return row is not None
 

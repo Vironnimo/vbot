@@ -368,6 +368,11 @@ def _validate_email_settings(diagnostics: list[JsonDiagnostic], path: str, value
         )
 
 
+def canonical_email_folder(folder: str) -> str:
+    """IMAP reserves only the ASCII case variants of the whole name INBOX."""
+    return "INBOX" if folder.isascii() and folder.upper() == "INBOX" else folder
+
+
 @dataclass(frozen=True, slots=True)
 class EmailSettings:
     """The mail account of an email Channel; its password is the Channel credential."""
@@ -383,6 +388,10 @@ class EmailSettings:
     require_sender_authentication: bool = True
     trusted_authserv_ids: tuple[str, ...] = ()
     mailbox_access: bool = False
+
+    def __post_init__(self) -> None:
+        folders = dict.fromkeys(canonical_email_folder(folder) for folder in self.folders)
+        object.__setattr__(self, "folders", tuple(folders))
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> EmailSettings:

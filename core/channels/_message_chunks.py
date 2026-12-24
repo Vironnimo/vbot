@@ -6,14 +6,13 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from core.channels._message_references import InlineSpan, fit_references, resolve_references
+
 # CommonMark fences: up to three spaces of indentation, then three or more backticks
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 _ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
-_BLOCK_START = re.compile(
-    r"^ {0,3}(?:>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$|=+\s*$)"
-)
 
 
 @dataclass(frozen=True)
@@ -43,10 +42,6 @@ class _ListItem:
         label = self.number if int(self.number) == self.ordinal else str(self.ordinal)
         return f"{self.indent}{label}{self.delimiter}"
 
-    def contains(self, line: str) -> bool:
-        content_indent = len(self.indent) + len(self.number) + 2
-        return line.startswith((" " * content_indent, "\t"))
-
     def starts_inside(self, rest: str) -> bool:
         # A wider ordinal on the first line can also make rest longer than
         # remaining. Only a real line boundary permits moving this item.
@@ -60,40 +55,31 @@ def _list_lines(message: str) -> dict[int, _ListItem]:
     Key by the length of the remaining source. Earlier replacements can
     change the number of digits but leave the next suffix unchanged.
     """
+    from markdown_it import MarkdownIt
+
+    # A marker alone is not evidence of a list (e.g. years in a paragraph).
+    # Only the original document knows which item belongs to which list.
+    tokens = MarkdownIt("commonmark").disable("inline").parse(message)
+    source = re.split(r"\r\n?|\n", message)
+    suffixes = [len(message), *(len(message) - m.end() for m in re.finditer(r"\r\n?|\n", message))]
     lines: dict[int, _ListItem] = {}
-    remaining = len(message)
-    fence: _Fence | None = None
-    current: _ListItem | None = None
-    blank = False
-    for line in message.split("\n"):
-        if fence:
-            if fence.closes(line):
-                fence = None
-        elif opener := _FENCE_OPEN.match(line):
-            fence = _Fence(line, opener.group(1))
-            while current and not current.contains(line):
-                current = current.parent
-        elif item := _ORDERED_ITEM.match(line):
-            indent, number, delimiter = item.groups()
-            # A nested list has its own counter. Resume its parent when
-            # the next marker returns to the outer indentation.
-            ordinal = int(number)
-            while current and not current.contains(line):
-                if current.indent == indent and current.delimiter == delimiter:
-                    ordinal = current.ordinal + 1
-                current = current.parent
-            current = _ListItem(remaining, indent, number, delimiter, ordinal, current)
-            lines[remaining] = current
-        elif current and line.strip():
-            # CommonMark lets ordinary paragraph text continue without
-            # indentation. A new block after a blank line must be indented.
-            if blank or _BLOCK_START.match(line):
-                while current and not current.contains(line):
-                    current = current.parent
-            if current:
-                lines[remaining] = current
-        blank = not line.strip()
-        remaining -= len(line) + 1
+    ordinals: dict[int, int] = {}
+    for token in tokens:
+        if token.type == "ordered_list_open":
+            ordinals[token.level + 1] = int(token.attrs.get("start", 1))
+        elif token.type == "list_item_open" and token.info and token.map:
+            start, end = token.map
+            ordinal = ordinals[token.level]
+            ordinals[token.level] += 1
+            marker = _ORDERED_ITEM.match(source[start])
+            if marker is None:
+                continue
+            remaining = suffixes[start]
+            indent, number, delimiter = marker.groups()
+            item = _ListItem(remaining, indent, number, delimiter, ordinal, lines.get(remaining))
+            for line in range(start, end):
+                if source[line].strip():
+                    lines[suffixes[line]] = item
     return lines
 
 
@@ -111,6 +97,7 @@ def split_message(
     measure: Callable[[str], int] = len,
     code_fences: bool = True,
     ordered_lists: bool = False,
+    reference_links: bool = False,
 ) -> list[str]:
     """Split ``message`` into chunks whose ``measure`` never exceeds ``limit``.
 
@@ -124,18 +111,32 @@ def split_message(
     if limit <= 0:
         raise ValueError("max_chars must be positive")
     chunks: list[str] = []
+    refs: list[InlineSpan] = []
+    if reference_links and "]:" in message and measure(message) > limit:
+        message, refs = resolve_references(message)
     lines = _list_lines(message) if ordered_lists and measure(message) > limit else {}
     rest = message
     fence: _Fence | None = None
     while rest:
         prefix = f"{fence.opener}\n" if fence is not None else ""
+        budget = limit - measure(prefix)
+        selected: list[InlineSpan] = []
+        if refs:
+            budget, selected = fit_references(refs, rest, budget, measure)
         # A longer suffix cannot fit in UTF-16. Avoid encoding it on every cut.
-        if (measure is not utf16_length or len(rest) <= limit) and measure(prefix) + measure(
-            rest
-        ) <= limit:
-            _append(chunks, prefix + rest)
-            break
-        chunk, tail, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
+        if (measure is not utf16_length or len(rest) <= budget) and measure(rest) <= budget:
+            chunk, tail, fence = prefix + rest, "", None
+        else:
+            chunk, tail, fence = _next_chunk(
+                rest, prefix, budget + measure(prefix), measure, code_fences
+            )
+        for ref in selected:
+            if ref.start < -len(tail) < ref.end:
+                # A whitespace break inside the link label would lose the link.
+                end = len(rest) + ref.end
+                chunk, tail = prefix + rest[:end], rest[end:]
+                break
+        marker = None
         if fence is None and (item := lines.get(len(tail))):
             # A multiline item fits better at the start of the next post.
             # If it already starts this post, retain the ordinary hard split.
@@ -145,8 +146,13 @@ def split_message(
                 start = len(rest) - item.remaining
                 chunk, tail = prefix + rest[: start - 1], rest[start:]
             if len(tail) == item.remaining and measure(item.marker) < limit:
-                tail = _ORDERED_ITEM.sub(item.marker, tail, count=1)
-        rest = tail
+                marker = item.marker
+        definitions = dict.fromkeys(
+            ref.definition for ref in selected if ref.definition and ref.end <= -len(tail)
+        )
+        if definitions:
+            chunk = "".join(definitions) + "\n" + chunk
+        rest = _ORDERED_ITEM.sub(marker, tail, count=1) if marker else tail
         _append(chunks, chunk)
     return chunks
 
