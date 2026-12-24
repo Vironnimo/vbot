@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -37,7 +38,7 @@ from core.skills.skill_validator import (
     parse_skill_front_matter,
     split_skill_document,
 )
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
@@ -94,11 +95,11 @@ def format_skill_activation_context(
     lines = [f'<skill_content name="{escape(skill_name, quote=True)}">']
     if environment_access:
         lines.extend(["<environment_access>", environment_access, "</environment_access>"])
-    if resource_files:
+    if resource_files or resource_guidance:
         lines.append(
             format_skill_resources(
                 [escape(path) for path in resource_files],
-                resource_guidance,
+                escape(resource_guidance, quote=False),
                 escape(resource_directory),
             )
         )
@@ -961,30 +962,34 @@ def _copied_skill_file(
 _PARSED_SKILL_FILES = _ParsedSkillFiles()
 
 
-def scan_skill_resources(skill_dir: Path) -> list[str]:
-    """List regular package resources, including non-conventional support directories."""
-    from core.skills._packages import excluded, is_redirect
-
-    def ordinary_entry(path: Path) -> bool:
-        try:
-            return not is_redirect(path)
-        except OSError:
-            # A concurrent package replacement can remove an enumerated entry.
-            return False
+def scan_skill_resources(skill_dir: Path, *, unreadable: list[str] | None = None) -> list[str]:
+    """List regular resources and optionally collect package paths we could not check."""
+    from core.skills._packages import excluded
 
     resources: list[str] = []
-    # Path.walk lists links, Windows junctions included, among the files.
-    for base, subdirs, filenames in skill_dir.walk():
-        subdirs[:] = [
-            name for name in subdirs if not excluded(name) and ordinary_entry(base / name)
-        ]
-        for name in filenames:
-            path = base / name
-            relative = path.relative_to(skill_dir).as_posix()
-            if relative == SKILL_FILENAME or excluded(relative) or not ordinary_entry(path):
-                continue
-            if path.is_file():
-                resources.append(relative)
+    pending = [skill_dir]
+    while pending:
+        directory = pending.pop()
+        try:
+            for path in directory.iterdir():
+                relative = path.relative_to(skill_dir).as_posix()
+                if relative == SKILL_FILENAME or excluded(relative):
+                    continue
+                try:
+                    status = path.lstat()
+                except OSError:
+                    if unreadable is not None:
+                        unreadable.append(relative)
+                    continue
+                if is_link_status(status):
+                    continue
+                if stat.S_ISDIR(status.st_mode):
+                    pending.append(path)
+                elif stat.S_ISREG(status.st_mode):
+                    resources.append(relative)
+        except OSError:
+            if unreadable is not None:
+                unreadable.append(directory.relative_to(skill_dir).as_posix())
     order = {directory: index for index, directory in enumerate(RESOURCE_DIRECTORIES)}
     return sorted(
         resources, key=lambda value: (order.get(value.split("/", 1)[0], len(order)), value)

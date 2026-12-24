@@ -122,8 +122,11 @@ def load_skill_content(
     body, partial = _skill_page(skill_name, instructions, ReadPosition(1), limit)
     if partial:
         body = f"{SKILL_PARTIAL_INSTRUCTIONS_NOTE}\n\n{body}"
-    resources = scan_skill_resources(skill_directory)
+    resources, warning = _resource_listing(skill_name, skill_directory)
     presented_resources = [_present_resource_path(resource, directory) for resource in resources]
+    guidance = SKILL_RESOURCE_FILES_GUIDANCE if resources else ""
+    if warning:
+        guidance = f"{warning} {guidance}".rstrip()
     environment_access = ""
     if env_keys and shell == "ssh":
         environment_access = SKILL_SSH_ENVIRONMENT_NOTE
@@ -139,7 +142,7 @@ def load_skill_content(
         skill_name,
         body,
         resource_files=presented_resources,
-        resource_guidance=SKILL_RESOURCE_FILES_GUIDANCE,
+        resource_guidance=guidance,
         resource_directory=directory,
         environment_access=environment_access,
     )
@@ -149,9 +152,9 @@ def load_skill_content(
         else body,
         "activation_content": activation_content,
     }
-    if presented_resources:
+    if guidance:
         result["resource_files"] = {
-            "guidance": SKILL_RESOURCE_FILES_GUIDANCE,
+            "guidance": guidance,
             "directory": directory,
             "files": presented_resources,
         }
@@ -262,12 +265,10 @@ def load_skill_file(
                 )
             )
 
-        files = [
-            path
-            for path in scan_skill_resources(skill_directory)
-            if path.startswith(normalized.rstrip("/") + "/")
-        ]
-        detail = _file_choices(files) if files else "This directory contains no Skill resources."
+        files, warning = _resource_listing(skill_name, skill_directory, normalized.rstrip("/"))
+        detail = " ".join(filter(None, (warning, _file_choices(files) if files else "")))
+        if not detail:
+            detail = "This directory contains no Skill resources."
         raise ValueError(f"Skill '{skill_name}' path '{normalized}' is a directory. {detail}")
     try:
         if python_notes is None:
@@ -426,6 +427,27 @@ def _invalid_file_message(skill_name: str, file_path: str) -> str:
     )
 
 
+def _resource_listing(name: str, directory: Path, folder: str = "") -> tuple[list[str], str]:
+    """Keep a partial listing useful without claiming that unscanned paths are empty."""
+    unreadable: list[str] = []
+    files = scan_skill_resources(directory, unreadable=unreadable)
+    if folder:
+        selected = PurePosixPath(folder)
+        files = [path for path in files if PurePosixPath(path).is_relative_to(selected)]
+        unreadable = [
+            path
+            for path in unreadable
+            if selected.is_relative_to(path) or PurePosixPath(path).is_relative_to(selected)
+        ]
+    if not unreadable:
+        return files, ""
+    paths = ", ".join(json.dumps(path, ensure_ascii=False) for path in sorted(unreadable))
+    return files, (
+        f"Resource list incomplete: could not check {paths}. "
+        f"Retry once with {skill_read_call(name, folder or None)}."
+    )
+
+
 def _file_choices(files: Sequence[str]) -> str:
     more = " See this Skill's resource list for more." if len(files) > 8 else ""
     return f"Available files: {', '.join(files[:8])}. Use one as file_path with this name.{more}"
@@ -440,13 +462,19 @@ def _missing_file_message(
     resource_directory: str | None,
 ) -> str:
     lead = f"Skill '{skill_name}' file not found: {file_path}."
-    candidates = scan_skill_resources(directory)
+    candidates, warning = _resource_listing(skill_name, directory)
+    if warning:
+        lead += f" {warning}"
     if is_file_strict(directory / "SKILL.md"):
         candidates.insert(0, "SKILL.md")
     requested = PurePosixPath(file_path)
-    if candidates == ["SKILL.md"] and (
-        requested.parent != PurePosixPath(".")
-        or SequenceMatcher(None, requested.name.casefold(), "skill.md").ratio() < 0.8
+    if (
+        not warning
+        and candidates == ["SKILL.md"]
+        and (
+            requested.parent != PurePosixPath(".")
+            or SequenceMatcher(None, requested.name.casefold(), "skill.md").ratio() < 0.8
+        )
     ):
         return (
             f"{lead} This Skill has no files besides SKILL.md. "
@@ -490,6 +518,8 @@ def _missing_file_message(
         )
     if candidates:
         return f"{lead} {_file_choices(candidates)}"
+    if warning:
+        return lead
     return (
         f"{lead} No readable files were found in this package. "
         "Restore the Skill's files before retrying."

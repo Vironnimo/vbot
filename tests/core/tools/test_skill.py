@@ -121,6 +121,42 @@ def test_activation_separates_instructions_and_resource_files(tmp_path: Path) ->
     assert "skill_package" not in data
 
 
+def test_partial_resource_lists_keep_readable_files_and_recover_on_retry(
+    tmp_path: Path, deny_access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = debugging_tool(tmp_path)
+    directory = Path(debugging_directory(tmp_path))
+    (directory / "empty").mkdir()
+    load: dict[str, object] = {"name": "debugging"}
+    folder: dict[str, object] = {**load, "file_path": "references"}
+    empty: dict[str, object] = {**load, "file_path": "empty"}
+    healthy = tool.call(load)
+    empty_result = tool.call(empty)
+    deny_access(directory / "references")
+    recorder = ActivationRecorder()
+    partial = tool.call(load, activation_hook=recorder)
+    listing = partial["data"]["resource_files"]
+    assert "assets/checklist.txt" in listing["files"]
+    assert "references/guide.md" not in listing["files"]
+    assert '"references"' in listing["guidance"]
+    for rendered in (recorder.activations["debugging"], tool_result_text(json.dumps(partial))):
+        assert 'skill(name="debugging")' in rendered
+    assert 'file_path="references"' in tool.call(folder)["error"]["message"]
+    assert tool.call(empty) == empty_result
+    deny_access(directory / "assets")
+    deny_access(directory / "scripts")
+    partial = tool.call(load, activation_hook=recorder, programmatic=True)
+    assert partial["data"]["resource_files"]["files"] == []
+    assert '"references"' in recorder.activations["debugging"]
+    carrier = ChatMessage.tool(tool_call_id="load", name="skill", content=json.dumps(partial))
+    assert skill_tool_activation(carrier) == ("debugging", recorder.activations["debugging"])
+    missing = tool.call({**load, "file_path": "missing.md"})
+    assert '"references"' in missing["error"]["message"]
+    monkeypatch.undo()
+    assert tool.call(load) == healthy
+    assert "references/guide.md" in tool.call(folder)["error"]["message"]
+
+
 def test_env_requirements_add_environment_access_guidance(tmp_path: Path) -> None:
     write_skill(
         tmp_path / "skills",
