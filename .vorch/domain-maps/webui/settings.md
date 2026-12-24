@@ -90,6 +90,10 @@ The System page's Computers section (`settings/SettingsComputersPanel.svelte`) o
 - In `local` and `lan` the section says that nobody signs in and lists the Devices paired earlier, which can still be renamed and removed.
 - Coverage: `SettingsAccessPanel.test.js` (including the reload on `devicesRefreshToken`), plus the System page sections in `SettingsView.test.js`.
 
+## External history import
+
+`ExternalHistoryDialog.svelte` serializes reads and imports. Choosing a Session clears the previous preview before reading; only a successful preview of the selection enables import. A failed first page offers Retry. The Memory facts draft belongs to one source application, path and digest, not a preview fragment. Reselecting that version after paging keeps the edits. Digest checks: `external-history.md` -> Interfaces.
+
 ## Conversation search settings
 
 `SettingsRecallPanel.svelte` is the "Conversation search" section on Memory and the only editor of the `text_embedding` binding; there is no separate embedding section. It holds two drafts with one save state: the Recall backend (`settings.update`, `recall.backend`) and the `text_embedding` binding (`taskModelEditor.svelte.js`, below).
