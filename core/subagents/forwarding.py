@@ -38,10 +38,11 @@ from core.subagents._constants import (
     FACTS_SIBLINGS_PENDING_TEMPLATE,
     FORWARDED_ANSWER_TEMPLATE,
     FORWARDED_CONTINUE_TEXT,
-    FORWARDED_FAILURE_TEXT_TEMPLATE,
+    FORWARDED_FAILED_TEXT,
     FORWARDED_HISTORY_KEPT_TEXT,
     FORWARDED_NO_ANSWER_TEXT,
     FORWARDED_SECTION_TEMPLATE,
+    FORWARDED_USAGE_LIMIT_TEXT,
     PROCESS_RESTART_REASON,
     REPLY_TO_USER_NOTICE_TEMPLATE,
     SHUTDOWN_CANCEL_REASON,
@@ -443,7 +444,7 @@ class SubAgentForwarding:
                     ),
                 )
             return
-        outcome, answer, answer_ids = result
+        outcome, continuation, answer, answer_ids = result
         current = await self._read_link(address)
         if (
             current is None
@@ -469,13 +470,6 @@ class SubAgentForwarding:
         siblings = await self._optional_fact(
             address, "siblings", lambda: self._siblings_text(link, run.id)
         )
-        continuation: str | None = None
-        if outcome != "completed":
-            continuation = (
-                FORWARDED_HISTORY_KEPT_TEXT
-                if outcome == "was cancelled by the user"
-                else FORWARDED_CONTINUE_TEXT
-            )
         facts = (facts_text(entries) if entries is not None else None, siblings, continuation)
         body = FORWARDED_SECTION_TEMPLATE.format(
             id=link.id,
@@ -728,8 +722,8 @@ async def _turn_outcome(
     *,
     generation_id: str | None = None,
     answers_only: bool = False,
-) -> tuple[str, str, tuple[str, ...]] | None:
-    """Return the Run's outcome and every complete answer, in persistence order.
+) -> tuple[str, str | None, str, tuple[str, ...]] | None:
+    """Return the Run's outcome, how to continue, and every complete answer in persistence order.
 
     Steering can continue a Run after a complete answer. Its return value is
     only the last answer, so the Session is the source for the whole report.
@@ -741,10 +735,11 @@ async def _turn_outcome(
     await run.wait_settled()
     result = run.result
     outcome = "completed"
-    fallback = FORWARDED_NO_ANSWER_TEXT
+    continuation: str | None = FORWARDED_CONTINUE_TEXT
     if run.status == RunStatus.CANCELLED:
         if run.cancel_reason == USER_CANCEL_REASON:
             outcome = "was cancelled by the user"
+            continuation = FORWARDED_HISTORY_KEPT_TEXT
         elif run.cancel_reason in {SHUTDOWN_CANCEL_REASON, "update"}:
             outcome = "stopped before it was complete because vBot shut down"
         else:
@@ -756,8 +751,11 @@ async def _turn_outcome(
             outcome = "was interrupted"
     elif run.status == RunStatus.FAILED:
         outcome = "failed"
-        if run.error is not None:
-            fallback = FORWARDED_FAILURE_TEXT_TEMPLATE.format(error=run.error)
+        continuation = (
+            FORWARDED_USAGE_LIMIT_TEXT
+            if getattr(run.error, "failure_class", None) == "usage_limit"
+            else FORWARDED_FAILED_TEXT
+        )
 
     session = await runtime.chat_sessions.get_async(_run_address(run))
     expected = generation_id or run.expected_session_generation_id
@@ -765,6 +763,13 @@ async def _turn_outcome(
         return None
     messages = await session.load_run_messages_async(run.id)
     progression = [m for m in messages if m.role in {"user", "assistant", "tool", "error"}]
+    if run.status == RunStatus.FAILED:
+        # A Run recovered after a restart has only its persisted error message.
+        reason: object = run.error or next(
+            (m.content for m in reversed(progression) if m.role == "error"), None
+        )
+        if reason and (text := _single_line(str(reason)).rstrip(".")):
+            outcome = f"failed: {text}"
     # A dedicated /compact Run returns the checkpoint itself. Merely storing
     # one must not hide an ordinary turn's returned or persisted answer.
     if not progression and getattr(result, "role", None) == "compaction_checkpoint":
@@ -777,6 +782,8 @@ async def _turn_outcome(
         and (ended_silent or (progression and _is_complete_answer(progression[-1])))
     ):
         outcome = "completed"
+    if outcome == "completed":
+        continuation = None
     # Each entry keeps the destination at its own commit. A later Run or a later
     # steering message cannot redirect earlier answers. The footer snapshots the
     # terminal destination even when a Run failed without Assistant output.
@@ -821,7 +828,8 @@ async def _turn_outcome(
     ]
     return (
         outcome,
-        "\n\n".join(sections) or fallback,
+        continuation,
+        "\n\n".join(sections) or FORWARDED_NO_ANSWER_TEXT,
         tuple(m.id for m in answers),
     )
 

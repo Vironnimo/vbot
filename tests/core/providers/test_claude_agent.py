@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+from datetime import timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, override
 
@@ -1777,7 +1778,8 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
 
 @pytest.mark.parametrize("latest_status", ["allowed", "allowed_warning", "rejected"])
 def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(latest_status: str) -> None:
-    state = StreamState({}, subscription=True)
+    zone = timezone(timedelta(hours=2), "CEST")
+    state = StreamState({}, subscription=True, display_timezone=zone)
     for status in ("rejected", latest_status):
         parts = state.consume(
             {
@@ -1805,6 +1807,7 @@ def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(latest_sta
     assert (reset is not None) is (latest_status == "rejected")
     if reset is not None:
         assert reset.timestamp() == 1_792_800_000
+        assert f"{reset.astimezone(zone):%Y-%m-%d %H:%M %Z}" in str(failure.value)
     assert not failure.value.retryable
 
 

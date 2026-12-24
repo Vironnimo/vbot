@@ -6,6 +6,7 @@ import gzip
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from compression import zstd
+from datetime import UTC, tzinfo
 from typing import Any
 
 import httpx
@@ -40,6 +41,8 @@ class AdapterHookDefaults:
     Every real Adapter inherits these from ``ProviderAdapter``; a plain double
     mixes them in so request paths can call each hook unconditionally.
     """
+
+    display_timezone: tzinfo = UTC
 
     def minimum_output_tokens(
         self, model_id: str, thinking_effort: str | None, *, explicit_limit: Any = None

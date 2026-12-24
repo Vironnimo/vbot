@@ -178,7 +178,6 @@ FORWARDED_SECTION_TEMPLATE = (
 )
 FORWARDED_ANSWER_TEMPLATE = "#### {kind} {message_id}\n\n{content}"
 FORWARDED_NO_ANSWER_TEXT = "(The turn ended without an answer.)"
-FORWARDED_FAILURE_TEXT_TEMPLATE = "(The turn failed: {error})"
 FACTS_RUNNING_TEMPLATE = "Still running for this Sub-Agent: {entries}."
 FACTS_NOTHING_RUNNING_TEXT = "Nothing is still running for this Sub-Agent."
 # Only when the Parent has other Sub-Agents, so it knows whether more answers follow.
@@ -187,6 +186,16 @@ FACTS_NO_SIBLINGS_PENDING_TEXT = "No answers from your other Sub-Agents are stil
 FORWARDED_HISTORY_KEPT_TEXT = "Its Session keeps its history."
 FORWARDED_CONTINUE_TEXT = (
     "Its Session keeps its history; send it a message with subagent action send to continue."
+)
+# After a failure that vBot does not expect a plain repeat to overcome.
+FORWARDED_FAILED_TEXT = (
+    "Its Session keeps its history; a message with subagent action send continues it, but fails "
+    "again while the cause lasts."
+)
+FORWARDED_USAGE_LIMIT_TEXT = (
+    "Its Session keeps its history; until the usage limit resets, every message to it fails the "
+    "same way. To go on before then, do the remaining work yourself, or use subagent action send "
+    "with model set to another provider's model."
 )
 REPLY_TO_USER_NOTICE_TEMPLATE = (
     "### Sub-Agent {id} — {title}\n"

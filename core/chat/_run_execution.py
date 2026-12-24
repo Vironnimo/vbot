@@ -1080,7 +1080,8 @@ class RunExecution:
         if last_failure is None and known_reset is not None:
             reset_time = datetime.fromtimestamp(known_reset, UTC)
             cached_limit = ProviderUsageLimitError(
-                f"Subscription usage limit reached; it resets at {reset_time:%Y-%m-%d %H:%M %Z}.",
+                "Subscription usage limit reached; it resets at "
+                f"{reset_time.astimezone(primary.adapter.display_timezone):%Y-%m-%d %H:%M %Z}.",
                 resets_at=reset_time,
             )
             await _persist_run_error(run, session, cached_limit)

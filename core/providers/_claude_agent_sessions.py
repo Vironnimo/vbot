@@ -10,6 +10,7 @@ import sys
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -747,6 +748,7 @@ class ClaudeAgentSessions:
         model: str,
         tools: list[JsonObject],
         controls: JsonObject,
+        display_timezone: tzinfo = UTC,
     ) -> AsyncGenerator[JsonObject]:
         async with self._admit(conversation) as entry:
             complete = False
@@ -811,6 +813,7 @@ class ClaudeAgentSessions:
                     subscription=native.info.get("subscription") is True,
                     fresh_native_turn=fresh_native_turn,
                     prior_result_cost=prior_result_cost,
+                    display_timezone=display_timezone,
                 )
                 while True:
                     native_message = await native.events.get()

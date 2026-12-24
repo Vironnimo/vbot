@@ -9,7 +9,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import Any, TextIO
 
 from core.attachments.images import PixelExactImageData
@@ -517,8 +517,10 @@ class StreamState:
         subscription: bool,
         fresh_native_turn: bool = False,
         prior_result_cost: ResultCost | None = None,
+        display_timezone: tzinfo = UTC,
     ) -> None:
         self.names = names
+        self.display_timezone = display_timezone
         self.subscription = subscription
         self._fresh_native_turn = fresh_native_turn
         self._prior_result_cost = prior_result_cost
@@ -1013,8 +1015,14 @@ class StreamState:
             if isinstance(reset, (int, float)) and not isinstance(reset, bool):
                 with contextlib.suppress(OverflowError, OSError, ValueError):
                     timestamp = datetime.fromtimestamp(reset, UTC)
+            reset_text = (
+                "no reset time was reported"
+                if timestamp is None
+                else "it resets at "
+                + timestamp.astimezone(self.display_timezone).strftime("%Y-%m-%d %H:%M %Z")
+            )
             return ProviderUsageLimitError(
-                "Claude Code's usage limit is reached.", resets_at=timestamp
+                f"Claude Code's usage limit is reached; {reset_text}.", resets_at=timestamp
             )
         if status == 413 and not (
             self.streamed or self.text or self.reasoning or self.calls or self._reasoning_blocks

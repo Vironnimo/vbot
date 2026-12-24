@@ -126,6 +126,7 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
                 model=model_id,
                 tools=tools,
                 controls=controls,
+                display_timezone=self.display_timezone,
             )
         ) as stream:
             async for delta in stream:

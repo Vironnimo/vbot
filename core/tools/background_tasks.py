@@ -147,6 +147,9 @@ _LIST_RESUME_NOTE = (
     "An idle Sub-Agent whose last turn stopped unfinished keeps its Session history; "
     "send it a message with subagent action send to continue."
 )
+_LIST_FAILED_NOTE = (
+    "After a failed turn, a message fails again while the cause of the failure lasts."
+)
 
 
 @dataclass(frozen=True)
@@ -553,7 +556,13 @@ class BackgroundTasksTool:
             if context.can_call(SUBAGENT_TOOL_NAME) and any(
                 _is_resumable_unfinished(item) for item in shown
             ):
-                notes.append(_LIST_RESUME_NOTE)
+                turn_failed = any(
+                    _is_resumable_unfinished(item) and item.last_run_status == "failed"
+                    for item in shown
+                )
+                notes.append(
+                    f"{_LIST_RESUME_NOTE} {_LIST_FAILED_NOTE}" if turn_failed else _LIST_RESUME_NOTE
+                )
         if len(tree.subagents) > len(shown):
             notes.append(
                 f"Showing the first {_SUBAGENT_ROWS_SHOWN} of {len(tree.subagents)} Sub-Agents. "
@@ -893,6 +902,11 @@ def _subagent_next(subagent: SubAgentState, *, can_send: bool) -> str:
             )
         if not can_send or _is_user_cancelled(subagent):
             return f"The Sub-Agent is idle: {unfinished} Its Session keeps its history."
+        if subagent.last_run_status == "failed":
+            return (
+                f"The Sub-Agent is idle: {unfinished} Its Session keeps its history; a message "
+                "with subagent action send continues it, but fails again while the cause lasts."
+            )
         return (
             f"The Sub-Agent is idle: {unfinished} Its Session keeps its history; "
             "send it a message with subagent action send to continue."

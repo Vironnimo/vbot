@@ -37,6 +37,7 @@ from core.projects import (
 )
 from core.projects.resolver import AgentResolver, ModelConfigurationChecker
 from core.projects.store import ProjectStore
+from core.providers.errors import ProviderUsageLimitError
 from core.runs import (
     Run,
     RunAdmission,
@@ -1016,7 +1017,7 @@ async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
     assert ("Partial answer" in body) == (progression == "partial-answer")
 
 
-@pytest.mark.parametrize("ending", ["failed", "interrupted"])
+@pytest.mark.parametrize("ending", ["failed", "usage-limit", "interrupted"])
 async def test_failure_preserves_complete_answers_before_the_latest_partial(
     harness: SubAgentHarness, ending: str
 ) -> None:
@@ -1040,12 +1041,22 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
         )
         if ending == "interrupted":
             raise RunInterruptedError("network", result=partial)
+        if ending == "usage-limit":
+            raise ProviderUsageLimitError("Limit reached; it resets at 18:00 UTC.")
         raise RuntimeError("Provider unavailable")
 
     await harness.manager.start(child, execute, admission=RunAdmission(run_kind=RunKind.SYSTEM))
     await harness.settle()
     body = harness.triggers.to(harness.parent)[-1].body
-    assert ("Its turn failed." if ending == "failed" else "Its turn was interrupted.") in body
+    # The reason survives next to a partial answer, and only a limit names its reset
+    # as the point before which another message is useless.
+    reason = {
+        "failed": "Provider unavailable",
+        "usage-limit": "it resets at 18:00 UTC",
+        "interrupted": "was interrupted",
+    }[ending]
+    assert reason in body.split("Main report")[0]
+    assert ("until the usage limit resets" in body) is (ending == "usage-limit")
     assert body.count(main.id) == body.count(partial.id) == 1
     assert body.index("Main report") < body.index("Unfinished follow-up")
     assert "Working" not in body
