@@ -236,10 +236,11 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                         parts.append((role, "source_record", f"Source image: {ref}"))
                     pending_message = ExternalEntry(
                         role,
-                        "\n\n".join(value for _, _, value in parts),
+                        message,
                         when,
                         row,
                         parts=tuple(parts),
+                        preview="\n\n".join(value for _, _, value in parts),
                     )
                 else:
                     pending_message = ExternalEntry(role, message, when, row)
@@ -317,7 +318,7 @@ def _codex_mirror(first: ExternalEntry, second: ExternalEntry) -> bool:
     authored = response.content
     if response.parts:
         authored = "\n\n".join(value for _, kind, value in response.parts if kind == "message")
-    return authored == text(event.raw["payload"].get("message"))
+    return authored == event.content
 
 
 def _opencode(result: ExternalSession, data: Any) -> None:

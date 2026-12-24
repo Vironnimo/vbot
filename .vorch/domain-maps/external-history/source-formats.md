@@ -8,7 +8,7 @@ What each reader accepts from Codex, Claude Code, OpenCode, Hermes and OpenClaw,
 
 ## Formats and limits
 
-Standalone Codex User events keep their images as ordered, inert source records. The preview and conversation identify each reference by a short digest; raw provenance retains its data. When a matching response item exists, its original content blocks win in either order.
+Standalone Codex User events keep their images as ordered, inert source records. The preview and conversation identify each reference by a short digest; raw provenance retains its data. Preview labels do not enter the fallback title or import digest, so reimporting an unchanged export reuses its original destination. When a matching response item exists, its original content blocks win in either order.
 
 Import by directory requires a complete scan. A preview can show the only readable match with warnings; importing it requires selecting its exact file or resolving the scan failures. A failed lookup with no readable matches reports the scan problem rather than claiming absence.
 

@@ -389,7 +389,7 @@ class ExternalHistory:
                 "ordinal": i,
                 "role": e.role,
                 "kind": e.kind,
-                "content": e.content,
+                "content": e.preview if e.preview is not None else e.content,
                 "timestamp": e.timestamp,
             }
             for i, e in enumerate(session.entries)
