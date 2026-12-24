@@ -115,6 +115,7 @@ function ConvertTo-Word($Ast) {
             }
             if ($rest.Contains('$')) { $word.parts = (New-List); $word.parts.Add(@{ k = 'd'; v = $Ast.Extent.Text }); return $word }
             Add-Text $word.parts $rest
+            $word.target = Get-InterpolatedLoopTarget $Ast $word
         }
         'ConstantExpressionAst' { Add-Text $word.parts $Ast.Extent.Text }
         'VariableExpressionAst' {
@@ -173,6 +174,32 @@ function ConvertTo-Word($Ast) {
         default { $word.parts.Add(@{ k = 'd'; v = $Ast.Extent.Text }) }
     }
     return $word
+}
+
+function Get-InterpolatedLoopTarget($String, $Word) {
+    # "src/$name.py" in a loop over literal strings names one path per element.
+    $loops = @($String.NestedExpressions | Where-Object {
+        $_ -is [System.Management.Automation.Language.VariableExpressionAst]
+    } | ForEach-Object { Get-LoopTarget $_ } | Where-Object { $_ })
+    if ($loops.Count -ne 1 -or $loops[0].kind -ne 'paths') { return $null }
+    $loop = $loops[0]
+    $paths = New-List
+    foreach ($argument in $loop.arguments) {
+        $elements = if ($null -ne $argument.items) { $argument.items } else { @($argument) }
+        foreach ($element in $elements) {
+            if ($null -ne $element.items -or $null -ne $element.target) { return $null }
+            $path = @{ source = $Word.source; quoted = $true; parts = (New-List) }
+            foreach ($part in $Word.parts) {
+                if ($part.k -eq 'v' -and $part.v -eq $loop.variable) {
+                    foreach ($piece in $element.parts) { $path.parts.Add($piece) }
+                } else { $path.parts.Add($part) }
+            }
+            $paths.Add($path)
+        }
+    }
+    $target = $loop.Clone()
+    $target.arguments = $paths
+    return $target
 }
 
 function Get-VariableDriveTest($Node) {
@@ -432,7 +459,7 @@ function Get-LiteralList($Reference) {
     $unknown = $next.Find({ param($n)
         $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -or
         ($n -is [System.Management.Automation.Language.CommandAst] -and
-            $n.GetCommandName() -notin 'Get-Content', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'rg')
+            $n.GetCommandName() -notin 'Get-Content', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'Write-Output', 'Write-Host', 'echo', 'rg')
     }, $true)
     if (-not $unknown) { return $list.value }
     return $null

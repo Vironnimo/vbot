@@ -732,6 +732,38 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "assigned-array-of-literal-paths",
                 ),
                 (
+                    "$files='src/a','src/b'; foreach ($f in $files) { "
+                    'Write-Output "=== $f"; Get-Content $f }',
+                    None,
+                    "printing-a-heading-keeps-the-literal-list",
+                ),
+                (
+                    "foreach ($f in 'a','b') { Get-Content \"src/$f\" }; "
+                    "$names='a','b'; foreach ($n in $names) { Get-Content \"src/$n.txt\" }",
+                    None,
+                    "interpolated-loop-names-inside",
+                ),
+                (
+                    "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$f\" }",
+                    "deny_rule",
+                    "interpolated-loop-checks-every-name",
+                ),
+                (
+                    "foreach ($f in 'a','../../outside') { Set-Content \"src/$f\" x }",
+                    "not_permitted",
+                    "interpolated-loop-leaves-the-folder",
+                ),
+                (
+                    "foreach ($f in 'a',$other) { Get-Content \"src/$f\" }",
+                    "unanalyzable",
+                    "interpolated-loop-over-a-computed-name",
+                ),
+                (
+                    "foreach ($f in 'a','b') { $f='../../x'; Get-Content \"src/$f\" }",
+                    "unanalyzable",
+                    "interpolated-loop-with-a-reassigned-name",
+                ),
+                (
                     "$files=@('src/a','secrets/b','src/c'); "
                     "foreach ($f in $files) { Get-Content $f }",
                     "deny_rule",
