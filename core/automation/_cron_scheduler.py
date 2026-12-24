@@ -96,9 +96,14 @@ class CronScheduler:
                 self._owner._started = True
                 return False
 
-            self._owner._jobs, self._owner._invalid_job_entries = jobs, invalid
-            self._owner._storage_load_error = None
-            self._owner._jobs_loaded = True
+            try:
+                await self._owner._publish_catalog(jobs, invalid)
+            except DatabaseError as error:
+                # Retrying the catalog also retains each saved last_run_id until
+                # Sessions can attach it, before another fire replaces that id.
+                self._owner._degrade_invalid_storage(CronStorageError(str(error)))
+                self._owner._started = True
+                return False
             for job in jobs.values():
                 if job.schedule_type == "task" and (
                     job.pending_task_id

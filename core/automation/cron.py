@@ -1006,9 +1006,12 @@ class CronService:
         if not self._jobs_loaded or (startup is not None and not startup.done()):
             async with self._edits:
                 if not self._jobs_loaded:
-                    await self._writer.call_async(
-                        partial(self._load_jobs_for_read, allow_degraded=True)
-                    )
+                    try:
+                        jobs, invalid = await self._writer.call_async(self._load_jobs)
+                    except CronStorageError as error:
+                        self._degrade_invalid_storage(error)
+                    else:
+                        await self._publish_catalog(jobs, invalid)
 
         if not allow_degraded:
             self._ensure_jobs_loaded()
@@ -2003,31 +2006,39 @@ class CronService:
         if self._scheduler._startup is not None:
             # Reference checks must not mistake an in-flight catalog for an empty one.
             raise CronStorageError("Cron storage is still loading")
-        self._load_jobs_for_read(allow_degraded=allow_degraded)
-
-    def _load_jobs_for_read(self, *, allow_degraded: bool) -> None:
         try:
-            self._jobs, self._invalid_job_entries = self._load_jobs()
-            if self._sessions is not None and any(job.last_run_id for job in self._jobs.values()):
-                self._sessions.notifications.adopt_schedule_runs(
-                    [
-                        (
-                            job.id,
-                            job.agent_id,
-                            job.project_id,
-                            job.last_run_id,
-                            job.notification_policy,
-                        )
-                        for job in self._jobs.values()
-                        if job.last_run_id
-                    ]
-                )
-            self._storage_load_error = None
-            self._jobs_loaded = True
+            jobs, invalid = self._load_jobs()
         except CronStorageError as error:
             self._degrade_invalid_storage(error)
             if not allow_degraded:
                 raise
+        else:
+            if self._sessions is not None and (sources := self._schedule_sources(jobs)):
+                self._sessions.notifications.adopt_schedule_runs(sources)
+            self._install_catalog(jobs, invalid)
+
+    @staticmethod
+    def _schedule_sources(
+        jobs: dict[str, CronJob],
+    ) -> list[tuple[str, str, str | None, str, str]]:
+        return [
+            (job.id, job.agent_id, job.project_id, job.last_run_id, job.notification_policy)
+            for job in jobs.values()
+            if job.last_run_id
+        ]
+
+    async def _publish_catalog(self, jobs: dict[str, CronJob], invalid: list[Any]) -> None:
+        """Attach legacy Run history before readers or job tasks see this catalog."""
+        if self._sessions is not None and (sources := self._schedule_sources(jobs)):
+            await self._sessions.run_async(
+                self._sessions.notifications.adopt_schedule_runs, sources
+            )
+        self._install_catalog(jobs, invalid)
+
+    def _install_catalog(self, jobs: dict[str, CronJob], invalid: list[Any]) -> None:
+        self._jobs, self._invalid_job_entries = jobs, invalid
+        self._storage_load_error = None
+        self._jobs_loaded = True
 
     def _degrade_invalid_storage(self, error: CronStorageError) -> None:
         """Keep Runtime available while preventing writes over unreadable Cron data."""

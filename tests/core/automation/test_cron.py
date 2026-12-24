@@ -40,11 +40,64 @@ from core.projects import (
     ResolutionProjectNotFoundError,
 )
 from core.runs import RunCancelledError
-from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress
+from core.sessions import AGENT_DEFAULT_PROJECT, ChatSessionManager, SessionAddress
 from tests.core.automation.cron_test_support import (
     FakeChats,
     make_service,
 )
+from tests.core.sessions.history_fixtures import settle_run
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.parametrize("recover", [False, True])
+async def test_scheduler_adopts_only_the_known_last_run_on_catalog_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recover: bool
+) -> None:
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    address = sessions.create("agent-one").address
+    for run_id in ("older", "known", "newer"):
+        settle_run(sessions, address, run_id, run_kind="system")
+    setup, _ = make_service(tmp_path)
+    job = await setup.create_job(
+        agent_id=address.agent_id,
+        prompt="Check",
+        schedule_type="interval",
+        interval_seconds=3600,
+        status="paused",
+    )
+    path = tmp_path / "cron" / "jobs.json"
+    catalog = json.loads(path.read_bytes())
+    catalog["jobs"][0]["last_run_id"] = "known"
+    path.write_bytes(json.dumps(catalog).encode())
+    if recover:
+        retry = asyncio.Event()
+
+        async def wait_for_retry(_seconds: float) -> None:
+            await retry.wait()
+
+        monkeypatch.setattr(cron_timing, "_sleep", wait_for_retry)
+        path.write_bytes(b"broken")
+
+    for expected_unread in (1, 0):
+        service, trigger = make_service(tmp_path, sessions=sessions)
+        try:
+            await service.start()
+            if recover and expected_unread:
+                assert not sessions.notifications.schedule_activity()
+                path.write_bytes(json.dumps(catalog).encode())
+                retry.set()
+                await service.wait_for_startup_catalog()
+            history = sessions.notifications.schedule_runs(job.id)
+            assert [row["run_id"] for row in history["runs"]] == ["known"]
+            assert (
+                sessions.notifications.schedule_activity()[job.id]["unread_count"]
+                == expected_unread
+            )
+            sessions.notifications.mark_read(address, ["known"])
+            trigger.trigger_run.assert_not_awaited()
+        finally:
+            await service.aclose()
 
 
 @pytest.mark.asyncio
