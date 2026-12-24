@@ -573,9 +573,15 @@ class StubAgentResolver:
         return self._overrides.update_session_overrides(address, changes)
 
     async def update_session_overrides_async(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self,
+        address: SessionAddress,
+        changes: Mapping[str, Any],
+        *,
+        expected_model: str | None = None,
     ) -> AgentOverrides:
-        return await self._overrides.update_session_overrides_async(address, changes)
+        return await self._overrides.update_session_overrides_async(
+            address, changes, expected_model=expected_model
+        )
 
     def resolve_working_project(
         self, project_id: str | None, agent: Any, **options: Any

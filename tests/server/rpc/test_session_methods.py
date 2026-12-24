@@ -1085,6 +1085,7 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
         state,
         "session.set_agent_overrides",
         **session,
+        expected_model="openai/gpt-mini",
         agent_overrides={"temperature": 0.4, "thinking_effort": None},
     )
 
@@ -1121,6 +1122,15 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
     [row] = (await rpc_result(state, "session.list", agent_id="coder"))["sessions"]
     assert row["agent_overrides"] == {"permission_profile": "full_access"}
 
+    inherited = await rpc_result(
+        state,
+        "session.set_agent_overrides",
+        **session,
+        expected_model=state.runtime.agents.get("coder").model,
+        agent_overrides={"thinking_effort": "minimal"},
+    )
+    assert inherited["agent_overrides"] == {"thinking_effort": "minimal"}
+
     remembered = await rpc_result(
         state,
         "session.set_agent_overrides",
@@ -1132,6 +1142,42 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
     assert state.runtime.agents.get("coder").model == "openai/gpt-mini"
     assert state.runtime.agents.get("coder").thinking_effort == "low"
     assert resource_changes(state, "agents")[-1]["kind"] == "agents"
+
+
+@pytest.mark.asyncio
+async def test_session_effort_checks_the_model_inside_the_metadata_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    sessions = state.runtime.chat_sessions
+    session = {"agent_id": "coder", "session_id": "session-one"}
+    original = "openai/gpt-mini::local:first"
+    replacement = "openai/gpt-mini::local:second"
+    await rpc_result(
+        state,
+        "session.create",
+        **session,
+        agent_overrides={"model": original, "thinking_effort": "high"},
+    )
+    mutate = sessions.mutate_metadata
+
+    def change_before_write(address: SessionAddress, mutation: Callable[[Any], None]) -> Any:
+        mutate(address, lambda meta: meta["agent_overrides"].update(model=replacement))
+        return mutate(address, mutation)
+
+    monkeypatch.setattr(sessions, "mutate_metadata", change_before_write)
+    refused = await rpc_error(
+        state,
+        "session.set_agent_overrides",
+        **session,
+        expected_model=original,
+        agent_overrides={"thinking_effort": "minimal"},
+    )
+    assert refused["code"] == "settings_conflict"
+    stored = sessions.metadata_value(
+        SessionAddress(None, "coder", "session-one"), "agent_overrides"
+    )
+    assert stored["model"] == replacement and stored["thinking_effort"] == "high"
 
 
 @pytest.mark.asyncio

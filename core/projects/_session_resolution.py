@@ -629,7 +629,12 @@ class SessionResolution:
         )
 
     def update_session_overrides(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self,
+        address: SessionAddress,
+        changes: Mapping[str, Any],
+        *,
+        expected_model: str | None = None,
+        inherited_model: str | None = None,
     ) -> AgentOverrides:
         """Replace or clear some of one Session's Agent overrides; return the result.
 
@@ -638,7 +643,12 @@ class SessionResolution:
         vBot added survive. Every value is validated first, a Model also for
         usability, so an invalid change writes nothing.
         """
-        return self._write_overrides(address, self._validated_patch(changes))
+        return self._write_overrides(
+            address,
+            self._validated_patch(changes),
+            expected_model=expected_model,
+            inherited_model=inherited_model,
+        )
 
     def _validated_patch(self, changes: Mapping[str, Any]) -> dict[str, Any]:
         unknown = sorted(set(changes) - set(AGENT_OVERRIDE_FIELDS))
@@ -658,6 +668,8 @@ class SessionResolution:
         patch: Mapping[str, Any],
         *,
         capture_from: RuntimeAgent | None = None,
+        expected_model: str | None = None,
+        inherited_model: str | None = None,
     ) -> AgentOverrides:
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
@@ -665,6 +677,11 @@ class SessionResolution:
         def mutate(metadata: Any) -> None:
             stored = metadata.get(AGENT_OVERRIDES_META_KEY)
             merged = dict(stored) if isinstance(stored, dict) else {}
+            if (
+                expected_model is not None
+                and (merged.get("model") or inherited_model) != expected_model
+            ):
+                raise SettingsConflictError(("session.model",))
             # The retired Provider default flag of older versions.
             merged.pop("thinking_effort_default", None)
             for name, value in patch.items():
@@ -685,13 +702,30 @@ class SessionResolution:
         return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
 
     async def update_session_overrides_async(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self,
+        address: SessionAddress,
+        changes: Mapping[str, Any],
+        *,
+        expected_model: str | None = None,
     ) -> AgentOverrides:
         """Event-Loop-safe :meth:`update_session_overrides` on the Session database's pool."""
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
+        # Resolve an uncaptured Session's default outside the metadata transaction.
+        # The caller holds the Agent mutation guard. Compare the actual stored pin
+        # inside the write, even when it changed after this read.
+        inherited_model = None
+        if expected_model is not None and not (await self.session_overrides_async(address)).model:
+            agent = await self._owner.resolve_agent_async(
+                address.project_id, address.agent_id, require_model=False
+            )
+            inherited_model = agent.model
         result: AgentOverrides = await self._owner._sessions.run_async(
-            self.update_session_overrides, address, changes
+            self.update_session_overrides,
+            address,
+            changes,
+            expected_model=expected_model,
+            inherited_model=inherited_model,
         )
         return result
 
