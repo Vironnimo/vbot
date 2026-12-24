@@ -1600,6 +1600,45 @@ describe('SettingsView', () => {
       expect(indexRow.hidden).toBe(true);
     });
 
+    it('clears only the embedding dimensions to use the native length', async () => {
+      const settings = settingsPayload();
+      settings.recall = {
+        backend: 'vector',
+        available_backends: ['sqlite_fts', 'vector'],
+      };
+      const target = embeddingTargets[0].id;
+      const extra_options = { input_type: 'query' };
+      settings.model_tasks = {
+        text_embedding: { target, options: { dimensions: 256, extra_options } },
+      };
+      await mountSettings({
+        settings,
+        taskModelTargets: embeddingTargets,
+        taskModelOptions: embeddingOptions,
+      });
+      await openRecallPanel();
+      const toggle = () =>
+        recallElement('#settings-recall-model-options-toggle');
+      const dimensions = '#task-model-text_embedding-dimensions';
+      await waitForCondition(() => recallElement(dimensions));
+      expect(recallElement(dimensions).value).toBe('256');
+      setInputValue(dimensions, '');
+      flushSync();
+      getButton('Save').click();
+      await waitForCondition(
+        () => saveStateText('recall') === t('common.saved'),
+      );
+      expect(
+        rpcMock.mock.calls.find(([method]) => method === 'task_model.update')[1]
+          .model_tasks.text_embedding,
+      ).toEqual({ target, options: { extra_options } });
+      toggle().click();
+      flushSync();
+      toggle().click();
+      flushSync();
+      expect(recallElement(dimensions).value).toBe('');
+    });
+
     it('installs a local embedding model once when it is chosen, then uses it', async () => {
       const settings = settingsPayload();
       settings.recall = {

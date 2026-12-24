@@ -114,6 +114,109 @@ it.each(['coder', 'dev@repo'])(
   },
 );
 
+async function openDialog(mode = 'sessions') {
+  component = mount(Dialog, {
+    target: document.body,
+    props: { agents: [{ id: 'coder' }], projects: [], onClose, onImported },
+  });
+  await settle();
+  if (mode === 'memories') {
+    await click(t('external.sessions'));
+    await click(t('external.memories'));
+  }
+  await click(t('external.browse'));
+}
+
+it('clears a foreign Session preview and retries only the current selection', async () => {
+  api.listExternalSessions.mockResolvedValueOnce({
+    items: [
+      { id: 'first', path: '/a', title: 'A' },
+      { id: 'second', path: '/b', title: 'B' },
+    ],
+    total: 2,
+  });
+  await openDialog();
+  await click('A');
+  for (const title of ['B', 'A']) {
+    api.readExternalSession.mockRejectedValueOnce(new Error('preview error'));
+    await click(title);
+    expect(document.querySelector('.external-history pre')).toBeNull();
+    expect(button(t('external.continue')).disabled).toBe(true);
+    api.readExternalSession.mockResolvedValueOnce({
+      entry_count: 1,
+      items: [{ ordinal: 0, role: 'user', content: `text ${title}` }],
+    });
+    await click(t('common.retry'));
+    expect(api.readExternalSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        source: 'codex',
+        path: title === 'A' ? '/a' : '/b',
+        source_session_id: title === 'A' ? 'first' : 'second',
+      }),
+      expect.anything(),
+    );
+    expect(document.querySelector('.external-history pre').textContent).toBe(
+      `text ${title}`,
+    );
+    expect(button(t('external.continue')).disabled).toBe(false);
+  }
+  expect(api.importExternalSession).not.toHaveBeenCalled();
+});
+
+function editFacts(value) {
+  const field = document.querySelector('textarea');
+  field.value = value;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+}
+
+it('keeps one reviewed Memory draft across fragments, not across documents', async () => {
+  const file = {
+    path: '/a.md',
+    name: 'A',
+    digest: 'a'.repeat(64),
+    characters: 20,
+  };
+  api.readExternalMemories
+    .mockResolvedValueOnce({
+      items: [{ ...file, char_offset: 0, content: 'North line' }],
+      total: 2,
+      next_offset: 0,
+      next_char_offset: 10,
+    })
+    .mockResolvedValueOnce({
+      items: [
+        { ...file, char_offset: 10, content: 'South line' },
+        {
+          ...file,
+          name: 'B',
+          path: '/b.md',
+          char_offset: 0,
+          content: 'North line',
+        },
+      ],
+      total: 2,
+    });
+  api.importExternalMemory.mockResolvedValueOnce({ entries: [] });
+  await openDialog('memories');
+  await click('A');
+  editFacts('North');
+  await click(t('external.next'));
+  await click('A');
+  expect(document.querySelector('textarea').value).toBe('North');
+  editFacts('North\n\nSouth');
+  await click(t('external.importMemory'));
+  expect(api.importExternalMemory).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      path: file.path,
+      expected_digest: file.digest,
+      entries: ['North', 'South'],
+    }),
+  );
+  await click('B');
+  expect(document.querySelector('textarea').value).toBe('');
+});
+
 it('binds reviewed Unicode Memory facts to the selected preview and requires a refresh on change', async () => {
   api.readExternalMemories.mockResolvedValue({
     items: [
@@ -133,20 +236,12 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
       code: 'external_memory_changed',
     }),
   );
-  component = mount(Dialog, {
-    target: document.body,
-    props: { agents: [{ id: 'coder' }], projects: [], onClose, onImported },
-  });
-  await settle();
-  await click(t('external.sessions'));
-  const option = [...document.querySelectorAll('[role="option"]')].find(
-    (el) => el.textContent.trim() === t('external.memories'),
-  );
-  option.click();
-  await settle();
-  await click(t('external.browse'));
+  await openDialog('memories');
   await click('source.md');
   expect(document.querySelector('textarea').value).toBe('Review 🧪 notes.');
+  editFacts('Review 🧪');
+  await click('source.md');
+  expect(document.querySelector('textarea').value).toBe('Review 🧪');
   await click(t('external.importMemory'));
   expect(api.importExternalMemory).toHaveBeenCalledWith({
     source: 'codex',
@@ -154,13 +249,13 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
     scope: 'agent',
     expected_digest: 'a'.repeat(64),
     agent_id: 'coder',
-    entries: ['Review 🧪 notes.'],
+    entries: ['Review 🧪'],
   });
   const importButton = [...document.querySelectorAll('button')].find(
     (button) => button.textContent.trim() === t('external.importMemory'),
   );
   expect(importButton.disabled).toBe(true);
-  expect(document.querySelector('textarea').value).toBe('Review 🧪 notes.');
+  expect(document.querySelector('textarea').value).toBe('Review 🧪');
   api.readExternalMemories.mockResolvedValue({
     items: [
       {

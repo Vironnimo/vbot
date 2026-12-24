@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { t } from '../i18n.js';
 
 import {
   createProjectsController,
@@ -687,6 +688,38 @@ describe('Projects controller editing', () => {
     ]);
     expect(state.editForm.sources).toEqual([]);
     expect(state.editError).toBe('');
+  });
+
+  it('reports the submitted removal even after opening another confirmation', async () => {
+    const removal = deferred();
+    const { controller, state, operations } = await loadedController(
+      {},
+      {
+        removeProject: vi.fn().mockReturnValueOnce(removal.promise),
+      },
+    );
+    controller.openRemove({ project_id: 'other' });
+    state.removePermanently = true;
+    state.copyRootedAgentIdentityFiles = true;
+    const removing = controller.confirmRemove();
+    controller.openRemove(state.projects[0]);
+    removal.resolve({ purged: true, affected_agent_ids: ['coder'] });
+    await removing;
+    expect(operations.removeProject).toHaveBeenCalledExactlyOnceWith('other', {
+      permanent: true,
+      copyRootedAgentIdentityFiles: true,
+    });
+    expect(state.statusMessage).toBe(
+      [
+        t('projects.remove.deletedPermanently'),
+        t('projects.remove.resetOneAgent', {
+          copyState: t('projects.remove.filesCopied'),
+        }),
+      ].join(' '),
+    );
+    expect(state.removeConfirmProject.project_id).toBe('demo');
+    expect(state.removePermanently).toBe(false);
+    controller.destroy();
   });
 
   it.each(['removal', 'list refresh'])(

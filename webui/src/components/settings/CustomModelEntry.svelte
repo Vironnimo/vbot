@@ -7,6 +7,7 @@
   import { formatTokens } from '$lib/statisticsView.js';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
+  import TextArea from '../ui/TextArea.svelte';
   import TextField from '../ui/TextField.svelte';
 
   const noop = () => {};
@@ -52,6 +53,13 @@
       .join(' · '),
   );
   let hasErrors = $derived(Object.values(errors).some(Boolean));
+  // Voice ids are opaque strings, including commas. A final empty field
+  // lets the user add one without shifting any fields during editing.
+  let voiceFields = $derived(
+    model.supportedVoices.at(-1) === ''
+      ? model.supportedVoices
+      : [...model.supportedVoices, ''],
+  );
 
   function contextSummary(value) {
     const tokens = Number(String(value ?? '').trim());
@@ -231,7 +239,7 @@
         </div>
       </div>
 
-      {#each [['input-modalities', 'inputModalities', t('settings.providers.custom.inputModalities'), t('settings.providers.custom.inputModalitiesHint')], ['output-modalities', 'outputModalities', t('settings.providers.custom.outputModalities'), t('settings.providers.custom.outputModalitiesHint')], ['tasks', 'taskTypes', t('settings.providers.custom.taskTypes'), t('settings.providers.custom.taskTypesHint')], ['parameters', 'supportedParameters', t('settings.providers.custom.parameters'), t('settings.providers.custom.parametersHint')], ['voices', 'supportedVoices', t('settings.providers.custom.voices'), t('settings.providers.custom.voicesHint')]] as [field, key, label, hint] (field)}
+      {#each [['input-modalities', 'inputModalities', t('settings.providers.custom.inputModalities'), t('settings.providers.custom.inputModalitiesHint')], ['output-modalities', 'outputModalities', t('settings.providers.custom.outputModalities'), t('settings.providers.custom.outputModalitiesHint')], ['tasks', 'taskTypes', t('settings.providers.custom.taskTypes'), t('settings.providers.custom.taskTypesHint')], ['parameters', 'supportedParameters', t('settings.providers.custom.parameters'), t('settings.providers.custom.parametersHint')]] as [field, key, label, hint] (field)}
         <div class="s-row">
           <div class="s-row-info">
             <label class="s-row-label" for={`${prefix}-${field}`}>
@@ -253,6 +261,34 @@
           </div>
         </div>
       {/each}
+      <div class="s-row">
+        <div class="s-row-info">
+          <label class="s-row-label" for={`${prefix}-voices-0`}
+            >{t('settings.providers.custom.voices')}</label
+          >
+          <div class="s-row-desc" id={`${prefix}-voices-desc`}>
+            {t('settings.providers.custom.voicesHint')}
+          </div>
+        </div>
+        <div class="s-row-control custom-model__voices">
+          {#each voiceFields as voice, i (i)}
+            <TextArea
+              id={`${prefix}-voices-${i}`}
+              code
+              autoGrow
+              rows={1}
+              value={voice}
+              ariaLabel={t('settings.providers.custom.voiceId', {
+                number: i + 1,
+              })}
+              aria-describedby={`${prefix}-voices-desc`}
+              {disabled}
+              onInput={(value) =>
+                onChange({ supportedVoices: voiceFields.with(i, value) })}
+            />
+          {/each}
+        </div>
+      </div>
     </div>
 
     <div class="custom-model__actions">
@@ -275,6 +311,11 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px 16px;
+  }
+
+  .custom-model__voices {
+    display: grid;
+    gap: 6px;
   }
 
   /* The rows sit on the details' own indent; hairlines keep the

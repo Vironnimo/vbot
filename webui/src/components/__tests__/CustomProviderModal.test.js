@@ -65,6 +65,9 @@ describe('CustomProviderModal', () => {
     input('custom-model-0-context', '65536');
     input('custom-model-0-output', '2048');
     input('custom-model-0-tasks', 'chat, text_output');
+    input('custom-model-0-voices-0', 'Temporary');
+    input('custom-model-0-voices-1', 'Lina, Studio');
+    input('custom-model-0-voices-0', '');
     button('Save').click();
 
     await waitForCondition(() => rpcMock.mock.calls.length === 1);
@@ -91,7 +94,7 @@ describe('CustomProviderModal', () => {
               output_modalities: ['text'],
               task_types: ['chat', 'text_output'],
               supported_parameters: [],
-              supported_voices: [],
+              supported_voices: ['Lina, Studio'],
               task_options: {},
             },
           },
@@ -128,7 +131,7 @@ describe('CustomProviderModal', () => {
                 output_modalities: ['text'],
                 task_types: ['chat'],
                 supported_parameters: [],
-                supported_voices: [],
+                supported_voices: ['Lina, Studio', 'Nord', 'West,,'],
                 task_options: {},
               },
             },
@@ -158,8 +161,22 @@ describe('CustomProviderModal', () => {
     expect(params.provider.name).toBe('Renamed Gateway');
     expect(params.provider.models_endpoint).toBeNull();
     expect(params.provider.models.model.name).toBe('Model');
+    expect(params.provider.models.model.capabilities.supported_voices).toEqual([
+      'Lina, Studio',
+      'Nord',
+      'West,,',
+    ]);
     expect(params.provider.defaults).toEqual({ temperature: 0 });
     expect(params.provider).not.toHaveProperty('wire');
+    document.querySelector('[aria-controls="custom-model-0-details"]').click();
+    flushSync();
+    input('custom-model-0-voices-0', 'Lina, Live');
+    button('Save').click();
+    await waitForCondition(() => rpcMock.mock.calls.length === 2);
+    expect(
+      rpcMock.mock.calls[1][1].provider.models.model.capabilities
+        .supported_voices,
+    ).toEqual(['Lina, Live', 'Nord', 'West,,']);
   });
 
   it('edits the wire profile JSON and shows the entries the server refuses', async () => {

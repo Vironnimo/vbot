@@ -57,6 +57,8 @@
   let selected = $state(null);
   let preview = $state(null);
   let facts = $state('');
+  // List pagination clears the selection, not the single reviewed draft.
+  let factsFor = null;
   let project = $state('default');
   let scope = $state('agent');
   let memoryProject = $state('');
@@ -105,6 +107,7 @@
     selected = null;
     preview = null;
     facts = '';
+    factsFor = null;
     result = null;
     error = '';
     sourceChanged = false;
@@ -137,16 +140,24 @@
     });
   }
   function choose(item) {
+    if (busy) return;
     selected = item;
-    result = null;
+    preview = null;
     if (mode === 'memories') {
+      if (
+        factsFor?.source === source &&
+        factsFor.path === item.path &&
+        factsFor.digest === item.digest
+      )
+        return;
+      factsFor = { source, path: item.path, digest: item.digest };
+      result = null;
       // Only seed complete documents. A long source stays fully preserved;
       // the user selects facts from its paged preview instead of a silent cut.
       facts =
         item.char_offset === 0 && [...item.content].length === item.characters
           ? item.content
           : '';
-      preview = null;
     } else {
       void readPreview();
     }
@@ -325,24 +336,28 @@
       {#if selected}
         <p class="external-history__path">{selected.path}</p>
         {#if mode === 'sessions'}
-          <p>
-            {t('external.fullHistory', {
-              count: preview?.entry_count ?? selected.entry_count ?? '?',
-            })}
-          </p>
-          {#each preview?.items || [] as entry (entry.ordinal)}
-            <div>
-              <span>{entry.role}</span>
-              <pre>{entry.content}</pre>
-            </div>
-          {/each}
-          {#if preview?.next_offset !== null && preview?.next_offset !== undefined}
-            <Button
-              disabled={busy}
-              onClick={() =>
-                readPreview(preview.next_offset, preview.next_char_offset)}
-              >{t('external.next')}</Button
-            >
+          {#if preview}
+            <p>
+              {t('external.fullHistory', {
+                count: preview.entry_count ?? selected.entry_count ?? '?',
+              })}
+            </p>
+            {#each preview.items || [] as entry (entry.ordinal)}
+              <div>
+                <span>{entry.role}</span>
+                <pre>{entry.content}</pre>
+              </div>
+            {/each}
+            {#if preview.next_offset !== null && preview.next_offset !== undefined}
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  readPreview(preview.next_offset, preview.next_char_offset)}
+                >{t('external.next')}</Button
+              >
+            {/if}
+          {:else if !busy}
+            <Button onClick={() => readPreview()}>{t('common.retry')}</Button>
           {/if}
           {#if !owner.projectId}
             <FormField
@@ -432,6 +447,7 @@
         !agentAddress ||
         sourceChanged ||
         !selected ||
+        (mode === 'sessions' && !preview) ||
         Boolean(result) ||
         (mode === 'memories' &&
           (!facts.trim() ||

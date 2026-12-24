@@ -115,6 +115,9 @@
   let panelStyle = $state('');
   let listingTimer = null;
   let browserContext = null;
+  // Only typing and folder completion introduce separators to drop on blur.
+  // A literal backslash can be part of a confirmed POSIX name.
+  let pendingTrim = null;
 
   function pickerContext(text = value) {
     return [
@@ -161,8 +164,11 @@
   // The server lists only the names the typed prefix can complete to, so a
   // huge folder still offers them; the cache answers longer prefixes.
   function listingParams(text) {
-    const { parent, prefix } = splitTypedPath(text);
-    const path = listingPathFor(parent, { root });
+    const { parent, prefix } = splitTypedPath(text, listings.separator);
+    const path = listingPathFor(parent, {
+      root,
+      nativeSeparator: listings.separator,
+    });
     if (path === null) return null;
     return {
       path,
@@ -304,7 +310,8 @@
 
   function accept(entry) {
     if (!matches.includes(entry)) return;
-    const next = completeTypedPath(value, entry);
+    const next = completeTypedPath(value, entry, listings.separator);
+    pendingTrim = entry.kind === 'directory' ? next : null;
     setText(next);
     if (entry.kind === 'directory') {
       scheduleListing(next, { immediate: true });
@@ -366,7 +373,7 @@
           accept(matches[Math.max(activeIndex, 0)]);
           return true;
         }
-        const { parent, prefix } = splitTypedPath(value);
+        const { parent, prefix } = splitTypedPath(value, listings.separator);
         const extended = currentCompletion.extension;
         if (extended && extended !== prefix) {
           setText(`${parent}${extended}`);
@@ -394,6 +401,7 @@
   }
 
   function handleInput(next, event) {
+    pendingTrim = next;
     onInput(next, event);
     if (isFocused()) scheduleListing(next);
   }
@@ -410,8 +418,11 @@
     // not, once focus moves on. A window losing focus keeps the field focused
     // and the text as typed.
     if (!isFocused()) {
-      const trimmed = trimTrailingSeparator(value);
-      if (trimmed !== value) onInput(trimmed);
+      if (pendingTrim === value) {
+        const trimmed = trimTrailingSeparator(value, listings.separator);
+        if (trimmed !== value) onInput(trimmed);
+      }
+      pendingTrim = null;
       // Once the browser has moved the text back to its start.
       setTimeout(showPathEnd);
     }
@@ -438,7 +449,8 @@
       onSelectMany(paths);
       return;
     }
-    const next = trimTrailingSeparator(paths[0]);
+    pendingTrim = null;
+    const next = paths[0];
     onInput(next);
     onSelect(next);
   }

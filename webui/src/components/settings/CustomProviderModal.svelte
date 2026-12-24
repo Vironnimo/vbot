@@ -117,7 +117,7 @@
       outputModalities: csv(capabilities.output_modalities ?? ['text']),
       taskTypes: csv(capabilities.task_types),
       supportedParameters: csv(capabilities.supported_parameters),
-      supportedVoices: csv(capabilities.supported_voices),
+      supportedVoices: capabilities.supported_voices ?? [],
       taskOptions:
         capabilities.task_options &&
         typeof capabilities.task_options === 'object'
@@ -348,7 +348,9 @@
           output_modalities: parseCsv(model.outputModalities),
           task_types: parseCsv(model.taskTypes),
           supported_parameters: parseCsv(model.supportedParameters),
-          supported_voices: parseCsv(model.supportedVoices),
+          supported_voices: model.supportedVoices.filter((voice) =>
+            voice.trim(),
+          ),
           task_options: model.taskOptions,
         },
       };

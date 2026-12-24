@@ -1117,7 +1117,8 @@ export default Object.freeze({
     'Optional, comma-separated wire names.',
   'settings.providers.custom.voices': 'Supported voices',
   'settings.providers.custom.voicesHint':
-    'Optional, comma-separated voice ids.',
+    'One voice ID per field. Use the empty field to add a voice or clear a field to remove it.',
+  'settings.providers.custom.voiceId': 'Voice ID {number}',
   'settings.providers.custom.tools': 'Tools',
   'settings.providers.custom.vision': 'Vision',
   'settings.providers.custom.jsonMode': 'JSON mode',
