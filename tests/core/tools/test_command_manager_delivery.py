@@ -25,6 +25,7 @@ from core.tools._shell_results import not_run_problem
 from core.tools.command_manager import (
     COMMAND_HEAD_CHARS,
     COMMAND_RECENT_LINES,
+    COMMAND_RETENTION_SECONDS,
     COMMAND_TAIL_CHARS,
     SERVICE_POLL_SECONDS,
 )
@@ -445,6 +446,39 @@ async def test_new_command_ids_skip_checkpoints_still_recovering(
             await restored.manager.wait_recovered()
             assert restored.manager.report(retained_id).command == "old command"
             assert restored.manager.report(new_command).command == "new command"
+    finally:
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_recovered_commands_expire_together_while_a_listener_reads_reports(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "sessions"
+    write_bootstrap_marker(data)
+    sessions = ChatSessionManager(data)
+    sessions.create(OWNER.agent_id, OWNER.session_id, OWNER.project_id)
+    try:
+        async with command_harness(tmp_path, checkpoint_store=sessions) as previous:
+            for _ in range(2):
+                command_id, process = await previous.launch()
+                await previous.manager.to_background_durably(command_id, deliver=False)
+                process.exit(0)
+                await previous.finish(command_id)
+
+        async with command_harness(tmp_path, checkpoint_store=sessions) as restored:
+            manager = restored.manager
+            await manager.wait_recovered()
+            assert len(manager.commands([OWNER])) == 2
+            listed: list[int] = []
+            manager.add_changed_callback(lambda _id: listed.append(len(manager.commands([OWNER]))))
+            restored.clock.now += COMMAND_RETENTION_SECONDS
+
+            assert manager.commands([OWNER]) == []
+
+            assert listed == [0, 0]
+            await manager.flush()
+            assert sessions.background_command_read() == []
     finally:
         sessions.close()
 

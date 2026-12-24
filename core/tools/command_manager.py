@@ -913,19 +913,21 @@ class CommandManager:
         for record in expired:
             if record.background:
                 self._notify(record.command_id)
-        for command_id, (_report, retained_at) in tuple(self._recovered.items()):
-            if now - retained_at >= self._retention_seconds and not (
-                self._checkpoints is not None and command_id in self._checkpoints.pending_ids
-            ):
-                del self._recovered[command_id]
-                # Recovery can still be waiting for delivery. Its checkpoint is
-                # kept until that operation has finished.
-                if (
-                    self._checkpoints is not None
-                    and command_id not in self._checkpoints.pending_ids
-                ):
-                    self._checkpoints.delete(command_id)
-                self._notify(command_id)
+        # A change callback can ask for reports and so enter here again: forget
+        # every expired command before announcing the first one. Recovery can
+        # still be waiting for delivery; such a command and its checkpoint stay.
+        expired_recovered = [
+            command_id
+            for command_id, (_report, retained_at) in self._recovered.items()
+            if now - retained_at >= self._retention_seconds
+            and not (self._checkpoints is not None and command_id in self._checkpoints.pending_ids)
+        ]
+        for command_id in expired_recovered:
+            del self._recovered[command_id]
+            if self._checkpoints is not None:
+                self._checkpoints.delete(command_id)
+        for command_id in expired_recovered:
+            self._notify(command_id)
 
     async def _sweep_loop(self) -> None:
         try:
