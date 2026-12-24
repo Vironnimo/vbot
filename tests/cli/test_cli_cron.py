@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from cli import main
+from cli.server_management import ServerInstance
 from core.permissions import apply_preset
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
@@ -898,6 +900,8 @@ def test_automation_reports_expose_attention_and_schedule_bounds(
 def test_automation_text_pages_resume_after_every_visible_row(
     rpc: FakeRpc,
     run_cli: RunCli,
+    instance: ServerInstance,
+    capsys: pytest.CaptureFixture[str],
     view: str,
 ) -> None:
     ids = [f"item_{i:04d}" for i in range(100)]
@@ -953,6 +957,18 @@ def test_automation_text_pages_resume_after_every_visible_row(
         assert next_page[1] == " ".join(args)
         cursor = ["--cursor", next_page[2]]
     assert shown == ids
+    # The fake returns the same boundary row at a different server address.
+    other = [
+        "--host",
+        instance.host,
+        "--port",
+        str(instance.port + 1),
+        "--data-dir",
+        str(instance.data_dir),
+    ]
+    assert main.run([*args, *cursor, *other]) == 1
+    out, err = capsys.readouterr()
+    assert "--cursor" in out and "item_" not in out and "vbot automation list" not in err
     assert json.loads(run_cli(*args, "--json")[1]) == report
     code, whole, _ = run_cli(*args, "--all")
     assert code == 0 and re.findall(r"(?m)^item_\d{4}", whole) == ids and "Next:" not in whole

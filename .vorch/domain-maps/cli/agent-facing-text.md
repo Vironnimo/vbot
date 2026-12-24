@@ -790,7 +790,9 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 
 | Text | Reason |
 |---|---|
-| `Continue the text report after the last shown row.`, cursor mismatch, shortened row and JSON hints for Automation reports | A report can outgrow shell output. Its continuation must preserve date bounds and target; missing rows invalidate an anchor instead of silently skipping other records. A single oversized field remains available as JSON. |
+| `Continue the text report after the last shown row.`, shortened row and JSON hints for Automation reports | A report can outgrow shell output. A single oversized field remains available as JSON. |
+| `The cursor does not match this report or server.` | Another target or date window can contain the same boundary row without the caller having seen its preceding rows. A missing boundary also invalidates the cursor. |
+| `Use the previous page's Next command or start over without --cursor.` No job-list suggestion on report continuations. | The previous command preserves the original selection and target. A changed report needs a fresh first page. The current server can be the wrong one. |
 | Automation report `--limit`, `--all` and projection errors including `Use a smaller date range`; help and refusals for cursor, full JSON and text page-size combinations | A text read may need only a few rows. An all-rows request needs an explicit outcome when Calendar or Automation could only project part of the selection. The user can still inspect the partial report. |
 | `The timeline omits older Runs.` / `To check failures, run ...` | The Overview limits finished history independently of future fires. The failure filter can reveal omitted incidents on the same server. |
 | Run history `--all`, incompatible `--before` and missing or invalid server continuations and Run keys | A program can read the complete filtered selection. Each page must advance from the newest Run toward older Runs before the program can rely on its result. |

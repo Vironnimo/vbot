@@ -144,8 +144,10 @@ def _report_page(
 ) -> CommandResult:
     # Use the exact last row's identity, independent of refreshed counters and titles.
     # A fixed-size token leaves room for the full target even with long legacy ids.
+    target = target_options(instance)
+
     def marker(key: tuple[str, ...]) -> str:
-        data = json.dumps((command, key), ensure_ascii=True).encode("ascii")
+        data = json.dumps((target, command, key), ensure_ascii=True).encode("ascii")
         return hashlib.blake2s(data, digest_size=16).hexdigest()
 
     rows.sort(key=lambda row: row[0])
@@ -160,8 +162,8 @@ def _report_page(
         else:
             return CommandResult(
                 False,
-                "The cursor no longer matches this report. "
-                "Run the same command without --cursor to start a new page.",
+                "The cursor does not match this report or server. "
+                "Use the previous page's Next command or start over without --cursor.",
                 instance,
             )
 
@@ -173,7 +175,7 @@ def _report_page(
             *(("--limit", str(limit)) if limit is not None else ()),
             "--cursor",
             encode_cursor({"after": after}),
-            *target_options(instance),
+            *target,
         )
         rendered = format_command(tokens)
         if len(rendered) > _REPORT_TEXT_BUDGET // 2 or inline_text(rendered) != rendered:
