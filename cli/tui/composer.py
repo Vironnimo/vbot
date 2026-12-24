@@ -116,9 +116,9 @@ async def files(app: ConversationApp) -> None:
                     must_exist=False,
                 )
             )
-            if destination and destination.strip():
-                await app.client.download(link[1], Path(destination.strip()).expanduser())
-                app._notice(f"Saved to {destination.strip()}")
+            if destination:
+                await app.client.download(link[1], Path(destination))
+                app._notice(f"Saved to {destination}")
     elif action == "remove":
         entries: list[tuple[str, Any]] = [
             (f"Local upload · {value['filename']}", value["attachment_id"])
@@ -237,15 +237,11 @@ async def copy(app: ConversationApp) -> None:
             app._notice("Clipboard copy requested from your terminal.")
         elif choice == "save":
             path = await app.push_screen_wait(PathDialog("New local file path", must_exist=False))
-            if path and path.strip():
+            if path:
                 try:
-                    with (
-                        Path(path.strip())
-                        .expanduser()
-                        .open("x", encoding="utf-8", newline="\n") as target
-                    ):
+                    with Path(path).open("x", encoding="utf-8", newline="\n") as target:
                         target.write(text)
-                    app._notice(f"Saved to {path.strip()}")
+                    app._notice(f"Saved to {path}")
                 except OSError as exc:
                     app._notice(str(exc), error=True)
 
