@@ -139,27 +139,33 @@ def task_model_local_memory(
             (row for row in models if isinstance(row, Mapping) and row.get("target") == unload),
             None,
         )
-        if model is None or not isinstance(model.get("loaded"), bool):
+        released = payload.data.get("released")
+        if (
+            model is None
+            or not isinstance(model.get("loaded"), bool)
+            or not isinstance(model.get("busy"), bool)
+            or not isinstance(released, bool)
+        ):
             return CommandResult(
                 ok=False,
-                message=f"The server did not report whether {inline_text(unload)} is loaded.",
+                message=f"The server did not confirm the unload state for {inline_text(unload)}.",
                 instance=instance,
             )
-        if model["loaded"]:
-            detail = " is busy and remains loaded." if model.get("busy") else " remains loaded."
-            return CommandResult(
-                data={"released": False, "model": public_fields(model, "target", "loaded", "busy")},
-                ok=False,
-                message=inline_text(unload) + detail,
-                instance=instance,
+        if model["busy"]:
+            state = (
+                "released but busy again" if released else "not unloaded because the Model is busy"
             )
-        state = "released from memory" if payload.data.get("released") else "already unloaded"
+            state += ". Retry the unload when the Model is idle"
+        elif model["loaded"]:
+            state = "still loaded"
+        else:
+            state = "released from memory" if released else "already unloaded"
         return CommandResult(
             data={
                 "model": public_fields(model, "target", "loaded", "busy"),
-                **public_fields(payload.data, "released"),
+                "released": released,
             },
-            ok=True,
+            ok=not model["busy"] and not model["loaded"],
             message=f"{inline_text(unload)}: {state}.",
             instance=instance,
         )

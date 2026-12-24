@@ -38,20 +38,34 @@ def test_local_task_model_setup_reports_the_reached_state(rpc: FakeRpc, run_cli:
             )
 
 
+@pytest.mark.parametrize(
+    ("loaded", "busy", "released"),
+    [
+        (False, True, False),  # Still loading for the first time.
+        (True, True, False),
+        (False, False, True),
+        (False, False, False),
+    ],
+)
 def test_local_task_model_unload_distinguishes_busy_from_released(
-    rpc: FakeRpc, run_cli: RunCli
+    rpc: FakeRpc, run_cli: RunCli, loaded: bool, busy: bool, released: bool
 ) -> None:
     target = "local/parakeet"
     method = "task_model.local_unload"
-    for loaded in (True, False):
-        row = {"target": target, "loaded": loaded, "busy": loaded}
-        rpc.reply("task_model.local_memory_status", {"models": [row]})
-        rpc.reply(method, {"models": [row], "released": not loaded})
-    for code in (1, 0):
-        assert target in run_cli("task-model", "local", "memory")[1]
-        result = run_cli("task-model", "local", "unload", target)
-        assert result[0] == code and target in result[1]
-        assert rpc.calls[-1] == (method, {"target": target})
+    row = {"target": target, "loaded": loaded, "busy": busy}
+    rpc.reply("task_model.local_memory_status", {"models": [row]})
+    rpc.reply(method, {"models": [row], "released": released})
+    assert target in run_cli("task-model", "local", "memory")[1]
+    args = ("task-model", "local", "unload", target)
+    code, out, err = run_cli(*args)
+    assert code == int(busy) and target in out
+    if busy:
+        assert "task-model local memory --host" in err
+    code, out, _ = run_cli(*args, "--json")
+    answer = json.loads(out)
+    assert code == int(busy) and answer["ok"] is (not busy)
+    assert answer["result"] == {"model": row, "released": released}
+    assert rpc.calls[-1] == (method, {"target": target})
 
 
 def _saved(task_type: str, target: str, options: dict[str, Any]) -> dict[str, Any]:

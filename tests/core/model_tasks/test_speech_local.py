@@ -1134,6 +1134,7 @@ async def test_prepare_loads_once_in_background_and_transcription_waits_for_it()
         assert await executor.prepare("first", {"unexpected": "value"}) == "unavailable"
         # A failed preload is only logged; the next transcription loads again.
         assert await executor.prepare("first", {}) == "loading"
+        assert executor.memory_status()["models"][0]["busy"] is True
         await asyncio.sleep(0)
         assert (await transcribe(executor)).text == "first"
         assert [event[1] for event in events] == ["load", "load", "transcribe"]
@@ -1142,8 +1143,14 @@ async def test_prepare_loads_once_in_background_and_transcription_waits_for_it()
         gate.clear()
         events.clear()
         assert await executor.prepare("first", {"custom": "two"}) == "loading"
+        # The new load is admitted, even before its background Task first runs.
+        assert (await executor.release_memory("local/first"))["released"] is False
         assert await executor.prepare("first", {"custom": "two"}) == "loading"
         await asyncio.wrap_future(loading)
+        during_load = await executor.release_memory("local/first")
+        assert during_load["released"] is False
+        assert during_load["models"][0]["busy"] is True
+        assert during_load["models"][0]["loaded"] is False
         cancelled = asyncio.create_task(transcribe(executor, custom="two"))
         await asyncio.sleep(0)
         cancelled.cancel()

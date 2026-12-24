@@ -418,6 +418,8 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
         if args.command in {"run", "operations"}:
             return ["extensions", "operations", args.selector]
         return ["extensions", "show", args.selector]
+    if area == "task-model" and args.command == "local-unload":
+        return ["task-model", "local", "memory"]
     if area == "task-model" and getattr(args, "task_type", None):
         return ["task-model", "option", "list", args.task_type]
     if area in {"doctor", "home", "uninstall", "desktop"}:

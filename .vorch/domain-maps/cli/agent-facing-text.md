@@ -832,7 +832,9 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | `<task-type>` help shows `One of ...` using the parser choices. | Configured bindings cannot tell a first-time user which task types exist. |
 | `fallback[1].target` and `fallback[1].options` for each alternative | A binding can be usable through a fallback alone. Positions preserve the execution order and associate each target with its own options. |
 | Local Task Model installation state, phase, error, progress, `Next:` and restart advice | Installing returns before its download finishes. The printed status command keeps the selected server and a required restart remains visible. |
-| Local memory, busy, released and already-unloaded results | A busy engine cannot be released; an idle engine can already be unloaded. The result distinguishes both from an actual release. |
+| Local memory and unload outcomes: `not unloaded because the Model is busy`, `released but busy again`, `still loaded`, `released from memory` and `already unloaded` | A first load can still be running while `loaded` is false. Only an idle, unloaded Model confirms the requested state. |
+| `Retry the unload when the Model is idle.` and the same-target `task-model local memory` command | The operation does not cancel work in progress. The memory report shows when a retry can succeed. |
+| `The server did not confirm the unload state for ...` | Missing or malformed busy, loaded or release evidence cannot establish an idle Model or a successful release. |
 | `channel access` group ids, missing-group message, member Tools and inheritance | Operators otherwise need an unknown group id to discover groups or confuse a missing group with an existing group with no admins. |
 | `channel member-tools set` mode, scope, repeated `--tool` and saved member Tools | Empty platform ids are refused before dispatch. Group-specific changes and inheritance affect a different audience from a Channel-wide default. Combining names with a mode that discards them is a local refusal. |
 | `Telegram setup needs the Run's Agent and Session.` | A partial Run identity cannot select the safe Session handoff. |
