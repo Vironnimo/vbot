@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import chatDurations from '../../../../tests/fixtures/chat_durations.json';
 import {
   compactionSeparatorDetails,
   compactionSeparatorLabel,
@@ -218,34 +219,6 @@ describe('message presentation', () => {
             minutes: 1,
             seconds: 25,
           }),
-        }),
-    ],
-    // A duration rounds before it picks its unit.
-    [
-      'a duration that rounds up to whole seconds',
-      { durationMs: 9_960 },
-      () =>
-        t('chat.compactedWithTiming', {
-          duration: t('chat.durationSeconds', { seconds: 10 }),
-        }),
-    ],
-    [
-      'a duration that rounds up to a minute',
-      { durationMs: 59_600 },
-      () =>
-        t('chat.compactedWithTiming', {
-          duration: t('chat.durationMinutesSeconds', {
-            minutes: 1,
-            seconds: 0,
-          }),
-        }),
-    ],
-    [
-      'a duration that rounds up to the next hour',
-      { durationMs: 14_370_000 },
-      () =>
-        t('chat.compactedWithTiming', {
-          duration: t('chat.durationHoursMinutes', { hours: 4, minutes: 0 }),
         }),
     ],
     [
@@ -866,6 +839,13 @@ describe('Tool row presentation', () => {
       ].join(' · '),
     );
   });
+
+  it.each(chatDurations)(
+    'rounds a finished Tool’s %i ms as the terminal does',
+    (durationMs, expected) => {
+      expect(toolStatusLabel({ status: 'success', durationMs })).toBe(expected);
+    },
+  );
 
   it('details the Tool call state, moments and runtime behind its status', () => {
     const startedAt = '2026-08-28T00:00:00.000Z';

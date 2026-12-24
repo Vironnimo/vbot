@@ -15,6 +15,9 @@ if TYPE_CHECKING:
     from cli.tui.app import ConversationApp
 
 
+_MODEL_CHANGED = "The Model changed. Open F4 again to choose a thinking effort for it."
+
+
 def _current(app: ConversationApp, view: Conversation, key: tuple) -> bool:
     return app.conversation is view and view.key == key and view.available
 
@@ -152,6 +155,13 @@ async def menu(app: ConversationApp) -> None:
         return
     key = view.key
     current_model = model_reference(app, view)
+
+    def model_unchanged() -> bool:
+        if model_reference(app, view) == current_model:
+            return True
+        app._notice(_MODEL_CHANGED, error=True)
+        return False
+
     model_label = current_model or "not configured"
     operation = await app.push_screen_wait(
         Picker(
@@ -189,6 +199,8 @@ async def menu(app: ConversationApp) -> None:
             app._notice("No usable chat Models are available.", error=True)
             return
     elif operation == "thinking_effort":
+        if not model_unchanged():
+            return
         choices, unavailable = [], ""
         if current_model:
             try:
@@ -198,7 +210,7 @@ async def menu(app: ConversationApp) -> None:
                     return
                 app._notice(f"Could not read Model reasoning capabilities: {exc}", error=True)
             else:
-                if not _current(app, view, key):
+                if not _current(app, view, key) or not model_unchanged():
                     return
                 model = response.get("model")
                 if isinstance(model, dict):
@@ -223,13 +235,23 @@ async def menu(app: ConversationApp) -> None:
     value = await app.push_screen_wait(Picker(f"Choose {operation.replace('_', ' ')}", choices))
     if value is None or not _current(app, view, key):
         return
+    if operation == "thinking_effort" and not model_unchanged():
+        return
     changes: JsonObject = {operation: value}
     if view.session:
         view.refresh_revision += 1
-        result = await app.client.rpc(
-            "session.set_agent_overrides",
-            {**view.params(), "agent_overrides": changes},
-        )
+        params = {**view.params(), "agent_overrides": changes}
+        if operation == "thinking_effort":
+            params["expected_model"] = current_model
+        try:
+            result = await app.client.rpc("session.set_agent_overrides", params)
+        except ClientError as exc:
+            if operation != "thinking_effort" or exc.code != "settings_conflict":
+                raise
+            if _current(app, view, key):
+                app.navigation.schedule_refresh()
+                app._notice(_MODEL_CHANGED, error=True)
+            return
         if view.key != key or not view.available:
             return
         # A read started while the mutation was pending can still contain the

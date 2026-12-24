@@ -284,6 +284,13 @@ async def test_path_dialog_accepts_existing_open_file_and_nonexistent_safe_desti
             callback=open_result.append,
         )
         await pilot.pause()
+        # Win32 can silently resolve the space-suffixed path to its neighbour.
+        spaced = str(existing) + " "
+        app.screen.query_one("#path", Input).value = spaced
+        await pilot.press("enter")
+        assert isinstance(app.screen, PathDialog) and app.screen.problem
+        assert open_result == []
+        app.screen.query_one("#path", Input).value = str(existing)
         await pilot.click("#choose")
         await pilot.pause()
         assert open_result == [str(existing)]
@@ -504,11 +511,13 @@ async def test_file_picker_keeps_local_uploads_separate_from_server_mentions(
 ) -> None:
     server = Server()
     original_rpc = server.rpc
-    local_path = tmp_path / "local.txt"
+    suffix = "\u00a0" if os.name == "nt" else " "
+    (tmp_path / "local.txt").write_text("wrong file", encoding="utf-8")
+    local_path = tmp_path / f"local.txt{suffix}"
     local_path.write_text("local upload bytes", encoding="utf-8")
     attachment = {
         "attachment_id": "upload-one",
-        "filename": "local.txt",
+        "filename": local_path.name,
         "media_type": "text/plain",
     }
     upload = AsyncMock(return_value=attachment)
@@ -562,7 +571,8 @@ async def test_file_picker_keeps_local_uploads_separate_from_server_mentions(
         await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, PathDialog)
-        destination = tmp_path / "report.txt"
+        (tmp_path / "report.txt").write_text("existing", encoding="utf-8")
+        destination = tmp_path / f"report.txt{suffix}"
         app.screen.query_one("#path", Input).value = str(destination)
         await pilot.press("ctrl+s")
         await pilot.pause()

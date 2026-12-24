@@ -71,6 +71,70 @@ def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("settings", [{"model": "test/one::local"}, {"thinking_effort": "minimal"}])
+async def test_draft_settings_survive_removing_the_last_text(
+    tmp_path: Path, settings: JsonObject
+) -> None:
+    server = Server()
+    store = DraftStore(server.url, directory=tmp_path)
+    app = ConversationApp(server, agent_id="main", project_id="one", draft_store=store)
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None and draft_record(view) is None
+        view.overrides.update(settings)
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Note")
+        await pilot.pause()
+        await app.submissions.persist()
+        editor.load_text("")
+        await pilot.pause()
+        await app.submissions.persist()
+
+    assert draft_record(Conversation("main", session="existing", overrides=settings)) is None
+    reopened = DraftStore(server.url, directory=tmp_path)
+    app = ConversationApp(
+        server,
+        agent_id="main",
+        project_id="one",
+        draft_store=reopened,
+        restored_drafts=reopened.load(),
+    )
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        assert app.conversation is not None and not app.conversation.draft
+        assert app.conversation.submission("Hello")["new_session"]["agent_overrides"] == settings
+        await pilot.press("f4")
+        assert isinstance(app.screen, Picker)
+        assert all(value in app.screen.heading for value in settings.values())
+        assert not any(method in {"chat.stream", "agent.update"} for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
+async def test_review_distinguishes_workspace_from_the_agent_default_without_replaying() -> None:
+    server = Server()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        for selected, project, expected in (
+            (False, None, "Agent default"),
+            (True, None, "Workspace"),
+            (True, "blue", "blue"),
+        ):
+            view = Conversation("main", project=project, project_selected=selected, uncertain=True)
+            request = view.submission("Review me")
+            view.uncertain_submission = {"request": copy.deepcopy(request), "text": "Review me"}
+            await app.navigation.open(view)
+            await pilot.press("ctrl+s", "down", "enter")
+            await pilot.pause()
+            review = app.screen.query_one("#text", TextArea)
+            assert review.read_only and expected in review.text and "Review me" in review.text
+            await pilot.press("escape")
+            assert view.uncertain_submission["request"] == request and view.uncertain
+        assert not any(method == "chat.stream" for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
 async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() -> None:
     class ReplacingServer(Server):
         generation = "original"

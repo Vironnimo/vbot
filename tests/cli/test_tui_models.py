@@ -265,6 +265,25 @@ async def test_draft_model_command_replaces_only_the_submitted_choice(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pin", ["first:account-one", "preferred:account-two"])
+async def test_session_effort_rejects_choices_for_a_previous_pin(pin: str) -> None:
+    server = ModelServer(session_overrides={"model": "openai/gpt-5.2::preferred:account-one"})
+    app = ConversationApp(server, agent_id="main", session_id="session-one")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("f4", "down", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, Picker) and app.screen.choices[0][1] == "minimal"
+        assert app.conversation is not None
+        server.session_overrides = {"model": f"openai/gpt-5.2::{pin}"}
+        await app.navigation.refresh(app.conversation)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not server.override_updates
+        assert app.conversation.overrides == server.session_overrides
+
+
+@pytest.mark.asyncio
 async def test_session_effort_uses_captured_model_and_keeps_the_confirmed_choice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -282,6 +301,7 @@ async def test_session_effort_uses_captured_model_and_keeps_the_confirmed_choice
         nonlocal refresh
         if method == "session.set_agent_overrides":
             assert app.conversation is not None
+            assert params and params["expected_model"] == captured_model
             refresh = asyncio.create_task(app.navigation.refresh(app.conversation))
             await read_started.wait()
         response = await rpc(method, params)

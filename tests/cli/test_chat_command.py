@@ -960,6 +960,28 @@ def test_chat_streams_answer_text_on_a_terminal_without_repeating_it(
     assert out == "Let me check.\n" + ("" if text.strip() == "[SILENT]" else text + "\n")
 
 
+@pytest.mark.parametrize("prefix", ["", "Result: ", "Result: not "])
+def test_session_wait_reconciles_terminal_text_after_a_gap(
+    rpc: FakeRpc,
+    run_stream: FakeRunStream,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
+) -> None:
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    rpc.reply("chat.run_result", {"run_id": RUN_ID, "sse_url": SSE_URL, "events": STARTED})
+    text = "Result: not approved."
+    run_stream.connection(answer(3, "Checking."), text_delta(4, prefix))
+    run_stream.connection(text_delta(6, "approved."), answer(7, text), completed(8))
+
+    code, out, _err = run_cli("session", "wait", "s-new", "--run", RUN_ID)
+
+    assert code == 0 and out.splitlines()[-1] == text
+    assert out.count(text) == 1
+    if prefix + "approved." != text:
+        assert len(out.splitlines()) == 4  # Previous step, partial, correction label, answer.
+
+
 @pytest.mark.parametrize("gap", [False, True])
 def test_chat_reconnects_to_the_run_after_the_stream_closes_early(
     rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli, gap: bool

@@ -662,6 +662,9 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                     "minProperties": 1,
                 },
                 "remember": boolean(),
+                "expected_model": _nonempty(
+                    "Exact Model binding for a Session-only settings change."
+                ),
             },
             (*_ADDRESS_REQUIRED, "agent_overrides"),
         ),

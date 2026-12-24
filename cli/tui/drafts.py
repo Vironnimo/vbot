@@ -182,7 +182,7 @@ def _contains_api_key(value: Any) -> bool:
 
 def draft_record(view: Conversation) -> JsonObject | None:
     draft = kept_draft(view.draft)
-    if not (draft or view.attachments or view.uncertain):
+    if not (draft or view.attachments or view.uncertain or view.has_draft_settings):
         return None
     record = {key: copy.deepcopy(getattr(view, key)) for key in _FIELDS}
     record["draft"] = draft

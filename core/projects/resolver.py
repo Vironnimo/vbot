@@ -729,10 +729,16 @@ class AgentResolver:
         return self._session_resolution.update_session_overrides(address, changes)
 
     async def update_session_overrides_async(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self,
+        address: SessionAddress,
+        changes: Mapping[str, Any],
+        *,
+        expected_model: str | None = None,
     ) -> AgentOverrides:
         """Event-Loop-safe :meth:`update_session_overrides` on the Session database's pool."""
-        return await self._session_resolution.update_session_overrides_async(address, changes)
+        return await self._session_resolution.update_session_overrides_async(
+            address, changes, expected_model=expected_model
+        )
 
     def prepare_temporary_config(
         self, config: TemporaryAgentConfig, project_id: str | None

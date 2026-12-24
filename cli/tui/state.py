@@ -146,6 +146,11 @@ class Conversation:
     ssh_directory: dict[str, str] | None = None
 
     @property
+    def has_draft_settings(self) -> bool:
+        """Only an unsent conversation owns its overrides locally."""
+        return self.session is None and bool(self.overrides)
+
+    @property
     def submission_address(self) -> tuple[str, str | None]:
         """Local address of a send, including its proposed first Session."""
         return self.agent, self.session or self.pending_session_id

@@ -308,6 +308,11 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             "params.agent_overrides must name at least one of: " + ", ".join(AGENT_OVERRIDE_FIELDS),
         )
     remember = _optional_bool(params, "remember", default=False)
+    expected_model = (
+        _required_string(params, "expected_model") if "expected_model" in params else None
+    )
+    if remember and expected_model is not None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_model requires a Session-only change.")
     await require_user_managed_session(state, address)
     try:
         if remember:
@@ -316,7 +321,7 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             )
         else:
             overrides = await state.runtime.agent_resolver.update_session_overrides_async(
-                address, changes
+                address, changes, expected_model=expected_model
             )
         effective = await state.runtime.chat_sessions.run_async(
             state.runtime.agent_resolver.effective_config,

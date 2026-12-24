@@ -91,7 +91,13 @@ class SubmissionController:
 
     def keep_displaced(self, view: Conversation) -> None:
         """A pending send can still change this draft after another view takes its key."""
-        if id(view) in self.pending or view.uncertain or view.draft or view.attachments:
+        if (
+            id(view) in self.pending
+            or view.uncertain
+            or view.draft
+            or view.attachments
+            or view.has_draft_settings
+        ):
             self.recovered_drafts[view.draft_id] = view
         else:
             self.recovered_drafts.pop(view.draft_id, None)
@@ -141,7 +147,10 @@ class SubmissionController:
             parts = [record["agent"], record.get("session") or "New conversation"]
             if target:
                 parts.append(target)
-            parts.append(record["draft"][:100])
+            if not record["draft"] and not record.get("session") and record.get("overrides"):
+                parts.extend(str(value) for value in record["overrides"].values())
+            else:
+                parts.append(record["draft"][:100])
             return " · ".join(parts)
 
         for view in self.draft_views():
@@ -356,8 +365,21 @@ class SubmissionController:
             if self.app.conversation is not view:
                 return
             if choice == "review":
+                detail = pretty(original)
+                new_session = original_request.get("new_session")
+                if (
+                    isinstance(new_session, dict)
+                    and "@" not in original_request.get("agent_id", "")
+                    and not new_session.get("ssh_directory")
+                ):
+                    # The summary omits nulls. In this request an explicit null
+                    # selects the Workspace, distinct from inheriting the default.
+                    if "working_project_id" not in new_session:
+                        detail = f"Working Project: Agent default\n\n{detail}"
+                    elif new_session["working_project_id"] is None:
+                        detail = f"Working Project: Workspace (no Project)\n\n{detail}"
                 await self.app.push_screen_wait(
-                    TextDialog("Submission with unknown outcome", pretty(original), read_only=True)
+                    TextDialog("Submission with unknown outcome", detail, read_only=True)
                 )
                 return
             if choice == "retry":

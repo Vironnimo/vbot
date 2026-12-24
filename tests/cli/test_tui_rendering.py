@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from cli.tui.rendering import (
@@ -100,7 +101,10 @@ def test_tool_row_shows_what_ran_and_names_only_the_calls_that_went_wrong() -> N
     # Every call says how long it ran, as the WebUI writes durations; a running
     # one counts up from its start and a call still being prepared has none.
     started = "2026-10-16T18:00:00Z"
-    assert tool_time(item | {"durationMs": 420}) == "0.4s"
+    durations = Path(__file__).parents[1] / "fixtures" / "chat_durations.json"
+    for milliseconds, expected in json.loads(durations.read_text(encoding="utf-8")):
+        assert tool_time(item | {"durationMs": milliseconds}) == expected
+    assert tool_time(item) == ""
     timing = {"started_at": started, "completed_at": "2026-10-16T18:01:15Z"}
     assert tool_time(item | {"timing": timing}) == "1m 15s"
     running = item | {"status": "running", "startedAt": started}

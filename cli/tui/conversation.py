@@ -821,7 +821,9 @@ class ConversationController:
         pending = existing is not None and (
             existing.uncertain or id(existing) in self.app.submissions.pending
         )
-        if existing and (existing.draft or existing.attachments or pending):
+        if existing and (
+            existing.draft or existing.attachments or existing.has_draft_settings or pending
+        ):
             await self.open(existing)
             if not pending:
                 self.app._notice("Resumed this Agent's unsent draft.")

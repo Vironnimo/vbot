@@ -106,11 +106,15 @@ def format_string_list(value: object) -> str:
 
 def duration_text(milliseconds: float) -> str:
     """A duration as the WebUI writes it: 0.4s, 12s, 1m 5s, 1h 2m."""
-    seconds = max(0.0, milliseconds / 1000)
-    if seconds < 10:
-        return f"{seconds:.1f}s"
+    # Match Math.round in chatTimelinePresentation/time.js before picking units.
+    milliseconds = max(0.0, milliseconds)
+    tenths = int((milliseconds + 50) // 100)
+    if tenths < 100:
+        return f"{tenths / 10:.1f}s"
+    seconds = int((milliseconds + 500) // 1000)
     if seconds < 60:
-        return f"{round(seconds)}s"
-    hours, rest = divmod(round(seconds), 3600)
-    minutes, seconds_left = divmod(rest, 60)
-    return f"{hours}h {minutes}m" if hours else f"{minutes}m {seconds_left}s"
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m {seconds % 60}s"
+    hours, minutes = divmod(int((milliseconds + 30_000) // 60_000), 60)
+    return f"{hours}h {minutes}m"

@@ -116,9 +116,9 @@ async def files(app: ConversationApp) -> None:
                     must_exist=False,
                 )
             )
-            if destination and destination.strip():
-                await app.client.download(link[1], Path(destination.strip()).expanduser())
-                app._notice(f"Saved to {destination.strip()}")
+            if destination:
+                await app.client.download(link[1], Path(destination))
+                app._notice(f"Saved to {destination}")
     elif action == "remove":
         entries: list[tuple[str, Any]] = [
             (f"Local upload · {value['filename']}", value["attachment_id"])
@@ -237,37 +237,30 @@ async def copy(app: ConversationApp) -> None:
             app._notice("Clipboard copy requested from your terminal.")
         elif choice == "save":
             path = await app.push_screen_wait(PathDialog("New local file path", must_exist=False))
-            if path and path.strip():
+            if path:
                 try:
-                    with (
-                        Path(path.strip())
-                        .expanduser()
-                        .open("x", encoding="utf-8", newline="\n") as target
-                    ):
+                    with Path(path).open("x", encoding="utf-8", newline="\n") as target:
                         target.write(text)
-                    app._notice(f"Saved to {path.strip()}")
+                    app._notice(f"Saved to {path}")
                 except OSError as exc:
                     app._notice(str(exc), error=True)
 
 
 async def input_history(app: ConversationApp) -> None:
-    def where(value: dict[str, Any]) -> str:
-        """Name the conversation a draft belongs to; it need not be the current one."""
+    def draft_label(value: dict[str, Any], text: str) -> str:
         session = value.get("session") or "new conversation"
-        return f"{value.get('agent', '')} · {session}"
+        return f"Unsent draft · {value.get('agent', '')} · {session} · {text}"
+
+    def search_text(value: str | dict[str, Any]) -> str:
+        return value if isinstance(value, str) else draft_label(value, value["text"])
 
     choices: list[tuple[str, Any]] = [
-        (f"Unsent draft · {where(value)} · {one_line(value['text'], 60)}", value)
+        (draft_label(value, one_line(value["text"], 60)), value)
         for value in reversed(app.submissions.saved_drafts)
         if value.get("operation") != "chat.edit"
     ]
     choices.extend((one_line(text), text) for text in reversed(app.submissions.history))
-    selected = await app.push_screen_wait(
-        Picker(
-            "Input history",
-            choices,
-        )
-    )
+    selected = await app.push_screen_wait(Picker("Input history", choices, search_text=search_text))
     if selected:
         if isinstance(selected, dict):
             roots = selected.get("mention_roots", {})

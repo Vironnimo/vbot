@@ -351,13 +351,17 @@ class PathDialog(ModalScreen[str | None]):
             self.dismiss(None)
 
     def action_choose(self) -> None:
-        raw = self.query_one("#path", Input).value.strip()
+        raw = self.query_one("#path", Input).value
         try:
             if not raw:
                 raise ValueError("Enter a local path.")
             if "\x00" in raw:
                 raise ValueError("The path contains an invalid null character.")
             path = Path(raw).expanduser()
+            if os.name == "nt" and any(
+                part != ".." and part.endswith((" ", ".")) for part in path.parts
+            ):
+                raise ValueError("Windows file and folder names cannot end in a space or period.")
             if self.must_exist:
                 if not is_file_strict(path):
                     raise ValueError("Choose an existing local file.")
