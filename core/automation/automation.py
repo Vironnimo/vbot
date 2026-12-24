@@ -122,6 +122,7 @@ class TriggerService:
             self._chat_loop,
             chat_run_manager,
             sessions,
+            lambda: getattr(self._runtime, "cron_service", None),
             secret_masker,
             secrets,
         )
