@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from core.channels._message_references import InlineSpan, fit_references, resolve_references
+
 # CommonMark fences: up to three spaces of indentation, then three or more backticks
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
@@ -95,6 +97,7 @@ def split_message(
     measure: Callable[[str], int] = len,
     code_fences: bool = True,
     ordered_lists: bool = False,
+    reference_links: bool = False,
 ) -> list[str]:
     """Split ``message`` into chunks whose ``measure`` never exceeds ``limit``.
 
@@ -108,18 +111,32 @@ def split_message(
     if limit <= 0:
         raise ValueError("max_chars must be positive")
     chunks: list[str] = []
+    refs: list[InlineSpan] = []
+    if reference_links and "]:" in message and measure(message) > limit:
+        message, refs = resolve_references(message)
     lines = _list_lines(message) if ordered_lists and measure(message) > limit else {}
     rest = message
     fence: _Fence | None = None
     while rest:
         prefix = f"{fence.opener}\n" if fence is not None else ""
+        budget = limit - measure(prefix)
+        selected: list[InlineSpan] = []
+        if refs:
+            budget, selected = fit_references(refs, rest, budget, measure)
         # A longer suffix cannot fit in UTF-16. Avoid encoding it on every cut.
-        if (measure is not utf16_length or len(rest) <= limit) and measure(prefix) + measure(
-            rest
-        ) <= limit:
-            _append(chunks, prefix + rest)
-            break
-        chunk, tail, fence = _next_chunk(rest, prefix, limit, measure, code_fences)
+        if (measure is not utf16_length or len(rest) <= budget) and measure(rest) <= budget:
+            chunk, tail, fence = prefix + rest, "", None
+        else:
+            chunk, tail, fence = _next_chunk(
+                rest, prefix, budget + measure(prefix), measure, code_fences
+            )
+        for ref in selected:
+            if ref.start < -len(tail) < ref.end:
+                # A whitespace break inside the link label would lose the link.
+                end = len(rest) + ref.end
+                chunk, tail = prefix + rest[:end], rest[end:]
+                break
+        marker = None
         if fence is None and (item := lines.get(len(tail))):
             # A multiline item fits better at the start of the next post.
             # If it already starts this post, retain the ordinary hard split.
@@ -129,8 +146,13 @@ def split_message(
                 start = len(rest) - item.remaining
                 chunk, tail = prefix + rest[: start - 1], rest[start:]
             if len(tail) == item.remaining and measure(item.marker) < limit:
-                tail = _ORDERED_ITEM.sub(item.marker, tail, count=1)
-        rest = tail
+                marker = item.marker
+        definitions = dict.fromkeys(
+            ref.definition for ref in selected if ref.definition and ref.end <= -len(tail)
+        )
+        if definitions:
+            chunk = "".join(definitions) + "\n" + chunk
+        rest = _ORDERED_ITEM.sub(marker, tail, count=1) if marker else tail
         _append(chunks, chunk)
     return chunks
 

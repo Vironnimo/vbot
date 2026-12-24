@@ -28,6 +28,8 @@ Outbound files use `files.getUploadURLExternal`, raw-byte upload, then `files.co
 
 For overlong Mattermost messages, the shared splitter uses the original CommonMark document's ordered-list boundaries and start values. It keeps multiline items together where possible and continues the ordinal when a post starts inside a list. Nested lists have their own counter. Markers in paragraphs and code stay untouched.
 
+`_message_references.py` indexes resolved Markdown links and images before splitting. Each post carries the first definition of each reference it uses, with its size reserved before the cut. Undefined references and code samples supply no links. A single reference plus definition larger than the post limit cannot be kept intact.
+
 Each multipart request carries one file and must return one file ID before the adapter posts the message. Each post requires a post ID to count as delivered. A missing or invalid receipt stops the send without retrying the uncertain write.
 
 `server_url` is the operator-selected HTTP(S) server root, including any deployment subpath, without embedded credentials/query/fragment. The bot token comes from `token_env_var`. `/api/v4/users/me` establishes identity; the WebSocket authentication challenge must succeed within 15 seconds before `connected` becomes true. Posted events supply sender, channel type, mention IDs, root and file IDs. Bot/self/system posts are ignored. REST handles Channel metadata, bounded authenticated file download, multipart file upload and posts.

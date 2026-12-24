@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from markdown_it import MarkdownIt
 
 from core.channels.adapter import FileData
 from core.channels.config import ChannelError
@@ -134,6 +135,51 @@ async def test_chunk_retry_never_replays_delivered_text(
         else:
             await h.adapter.send_text("C1", "x" * 3500 + "tail")
             assert attempts() == ["x" * 3500, "tail", "tail"]
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after", "size"),
+    [
+        ("See [Plan].", "[Plan]: https://example.org/may", 3500),
+        ("See [Plan].", "[Plan]: https://example.org/may", 3501),
+        ("[Plan]: https://example.org/may", "See [Plan].", 3600),
+        ("[Plan]: https://example.org/may", "[Plan][]\n\n[plan]: /june", 3600),
+        ("[Plan]: https://example.org/june", "[A long label][plan]", 3510),
+        ("`[Plan]` [missing] [Plan] [Plan]", "```\n[Plan]\n```\n\n[plan]: /may", 3800),
+        ("x" * 3488 + " `code [Plan] test` and [Plan].", "[plan]: /may", 3700),
+    ],
+    ids=["exact", "split", "preceding", "duplicate", "full", "examples", "inline-code-cut"],
+)
+async def test_mattermost_resolves_references_in_each_post(
+    tmp_path: Path, before: str, after: str, size: int
+) -> None:
+    renderer = MarkdownIt("commonmark")
+
+    def links(text: str) -> list[tuple[str, object]]:
+        result: list[tuple[str, object]] = []
+        for block in renderer.parse(text):
+            tokens = block.children or []
+            for index, token in enumerate(tokens):
+                if token.type == "link_open":
+                    result.append((tokens[index + 1].content, token.attrGet("href")))
+        return result
+
+    h = make_adapter(tmp_path, "mattermost")
+    padding = "x" * (size - len(before) - len(after) - 4)
+    message = f"{before}\n\n{padding}\n\n{after}"
+    try:
+        await h.adapter.send_text("C1", message, thread_id="ROOT")
+        posts = h.posted_texts()
+        assert all(len(post) <= 3500 for post in posts)
+        assert all(
+            json.loads(r.content)["root_id"] == "ROOT" for r in h.requests if _is_message_post(r)
+        )
+        assert links(message) == [link for post in posts for link in links(post)]
+        if size <= 3500:
+            assert posts == [message]
     finally:
         await h.adapter.stop()
 

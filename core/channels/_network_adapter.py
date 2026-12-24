@@ -325,6 +325,10 @@ class NetworkChannelAdapter(ChannelAdapter):
 
     def message_chunks(self, message: str | None) -> list[str]:
         """Split outbound Markdown text at readable boundaries, keeping code fences intact."""
+        mattermost = self.platform == "mattermost"
         return split_message(
-            message or "", _MESSAGE_CHUNK_LIMIT, ordered_lists=self.platform == "mattermost"
+            message or "",
+            _MESSAGE_CHUNK_LIMIT,
+            ordered_lists=mattermost,
+            reference_links=mattermost,
         )
