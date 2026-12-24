@@ -9,6 +9,7 @@ database's worker pool (``Database.run_async``).
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -86,6 +87,17 @@ class MailThread:
 
     subject: str
     references: tuple[str, ...]
+    has_message_id: bool = True
+
+
+def is_local_message_id(channel_id: str, message_id: str) -> bool:
+    """Recognize the fallback in old or evicted records without header provenance."""
+    return (
+        re.fullmatch(
+            rf"<[0-9]+\.[0-9]+\.[0-9a-f]{{12}}@{re.escape(channel_id)}\.vbot\.invalid>", message_id
+        )
+        is not None
+    )
 
 
 class EmailMailState:
@@ -159,15 +171,18 @@ class EmailMailState:
             _registered_self_user_id(connection, normalized_id)
             connection.execute(
                 "INSERT INTO channel_email_messages "
-                "(channel_id, message_id, subject, reference_ids, outbound, recorded_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
+                "(channel_id, message_id, has_message_id, subject, reference_ids, "
+                "outbound, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (channel_id, message_id) DO UPDATE SET "
+                "has_message_id = excluded.has_message_id, "
                 "subject = excluded.subject, reference_ids = excluded.reference_ids, "
                 "outbound = max(channel_email_messages.outbound, excluded.outbound), "
                 "recorded_at = excluded.recorded_at",
                 (
                     normalized_id,
                     message_id,
+                    int(thread.has_message_id),
                     thread.subject,
                     " ".join(thread.references),
                     int(outbound),
@@ -187,13 +202,19 @@ class EmailMailState:
         normalized_id = _normalize_channel_id(channel_id)
         with self._database.read() as connection:
             row = connection.execute(
-                "SELECT subject, reference_ids FROM channel_email_messages "
+                "SELECT subject, reference_ids, has_message_id FROM channel_email_messages "
                 "WHERE channel_id = ? AND message_id = ?",
                 (normalized_id, message_id),
             ).fetchone()
         if row is None:
             return None
-        return MailThread(subject=str(row[0]), references=tuple(str(row[1]).split()))
+        return MailThread(
+            subject=str(row[0]),
+            references=tuple(str(row[1]).split()),
+            has_message_id=bool(row[2])
+            if row[2] is not None
+            else not is_local_message_id(normalized_id, message_id),
+        )
 
     def is_outbound(self, channel_id: str, message_id: str) -> bool:
         """Return whether this Channel sent the mail itself."""

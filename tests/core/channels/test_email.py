@@ -767,6 +767,30 @@ async def test_imap_generation_change_between_status_and_selection_cannot_admit_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("parent", [None, "<plan@example.com>"])
+@pytest.mark.parametrize("ancestors", [(), ("<a@example.com>", "<b@example.com>")])
+async def test_reply_headers_use_only_real_message_ids(
+    harness: Harness, parent: str | None, ancestors: tuple[str, ...]
+) -> None:
+    raw = make_mail(
+        message_id=parent or "<unused@example.com>",
+        headers={"References": " ".join(ancestors)} if ancestors else {},
+    )
+    await harness.deliver(raw if parent else raw.replace(b"Message-ID:", b"X-Id:"))
+    [(facts, _, _)] = harness.engine.inbound
+    assert facts.thread_id
+    await harness.adapter.send_text(_ME, "Done.", thread_id=facts.thread_id)
+    reply = BytesParser(policy=policy.default).parsebytes(harness.sent[-1].as_bytes())
+    assert reply["Subject"] == "Re: Plan"
+    assert reply["Auto-Submitted"] == "auto-replied"
+    assert reply["In-Reply-To"] == parent
+    references = (*ancestors, parent) if parent else ancestors
+    assert reply["References"] == (" ".join(references) or None)
+    sent_thread = harness.state.email.thread(_CHANNEL, str(reply["Message-ID"]))
+    assert sent_thread is not None and sent_thread.references == references
+
+
+@pytest.mark.asyncio
 async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> None:
     harness.state.email.record_message(
         _CHANNEL, "<m1@example.com>", MailThread("Re: Plan", ("<m0@example.com>",)), outbound=False

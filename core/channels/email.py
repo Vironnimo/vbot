@@ -30,7 +30,12 @@ from core.channels._email_messages import (
     reply_subject,
     subject_from_text,
 )
-from core.channels._email_state import EmailMailState, MailboxWatermark, MailThread
+from core.channels._email_state import (
+    EmailMailState,
+    MailboxWatermark,
+    MailThread,
+    is_local_message_id,
+)
 from core.channels._email_transport import (
     IdleRejectedError,
     ImapMailbox,
@@ -403,7 +408,11 @@ class EmailChannelAdapter(ChannelAdapter):
             self._mail_state.record_message,
             self._config.id,
             mail.message_id,
-            MailThread(subject=mail.subject, references=mail.references),
+            MailThread(
+                subject=mail.subject,
+                references=mail.references,
+                has_message_id=mail.header_message_id is not None,
+            ),
             outbound=False,
         )
         facts = ConversationFacts(
@@ -508,6 +517,14 @@ class EmailChannelAdapter(ChannelAdapter):
             reply_subject(thread.subject) if thread is not None else subject_from_text(message)
         )
         references = thread.references if thread is not None else ()
+        parent_id = thread_id or None
+        if thread is not None:
+            if not thread.has_message_id:
+                parent_id = None
+        elif parent_id and is_local_message_id(self._config.id, parent_id):
+            parent_id = None
+        if parent_id:
+            references = (*references, parent_id)
 
         def deliver() -> str:
             mail = build_mail(
@@ -516,7 +533,8 @@ class EmailChannelAdapter(ChannelAdapter):
                 subject=subject,
                 text=message,
                 files=files,
-                in_reply_to=thread_id or None,
+                is_reply=bool(thread_id),
+                in_reply_to=parent_id,
                 references=references,
             )
             self._send_mail(self._settings, self._password, mail)
@@ -529,10 +547,7 @@ class EmailChannelAdapter(ChannelAdapter):
                     self._mail_state.record_message,
                     self._config.id,
                     message_id,
-                    MailThread(
-                        subject=subject,
-                        references=(*references, thread_id) if thread_id else (),
-                    ),
+                    MailThread(subject=subject, references=references),
                     outbound=True,
                 )
             except Exception:

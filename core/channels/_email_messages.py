@@ -319,6 +319,7 @@ def build_mail(
     subject: str,
     text: str | None,
     files: list[FileData] | None,
+    is_reply: bool,
     in_reply_to: str | None = None,
     references: tuple[str, ...] = (),
     now: datetime | None = None,
@@ -330,10 +331,11 @@ def build_mail(
     message["Subject"] = subject
     message["Date"] = format_datetime(now or datetime.now(UTC))
     message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
-    message["Auto-Submitted"] = "auto-replied" if in_reply_to is not None else "auto-generated"
+    message["Auto-Submitted"] = "auto-replied" if is_reply else "auto-generated"
     if in_reply_to is not None:
         message["In-Reply-To"] = in_reply_to
-        message["References"] = " ".join((*references, in_reply_to))
+    if references:
+        message["References"] = " ".join(references)
     message.set_content(text or "", subtype="plain", charset="utf-8")
     for file in files or []:
         if file.media_type.lower() == "message/rfc822":
