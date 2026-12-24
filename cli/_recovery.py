@@ -359,6 +359,13 @@ def _purge_command(data: Mapping[str, Any], target: tuple[str, ...]) -> str | No
 
 def _inspection(args: argparse.Namespace) -> list[str] | None:
     area = args.area
+    if (
+        area == "automation"
+        and args.command in {"activity", "overview", "events"}
+        and args.cursor is not None
+    ):
+        # The selected server itself can be wrong. Do not suggest its job list.
+        return None
     if area == "wakeword" and args.command == "set":
         return ["wakeword", "show", *(["--computer", args.computer] if args.computer else [])]
     if area == "channel" and args.command == "whatsapp-account":
@@ -418,6 +425,8 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
         if args.command in {"run", "operations"}:
             return ["extensions", "operations", args.selector]
         return ["extensions", "show", args.selector]
+    if area == "task-model" and args.command == "local-unload":
+        return ["task-model", "local", "memory"]
     if area == "task-model" and getattr(args, "task_type", None):
         return ["task-model", "option", "list", args.task_type]
     if area in {"doctor", "home", "uninstall", "desktop"}:

@@ -144,8 +144,10 @@ def _report_page(
 ) -> CommandResult:
     # Use the exact last row's identity, independent of refreshed counters and titles.
     # A fixed-size token leaves room for the full target even with long legacy ids.
+    target = target_options(instance)
+
     def marker(key: tuple[str, ...]) -> str:
-        data = json.dumps((command, key), ensure_ascii=True).encode("ascii")
+        data = json.dumps((target, command, key), ensure_ascii=True).encode("ascii")
         return hashlib.blake2s(data, digest_size=16).hexdigest()
 
     rows.sort(key=lambda row: row[0])
@@ -160,8 +162,8 @@ def _report_page(
         else:
             return CommandResult(
                 False,
-                "The cursor no longer matches this report. "
-                "Run the same command without --cursor to start a new page.",
+                "The cursor does not match this report or server. "
+                "Use the previous page's Next command or start over without --cursor.",
                 instance,
             )
 
@@ -173,7 +175,7 @@ def _report_page(
             *(("--limit", str(limit)) if limit is not None else ()),
             "--cursor",
             encode_cursor({"after": after}),
-            *target_options(instance),
+            *target,
         )
         rendered = format_command(tokens)
         if len(rendered) > _REPORT_TEXT_BUDGET // 2 or inline_text(rendered) != rendered:
@@ -390,17 +392,18 @@ def cron_events(
     rows: list[tuple[tuple[str, ...], str]] = []
     lines = [f"Calendar occurrences: {len(occurrences)} in the requested window."]
     for row in occurrences:
+        fields = [
+            inline_text(row["event_id"]),
+            inline_text(row.get("start")),
+            inline_text(row.get("timezone") or payload.data.get("system_timezone")),
+        ]
+        if not row.get("all_day") and row.get("start_utc"):
+            fields.append(f"start_utc={inline_text(row['start_utc'])}")
+        fields.append(inline_text(row.get("title")))
         rows.append(
             (
                 (str(row.get("start_utc") or row.get("start")), row["id"]),
-                record_fields(
-                    [
-                        inline_text(row["event_id"]),
-                        inline_text(row.get("start")),
-                        inline_text(row.get("timezone") or payload.data.get("system_timezone")),
-                        inline_text(row.get("title")),
-                    ]
-                ),
+                record_fields(fields),
             )
         )
     if payload.data.get("calendar_incomplete"):

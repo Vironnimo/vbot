@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from cli import main
+from cli.server_management import ServerInstance
 from core.permissions import apply_preset
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
@@ -817,29 +819,46 @@ def test_reminder_conversion_and_event_discovery_use_the_series_id(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
     rpc.reply("automation.convert_to_reminder", {"job": {"id": "job"}, "event": {"id": "event"}})
+    timed = {
+        "event_id": "event",
+        "all_day": False,
+        "title": "Appointment",
+        "start": "2026-10-25T02:15:00",
+        "timezone": "Europe/Berlin",
+    }
+    first = "2026-10-25T00:15:00+00:00"
+    second = "2026-10-25T01:15:00+00:00"
     rpc.reply(
         "calendar.window",
         {
             "occurrences": [
+                {**timed, "id": "occurrence_a", "start_utc": second},
+                {**timed, "id": "occurrence_b", "start_utc": first},
                 {
-                    "id": "occurrence",
-                    "event_id": "event",
-                    "title": "Appointment",
-                    "start": "2026-12-02",
-                    "timezone": "Europe/Berlin",
-                }
+                    "id": "day",
+                    "event_id": "day",
+                    "title": "All day",
+                    "all_day": True,
+                    "start": "2026-10-25",
+                    "start_utc": "2026-10-24T22:00:00+00:00",
+                },
             ],
             "calendar_incomplete": False,
+            "system_timezone": "Europe/Berlin",
         },
     )
     converted = run_cli("automation", "convert-to-reminder", "job")
-    listed = run_cli("automation", "events", "2026-12-01", "2026-12-02")
-    assert converted[0] == listed[0] == 0
-    assert "event" in converted[1] and "job" in converted[1]
-    assert "event " in listed[1] and "Appointment" in listed[1]
+    assert converted[0] == 0 and "event" in converted[1] and "job" in converted[1]
+    for options in ((), ("--all",)):
+        code, out, _ = run_cli("automation", "events", "2026-10-25", "2026-10-25", *options)
+        assert code == 0 and out.count("event 2026-10-25T02:15:00 Europe/Berlin") == 2
+        assert out.index(first) < out.index(second) and "occurrence_" not in out
+        assert out.count("Appointment") == 2
+        assert "day 2026-10-25" in out and "2026-10-24T22:00" not in out
     assert rpc.calls == [
         ("automation.convert_to_reminder", {"id": "job"}),
-        ("calendar.window", {"from": "2026-12-01", "to": "2026-12-02"}),
+        ("calendar.window", {"from": "2026-10-25", "to": "2026-10-25"}),
+        ("calendar.window", {"from": "2026-10-25", "to": "2026-10-25"}),
     ]
 
 
@@ -881,6 +900,8 @@ def test_automation_reports_expose_attention_and_schedule_bounds(
 def test_automation_text_pages_resume_after_every_visible_row(
     rpc: FakeRpc,
     run_cli: RunCli,
+    instance: ServerInstance,
+    capsys: pytest.CaptureFixture[str],
     view: str,
 ) -> None:
     ids = [f"item_{i:04d}" for i in range(100)]
@@ -936,6 +957,18 @@ def test_automation_text_pages_resume_after_every_visible_row(
         assert next_page[1] == " ".join(args)
         cursor = ["--cursor", next_page[2]]
     assert shown == ids
+    # The fake returns the same boundary row at a different server address.
+    other = [
+        "--host",
+        instance.host,
+        "--port",
+        str(instance.port + 1),
+        "--data-dir",
+        str(instance.data_dir),
+    ]
+    assert main.run([*args, *cursor, *other]) == 1
+    out, err = capsys.readouterr()
+    assert "--cursor" in out and "item_" not in out and "vbot automation list" not in err
     assert json.loads(run_cli(*args, "--json")[1]) == report
     code, whole, _ = run_cli(*args, "--all")
     assert code == 0 and re.findall(r"(?m)^item_\d{4}", whole) == ids and "Next:" not in whole

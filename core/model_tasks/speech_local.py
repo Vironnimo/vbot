@@ -99,6 +99,11 @@ class _EngineState:
     retired: bool = False
     releasing: asyncio.Task[None] | None = None
 
+    @property
+    def busy(self) -> bool:
+        # prepare() accepts a load before its Task first runs and increments pending.
+        return self.pending > 0 or (self.preparing is not None and not self.preparing.done())
+
     def preferred(self, key: tuple[Any, ...]) -> tuple[str, str]:
         variant = ("", "")
         while (repair := self.repairs.get((key, variant))) and monotonic() < repair[1]:
@@ -692,7 +697,7 @@ class LocalSpeechExecutor:
                     "target": definition.descriptor.public_id,
                     "label": definition.descriptor.label,
                     "loaded": self._states[name].key is not None,
-                    "busy": self._states[name].pending > 0 or self._closed,
+                    "busy": self._states[name].busy or self._closed,
                 }
                 for name, definition in self._definitions.items()
             ]
@@ -704,7 +709,7 @@ class LocalSpeechExecutor:
         if not target.startswith("local/") or local_id not in self._states:
             raise ValueError("Unknown local speech target")
         state = self._states[local_id]
-        if state.pending or self._closed or state.key is None:
+        if state.busy or self._closed or state.key is None:
             return {**self.memory_status(), "released": False}
         state.pending += 1
         try:

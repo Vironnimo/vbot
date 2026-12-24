@@ -189,7 +189,8 @@ in-process engine cannot be interrupted and always finishes.
 The same cancellation grace covers a request-owned managed cold load; after any
 cancelled load, no inference starts. Cancelling a request queued behind a shared
 background preload leaves that preload running. Memory status is metadata-only;
-targeted manual release refuses a busy engine immediately and keeps the installed Model files. Coverage:
+targeted manual release refuses a busy engine immediately and keeps the installed Model files.
+An accepted preload counts as busy from admission, even before its Task starts or the engine is loaded. Coverage:
 `test_speech_local.py` checks independent residency, busy TTS during STT release,
 cancellation, no-op release and loading again.
 
