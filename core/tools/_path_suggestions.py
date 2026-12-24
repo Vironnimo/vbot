@@ -178,7 +178,8 @@ def corrected_paths(
     Covers a relative path that repeats the end of the working directory (such
     as project/src from inside project), a misspelled name at any level, for a
     name missing from an existing directory the same name in another directory
-    below the working directory (corpus.py for tests/corpus.py), and similar
+    below the working directory (corpus.py for tests/corpus.py), or below that
+    existing directory when it lies outside the working directory, and similar
     names beside the missing one.
     """
     suggestions: list[Path] = []
@@ -197,8 +198,9 @@ def corrected_paths(
         suggestions.append(repaired)
     # Only a missing name in an existing folder is looked for elsewhere; a
     # missing folder is a misspelling or no path at all (example.com/cat.png).
-    if relative and _readable(permissions, missing.parent) and missing.parent.is_dir():
-        suggestions.extend(_same_name_below(cwd, missing.name, permissions))
+    if _readable(permissions, missing.parent) and missing.parent.is_dir():
+        root = cwd if relative else missing.parent
+        suggestions.extend(_same_name_below(root, missing.name, permissions))
     suggestions.extend(similar_entries(missing, permissions=permissions))
     return list(dict.fromkeys(suggestions))[:_RESULT_LIMIT]
 

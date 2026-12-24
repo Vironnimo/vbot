@@ -217,6 +217,12 @@ async def test_a_missing_file_suggests_ranked_similar_paths(tmp_path: Path) -> N
     assert (
         elsewhere == "File not found: corpus.py (similar: tests/corpus.py, tests/deep/corpus.py)."
     )
+    # For a folder outside the working directory, the folders below that one.
+    outside = failure(
+        await read(ranked, {"path": (tmp_path / "corpus.py").as_posix()}),
+        "file_not_found",
+    )
+    assert "tests/corpus.py, " in outside and "tests/deep/corpus.py)" in outside
     # A shared extension makes no name similar; the stem or the whole name has to be.
     suggested = module.partition("(similar: ")[2].rstrip(").").split(", ")
     assert suggested == ["modules/parser.md", "modules/parsers.py"]
