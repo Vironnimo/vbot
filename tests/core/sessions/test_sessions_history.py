@@ -226,6 +226,48 @@ def test_skill_activation_cache_follows_checkpoints_and_history_edits(
     assert reloaded.register_skill_activation("alpha", "ALPHA", replace(package, location="other"))
 
 
+def test_recent_tool_results_hold_what_the_model_received_newest_first(manager) -> None:
+    session = manager.create("coder", session_id="results").start_run("run-1")
+
+    def run_tool(call_id: str, second: int, content: str, **fields) -> None:
+        at = f"2026-01-01T00:00:{second:02}+00:00"
+        call = ToolCall(id=call_id, name="bash", arguments={"command": f"cat {call_id}.txt"})
+        messages = [
+            ChatMessage.assistant(model="test", content=None, tool_calls=[call]),
+            ChatMessage.tool(
+                tool_call_id=call_id,
+                name="bash",
+                content=content,
+                timing={"started_at": at, "completed_at": at, "duration_ms": 0},
+            ),
+        ]
+        session.append_many([replace(message, **fields) for message in messages])
+
+    def contents(**bounds) -> list[str]:
+        return [result.content for result in session.recent_tool_results(**bounds)]
+
+    # Long enough to be stored compressed.
+    run_tool("a", 1, "first " * 2000)
+    session.append(
+        ChatMessage.compaction_checkpoint(
+            summary="Summary.", projection=[], compacted_token_count=1
+        )
+    )
+    run_tool("b", 2, "second")
+    run_tool("inner", 3, "intermediate", programmatic=True, parent_tool_call_id="b")
+    edited = ChatMessage.user("edited away")
+    session.append(edited)
+    run_tool("c", 4, "withdrawn")
+    session.apply_edit(edited.id, [ChatMessage.user("replacement")])
+
+    # Neither a program's intermediate result nor an edited-away one was kept.
+    assert contents() == ["second", "first " * 2000]
+    newest = next(iter(session.recent_tool_results()))
+    assert json.loads(newest.arguments_json) == {"command": "cat b.txt"}
+    assert contents(started_after="2026-01-01T00:00:01.000000Z") == ["second"]
+    assert contents(limit=1) == contents(max_characters=100) == ["second"]
+
+
 @pytest.mark.asyncio
 async def test_package_owner_rename_invalidates_audit_and_inherited_view_cursors(manager) -> None:
     session = manager.create("receiver", session_id="uses-shared-package")

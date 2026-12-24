@@ -538,6 +538,14 @@ class SessionReadBatch:
 
 
 @dataclass(frozen=True)
+class SessionToolResultText:
+    """One stored Tool Result the Model received, with the arguments of its call as JSON text."""
+
+    arguments_json: str
+    content: str
+
+
+@dataclass(frozen=True)
 class SessionMessagePage:
     messages: tuple[ChatMessage, ...]
     has_more: bool

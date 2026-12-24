@@ -24,6 +24,7 @@ The explicit target is preflighted before any file change.
 - **Semantics** are `apply_patch`'s Add File (`_replacement_requests.content_operation`,
   one step of the shared pipeline): parent folders are created; replacing existing
   content that is not empty or whitespace-only needs a current Session read stamp
+  or an earlier Tool Result that shows it whole
   (`file_not_read`/`file_modified_since_read`; a small text file is shown whole,
   which counts as a read for an identified Session; `file_state.md`); identical
   content is a verified no-op without a read; a new file keeps the content's line

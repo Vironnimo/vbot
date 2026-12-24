@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -25,6 +25,7 @@ from core.sessions._types import (
     SessionRunResult,
     SessionStatusSnapshot,
     SessionToolInvocationBatch,
+    SessionToolResultText,
     ToolResultFacts,
 )
 from core.sessions.history import (
@@ -492,6 +493,21 @@ class ChatSession:
 
     async def latest_note_async(self, content_prefix: str) -> ChatMessage | None:
         return await self._store.run_async(self.latest_note, content_prefix)
+
+    def recent_tool_results(
+        self, *, started_after: str | None = None, limit: int = 500, max_characters: int = 4_000_000
+    ) -> Iterator[SessionToolResultText]:
+        """The Tool Results the Model received, newest first, also from before a Compaction.
+
+        *started_after*, a canonical timestamp, keeps only calls that started later.
+        """
+        return self._store.recent_tool_results(
+            self.address,
+            self.generation_id,
+            started_after=started_after,
+            limit=limit,
+            max_characters=max_characters,
+        )
 
     def read_chat_history_snapshot(
         self,

@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from core.chat.errors import ChatSessionError
 from core.computers.ssh import SshOutcomeUnknown
+from core.database.errors import DatabaseError
 from core.permissions import PermissionBoundary, PermissionDenied
+from core.providers.adapter import tool_result_text
 from core.sessions import SessionAddress
 from core.tools._edit_engine import (
     apply_hunks,
@@ -61,7 +65,10 @@ from core.tools.file_state import (
 from core.tools.model_names import model_tool_name
 from core.tools.tools import JsonObject, ToolContext
 from core.utils.file_status import is_file_strict
+from core.utils.logging import get_logger
 from core.utils.paths import display_path
+
+_LOGGER = get_logger("tools.file_changes")
 
 _BOM = b"\xef\xbb\xbf"
 _WRITE_FAILED = "Could not change {path}: {reason}. Check this path before resending this change."
@@ -111,6 +118,11 @@ _ELSEWHERE = (
 # A guard failure shows the whole current file when it is this small.
 _GUARD_CONTENT_MAX_BYTES = 16 * 1024
 _GUARD_CONTENT_MAX_LINES = 400
+# The guard looks for the current content of a file up to this size in earlier
+# Tool Results; no built-in Tool shows more text in one result.
+_RECEIVED_MAX_BYTES = 64 * 1024
+# Shorter content, such as ``true``, occurs in unrelated output by accident.
+_RECEIVED_MIN_CHARACTERS = 20
 
 
 def _require_editable_encoding(payload: bytes, path: object) -> None:
@@ -574,6 +586,57 @@ def _rename(
     return completed, None
 
 
+def _received_content(
+    context: ToolContext, state: FileReadState, path: FileTarget, label: str, snapshot: _Snapshot
+) -> bool:
+    """Whether an earlier Tool Result already showed the Model the whole current content.
+
+    A shell command or another Tool can show a file without a read stamp. This
+    compares what the Model received, not the command: the content must stand in
+    one result as whole consecutive lines, plain or numbered, and that call's
+    arguments or result must name the file. After a read or change of the
+    Session, only a call that started later counts: an older result can hold
+    the same text again after another writer restored it.
+    """
+    text = _text(snapshot)
+    if (
+        context.received_results_hook is None
+        or context.session_generation_id is None
+        or text is None
+        or len(snapshot.payload or b"") > _RECEIVED_MAX_BYTES
+        or len("".join(text.split())) < _RECEIVED_MIN_CHARACTERS
+    ):
+        return False
+    lines = [plain_line_end(line) for line in split_text_lines(text, keepends=True)]
+    wanted = [
+        "\n" + "".join(shown).rstrip("\n") + "\n"
+        for shown in (
+            lines,
+            add_line_numbers(lines, 1),
+            [f"{number:>6}\t{line}" for number, line in enumerate(lines, 1)],  # cat -n
+        )
+    ]
+    # A link's own name and its target's name both name the file.
+    names = "|".join({re.escape(name) for name in (path.name, re.split(r"[/\\]", label)[-1])})
+    named = re.compile(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)", re.IGNORECASE)
+    try:
+        for result in context.received_results_hook(
+            state.recorded_at(context.session_generation_id, path)
+        ):
+            received = tool_result_text(result.content)
+            shown = "\n" + received.replace("\r\n", "\n") + "\n"
+            if any(content in shown for content in wanted) and (
+                named.search(received)
+                or any(
+                    named.search(str(value)) for value in json.loads(result.arguments_json).values()
+                )
+            ):
+                return True
+    except (ChatSessionError, DatabaseError) as error:
+        _LOGGER.warning("Could not read earlier Tool Results for a file guard: %s", error)
+    return False
+
+
 def _guard_failure(
     context: ToolContext,
     state: FileReadState,
@@ -788,6 +851,17 @@ def _run_step(
             ):
                 _require_editable_encoding(original, source)
                 stale = _staleness(state, context, source, before[source])
+                stamp = before[source].stamp
+                if (
+                    stale is not None
+                    and stamp is not None
+                    and _received_content(
+                        context, state, source, batch.shown(source), before[source]
+                    )
+                ):
+                    # Receiving the content is the read the guard asks for.
+                    state.record_stamp(context.session_generation_id, source, stamp)
+                    stale = None
                 if stale is not None:
                     error = _guard_failure(context, state, batch, stale, source, before[source])
                     outcome.fail(error)

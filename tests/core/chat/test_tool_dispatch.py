@@ -16,7 +16,7 @@ import pytest
 from core.agents._types import ScopedDelegationBinding
 from core.chat import _tool_registry
 from core.chat._skill_activation import _activate_triggered_skills
-from core.chat.messages import ChatMessage, JsonObject
+from core.chat.messages import ChatMessage, JsonObject, ToolCall
 from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT, RunKind
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets
@@ -332,6 +332,124 @@ async def test_file_edit_tools_share_one_permission_whichever_the_route_offered(
     assert sorted(path.name for path in workspace.iterdir()) == (
         ["a.txt", "b.txt", "c.txt"] if runs else []
     )
+
+
+_NOTES = "Meeting notes\n\n- first point\n- second point\n"
+
+
+class _ShellSession:
+    """A Session with the file edit Tools and a ``shell`` Tool that prints ``output``."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.output = ""
+        self.state = FileReadState()
+        tools = ToolRegistry()
+        register_apply_patch_tool(tools, file_state=self.state)
+        register_edit_tools(tools, file_state=self.state)
+        tools.register(
+            "shell",
+            "Print a file.",
+            {"type": "object"},
+            lambda _context, _arguments: tool_success({"output": self.output}),
+        )
+        self.harness = ToolDispatchHarness(tmp_path, tools)
+        self.workspace = tmp_path / "workspace"
+        self._calls = 0
+
+    async def call(self, name: str, **arguments: Any) -> JsonObject:
+        """Run one Tool round and store it, as a Run does."""
+        self._calls += 1
+        tool_call: ToolCall = call(name, f"call-{self._calls}", **arguments)
+        dispatched = await self.harness.dispatch([tool_call])
+        self.harness.session.append_many(
+            [
+                ChatMessage.assistant(model="test", content=None, tool_calls=[tool_call]),
+                *dispatched.messages,
+            ]
+        )
+        return dispatched.results[0]
+
+    async def show(self, command: str, output: str) -> None:
+        self.output = output
+        assert (await self.call("shell", command=command))["ok"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current", "command", "output", "accepted"),
+    [
+        pytest.param(_NOTES, "cat notes.md", _NOTES.rstrip("\n"), True, id="whole"),
+        pytest.param(
+            "\ufeff" + _NOTES.replace("\n", "\r\n"),
+            "cat a.md 'C:\\work\\Notes.md'",
+            f"other file\n{_NOTES}more",
+            True,
+            id="crlf-and-bom-among-other-output",
+        ),
+        pytest.param(
+            _NOTES,
+            "cat -n *.md",
+            "notes.md\n     1\tMeeting notes\n     2\t\n     3\t- first point\n"
+            "     4\t- second point",
+            True,
+            id="numbered-and-named-by-the-output",
+        ),
+        pytest.param(_NOTES, "head -3 notes.md", _NOTES[:27], False, id="only-the-start"),
+        pytest.param(
+            _NOTES,
+            "cat notes.md",
+            _NOTES.replace("\n\n", "\n[... 1 line omitted ...]\n"),
+            False,
+            id="omitted-middle",
+        ),
+        pytest.param(
+            _NOTES, "cat notes.md", _NOTES.replace("second", "old"), False, id="older-content"
+        ),
+        pytest.param(_NOTES, "cat notes.md", _NOTES[:-1] + "s", False, id="part-of-a-line"),
+        pytest.param(_NOTES, "cat other.md my-notes.md", _NOTES, False, id="another-file"),
+        pytest.param("true\n", "test -s notes.md && echo true", "true", False, id="tiny"),
+    ],
+)
+async def test_full_replacement_accepts_content_an_earlier_result_showed_whole(
+    tmp_path: Path, current: str, command: str, output: str, accepted: bool
+) -> None:
+    session = _ShellSession(tmp_path)
+    path = session.workspace / "notes.md"
+    path.write_bytes(current.encode())
+    await session.show(command, output)
+
+    result = await session.call("write", path="notes.md", content="replaced\n")
+
+    assert result["ok"] is accepted, result
+    if accepted:
+        assert path.read_bytes().removeprefix(b"\xef\xbb\xbf").split() == [b"replaced"]
+        # The replacement counts as read, like after any write.
+        patch = "*** Begin Patch\n*** Add File: notes.md\n+again\n*** End Patch"
+        assert (await session.call("apply_patch", patch=patch))["ok"]
+    else:
+        assert result["error"]["code"] == "file_not_read"
+        assert path.read_bytes() == current.encode()
+
+
+@pytest.mark.asyncio
+async def test_a_changed_file_needs_a_result_from_after_the_last_read(tmp_path: Path) -> None:
+    session = _ShellSession(tmp_path)
+    path = session.workspace / "notes.md"
+    # Too long for a refusal to show it, which would count as a read.
+    notes = "".join(f"- point {number}\n" for number in range(500))
+    path.write_text(notes, encoding="utf-8")
+    await session.show("cat notes.md", notes)
+    assert (await session.call("write", path="notes.md", content="mine\n"))["ok"]
+
+    # Another writer restores what the Session saw before its own change.
+    path.write_text(notes, encoding="utf-8")
+    refused = await session.call("write", path="notes.md", content="mine again\n")
+    assert refused["error"]["code"] == "file_modified_since_read"
+    assert path.read_text(encoding="utf-8") == notes
+
+    await session.show("cat notes.md", notes)
+    assert (await session.call("write", path="notes.md", content="mine again\n"))["ok"]
+    assert path.read_text(encoding="utf-8") == "mine again\n"
 
 
 @pytest.mark.asyncio

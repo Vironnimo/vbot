@@ -5,7 +5,7 @@ from __future__ import annotations
 import builtins
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -80,6 +80,7 @@ if TYPE_CHECKING:
         SessionReadCursor,
         SessionRunRecord,
         SessionRunResult,
+        SessionToolResultText,
         SessionWorkingProject,
         SubagentLinkSnapshot,
         ToolResultFacts,
@@ -1067,6 +1068,26 @@ class SessionStore:
         return self._read_decoded(
             lambda connection: _store_history.latest_note(
                 connection, address, content_prefix=content_prefix
+            )
+        )
+
+    def recent_tool_results(
+        self,
+        address: SessionAddress,
+        expected_generation_id: str | None,
+        *,
+        started_after: str | None,
+        limit: int,
+        max_characters: int,
+    ) -> Iterator[SessionToolResultText]:
+        return self._read_decoded(
+            lambda connection: _store_history.recent_tool_results(
+                connection,
+                address,
+                expected_generation_id,
+                started_after=started_after,
+                limit=limit,
+                max_characters=max_characters,
             )
         )
 
