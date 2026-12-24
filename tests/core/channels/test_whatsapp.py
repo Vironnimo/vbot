@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.attachments import AttachmentTooLargeError
 from core.channels.adapter import FileData, ReplyPlanFacts
 from core.channels.config import ChannelError, ExpiredMediaError
 
@@ -152,8 +153,16 @@ async def test_self_chat_keeps_embedded_quotes_separate_from_the_command(
 
 
 @pytest.mark.asyncio
-async def test_expired_media_is_a_permanent_download_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("media_expired", ExpiredMediaError),
+        ("media_too_large", AttachmentTooLargeError),
+        ("operation_failed", ChannelError),
+    ],
+)
+async def test_bridge_download_failure_preserves_the_media_category(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, expected: type[Exception]
 ) -> None:
     adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
     bridge = FakeBridge(answer=False)
@@ -161,10 +170,11 @@ async def test_expired_media_is_a_permanent_download_failure(
     pending = asyncio.create_task(adapter.download({"id": "photo"}))
     try:
         await bridge.written.wait()
-        bridge.emit({"id": bridge.requests[0]["id"], "ok": False, "error": "media_expired"})
-        with pytest.raises(ExpiredMediaError) as error:
+        bridge.emit({"id": bridge.requests[0]["id"], "ok": False, "error": code})
+        with pytest.raises(expected) as error:
             await pending
-        assert not error.value.retryable
+        assert type(error.value) is expected
+        assert not getattr(error.value, "retryable", False)
     finally:
         await stop_bridge(adapter, listener, pending)
 

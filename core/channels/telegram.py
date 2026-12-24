@@ -10,6 +10,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, override
+from weakref import WeakValueDictionary
 
 from core.attachments import AttachmentStore
 from core.channels.adapter import (
@@ -158,6 +159,9 @@ class TelegramChannelAdapter(ChannelAdapter):
         self._recent_checklists: OrderedDict[
             tuple[str, str], tuple[tuple[InteractionButton, ...], ...] | None
         ] = OrderedDict()
+        self._keyboard_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._update_offset_store = update_offset_store
         if update_offset_store is not None:
             self._transport.record_reply_origin = self._record_relay_reply
@@ -475,15 +479,15 @@ class TelegramChannelAdapter(ChannelAdapter):
     async def perform(
         self, action: TelegramAction, *, on_confirmed: Callable[[TelegramReceipt], Awaitable[None]]
     ) -> TelegramReceipt:
-        receipt = await self._transport.perform(action, on_confirmed=on_confirmed)
-        if not receipt.error and action.action in ("edit", "delete"):
-            # A queued tap can still carry the old checklist after a replacement.
-            # Remember even an empty keyboard so the tap cannot restore it.
-            self._remember_checklist(
-                (str(action.chat_id), str(action.message_id)),
-                tuple(tuple(row) for row in action.buttons or ()),
-            )
-        return receipt
+        if action.action not in ("edit", "delete"):
+            return await self._transport.perform(action, on_confirmed=on_confirmed)
+        key = (str(action.chat_id), str(action.message_id))
+        async with self._keyboard_locks.setdefault(key, asyncio.Lock()):
+            receipt = await self._transport.perform(action, on_confirmed=on_confirmed)
+            if not receipt.error:
+                # Remember even an empty keyboard so a queued tap cannot restore it.
+                self._remember_checklist(key, tuple(tuple(row) for row in action.buttons or ()))
+            return receipt
 
     @override
     async def send(
@@ -872,19 +876,42 @@ class TelegramChannelAdapter(ChannelAdapter):
             thread_id=conversation.thread_id,
         )
 
-        key = (conversation.chat_id, conversation.message_id)
+        prefix = data.partition(":")[0]
+        if prefix in (CHECKLIST_PREFIX, RUN_TRIGGER_PREFIX):
+            key = (conversation.chat_id, conversation.message_id)
+            # Hold through the Bot API write and its confirmation, not just the
+            # snapshot check: an older in-flight edit could undo a replacement.
+            async with self._keyboard_locks.setdefault(key, asyncio.Lock()):
+                await self._handle_reserved_tap(conversation, event, responder, claim)
+            return
+
+        if self._interaction_dispatcher is not None:
+            async with self._engine.external_action(
+                conversation, claim, bot_id=self._bot_id
+            ) as admitted:
+                if not admitted:
+                    return
+                await self._interaction_dispatcher(event, responder)
+        if not responder.answered:
+            with contextlib.suppress(ChannelError):
+                await responder.answer()
+
+    async def _handle_reserved_tap(
+        self,
+        conversation: ConversationFacts,
+        event: InteractionEvent,
+        responder: _TelegramInteractionResponder,
+        claim: TelegramInboxClaim | None,
+    ) -> None:
+        key = (event.chat_id, event.message_id)
+        data = event.data
         prefix = data.partition(":")[0]
         snapshot = event.buttons
         recent = self._recent_checklists.get(key, snapshot)
         has_items = any(
             button.data.startswith(f"{CHECKLIST_PREFIX}:") for row in snapshot for button in row
         )
-        if (
-            prefix in (CHECKLIST_PREFIX, RUN_TRIGGER_PREFIX)
-            and has_items
-            and recent is not None
-            and recent != snapshot
-        ):
+        if has_items and recent is not None and recent != snapshot:
             if not same_checklist(recent, snapshot):
                 with contextlib.suppress(ChannelError):
                     await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
@@ -955,17 +982,6 @@ class TelegramChannelAdapter(ChannelAdapter):
             with contextlib.suppress(ChannelError):
                 await responder.answer()
             return
-
-        if self._interaction_dispatcher is not None:
-            async with self._engine.external_action(
-                conversation, claim, bot_id=self._bot_id
-            ) as admitted:
-                if not admitted:
-                    return
-                await self._interaction_dispatcher(event, responder)
-        if not responder.answered:
-            with contextlib.suppress(ChannelError):
-                await responder.answer()
 
     def _remember_checklist(
         self,

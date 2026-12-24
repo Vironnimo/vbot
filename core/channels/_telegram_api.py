@@ -382,7 +382,7 @@ def _loggable_telegram_error_text(telegram_error_module: Any, error: Any) -> str
     return _EXTERNAL_ID_PATTERN.sub("<id>", str(error))
 
 
-class _PhotoRejectedError(ChannelError):
+class TelegramPhotoRejectedError(ChannelError):
     """The Bot API rejected the photo bytes or their dimensions before posting."""
 
 
@@ -411,7 +411,7 @@ def _classify_telegram_error(
             text.casefold().replace("_", " "),
         )
     )
-    error_type = _PhotoRejectedError if rejected_photo else ChannelError
+    error_type = TelegramPhotoRejectedError if rejected_photo else ChannelError
     channel_error = error_type(
         f"Telegram request failed (channel={channel_id} error_type={type(error).__name__}): {text}",
         user_message=text,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -244,6 +245,62 @@ async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
         chat_id=12345, message_id=780, reply_markup=None
     )
     await adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", ["request", "response", "removal"])
+async def test_replacing_a_checklist_waits_for_an_inflight_tap_on_that_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: str
+) -> None:
+    adapter, _, _, bot = make_adapter(tmp_path, monkeypatch, allowed_chat_ids=[12345])
+    started, release = asyncio.Event(), asyncio.Event()
+    visible: dict[int, Any] = {}
+
+    async def edit(*, message_id: int, reply_markup: Any, **kwargs: Any) -> None:
+        first = message_id == 777 and not started.is_set()
+        if first:
+            started.set()
+            if hold != "response":
+                await release.wait()
+        visible[message_id] = reply_markup
+        if first and hold == "response":
+            await release.wait()
+
+    bot.edit_message_reply_markup.side_effect = edit
+    monday = make_callback_update(
+        data="chk:0:m",
+        inline_keyboard=[[SimpleNamespace(text="⬜ Monday", callback_data="chk:0:m")]],
+    )
+    buttons = [] if hold == "removal" else [[InteractionButton("⬜ Tuesday", "chk:0:t")]]
+
+    async def replace_list(message_id: int) -> None:
+        receipt = await adapter.perform(
+            TelegramAction(action="edit", chat_id=12345, message_id=message_id, buttons=buttons),
+            on_confirmed=AsyncMock(),
+        )
+        assert not receipt.error
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(adapter._handle_callback_query(monday, None))
+            await started.wait()
+            group.create_task(replace_list(777))
+            # An unrelated message can finish while the first request is still in flight.
+            await group.create_task(replace_list(778))
+            assert 778 in visible
+            release.set()
+        if hold == "removal":
+            assert visible[777] is None
+        else:
+            rows = visible[777].inline_keyboard
+            assert rows[0][0].text == "⬜ Tuesday"
+            await adapter._handle_callback_query(
+                make_callback_update(data="chk:0:t", inline_keyboard=rows), None
+            )
+            assert visible[777].inline_keyboard[0][0].text == "✅ Tuesday"
+        assert not bot.answer_callback_query.await_args.kwargs["show_alert"]
+    finally:
+        await adapter.stop()
 
 
 @pytest.mark.asyncio

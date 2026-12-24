@@ -12,7 +12,12 @@ from core.channels.adapter import FileData, retry_send_part
 from core.channels.config import ChannelConfigError, ChannelError
 from core.extensions import InteractionButton
 
-from ._telegram_api import _buttons_to_markup, _load_telegram, _telegram_error_boundary
+from ._telegram_api import (
+    TelegramPhotoRejectedError,
+    _buttons_to_markup,
+    _load_telegram,
+    _telegram_error_boundary,
+)
 from ._telegram_messages import TELEGRAM_MESSAGE_LIMIT, _utf16_length, split_telegram_message
 
 TELEGRAM_CAPTION_LIMIT = 1024
@@ -280,6 +285,26 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
     return requests
 
 
+def _document_fallback(bot: Any, payload: dict[str, Any]) -> _Request | None:
+    """Change only the refused upload, retaining its caption, reply, topic and keyboard."""
+    if "photo" in payload:
+        document = payload.copy()
+        document["document"] = document.pop("photo")
+        return bot.send_document, document
+    media = payload.get("media", ())
+    if not any(item.type == "photo" for item in media):
+        return None
+    # Telegram requires a homogeneous document album, even for a photo/video batch.
+    telegram = _load_telegram()
+    documents = [
+        telegram.InputMediaDocument(
+            media=item.media, caption=item.caption, parse_mode=item.parse_mode
+        )
+        for item in media
+    ]
+    return bot.send_media_group, {**payload, "media": documents}
+
+
 def _edit_request(bot: Any, action: TelegramAction, payload: dict[str, Any]) -> _Request:
     if action.text is not None and action.caption is not None:
         raise ChannelConfigError("Edit either Telegram message text or its caption")
@@ -473,10 +498,21 @@ async def perform_telegram_action(
         with _telegram_error_boundary(channel_id, write=True):
             return await method(**payload)
 
+    async def send_part(method: Callable[..., Awaitable[Any]], payload: dict[str, Any]) -> Any:
+        try:
+            return await retry_send_part(invoke, method, payload)
+        except TelegramPhotoRejectedError:
+            if action.action != "send" or action.media_type is not None:
+                raise
+            fallback = _document_fallback(bot, payload)
+            if fallback is None:
+                raise
+        return await retry_send_part(invoke, *fallback)
+
     try:
         for method, payload in requests:
             try:
-                result = await retry_send_part(invoke, method, payload)
+                result = await send_part(method, payload)
             except ChannelError as error:
                 if payload.get("reply_markup") is not None and error.possibly_delivered:
                     buttons_unsent = False

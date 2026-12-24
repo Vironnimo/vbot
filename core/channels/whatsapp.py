@@ -12,7 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, override
 
-from core.attachments import AttachmentStore
+from core.attachments import AttachmentStore, AttachmentTooLargeError
 from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._whatsapp_setup import (
     BRIDGE_WORKERS,
@@ -299,8 +299,13 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                     await process.stdin.drain()
                 response = await future
             if not response.get("ok"):
-                if payload["action"] == "download" and response.get("error") == "media_expired":
-                    raise ExpiredMediaError("WhatsApp media expired. Please resend the file.")
+                if payload["action"] == "download":
+                    if response.get("error") == "media_expired":
+                        raise ExpiredMediaError("WhatsApp media expired. Please resend the file.")
+                    if response.get("error") == "media_too_large":
+                        raise AttachmentTooLargeError(
+                            "WhatsApp download exceeds the attachment limit"
+                        )
                 raise ChannelError(
                     "WhatsApp operation failed; check connection and attachment size",
                     possibly_delivered=response.get("possibly_delivered") is True,

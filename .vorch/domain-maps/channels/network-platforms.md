@@ -34,7 +34,7 @@ Each multipart request carries one file and must return one file ID before the a
 
 ## WhatsApp self chat
 
-The bridge caches up to 256 downloadable media messages. Plain text never evicts an attachment. Expired media requests a resend. Embedded reply text or captions are JSON-quoted separately from the self-chat instruction, outside Command parsing. A reference alone never causes a lookup.
+The bridge caches up to 256 downloadable media messages. Plain text never evicts an attachment. A download's `media_expired` requests a resend; `media_too_large` from the bounded stream raises the same `AttachmentTooLargeError` as an oversized declared length. Embedded reply text or captions are JSON-quoted separately from the self-chat instruction, outside Command parsing. A reference alone never causes a lookup.
 
 This integration is an explicitly selected unofficial linked-device connection to an existing account, limited to the self chat. It does not use the Business Cloud API or require a separate number. Both inbound allowlist and outbound target accept only literal `self`; empty inbound allowlist still denies all. No other chat may trigger a Run.
 
