@@ -1024,8 +1024,9 @@ class _RunTimeline:
         self.error_text: str | None = None
         self._answer_model: str | None = None
         self.request_model: str | None = None
-        # Whether the current Model step's text reached stdout through deltas.
-        self._step_streamed = False
+        # Compare only the current attempt's visible deltas with its confirmed text.
+        self._step_deltas: list[str] = []
+        self._step_gap = False
         self._pending_text = ""
         self._line_open = False
 
@@ -1045,6 +1046,7 @@ class _RunTimeline:
                 return self.finished
             if sequence > self.last_sequence + 1:
                 self.events_truncated = True
+                self._step_gap = True
             self.last_sequence = sequence
         kind = event.get("type")
         payload = event.get("payload")
@@ -1052,23 +1054,21 @@ class _RunTimeline:
         if kind == ASSISTANT_OUTPUT_DELTA_EVENT:
             text = payload.get("content_delta")
             if isinstance(text, str) and text and self.stream_text:
-                if self._step_streamed:
-                    self._write(text)
-                else:
+                if not self._step_deltas:
                     self._pending_text += text
-                    if not SILENT_ANSWER.startswith(self._pending_text.strip()):
-                        self._write(self._pending_text)
-                        self._pending_text = ""
-                        self._step_streamed = True
+                    if SILENT_ANSWER.startswith(self._pending_text.strip()):
+                        return self.finished
+                    text, self._pending_text = self._pending_text, ""
+                self._step_deltas.append(text)
+                self._write(text)
         elif kind == ASSISTANT_OUTPUT_EVENT:
             self.apply_answer(payload.get("message"))
         elif kind == STREAM_ATTEMPT_RESTARTED_EVENT:
-            if self._step_streamed and self.stream_text:
+            if self._step_deltas:
                 self._progress(
                     "warning", "The Model restarted its response; the partial text above is void"
                 )
-            self._step_streamed = False
-            self._pending_text = ""
+            self._reset_step()
         elif kind == TOOL_CALL_STARTED_EVENT:
             self._tool_call_started(payload)
         elif kind == TOOL_CALL_RESULT_EVENT:
@@ -1135,11 +1135,19 @@ class _RunTimeline:
                 self.message = ""
             elif text:
                 self.message = text
-                if self.stream_text and not self._step_streamed:
+                if self.stream_text and not self._step_deltas:
                     self._write(text)
-        self._step_streamed = False
-        self._pending_text = ""
+                elif self._step_gap and self._step_deltas and "".join(self._step_deltas) != text:
+                    self.end_text_line()
+                    self._write("Confirmed answer after missing Run events:\n")
+                    self._write(text)
+        self._reset_step()
         self.end_text_line()
+
+    def _reset_step(self) -> None:
+        self._step_deltas.clear()
+        self._step_gap = False
+        self._pending_text = ""
 
     def _tool_call_started(self, payload: JsonObject) -> None:
         entry = self._tool_entry(payload)
