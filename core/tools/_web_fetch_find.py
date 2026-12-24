@@ -13,8 +13,8 @@ match, ignoring case.
 
 A literal match in the Markdown also counts, so a query copied from a result
 with its syntax finds that place exactly. Only when neither finds anything is
-the query's own Markdown read as presentation too; a link address it names must
-then still stand in the matched passage.
+the query's own Markdown read as presentation too. Every path checks explicit
+link targets separately, since paths, queries and fragments can be case-sensitive.
 
 A match may start or end inside a longer word, so a stem such as ``magnet``
 finds ``magnetic`` and ``Eisen`` finds the compound ``Gusseisen``. When every
@@ -347,23 +347,33 @@ def _search(readable: SearchText, query: str) -> Iterator[tuple[int, int]]:
             yield found.span()
 
 
+def _target_key(address: str) -> str:
+    """Fold only the scheme and host, leaving even empty query/fragment delimiters intact."""
+    authority = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*:)?//([^/?#]*)", address)
+    if not authority:
+        return address
+    scheme = authority[1] or ""
+    userinfo, separator, host = authority[2].rpartition("@")
+    return f"{scheme.lower()}//{userinfo}{separator}{host.lower()}{address[authority.end() :]}"
+
+
 def _links_match(passage: str, addresses: list[str], page: MarkdownPage) -> bool:
     """Compare complete link targets, allowing the extractor's own-site shortening."""
     if not addresses:
         return True
-    from core.tools._web_fetch_html import link_url, site_path
-
-    targets = {link["address"] for link in _INLINE.finditer(passage) if link["target"]}
+    targets = {_target_key(link["address"]) for link in _INLINE.finditer(passage) if link["target"]}
     try:
         for address in addresses:
-            if address in targets:
+            if _target_key(address) in targets:
                 continue
+            from core.tools._web_fetch_html import link_url, site_path
+
             if address.startswith("#") and len(address) > 1:
                 address = urljoin(page.url, address)
             if page.from_html and "utm_" in address:
                 # Match the campaign cleanup applied to links in HTML only.
                 address = link_url(address, page.url)
-            if address not in targets and site_path(address, page.url) not in targets:
+            if _target_key(address) not in targets and site_path(address, page.url) not in targets:
                 return False
         return True
     except ValueError:
@@ -375,6 +385,7 @@ def _matches(
     text: str, readable: SearchText, find: str, *, markdown: MarkdownPage | None, offset: int
 ) -> Iterator[_Match]:
     """Yield literal and readable-text matches together in page order."""
+    replacements, addresses = _presentation(find) if markdown is not None else ([], [])
     literal = (
         _match(text, found.span(), text, found.span(), find)
         for found in re.finditer(re.escape(find), text, re.IGNORECASE)
@@ -386,11 +397,14 @@ def _matches(
     )
     matched = False
     for match in heapq.merge(literal, folded, key=lambda match: match.start):
-        if match.start >= offset:
+        if match.start >= offset and (
+            not addresses
+            or markdown is None
+            or _links_match(text[match.start : match.end], addresses, markdown)
+        ):
             matched = True
             yield match
     if markdown is not None and not matched:
-        replacements, addresses = _presentation(find)
         query = _fold(find, replacements).text.strip()
         if query != plain:
             for found in _search(readable, query):

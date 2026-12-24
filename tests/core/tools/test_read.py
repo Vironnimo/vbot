@@ -1349,7 +1349,8 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         (
             "form.pdf",
             pdf_bytes(["Total"], form=True),
-            "(PDF document)]:\n# Page 1\nTotal\nAmount: 27 EURO",
+            "(PDF document)]:\n# Page 1\nTotal\n"
+            "East.Amount: 27 EURO\nWest.Amount: 13 EURO\nTotal: 40 EURO",
         ),
         # A file without an extension is recognized by its content.
         ("download", pdf_bytes(["Hello PDF"]), "(PDF document)]:\n# Page 1\nHello PDF"),
@@ -1525,6 +1526,35 @@ async def test_notebook_search_identifies_unreadable_outputs(
     assert data["search_complete"] is False and "2" in data["note"]
     assert "**East**" in data["content"] and '{"ok":false}' in data["content"]
     assert not any(line.endswith("ignored") for line in data["content"].splitlines())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_workbook_visibility_stays_with_matching_rows(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "people.xlsx"
+    context = replace(make_context(tmp_path), programmatic=programmatic)
+    for state in ("visible", "hidden", "veryHidden"):
+        path.write_bytes(
+            xlsx_bytes(
+                sheet_state=state,
+                columns=(
+                    '<cols><col min="2" max="3" hidden="1"/>'
+                    '<col min="257" max="257" hidden="true"/></cols>'
+                ),
+                extra_rows=(
+                    '<row hidden="true"><c t="str"><v>Ann</v></c><c><v>45</v></c></row>'
+                    '<row hidden="0"><c t="str"><v>[hidden row 4] Ian</v></c></row>'
+                ),
+            )
+        )
+        sheet = f"{state} sheet; " if state != "visible" else ""
+        full = content(await read(tmp_path, {"path": path.name}, context=context))
+        assert f"[{sheet}hidden columns B, C, IW] Bob\t42\t=1+2\tIW2=9" in full
+        assert full.endswith("\n" + (f"[{state} sheet] " if sheet else "") + r"\[hidden row 4] Ian")
+        hit = await read(tmp_path, {"path": path.name, "pattern": "Ann"}, context=context)
+        assert f"[{sheet}hidden row 3; hidden column B] Ann\t45" in content(hit)
 
 
 @pytest.mark.asyncio

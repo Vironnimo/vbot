@@ -197,6 +197,8 @@ def xlsx_bytes(
     *,
     worksheet_target: str | None = "worksheets/sheet1.xml",
     extra_rows: str = "",
+    sheet_state: str = "visible",
+    columns: str = "",
     missing_sheet: bool = False,
 ) -> bytes:
     """A one-sheet workbook; ``worksheet_target=None`` omits the workbook parts."""
@@ -210,7 +212,7 @@ def xlsx_bytes(
         )
         archive.writestr(
             "xl/worksheets/sheet1.xml",
-            f'<worksheet xmlns="{main}"><sheetData>'
+            f'<worksheet xmlns="{main}">{columns}<sheetData>'
             '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
             '<row r="2"><c r="A2" t="str"><v>Bob</v></c><c r="B2"><v>42</v></c>'
             '<c r="C2"><f>1+2</f></c><c r="IW2"><v>9</v></c></row>'
@@ -222,7 +224,8 @@ def xlsx_bytes(
                 "xl/workbook.xml",
                 f'<workbook xmlns="{main}" xmlns:r="http://schemas.openxmlformats.org/'
                 'officeDocument/2006/relationships"><sheets>'
-                f'<sheet name="People" sheetId="1" r:id="rId1"/>{missing}</sheets></workbook>',
+                f'<sheet name="People" sheetId="1" r:id="rId1" state="{sheet_state}"/>'
+                f"{missing}</sheets></workbook>",
             )
             archive.writestr(
                 "xl/_rels/workbook.xml.rels",
@@ -298,16 +301,21 @@ def pdf_bytes(lines: list[str], *, compressed: bool = False, form: bool = False)
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
     if form:
-        objects[0] = objects[0][:-2] + b"/AcroForm << /Fields [6 0 R 8 0 R 9 0 R 10 0 R] >> >>"
-        objects[2] = objects[2][:-2] + b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>"
+        fields = b"[8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 14 0 R]"
+        objects[0] = objects[0][:-2] + b"/AcroForm << /Fields " + fields + b" >> >>"
+        objects[2] = objects[2][:-2] + b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R 13 0 R 14 0 R] >>"
         widget = b"<< /Subtype /Widget /Rect [72 600 172 620] "
         objects.extend(
             [
-                b"<< /FT /Tx /T (Amount) /V (27 EURO) /Kids [7 0 R] >>",
+                b"<< /FT /Tx /T (Amount) /V (27 EURO) /Parent 11 0 R /Kids [7 0 R] >>",
                 widget + b"/Parent 6 0 R /F 4 >>",
                 widget + b"/FT /Tx /T (Hidden) /V (28 EURO) /F 2 >>",
                 widget + b"/FT /Tx /T (Password) /V (secret) /Ff 8192 >>",
                 widget + b"/FT /Tx /T (Blank) /V () >>",
+                b"<< /T (East) /Kids [6 0 R] >>",
+                b"<< /T (West) /Kids [13 0 R] >>",
+                widget + b"/FT /Tx /T (Amount) /V (13 EURO) /Parent 12 0 R >>",
+                widget + b"/FT /Tx /T (Total) /V (40 EURO) >>",
             ]
         )
     pdf = bytearray(b"%PDF-1.4\n")

@@ -37,6 +37,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePath
+from typing import override
 
 from core.tools._change_preview import preview_window, render_preview_line
 from core.tools.arguments import count_line_breaks, split_text_lines, text_line_start
@@ -144,9 +145,19 @@ def _check_yaml(content: str) -> _Problem | None:
 
     from core.utils.yaml_loader import YAML_PARSE_ERRORS
 
+    class SyntaxLoader(yaml.SafeLoader):
+        @override
+        def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+            node = super().compose_scalar_node(anchor)
+            # Keep the calendar check for standard YAML dates. Never dispatch
+            # to constructors registered for application-specific tags.
+            if node.tag == "tag:yaml.org,2002:timestamp":
+                self.construct_yaml_timestamp(node)
+            return node
+
     # PyYAML's message already quotes the line and marks the column.
     try:
-        for _ in yaml.safe_load_all(content):
+        for _ in yaml.compose_all(content, Loader=SyntaxLoader):
             pass
     except YAML_PARSE_ERRORS as error:
         return _Problem(f"YAMLError: {error}")

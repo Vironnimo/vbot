@@ -664,8 +664,8 @@ def test_parser_resource_failure_keeps_the_successful_file_change(
         (None, "config.yaml", "a: 1\n  b: 2\n bad: indent", WRITE_WARNING + "YAMLError"),
         (None, "date.yaml", "date: 2025-02-31", WRITE_WARNING + "YAMLError"),
         (None, "config.yml", "a: 1\nb:\n  - 2", None),
-        (None, "stream.yml", "a: 1\n---\nb: 2", None),
-        (None, "stream.yml", "a: 1\n---\nb: [", "line 4, column 1"),
+        (None, "stream.yml", "a: !unit 1\n---\nb: !area [2]", None),
+        (None, "stream.yml", "a: !unit 1\n---\nb: [", "line 4, column 1"),
         (None, "pyproject.toml", "key = = 1", WRITE_WARNING + "TOMLDecodeError"),
         (None, "pyproject.toml", '[tool]\nname = "x"', None),
         (None, "tab.yml", "name:	value", WRITE_WARNING + "YAMLError"),
@@ -702,6 +702,21 @@ def test_written_files_are_syntax_checked(tmp_path, original, name, content, war
         assert "Warning:" not in text(result)
     else:
         assert warning in text(result)
+
+
+def test_tagged_yaml_edit_checks_the_structure_without_running_constructors(tmp_path, monkeypatch):
+    import yaml
+
+    def unexpected(*args):
+        pytest.fail("a syntax check must not construct application values")
+
+    monkeypatch.setitem(yaml.SafeLoader.yaml_constructors, "!unit", unexpected)
+    path = tmp_path / "area.yaml"
+    path.write_text("length: !unit 1\narea: !area [2]\n", encoding="utf-8")
+    result = apply(tmp_path, update("@@\n-area: !area [2]\n+area: !area [3", path.name))
+    assert result["ok"], result
+    assert "Warning: Syntax check failed after this edit: YAMLError" in text(result)
+    assert "line 3, column 1" in text(result)
 
 
 @pytest.mark.parametrize(
