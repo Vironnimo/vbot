@@ -49,7 +49,7 @@ _DURATION = re.compile(r"^(\d+)\s*([a-z]+)$")
 _DECIMAL_DURATION = re.compile(r"^(\d+\.\d+)\s*(h|hr|hrs|hours?|d|days?)$")
 _UNIT_MINUTES = {"m": 1, "h": 60, "d": 1440}
 _ISO_DURATION = re.compile(
-    r"^p(?:(\d+)w)?(?:(\d+)d)?(?:t(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?)?$", re.IGNORECASE
+    r"^p(?:(\d+)w)?(?:(\d+)d)?(?:t(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?)?$", re.IGNORECASE
 )
 # Spellings of a limit on how late a missed start can still happen.
 _LATE_LIMIT_KEYS = frozenset(

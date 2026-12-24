@@ -641,6 +641,7 @@ def test_unsupported_effects_are_refused_before_creating_an_event(
 def test_text_payloads_are_preserved_and_equivalent_end_formats_are_accepted(
     tool: CalendarTool,
 ) -> None:
+    tool.refused({"action": "create", "title": "Trip", "start": "2030-01-01", "duration": "P1DT"})
     tool.succeeded(
         {
             "action": "create",
