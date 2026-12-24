@@ -1442,7 +1442,7 @@ async def create_run_execution_context(
     owner_binding = temporary_binding
     if owner_binding is None and run.execution_owner is not None:
         owner = run.execution_owner
-        owner_binding = await _CHAT_TRANSFORM_WORKERS.run(
+        owner_binding = await dependencies.sessions.run_async(
             dependencies.sessions.temporary_binding_by_participant,
             owner_name=owner.extension,
             group_id=owner.group_id,

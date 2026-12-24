@@ -828,11 +828,9 @@ class ChatLoop:
                 joined_input_authority(ssh_work_authority(), delegated_ssh_authority(metadata))
             ):
                 await require_session_working_directory(self._dependencies, session.address)
-                binding = await _CHAT_TRANSFORM_WORKERS.run(
-                    sessions.temporary_binding, session.address
-                )
+                binding = await sessions.run_async(sessions.temporary_binding, session.address)
                 if binding is None:
-                    binding = await _CHAT_TRANSFORM_WORKERS.run(
+                    binding = await sessions.run_async(
                         sessions.temporary_agent_binding, project_id, agent_id
                     )
                 agent = (
@@ -1167,7 +1165,7 @@ class ChatLoop:
             project_id=binding.address.project_id,
             session_id=binding.address.session_id,
         ) as preparation:
-            current = await _CHAT_TRANSFORM_WORKERS.run(
+            current = await self._dependencies.sessions.run_async(
                 self._dependencies.sessions.temporary_binding, binding.address
             )
             if current != binding:
@@ -1227,7 +1225,7 @@ class ChatLoop:
                 raise ChatError("owned continuation content is required")
             if not isinstance(input_id, str) or not input_id:
                 raise ChatError("owned continuation input id is required")
-            parent = await _CHAT_TRANSFORM_WORKERS.run(
+            parent = await self._dependencies.sessions.run_async(
                 self._dependencies.sessions.temporary_binding_by_participant,
                 owner_name=owner.extension,
                 group_id=owner.group_id,
@@ -1290,7 +1288,7 @@ class ChatLoop:
     ) -> TemporarySessionBinding | None:
         """Only explicitly registered app chat bindings accept an operator's ordinary input."""
         try:
-            binding = await _CHAT_TRANSFORM_WORKERS.run(
+            binding = await self._dependencies.sessions.run_async(
                 self._dependencies.sessions.temporary_binding, address
             )
         except SessionNotFoundError:

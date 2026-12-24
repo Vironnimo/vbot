@@ -354,6 +354,8 @@ class StubAgentResolver:
         return self.resolve_agent(project_id, agent_id, **options)
 
     async def resolve_temporary_agent_async(self, address: Any, **options: Any) -> Any:
+        if self._sessions is not None:
+            return await self._sessions.run_async(self.resolve_temporary_agent, address, **options)
         return self.resolve_temporary_agent(address, **options)
 
     async def require_model_configured_async(self, model: str) -> None:
