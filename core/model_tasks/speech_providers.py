@@ -541,13 +541,13 @@ class ProviderSpeechClient(ProviderTaskClient):
         options: JsonObject,
         on_audio: SpeechAudioCallback | None = None,
     ) -> SpeechSynthesisResult:
-        response_format = _response_format(options)
         payload: JsonObject = {
             "model": self._model_id,
             "input": text,
         }
         payload.update(_normalized_tts_options(options, provider_id=self._provider.id))
         merge_extra_options(payload, options)
+        response_format = _response_format(payload)
 
         def _result(response: httpx.Response, audio: bytes) -> SpeechSynthesisResult:
             if not audio:
