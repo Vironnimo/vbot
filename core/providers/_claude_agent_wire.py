@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import json
 import re
@@ -14,11 +13,10 @@ from typing import Any, TextIO
 
 from core.attachments.images import PixelExactImageData
 from core.models.pricing import nonnegative_amount
-from core.providers._claude_agent_usage import _WINDOWS
+from core.providers._claude_agent_usage import _WINDOWS, window_reset
 from core.providers._messages_constants import REASONING_META_CONTENT_BLOCKS
 from core.providers._messages_stream import messages_terminal_outcome
 from core.providers._native_agent_wire import calls, visible_message
-from core.providers._usage_parsers import _epoch_to_iso
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     canonical_tool_result_is_error,
@@ -789,14 +787,7 @@ class StreamState:
         warning: JsonObject = {"type": "usage_limit_warning", "provider": "claude-agent"}
         if isinstance(window, str) and window in _WINDOWS:
             warning["window"] = window
-        resets_at = info.get("resets_at")
-        if resets_at is None:
-            resets_at = info.get("resetsAt")
-        if (
-            isinstance(resets_at, int | float)
-            and not isinstance(resets_at, bool)
-            and (reset := _epoch_to_iso(resets_at))
-        ):
+        if reset := window_reset(info):
             warning["resets_at"] = reset
         parts.append(warning)
 
@@ -1010,11 +1001,8 @@ class StreamState:
         if status == 404:
             return ClaudeAgentAccessError("model_unavailable")
         if self.error_code == "rate_limit" or status == 429:
-            reset = self.rate_limit.get("resets_at", self.rate_limit.get("resetsAt"))
-            timestamp = None
-            if isinstance(reset, (int, float)) and not isinstance(reset, bool):
-                with contextlib.suppress(OverflowError, OSError, ValueError):
-                    timestamp = datetime.fromtimestamp(reset, UTC)
+            reset = window_reset(self.rate_limit)
+            timestamp = datetime.fromisoformat(reset) if reset else None
             reset_text = (
                 "no reset time was reported"
                 if timestamp is None

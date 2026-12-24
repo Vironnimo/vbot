@@ -7,7 +7,7 @@ from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, override
 
 from core.models.models import Capabilities, Model, ReasoningCapabilities
-from core.providers._claude_agent_sdk import SDK_POOL
+from core.providers._claude_agent_sdk import SDK_POOL, catalog_facts
 from core.providers._claude_agent_sessions import ClaudeAgentSessions
 from core.providers._native_agent_wire import (
     Conversation,
@@ -154,20 +154,11 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
         model_id = raw.get("value")
         if not isinstance(model_id, str) or not model_id or model_id == "default":
             raise CatalogEntrySkipped("Claude Code model has no stable id")
-        efforts = tuple(
-            level
-            for level in raw.get("supportedEffortLevels", ())
-            if level in {"low", "medium", "high", "xhigh", "max"}
-        )
-        context = raw.get("contextWindow")
-        context = (
-            context
-            if isinstance(context, int) and not isinstance(context, bool) and context > 0
-            else None
-        )
+        facts = catalog_facts(raw)
+        efforts = tuple(facts.get("supportedEffortLevels", ()))
         return Model(
             model_id=model_id,
-            name=str(raw.get("displayName") or model_id),
+            name=facts.get("displayName", model_id),
             capabilities=Capabilities(
                 vision=True,
                 tools=True,
@@ -176,14 +167,14 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
                     supported=True if efforts else None,
                     control="levels" if efforts else None,
                     levels=efforts,
-                    mandatory=bool(efforts) and raw.get("supportsThinkingOff") is False,
+                    mandatory=bool(efforts) and facts.get("supportsThinkingOff") is False,
                 ),
                 input_modalities=("text", "image", "pdf"),
                 output_modalities=("text",),
             ),
-            context_window=context,
+            context_window=facts.get("contextWindow"),
             max_output_tokens=None,
-            metadata={"claude_agent": {"resolved_model": raw["resolvedModel"]}}
-            if isinstance(raw.get("resolvedModel"), str)
+            metadata={"claude_agent": {"resolved_model": facts["resolvedModel"]}}
+            if "resolvedModel" in facts
             else {},
         )
