@@ -48,7 +48,20 @@ def gemini_input_payload(
     image_count = 0
     for message in projected:
         if message.get("role") == "system":
-            system_parts.append({"text": _content_text(message.get("content"))})
+            content = message.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if not (
+                        isinstance(block, Mapping)
+                        and block.get("type") == "text"
+                        and isinstance(block.get("text"), str)
+                    ):
+                        raise ProviderError(
+                            "Gemini system instructions require text blocks", retryable=False
+                        )
+                    system_parts.append({"text": block["text"]})
+            else:
+                system_parts.append({"text": _content_text(content)})
             continue
         if message.get("role") == "assistant":
             for tool_call in message.get("tool_calls") or []:
@@ -265,10 +278,23 @@ def _complete_function_call(part: Mapping[str, Any]) -> Mapping[str, Any] | None
     return call
 
 
-def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
+def _primary_candidate(response: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Only candidate zero contributes to the answer, regardless of frame boundaries."""
     candidates = response.get("candidates")
-    candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
-    candidate = candidate if isinstance(candidate, Mapping) else {}
+    if not isinstance(candidates, list):
+        return {}
+    for candidate in candidates:
+        if isinstance(candidate, Mapping) and candidate.get("index") in (0, "0"):
+            return candidate
+    # Gemini can omit the default index, including on single-candidate responses.
+    for candidate in candidates:
+        if isinstance(candidate, Mapping) and candidate.get("index") is None:
+            return candidate
+    return {}
+
+
+def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
+    candidate = _primary_candidate(response)
     content = candidate.get("content")
     raw_parts = content.get("parts") if isinstance(content, Mapping) else None
     parts = (
@@ -353,9 +379,7 @@ class GeminiStreamDecoder:
             )
         deltas: list[dict[str, Any]] = []
         replay_state = False
-        candidates = chunk.get("candidates")
-        candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
-        candidate = candidate if isinstance(candidate, Mapping) else {}
+        candidate = _primary_candidate(chunk)
         content = candidate.get("content")
         parts = content.get("parts") if isinstance(content, Mapping) else []
         part_values = (

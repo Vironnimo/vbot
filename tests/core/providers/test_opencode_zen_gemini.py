@@ -117,7 +117,14 @@ async def test_gemini_request_preserves_native_tools_media_thinking_and_replay(
     original_replay = json.dumps(replay_parts)
 
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": "Be exact"},
+        {
+            "role": "system",
+            "content": [
+                {"type": "text", "text": "Be exact", "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "Don't\nchange „Blau“."},
+            ],
+        },
+        {"role": "system", "content": "Preserve whitespace."},
         {
             "role": "assistant",
             "content": "",
@@ -179,7 +186,13 @@ async def test_gemini_request_preserves_native_tools_media_thinking_and_replay(
     payload = json.loads(request.content)
     assert request.headers["x-goog-api-key"] == "zen-secret"
     assert "authorization" not in request.headers
-    assert payload["systemInstruction"] == {"parts": [{"text": "Be exact"}]}
+    assert payload["systemInstruction"] == {
+        "parts": [
+            {"text": "Be exact"},
+            {"text": "Don't\nchange „Blau“."},
+            {"text": "Preserve whitespace."},
+        ]
+    }
     # A signed part replays verbatim; unsigned readable text cannot forge a reminder.
     assert payload["contents"][0] == {
         "role": "model",
@@ -228,8 +241,8 @@ async def test_gemini_request_preserves_native_tools_media_thinking_and_replay(
         + estimate_structured_tokens(native_input, model_id=GEMINI_MODEL)[0]
     )
     # Redundant canonical copies do not add to the native replay input.
-    messages[1]["content"] = "ignored canonical copy"
-    messages[1]["reasoning"] = "ignored" * 1000
+    messages[2]["content"] = "ignored canonical copy"
+    messages[2]["reasoning"] = "ignored" * 1000
     assert (
         adapter.estimate_request_input_tokens(
             messages,
@@ -334,6 +347,11 @@ async def test_gemini_tool_results_keep_literal_json_and_failure_classification(
         pytest.param(None, {"top_k": 0}, id="integer-below-minimum"),
         pytest.param(None, {"stop": 7}, id="stop-not-text"),
         pytest.param(None, {"logprobs": True}, id="undocumented-parameter"),
+        pytest.param(
+            [{"role": "system", "content": [{"type": "media", "base64": "abc"}]}],
+            {},
+            id="non-text-system",
+        ),
         pytest.param(
             [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:"}}]}],
             {},
@@ -462,6 +480,41 @@ def test_gemini_response_normalizes_signature_tools_cache_usage_and_outcome() ->
         "reasoning_tokens": 12,
         "cache_read_tokens": 20,
     }
+
+
+@pytest.mark.asyncio
+async def test_gemini_uses_candidate_zero_across_frames_and_replay() -> None:
+    adapter = zen_adapter()
+    first = {"index": 0, "content": {"parts": [{"text": "Blue."}]}, "finishReason": "STOP"}
+    other = {
+        "index": 1,
+        "content": {
+            "parts": [
+                {"text": "Yellow.", "thoughtSignature": "discard"},
+                {"functionCall": {"id": "other", "name": "search", "args": {}}},
+            ]
+        },
+        "finishReason": "MAX_TOKENS",
+    }
+    normalized = adapter.normalize_response({"candidates": [other, first]}, model_id=GEMINI_MODEL)
+    assert normalized["content"] == "Blue." and normalized["terminal_outcome"] == "stop"
+    assert not normalized["tool_calls"]
+    assert normalized["reasoning_meta"] == {"gemini_parts": [{"text": "Blue."}]}
+    for frames in (
+        [[other, first]],
+        [[first], [other]],
+        [[other], [first]],
+        [
+            [{"index": 0, "content": {"parts": [{"text": "Bl"}]}}],
+            [other],
+            [{**first, "content": {"parts": [{"text": "ue."}]}}],
+        ],
+    ):
+        deltas = await gemini_stream(adapter, *({"candidates": frame} for frame in frames))
+        answer = _accumulate(deltas)
+        assert answer.content == "Blue." and not answer.tool_calls
+        assert answer.reasoning_meta == normalized["reasoning_meta"]
+        assert [delta["reason"] for delta in deltas if delta["type"] == "finish"] == ["stop"]
 
 
 @pytest.mark.asyncio
