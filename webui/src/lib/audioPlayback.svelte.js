@@ -33,6 +33,7 @@ export function createAudioPlayback({
   let streamSeek = null;
   let continueOnArtifact = false;
   let failedStream = false;
+  let artifactFailed = false;
   let wantsPlayback = false;
   let autoplayRequested = false;
   let autoplayAttempted = false;
@@ -97,7 +98,10 @@ export function createAudioPlayback({
     const request = ++generation;
     playPending = true;
     try {
-      if (audio.error) audio.load();
+      if (artifactFailed || audio.error) {
+        artifactFailed = false;
+        audio.load();
+      }
       if (streamAttached) {
         streamAttached = false;
         audio.currentTime = streamSeek ?? 0;
@@ -142,6 +146,14 @@ export function createAudioPlayback({
     stream?.setVolume(state.muted ? 0 : state.volume);
   }
 
+  function artifactError() {
+    artifactFailed = true;
+    if (state.streaming) return;
+    pause();
+    state.error = t('audio.loadFailed');
+    onFinished();
+  }
+
   const listeners = {
     loadedmetadata: () => {
       if (streamAttached) return;
@@ -183,12 +195,7 @@ export function createAudioPlayback({
     ratechange: () => {
       state.rate = audio.playbackRate;
     },
-    error: () => {
-      if (state.streaming) return;
-      pause();
-      state.error = t('audio.loadFailed');
-      onFinished();
-    },
+    error: artifactError,
   };
   for (const [name, listener] of Object.entries(listeners))
     audio.addEventListener(name, listener);
@@ -219,11 +226,12 @@ export function createAudioPlayback({
     if (!src && cancelled) return;
     if (src === attached && (!playback || playback === attachedPlayback))
       return;
+    artifactFailed = false;
     // Attach the durable artifact without restarting the transient audio.
     if (
       streamAttached &&
       (!playback || playback === attachedPlayback) &&
-      (!attached || src === attached)
+      (!attached || src === attached || (state.streaming && src))
     ) {
       attached = src;
       if (src && state.paused && state.currentTime === 0) {
@@ -293,6 +301,10 @@ export function createAudioPlayback({
           if (next.error) streamSeek = next.currentTime;
           if (next.error && wantsPlayback) {
             failedStream = true;
+            if (artifactFailed) {
+              artifactError();
+              return;
+            }
             continueOnArtifact = true;
             state.paused = false;
             state.loading = true;
