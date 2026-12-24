@@ -52,6 +52,7 @@ class _TelegramInteractionResponder:
         message_id: int,
         channel_id: str,
         reply_markup: Any,
+        on_keyboard_edit: Callable[[list[list[InteractionButton]]], None] | None = None,
     ) -> None:
         self._bot = bot
         self._callback_id = callback_id
@@ -59,6 +60,7 @@ class _TelegramInteractionResponder:
         self._message_id = message_id
         self._channel_id = channel_id
         self._reply_markup = reply_markup
+        self._on_keyboard_edit = on_keyboard_edit
         self.answered = False
 
     async def answer(self, text: str | None = None, *, alert: bool = False) -> None:
@@ -94,6 +96,8 @@ class _TelegramInteractionResponder:
                     reply_markup=markup,
                 )
         self._reply_markup = markup
+        if buttons is not None and self._on_keyboard_edit is not None:
+            self._on_keyboard_edit(buttons)
 
 
 def _buttons_to_markup(rows: list[list[InteractionButton]]) -> Any:

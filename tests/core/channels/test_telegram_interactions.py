@@ -244,6 +244,45 @@ async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
     bot.edit_message_reply_markup.assert_awaited_once_with(
         chat_id=12345, message_id=780, reply_markup=None
     )
+    # A delayed ordinary Run tap can carry its original keyboard, or Telegram
+    # can deliver old callback data alongside the replacement's current layout.
+    done = bound_run_callback_data("new", 0)
+    await adapter.perform(
+        TelegramAction(
+            action="edit",
+            chat_id=12345,
+            message_id=780,
+            buttons=[
+                [InteractionButton("⬜ Tuesday", "chk:0:t")],
+                [InteractionButton("Done", done)],
+            ],
+        ),
+        on_confirmed=AsyncMock(),
+    )
+    current = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
+    previous = [[SimpleNamespace(text="Next", callback_data="run:next")]]
+    bot.edit_message_reply_markup.reset_mock()
+    run_tap.reset_mock()
+    for data, rows in (
+        ("run:next", previous),
+        (bound_run_callback_data("old", 0), current),
+        (done, [[SimpleNamespace(text="Done", callback_data=done)]]),
+        ("run:next", None),
+    ):
+        await adapter._handle_callback_query(
+            make_callback_update(data=data, inline_keyboard=rows, message_id=780), None
+        )
+        assert bot.answer_callback_query.await_args.kwargs["show_alert"]
+    run_tap.assert_not_awaited()
+    bot.edit_message_reply_markup.assert_not_awaited()
+    for data in ("chk:0:t", done):
+        await adapter._handle_callback_query(
+            make_callback_update(data=data, inline_keyboard=current, message_id=780), None
+        )
+    run_tap.assert_awaited_once()
+    assert run_tap.await_args is not None
+    event = run_tap.await_args.args[1]
+    assert event.data == done and event.buttons[0][0].label == "✅ Tuesday"
     await adapter.stop()
 
 
@@ -312,12 +351,22 @@ async def test_a_dispatcher_answer_and_edit_reach_the_tapped_message(
         await responder.edit(text="Updated")
         await responder.edit(buttons=[])
         await responder.edit(text="Closed")
+        await responder.edit(buttons=[[InteractionButton("Next", "run:next")]])
         return True
 
     adapter, _sessions, _trigger, bot = make_adapter(
         tmp_path, monkeypatch, allowed_chat_ids=[12345], interaction_dispatcher=dispatch
     )
 
+    await adapter.perform(
+        TelegramAction(
+            action="edit",
+            chat_id=12345,
+            message_id=777,
+            buttons=[[InteractionButton("Yes", "poll:yes")]],
+        ),
+        on_confirmed=AsyncMock(),
+    )
     update = make_callback_update(
         data="poll:yes", inline_keyboard=[[SimpleNamespace(text="Yes", callback_data="poll:yes")]]
     )
@@ -334,6 +383,14 @@ async def test_a_dispatcher_answer_and_edit_reach_the_tapped_message(
         "reply_markup": update.effective_message.reply_markup,
     }
     assert closed == {"text": "Closed", "chat_id": 12345, "message_id": 777, "reply_markup": None}
+    # A new Run button installed by an Extension is valid despite the earlier removal.
+    rows = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
+    run_tap = AsyncMock(return_value="enqueued")
+    monkeypatch.setattr(adapter._engine, "trigger_interaction_reply", run_tap)
+    await adapter._handle_callback_query(
+        make_callback_update(data="run:next", inline_keyboard=rows), None
+    )
+    run_tap.assert_awaited_once()
     await adapter.stop()
 
 

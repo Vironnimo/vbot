@@ -7,7 +7,7 @@ import contextlib
 import json
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, override
 from weakref import WeakValueDictionary
@@ -156,8 +156,8 @@ class TelegramChannelAdapter(ChannelAdapter):
         # reload/disable needs no channel re-wiring — the next tap uses the current
         # registry. None means taps are always acknowledged but never dispatched.
         self._interaction_dispatcher = interaction_dispatcher
-        self._recent_checklists: OrderedDict[
-            tuple[str, str], tuple[tuple[InteractionButton, ...], ...] | None
+        self._recent_keyboards: OrderedDict[
+            tuple[str, str], tuple[tuple[InteractionButton, ...], ...]
         ] = OrderedDict()
         self._keyboard_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
             WeakValueDictionary()
@@ -486,7 +486,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             receipt = await self._transport.perform(action, on_confirmed=on_confirmed)
             if not receipt.error:
                 # Remember even an empty keyboard so a queued tap cannot restore it.
-                self._remember_checklist(key, tuple(tuple(row) for row in action.buttons or ()))
+                self._remember_keyboard(key, action.buttons or ())
             return receipt
 
     @override
@@ -853,6 +853,8 @@ class TelegramChannelAdapter(ChannelAdapter):
             return
 
         reply_markup = getattr(message, "reply_markup", None)
+        key = (conversation.chat_id, conversation.message_id)
+        prefix = data.partition(":")[0]
         responder = _TelegramInteractionResponder(
             self._require_bot(),
             callback_id=str(getattr(callback, "id", "")),
@@ -860,6 +862,11 @@ class TelegramChannelAdapter(ChannelAdapter):
             message_id=int(conversation.message_id),
             channel_id=self._config.id,
             reply_markup=reply_markup,
+            # Extensions can also replace a keyboard with a Run button. Run taps
+            # themselves settle the checklist on admission, before the close edit.
+            on_keyboard_edit=None
+            if prefix == RUN_TRIGGER_PREFIX
+            else lambda rows: self._remember_keyboard(key, rows),
         )
         inline_keyboard = getattr(reply_markup, "inline_keyboard", None)
         text_value = getattr(message, "text", None)
@@ -876,9 +883,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             thread_id=conversation.thread_id,
         )
 
-        prefix = data.partition(":")[0]
         if prefix in (CHECKLIST_PREFIX, RUN_TRIGGER_PREFIX):
-            key = (conversation.chat_id, conversation.message_id)
             # Hold through the Bot API write and its confirmation, not just the
             # snapshot check: an older in-flight edit could undo a replacement.
             async with self._keyboard_locks.setdefault(key, asyncio.Lock()):
@@ -907,16 +912,18 @@ class TelegramChannelAdapter(ChannelAdapter):
         data = event.data
         prefix = data.partition(":")[0]
         snapshot = event.buttons
-        recent = self._recent_checklists.get(key, snapshot)
-        has_items = any(
-            button.data.startswith(f"{CHECKLIST_PREFIX}:") for row in snapshot for button in row
-        )
-        if has_items and recent is not None and recent != snapshot:
-            if not same_checklist(recent, snapshot):
+        # A delayed tap can arrive with either the old or the new markup. Check
+        # both the layout and the tapped button before claiming a Run binding.
+        # A Run tap with no markup and no local history still uses its binding.
+        if snapshot or key in self._recent_keyboards or prefix == CHECKLIST_PREFIX:
+            recent = self._recent_keyboards.get(key, snapshot)
+            tapped = next((b for row in snapshot for b in row if b.data == data), None)
+            if not any(tapped in row for row in recent) or not same_checklist(recent, snapshot):
                 with contextlib.suppress(ChannelError):
                     await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
                 return
-            event = replace(event, buttons=recent)
+            if recent != snapshot:
+                event = replace(event, buttons=recent)
 
         if prefix == RUN_TRIGGER_PREFIX:
             await self._inbound.flush_chat(conversation.chat_id)
@@ -956,18 +963,17 @@ class TelegramChannelAdapter(ChannelAdapter):
             if close_keyboard:
                 # Done can be the first tap. Block an already queued item tap
                 # even when no previous edit created a cache entry.
-                if has_items:
-                    self._remember_checklist(key, None)
+                if any(
+                    button.data.startswith(f"{CHECKLIST_PREFIX}:")
+                    for row in snapshot
+                    for button in row
+                ):
+                    self._remember_keyboard(key, ())
                 with contextlib.suppress(ChannelError):
                     await responder.edit(buttons=[])
             return
 
         if prefix == CHECKLIST_PREFIX:
-            tapped = next((b for row in snapshot for b in row if b.data == data), None)
-            if recent is None or not any(tapped in row for row in event.buttons):
-                with contextlib.suppress(ChannelError):
-                    await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
-                return
             # Poll callbacks are serialized, but their keyboards can predate earlier taps.
             buttons = toggled_checklist_buttons(event.buttons, data)
             try:
@@ -978,20 +984,19 @@ class TelegramChannelAdapter(ChannelAdapter):
                         "Could not confirm the change. Check the list.", alert=True
                     )
                 return
-            self._remember_checklist(key, tuple(tuple(row) for row in buttons))
             with contextlib.suppress(ChannelError):
                 await responder.answer()
             return
 
-    def _remember_checklist(
+    def _remember_keyboard(
         self,
         key: tuple[str, str],
-        buttons: tuple[tuple[InteractionButton, ...], ...] | None,
+        buttons: Sequence[Sequence[InteractionButton]],
     ) -> None:
-        self._recent_checklists[key] = buttons
-        self._recent_checklists.move_to_end(key)
-        if len(self._recent_checklists) > 256:
-            self._recent_checklists.popitem(last=False)
+        self._recent_keyboards[key] = tuple(tuple(row) for row in buttons)
+        self._recent_keyboards.move_to_end(key)
+        if len(self._recent_keyboards) > 256:
+            self._recent_keyboards.popitem(last=False)
 
     async def _best_effort_ack(self, callback: Any) -> None:
         """Silently acknowledge a tap; a Bot API failure here is logged, never fatal."""
