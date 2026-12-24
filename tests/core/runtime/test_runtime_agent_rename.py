@@ -15,7 +15,7 @@ import core.agents._workspace as workspace_ops
 import core.channels._conversation_replies as replies_module
 from core.agents import AgentReferencedError
 from core.automation._cron_delivery import DeliveryTarget
-from core.automation.cron import CronDelivery
+from core.automation.cron import CronDelivery, CronService
 from core.channels import ChannelConfig
 from core.channels._telegram_inbox import TelegramInput
 from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts, RunButtonBinding
@@ -485,7 +485,28 @@ async def test_a_rename_killed_at_any_step_ends_on_the_next_start(
                 await runtime.rename_agent("coder", "researcher")
     finally:
         await runtime.aclose()
-    assert (config.data_dir / "agents" / "rename-pending.json").is_file()
+    record = config.data_dir / "agents" / "rename-pending.json"
+    assert record.is_file()
+
+    if kill is _kill_reverting_bootstrap_jobs:
+        # A second failure, this time while recovering references, must not
+        # send the already restored Agent back to the rejected destination.
+        pending = record.read_bytes()
+        attempted: list[str] = []
+
+        def unavailable(_service: CronService, _job_id: str, target: str) -> None:
+            attempted.append(target)
+            raise OSError("job storage unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(CronService, "retarget_agent", unavailable)
+            retry = _started(config)
+            try:
+                assert attempted == ["coder"]
+                assert retry.agents.get("coder").id == "coder"
+                assert record.read_bytes() == pending
+            finally:
+                await retry.aclose()
 
     restarted = _started(config)
     try:

@@ -1,6 +1,7 @@
 """Agent rename: its Agent-owned half, its rollback, and its recovery after a crash."""
 
 import asyncio
+import json
 import os
 import sqlite3
 import sys
@@ -311,11 +312,13 @@ def test_rename_supports_case_only_id_change(store: AgentStore) -> None:
     ]
 
 
-@pytest.mark.parametrize("phase", ["success", "direct", "recovery", "rollback", "missing"])
+@pytest.mark.parametrize(
+    "phase", ["success", "direct", "persistent", "recovery", "rollback", "missing"]
+)
 def test_rename_preserves_agent_order_position(
-    store: AgentStore, phase: str, monkeypatch: pytest.MonkeyPatch
+    store: AgentStore, phase: str, monkeypatch: pytest.MonkeyPatch, template_dir: Path
 ) -> None:
-    store.create("alpha", "Alpha")
+    create_with_session(store, "alpha", "Alpha")
     store.create("beta", "Beta")
     store.create("gamma", "Gamma")
     listing = store.list_with_order()
@@ -338,34 +341,69 @@ def test_rename_preserves_agent_order_position(
     if phase == "recovery":
         with _killed_at(store, "before-order"):
             store.rename("alpha", "renamed")
+        # Listing the moved tree must not append the renamed Agent at the end.
+        assert not store.list_with_order().complete
     elif phase == "rollback":
         forward = store.rename("alpha", "renamed").rename
 
     original_read = config_validation.read_replaced_text
     failed = False
 
-    def fail_once(path: Path, **kwargs: Any) -> str:
+    def fail_order_read(path: Path, **kwargs: Any) -> str:
         nonlocal failed
-        if not failed and path == order_path and _record(store).exists():
+        if (not failed or phase == "persistent") and path == order_path and _record(store).exists():
             failed = True
             raise PermissionError(path)
         return original_read(path, **kwargs)
 
-    monkeypatch.setattr(config_validation, "read_replaced_text", fail_once)
-    if phase == "direct":
+    monkeypatch.setattr(config_validation, "read_replaced_text", fail_order_read)
+    if phase in {"direct", "persistent"}:
+        original = persisted(store, "alpha")
         with pytest.raises(AgentError):
             store.rename("alpha", "renamed")
-    else:
-        if phase == "rollback":
-            with pytest.raises(AgentError):
-                store.revert_rename(forward)
-            # A listing before restart must not append the restored Agent at the end.
-            store.list()
+        assert persisted(store, "alpha") == original
+        if phase == "persistent":
+            pending = _record(store).read_bytes()
+            assert json.loads(pending)["rollback"] is True
+            store.close()
+            store = AgentStore(store.data_dir, template_dir=template_dir)
+            assert store.recover_rename() is None
+            assert _record(store).read_bytes() == pending
+            assert store.get("alpha").current_session_id == "first"
+            assert store.find("renamed") is None
+            store.close()
+            monkeypatch.undo()
+            store = AgentStore(store.data_dir, template_dir=template_dir)
+    elif phase == "rollback":
+        with pytest.raises(AgentError):
+            store.revert_rename(forward)
+        assert store.get("renamed").current_session_id == "first"
+    if phase != "direct":
         recovered = store.recover_rename()
-        assert recovered is not None and recovered.rollback
+        assert recovered == AgentRename(source_id="renamed", target_id="alpha", rollback=True)
         store.finish_rename(recovered)
     assert failed and not _record(store).exists()
     assert [agent.id for agent in store.list()] == ["gamma", "alpha", "beta"]
+    assert store.get("alpha").current_session_id == "first"
+
+
+def test_interrupted_rename_does_not_clear_the_current_session_while_rollback_waits(
+    store: AgentStore, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_with_session(store, "coder")
+    with _killed_at(store, "before-tree"):
+        store.rename("coder", "researcher")
+    deny_access(store.data_dir / "agents" / "order.json")
+    assert store.recover_rename() is None
+    # Startup reads the roster even when the rename could not settle.
+    assert not store.list_with_order().complete
+    assert persisted(store, "coder")["current_session_id"] == "first"
+    monkeypatch.undo()
+
+    recovered = store.recover_rename()
+    assert recovered is not None and recovered.rollback
+    store.finish_rename(recovered)
+    assert store.get("coder").current_session_id == "first"
 
 
 def _occupy_with_agent(store: AgentStore) -> tuple[str, ...]:
@@ -424,7 +462,9 @@ def test_rename_rejects_an_unusable_destination(
     assert not _record(store).exists()
 
 
-def test_rename_removes_delegation_grants_left_for_the_new_id(store: AgentStore) -> None:
+def test_rename_removes_delegation_grants_left_for_the_new_id(
+    store: AgentStore, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Left by a deleted ``researcher``, or given before any Agent had the id: it
     # grants nothing, so the renamed Agent does not inherit it and a revert does
     # not move it to ``coder``. A qualified address names a Team Agent and stays.
@@ -432,6 +472,15 @@ def test_rename_removes_delegation_grants_left_for_the_new_id(store: AgentStore)
     store.create(
         "writer", "Writer", tools={"subagent": {"allowed_agents": ["researcher", "researcher@p"]}}
     )
+
+    # An unreadable order refuses the rename before consuming a future grant.
+    writer = persisted(store, "writer")
+    deny_access(store.data_dir / "agents" / "order.json")
+    with pytest.raises(AgentError):
+        store.rename("coder", "researcher")
+    monkeypatch.undo()
+    assert not _record(store).exists()
+    assert persisted(store, "writer") == writer
 
     result = store.rename("coder", "researcher")
 
