@@ -191,6 +191,17 @@ class RunInterruptedError(RunError):
         self.cause = cause
         self.result = result
 
+    def underlying(self) -> Exception | None:
+        """The last failure behind the interruption, past those a fallback chain wrapped."""
+        error = self.__cause__
+        seen = {id(self)}
+        while isinstance(error, RunInterruptedError) and id(error) not in seen:
+            seen.add(id(error))
+            error = error.__cause__
+        if isinstance(error, Exception) and not isinstance(error, RunInterruptedError):
+            return error
+        return None
+
 
 class WaitingWorkLimitError(RunError):
     """Raised when accepting more waiting work would exceed a queue limit."""
@@ -1149,14 +1160,7 @@ class Run:
         if payload_extras:
             payload.update(payload_extras)
         fields = f"{self._terminal_log_fields(payload)} cause={error.cause}"
-        # The last failure behind the interruption; a Model fallback chain may
-        # wrap it in earlier interruptions.
-        underlying = error.__cause__
-        seen = {id(error)}
-        while isinstance(underlying, RunInterruptedError) and id(underlying) not in seen:
-            seen.add(id(underlying))
-            underlying = underlying.__cause__
-        if isinstance(underlying, Exception) and not isinstance(underlying, RunInterruptedError):
+        if (underlying := error.underlying()) is not None:
             _LOGGER.warning("Run interrupted (%s): %s", fields, _error_summary(underlying))
         else:
             _LOGGER.warning("Run interrupted (%s)", fields)

@@ -749,6 +749,11 @@ async def _turn_outcome(
             outcome = "stopped before it was complete because vBot restarted"
         else:
             outcome = "was interrupted"
+            failure = run.error.underlying() if isinstance(run.error, RunInterruptedError) else None
+            if failure is not None:
+                # vBot already repeated the request until its recovery gave up.
+                outcome = _with_reason(outcome, failure)
+                continuation = FORWARDED_FAILED_TEXT
     elif run.status == RunStatus.FAILED:
         outcome = "failed"
         continuation = (
@@ -768,8 +773,7 @@ async def _turn_outcome(
         reason: object = run.error or next(
             (m.content for m in reversed(progression) if m.role == "error"), None
         )
-        if reason and (text := _single_line(str(reason)).rstrip(".")):
-            outcome = f"failed: {text}"
+        outcome = _with_reason(outcome, reason)
     # A dedicated /compact Run returns the checkpoint itself. Merely storing
     # one must not hide an ordinary turn's returned or persisted answer.
     if not progression and getattr(result, "role", None) == "compaction_checkpoint":
@@ -881,6 +885,11 @@ def _run_address(run: Run) -> SessionAddress:
     return SessionAddress(
         project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
     )
+
+
+def _with_reason(outcome: str, reason: object) -> str:
+    text = _single_line(str(reason or "")).rstrip(".")
+    return f"{outcome}: {text}" if text else outcome
 
 
 def _single_line(value: str) -> str:

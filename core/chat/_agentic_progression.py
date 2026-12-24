@@ -1035,7 +1035,7 @@ class AgenticProgression:
                         raise RunInterruptedError(
                             assistant_message.interruption_cause or "internal",
                             result=_combined_interrupted_result(interruption_chain),
-                        )
+                        ) from assistant_step.recovery_error
                     if recovery == "continue":
                         if not context.recovery.available(target.model_reference):
                             # The last failure rides along for the terminal log line.

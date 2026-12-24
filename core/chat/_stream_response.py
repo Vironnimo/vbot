@@ -432,6 +432,7 @@ async def consume_stream_response(
                     run,
                     interruption_cause=interruption_cause,
                     recovery="interrupt",
+                    recovery_error=exc,
                     output_scope=output_scope,
                     message_id=message_id,
                 )

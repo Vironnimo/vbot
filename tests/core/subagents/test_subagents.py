@@ -37,7 +37,7 @@ from core.projects import (
 )
 from core.projects.resolver import AgentResolver, ModelConfigurationChecker
 from core.projects.store import ProjectStore
-from core.providers.errors import ProviderUsageLimitError
+from core.providers.errors import ProviderRateLimitError, ProviderUsageLimitError
 from core.runs import (
     Run,
     RunAdmission,
@@ -1017,7 +1017,7 @@ async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
     assert ("Partial answer" in body) == (progression == "partial-answer")
 
 
-@pytest.mark.parametrize("ending", ["failed", "usage-limit", "interrupted"])
+@pytest.mark.parametrize("ending", ["failed", "usage-limit", "rate-limit", "interrupted"])
 async def test_failure_preserves_complete_answers_before_the_latest_partial(
     harness: SubAgentHarness, ending: str
 ) -> None:
@@ -1041,6 +1041,12 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
         )
         if ending == "interrupted":
             raise RunInterruptedError("network", result=partial)
+        if ending == "rate-limit":
+            # A Provider without a known reset: retries ran out, across a fallback chain.
+            interruption = RunInterruptedError("provider", result=partial)
+            interruption.__cause__ = RunInterruptedError("provider")
+            interruption.__cause__.__cause__ = ProviderRateLimitError("Rate limited: 5-hour quota")
+            raise interruption
         if ending == "usage-limit":
             raise ProviderUsageLimitError("Limit reached; it resets at 18:00 UTC.")
         raise RuntimeError("Provider unavailable")
@@ -1053,7 +1059,8 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
     reason = {
         "failed": "Provider unavailable",
         "usage-limit": "it resets at 18:00 UTC",
-        "interrupted": "was interrupted",
+        "rate-limit": "was interrupted: Rate limited: 5-hour quota",
+        "interrupted": "was interrupted.",
     }[ending]
     assert reason in body.split("Main report")[0]
     assert ("until the usage limit resets" in body) is (ending == "usage-limit")
