@@ -3,8 +3,8 @@
 A restore replaces the selected files of one backup (``core.database.config_backups``):
 never one damaged in the backup, never one whose folder no longer exists, never one
 a backup cannot read because it or a folder on its path is a link. It leaves files
-created after the backup alone and first backs up the current state, so a restore
-can be taken back by restoring that backup. While it writes, it holds the
+created after the backup alone and first backs up the current state. That backup
+can replace files but never remove newly created ones. While it writes, it holds the
 maintenance guard: an interrupted restore keeps Runtime from starting until it is
 repeated, or until a restore of every file of another backup replaces it.
 
@@ -23,7 +23,7 @@ import os
 import stat
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -82,7 +82,8 @@ class ConfigRestore:
     changed). ``interrupted`` says that an earlier restore of this backup did
     not finish; the restore finishes it even when no file differs any more.
     ``replaced`` names the backup whose unfinished restore this restore of every
-    file replaces, also when no file differs.
+    file replaces, also when no file differs. ``created`` is the subset of
+    ``restored`` that did not exist before this attempt.
     """
 
     backup_id: str
@@ -93,6 +94,7 @@ class ConfigRestore:
     before_restore: str | None = None
     interrupted: bool = False
     replaced: str | None = None
+    created: tuple[str, ...] = ()
 
 
 def reserve_config_backup(
@@ -210,6 +212,7 @@ def _restore_config_backup_locked(
     plan = ConfigRestore(
         backup_id=backup_id,
         restored=tuple(restored),
+        created=tuple(path for path in restored if path not in current),
         unchanged=tuple(unchanged),
         skipped=skipped,
         created_after=tuple(sorted(path for path in current if path not in backup.files)),
@@ -239,16 +242,7 @@ def _restore_config_backup_locked(
         before,
         replaced,
     )
-    return ConfigRestore(
-        backup_id=backup_id,
-        restored=plan.restored,
-        unchanged=plan.unchanged,
-        skipped=skipped,
-        created_after=plan.created_after,
-        before_restore=before,
-        interrupted=interrupted,
-        replaced=replaced,
-    )
+    return replace(plan, before_restore=before)
 
 
 def _restore_operation(backup_id: str) -> str:

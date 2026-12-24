@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -218,12 +219,30 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 )
             elif kind == "event_msg" and payload.get("type") in {"user_message", "agent_message"}:
                 role = "user" if payload["type"] == "user_message" else "assistant"
-                pending_message = ExternalEntry(
-                    role,
-                    text(payload.get("message")),
-                    timestamp(row.get("timestamp"), result.updated_at),
-                    row,
-                )
+                when = timestamp(row.get("timestamp"), result.updated_at)
+                message = text(payload.get("message"))
+                if role == "user" and (images := payload.get("images")):
+                    if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
+                        raise ExternalHistoryError(
+                            "The Codex message contains invalid image references."
+                        )
+                    # Data URLs belong in provenance, not in the conversation. Keep
+                    # distinct references identifiable even when the order changes.
+                    parts = [(role, "message", message)] if message else []
+                    for image in images:
+                        ref = hashlib.sha256(image.encode("utf-8", "surrogatepass")).hexdigest()[
+                            :16
+                        ]
+                        parts.append((role, "source_record", f"Source image: {ref}"))
+                    pending_message = ExternalEntry(
+                        role,
+                        "\n\n".join(value for _, _, value in parts),
+                        when,
+                        row,
+                        parts=tuple(parts),
+                    )
+                else:
+                    pending_message = ExternalEntry(role, message, when, row)
             if pending_message is not None:
                 if previous is not None and _codex_mirror(previous, pending_message):
                     if kind == "response_item":
@@ -298,7 +317,7 @@ def _codex_mirror(first: ExternalEntry, second: ExternalEntry) -> bool:
     authored = response.content
     if response.parts:
         authored = "\n\n".join(value for _, kind, value in response.parts if kind == "message")
-    return authored == event.content
+    return authored == text(event.raw["payload"].get("message"))
 
 
 def _opencode(result: ExternalSession, data: Any) -> None:

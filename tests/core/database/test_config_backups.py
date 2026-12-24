@@ -315,22 +315,27 @@ def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replac
 ) -> None:
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova"}\n')
+    note = _write(data_dir, NOTE, "first")
     earlier = _backup(data_dir, now=NOW + timedelta(minutes=5))
+    note.unlink()
     _write(data_dir, "settings.json", _settings("UTC"))
     _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova", "x": 1}\n')
 
     plan = restore_config_backup(data_dir, earlier, paths=["settings.json"], check_only=True)
     assert plan.restored == ("settings.json",) and plan.before_restore is None
+    assert not plan.created
+    assert restore_config_backup(data_dir, earlier, check_only=True).created == (NOTE,)
     assert _read(data_dir, "settings.json") == _settings("UTC")
     # A clock correction must not make retention discard the new undo point.
     # A Windows path names the same file.
     with monkeypatch.context() as patched:
         patched.setattr(config_backups_module, "CONFIG_BACKUP_KEEP_LATEST", 1)
         restored = restore_config_backup(
-            data_dir, earlier, paths=["settings.json", "agents\\nova\\agent.json"], now=NOW
+            data_dir, earlier, paths=["settings.json", "agents\\nova\\agent.json", NOTE], now=NOW
         )
 
-    assert restored.restored == ("agents/nova/agent.json", "settings.json")
+    assert restored.restored == ("agents/nova/agent.json", NOTE, "settings.json")
+    assert restored.created == (NOTE,)
     assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
     assert read_maintenance(data_dir) is None
     assert restored.before_restore is not None
@@ -339,7 +344,10 @@ def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replac
     assert before.created_instant() == NOW
     assert list_config_backups(data_dir)[0] == before
 
-    restore_config_backup(data_dir, before.backup_id, paths=["settings.json"])
+    other = _write(data_dir, "prompts/blocks/custom/other.md", "independent")
+    reverse = restore_config_backup(data_dir, before.backup_id)
+    assert reverse.created_after == (NOTE, other.relative_to(data_dir).as_posix())
+    assert _read(data_dir, NOTE) == "first" and other.read_text(encoding="utf-8") == "independent"
 
     assert _read(data_dir, "settings.json") == _settings("UTC")
     with pytest.raises(ValueError, match="not in configuration backup"):

@@ -333,7 +333,9 @@ class ExternalHistory:
             "warnings": problems,
         }
 
-    def read(self, source: str, session_id: str, *, path: str | None = None) -> ExternalSession:
+    def read(
+        self, source: str, session_id: str, *, path: str | None = None, for_import: bool = False
+    ) -> ExternalSession:
         root = source_root(source, path)
         try:
             if is_file_strict(root):
@@ -350,12 +352,18 @@ class ExternalHistory:
                 return result
             rows, problems = _scan_sessions(source, root)
             matches = [row for row in rows if row["id"] == session_id]
+            if problems and (for_import or not matches):
+                raise ExternalHistoryError(
+                    f"Incomplete source scan: {len(matches)} readable matches for Session "
+                    f"{session_id!r}. Pass the exact source file path or retry after resolving "
+                    f"the read errors. First problem: {problems[0]}"
+                )
             if len(matches) != 1:
                 raise ExternalHistoryError(
                     f"Session {session_id!r} has {len(matches)} matches. List sessions and "
                     f"pass the exact source file path."
                 )
-            result = self.read(source, session_id, path=matches[0]["path"])
+            result = self.read(source, session_id, path=matches[0]["path"], for_import=for_import)
             result.warnings.extend(problems)
             return result
         except _SOURCE_READ_ERRORS as exc:

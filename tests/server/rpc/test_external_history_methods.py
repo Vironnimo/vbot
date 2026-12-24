@@ -62,6 +62,52 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_directory_import_requires_an_unambiguous_source(tmp_path: Path, monkeypatch):
+    state = make_state(tmp_path, StubAdapter())
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    first, second = folder / "a.json", folder / "b.json"
+    for export in (first, second):
+        export.write_text(
+            json.dumps({"id": "s", "messages": [{"role": "user", "content": export.stem}]}),
+            encoding="utf-8",
+        )
+    params = {
+        "source": "hermes",
+        "path": str(folder),
+        "source_session_id": "s",
+        "agent_id": "coder",
+    }
+    initial = [s.id for s in state.runtime.chat_sessions.list("coder")]
+    original = Path.open
+
+    def unavailable(path, *args, **kwargs):
+        if path == first:
+            raise PermissionError(first)
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", unavailable)
+        error = await rpc_error(state, "external.import_session", **params)
+        assert error["code"] == "external_history_error" and first.as_posix() in error["message"]
+        assert [s.id for s in state.runtime.chat_sessions.list("coder")] == initial
+        imported = await rpc_result(
+            state, "external.import_session", **{**params, "path": str(second)}
+        )
+        saved = state.runtime.chat_sessions.get(
+            SessionAddress(None, "coder", imported["session_id"])
+        ).load()
+        assert [m.content for m in saved] == ["b"]
+    assert (await rpc_error(state, "external.import_session", **params))[
+        "code"
+    ] == "external_history_error"
+    first.unlink()
+    assert (await rpc_result(state, "external.import_session", **params))["session_id"] == imported[
+        "session_id"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_memory_import_preserves_original_deduplicates_and_refuses_over_budget(
     tmp_path: Path,
 ):
