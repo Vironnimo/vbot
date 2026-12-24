@@ -324,7 +324,8 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "gpt-5.6-luna",
             "gpt-6-luna",
             "muse-ember-1.1",
-            "subq-savant-1.4-free",
+            "subq-savant-1.4",
+            "subq-savant-1.5",
         ),
         "gemini": ("gemini-4-argon",),
         "chat_completions": (
@@ -374,6 +375,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
         ("gpt-5.6-luna", set()),
         ("gpt-6-luna", set()),
         ("qwen4-max", sampling),
+        ("hy4-flash", sampling),
         ("kimi-k3", set()),
         ("kimi-k3.1-pro", set()),
         ("kimi-k3.2-flash", set()),
@@ -408,6 +410,7 @@ def test_opencode_go_response_fields_are_not_history_field_guesses(
     """Profiles describe inbound response carriers, not outbound replay."""
 
     expected = {
+        "hy4-flash": "reasoning",
         "kimi-k3": "reasoning",
         **dict.fromkeys(("mimo-v2.6-flash", "mimo-v2.6-pro"), "reasoning_content"),
     }
@@ -426,6 +429,19 @@ _FIVE_LEVELS = (True, "levels", ("low", "medium", "high", "xhigh", "max"))
 @pytest.mark.parametrize(
     ("model_id", "expected"),
     [
+        pytest.param(
+            "hy4-flash",
+            {
+                "name": "Hy4.1 flash",
+                "context_window": 1_048_576,
+                "max_output_tokens": 65_536,
+                "tools": True,
+                "vision": True,
+                "reasoning": (True, "levels", ("none", "high")),
+                "replay_scope": "full_history",
+            },
+            id="hy4.1-flash",
+        ),
         pytest.param(
             "qwen4-max",
             {

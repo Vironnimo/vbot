@@ -332,8 +332,19 @@
     }
   ],
   "models": {
+    "hy4-flash": {
+      "set": {
+        "response": {"reasoning_fields": ["reasoning", "reasoning_content", "reasoning_text", "thinking"]}
+      },
+      "verified": {
+        "date": "2026-12-24",
+        "connections": ["api-key"],
+        "evidence": "scripts/verify_wire_profile.py: send, stream, effort:none, effort:high, sampling, tool_replay, replay, image"
+      }
+    },
     "subq-savant-1.4-free": {
       "set": {
+        "reasoning": {"off": "lowest"},
         "media": {"types": ["image/png", "image/jpeg", "image/webp", "application/pdf"]}
       },
       "verified": {

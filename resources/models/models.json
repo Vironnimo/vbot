@@ -8360,6 +8360,7 @@
       },
       "context_window": 0,
       "family": "gemini-transcribe",
+      "knowledge": "2025-01",
       "last_updated": "2026-08-26",
       "max_output_tokens": 0,
       "name": "Gemini 3.5 Transcribe Live",
@@ -8487,6 +8488,7 @@
       },
       "context_window": 1048576,
       "family": "gemini-flash",
+      "knowledge": "2026-03",
       "last_updated": "2026-09-02",
       "max_output_tokens": 65536,
       "name": "Gemini 3.8 Flash",
@@ -8767,6 +8769,7 @@
       },
       "context_window": 1048576,
       "family": "gemini-flash",
+      "knowledge": "2026-03",
       "last_updated": "2026-09-02",
       "max_output_tokens": 65536,
       "name": "Gemini Flash Latest",
@@ -8856,6 +8859,7 @@
       },
       "context_window": 1048576,
       "family": "gemini",
+      "knowledge": "2026-03",
       "last_updated": "2026-12-18",
       "max_output_tokens": 65536,
       "name": "Gemini Helium",
@@ -8891,6 +8895,7 @@
       },
       "context_window": 131072,
       "family": "nano-banana",
+      "knowledge": "2026-03",
       "last_updated": "2026-10-06",
       "max_output_tokens": 32768,
       "name": "Nano Banana 2.1",
@@ -20386,6 +20391,33 @@
       "max_output_tokens": 65536,
       "name": "Hy4 preview",
       "release_date": "2026-08-28",
+      "temperature": true
+    },
+    "tencent/hy4.1-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "hy-flash",
+      "last_updated": "2026-12-24",
+      "max_output_tokens": 65536,
+      "name": "Hy4.1 flash",
+      "release_date": "2026-12-24",
       "temperature": true
     },
     "tether/visionpsy2-850m": {
