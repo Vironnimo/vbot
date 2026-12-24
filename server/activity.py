@@ -60,7 +60,9 @@ class ActivityMonitor:
         self._clock = clock
         self._recall: JsonObject | None = None
         self._recall_pass_shown = False
-        self._running: dict[str, JsonObject] = {}
+        # Compare consecutive successful reports from the same owner, never
+        # showing unconfirmed progress while that owner is unavailable.
+        self._running: dict[str, set[str]] = {}
         self._completed: dict[str, tuple[float, JsonObject]] = {}
         self._dismissed: set[str] = set()
         # A read failure cannot establish that this owner's dismissed work ended.
@@ -87,16 +89,10 @@ class ActivityMonitor:
     def update(self) -> None:
         """Collect the current activity and publish the list if it changed."""
         now = self._clock()
-        current = self._collect()
-        for entry in current:
-            if entry["state"] == "completed" and entry["id"] in self._running:
-                self._completed[entry["id"]] = (now, entry)
-        current = [entry for entry in current if entry["state"] != "completed"]
+        current = self._collect(now)
         ids = {entry["id"] for entry in current}
-        self._running = {entry["id"]: entry for entry in current if entry["state"] == "running"}
         # Running work clears its dismissal, and so does work that is no longer reported.
         self._dismissed.intersection_update(set().union(*self._dismissible.values()))
-        self._dismissed.difference_update(self._running)
         self._completed = {
             activity_id: (since, entry)
             for activity_id, (since, entry) in self._completed.items()
@@ -111,14 +107,20 @@ class ActivityMonitor:
             self._activities = shown
             self._publish(shown)
 
-    def _collect(self) -> list[JsonObject]:
+    def _collect(self, now: float) -> list[JsonObject]:
         entries: list[JsonObject] = []
 
         def record(source: str, rows: list[JsonObject]) -> None:
+            previous = self._running.get(source, set())
+            for row in rows:
+                if row["state"] != "completed":
+                    entries.append(row)
+                elif row["id"] in previous:
+                    self._completed[row["id"]] = (now, row)
+            self._running[source] = {row["id"] for row in rows if row["state"] == "running"}
             self._dismissible[source] = {
                 row["id"] for row in rows if row["state"] in {"failed", "action_required"}
             }
-            entries.extend(rows)
 
         for owner in ("speech", "embeddings"):
             try:

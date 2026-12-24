@@ -96,6 +96,39 @@ def test_finished_installation_shows_as_completed_briefly_and_only_changes_publi
     assert len(work.published) == 4
 
 
+def test_unavailable_owner_does_not_break_completion_but_an_empty_report_does() -> None:
+    work = _Work()
+    work.speech = [_INSTALL]
+    work.embeddings = [{**_INSTALL, "target": "other"}]
+    work.whatsapp = [{"channel_id": "wa", "state": "running"}]
+    work.monitor.update()
+
+    def unavailable() -> None:
+        raise RuntimeError
+
+    speech = work.runtime.speech.local_activities
+    channels = work.runtime.channel_service.setup_activities
+    work.runtime.speech.local_activities = unavailable
+    work.runtime.channel_service.setup_activities = unavailable
+    work.embeddings = []
+    work.monitor.update()
+    assert work.states() == []
+
+    work.runtime.speech.local_activities = speech
+    work.runtime.channel_service.setup_activities = channels
+    work.speech = [{**_INSTALL, "state": "completed"}]
+    work.whatsapp = [{"channel_id": "wa", "state": "completed"}]
+    work.embeddings = [{**_INSTALL, "target": "other", "state": "completed"}]
+    work.monitor.update()
+    assert work.states() == [
+        ("local_setup:local/parakeet", "completed"),
+        ("whatsapp_setup:wa", "completed"),
+    ]
+    work.now = COMPLETED_VISIBLE_S
+    work.monitor.update()
+    assert work.states() == []
+
+
 def test_failed_and_restart_entries_stay_until_dismissed_or_run_again() -> None:
     work = _Work()
     work.speech = [{**_INSTALL, "state": "failed", "error": "download_failed"}]
