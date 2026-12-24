@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -150,22 +151,39 @@ async def test_chunk_retry_never_replays_delivered_text(
         ("[Plan]: https://example.org/june", "[A long label][plan]", 3510),
         ("`[Plan]` [missing] [Plan] [Plan]", "```\n[Plan]\n```\n\n[plan]: /may", 3800),
         ("x" * 3488 + " `code [Plan] test` and [Plan].", "[plan]: /may", 3700),
+        (
+            ("word " * 800)[:3412] + " [A ![pic][img] B][link]",
+            "[link]: https://example.com\n[img]: https://example.com/img.png",
+            3600,
+        ),
+        (
+            ("word " * 800)[:3445] + " [A ![pic][img] B][link]",
+            "[link]: https://example.com\n[img]: https://example.com/img.png",
+            3600,
+        ),
+        ("![A ![pic][img] B][link]", "[link]: /outer\n[img]: /inner", 3600),
     ],
-    ids=["exact", "split", "preceding", "duplicate", "full", "examples", "inline-code-cut"],
+    ids=[
+        "exact",
+        "split",
+        "preceding",
+        "duplicate",
+        "full",
+        "examples",
+        "inline-code-cut",
+        "nested-overflow",
+        "nested-image-cut",
+        "image-description",
+    ],
 )
 async def test_mattermost_resolves_references_in_each_post(
     tmp_path: Path, before: str, after: str, size: int
 ) -> None:
     renderer = MarkdownIt("commonmark")
 
-    def links(text: str) -> list[tuple[str, object]]:
-        result: list[tuple[str, object]] = []
-        for block in renderer.parse(text):
-            tokens = block.children or []
-            for index, token in enumerate(tokens):
-                if token.type == "link_open":
-                    result.append((tokens[index + 1].content, token.attrGet("href")))
-        return result
+    def links(text: str) -> list[str]:
+        # Compare complete rendered links, including images inside a label and their alt text.
+        return re.findall(r"<a href=.*?</a>|<img [^>]+/>", renderer.render(text), flags=re.DOTALL)
 
     h = make_adapter(tmp_path, "mattermost")
     padding = "x" * (size - len(before) - len(after) - 4)
@@ -180,6 +198,42 @@ async def test_mattermost_resolves_references_in_each_post(
         assert links(message) == [link for post in posts for link in links(post)]
         if size <= 3500:
             assert posts == [message]
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "starts"),
+    [
+        (
+            "2024. " + "x" * 3480 + "\n\n[t]: https://example.com\n\n2030. Target [t]\n",
+            [2024, 2030],
+        ),
+        ("7. " + "x" * 3465 + "\n1. Target [t]\n\n[t]: https://example.com", [7, 8]),
+        ("801) File\n\n[t]: https://example.com\n\n905) Target [t]\n\n" + "x" * 3500, [801, 905]),
+    ],
+    ids=["definition-at-cut", "definition-forces-cut", "definition-inside-post"],
+)
+async def test_mattermost_link_definitions_preserve_list_boundaries(
+    tmp_path: Path, message: str, starts: list[int]
+) -> None:
+    h = make_adapter(tmp_path, "mattermost")
+    renderer = MarkdownIt("commonmark")
+    try:
+        await h.adapter.send_text("C1", message)
+        posts = h.posted_texts()
+        assert all(len(post) <= 3500 for post in posts)
+        blocks = [block for post in posts for block in renderer.parse(post)]
+        assert [
+            block.attrs.get("start", 1) for block in blocks if block.type == "ordered_list_open"
+        ] == starts
+        assert [
+            token.attrGet("href")
+            for block in blocks
+            for token in block.children or []
+            if token.type == "link_open"
+        ] == ["https://example.com"]
     finally:
         await h.adapter.stop()
 

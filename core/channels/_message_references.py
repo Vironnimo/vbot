@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from html import escape
 from typing import TYPE_CHECKING
@@ -38,7 +38,8 @@ class InlineSpan:
     # Offsets from the end of the document survive list marker edits in earlier posts.
     start: int
     end: int
-    definition: str | None
+    definitions: tuple[str, ...] = ()
+    in_place: str | None = None
 
 
 def fit_references(
@@ -54,9 +55,10 @@ def fit_references(
         if start >= budget:
             break
         extra = 0
-        if ref.definition and ref.definition not in seen:
-            extra = measure(ref.definition) + (0 if seen else measure("\n"))
-            seen.add(ref.definition)
+        for definition in ref.definitions:
+            if definition not in seen:
+                extra += measure(definition) + (0 if seen else measure("\n"))
+                seen.add(definition)
         if end + extra > budget or measure(rest[:end]) + extra > budget:
             # A single reference larger than a whole post must still make progress.
             if start:
@@ -76,24 +78,71 @@ def _definition(token: Token) -> str:
     return f"[{meta['label']}]: <{destination}>{suffix}\n"
 
 
-def resolve_references(message: str) -> tuple[str, list[InlineSpan]]:
-    """Remove standalone definitions and index only actual references, never examples."""
+def parse_markdown(message: str, *, references: bool) -> list[Token]:
+    """Parse the original block structure once, resolving inline uses only if needed."""
     from markdown_it import MarkdownIt
     from markdown_it.rules_inline import backtick, image, link
 
+    if not references:
+        return MarkdownIt("commonmark").disable("inline").parse(message)
     parser = MarkdownIt("commonmark", {"store_labels": True, "inline_definitions": True})
     parser.inline.ruler.at("link", _track(link))
     parser.inline.ruler.at("image", _track(image))
     # Splitting an inline code example could activate a literal [label] next
     # to a real link with that name in the next post.
     parser.inline.ruler.at("backticks", _track(backtick))
-    tokens = parser.parse(message)
+    return parser.parse(message)
+
+
+def _separates_lists(tokens: list[Token], index: int) -> bool:
+    """Blank lines alone cannot keep adjacent lists with the same delimiter apart."""
+    if index == 0 or tokens[index - 1].type != "ordered_list_close":
+        return False
+    previous = tokens[index - 1]
+    while index < len(tokens) and tokens[index].type == "definition":
+        index += 1
+    return (
+        index < len(tokens)
+        and tokens[index].type == "ordered_list_open"
+        and tokens[index].markup == previous.markup
+    )
+
+
+def _labels(token: Token) -> Iterator[str]:
+    if "label" in token.meta:
+        yield token.meta["label"]
+    # Image descriptions have their own inline tree, with local offsets.
+    for child in token.children or []:
+        yield from _labels(child)
+
+
+def _inline_spans(hits: list[Token], definitions: dict[str, str]) -> Iterator[InlineSpan]:
+    """A link and the images inside its label must fit as one unit."""
+    start, end = hits[0].meta["span"]
+    needed: dict[str, None] = {}
+    for hit in hits:
+        left, right = hit.meta["span"]
+        if left >= end:
+            yield InlineSpan(start, end, tuple(needed))
+            start = left
+            needed.clear()
+        end = max(end, right)
+        for label in _labels(hit):
+            needed[definitions[label]] = None
+    yield InlineSpan(start, end, tuple(needed))
+
+
+def resolve_references(message: str, tokens: list[Token]) -> tuple[str, list[InlineSpan]]:
+    """Relocate standalone definitions without changing the original line numbers."""
     definitions: dict[str, str] = {}
     lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", message)
-    for token in tokens:
+    separators: set[int] = set()
+    for position, token in enumerate(tokens):
         if token.type == "definition" and token.map:
             definitions.setdefault(token.meta["id"], _definition(token))
-            if token.level == 0:
+            if token.level == 0 and _separates_lists(tokens, position):
+                separators.add(position)
+            elif token.level == 0:
                 for index in range(*token.map):
                     lines[index] = "\n"
     if not definitions:
@@ -106,10 +155,20 @@ def resolve_references(message: str) -> tuple[str, list[InlineSpan]]:
         starts.append(offset)
         offset += len(line)
     refs: list[InlineSpan] = []
-    for token in tokens:
+    for position, token in enumerate(tokens):
+        if position in separators and token.map:
+            start, end = token.map
+            refs.append(
+                InlineSpan(
+                    starts[start],
+                    starts[end - 1] + len(lines[end - 1].rstrip("\r\n")),
+                    in_place=_definition(token),
+                )
+            )
+            continue
         if token.type != "inline" or not token.map or not token.children:
             continue
-        hits = [child.meta for child in token.children if "span" in child.meta]
+        hits = [child for child in token.children if "span" in child.meta]
         if not hits:
             continue
         # Inline offsets exclude list/quote prefixes and use normalized line breaks.
@@ -120,10 +179,8 @@ def resolve_references(message: str) -> tuple[str, list[InlineSpan]]:
             inline_starts.append(offset)
             origins.append(starts[index] + max(0, lines[index].find(line)) - offset)
             offset += len(line) + 1
-        for hit in hits:
-            start, end = hit["span"]
-            start += origins[bisect_right(inline_starts, start) - 1]
-            end += origins[bisect_right(inline_starts, end - 1) - 1]
-            definition = definitions[hit["label"]] if "label" in hit else None
-            refs.append(InlineSpan(start, end, definition))
-    return (text, refs) if any(ref.definition for ref in refs) else (message, [])
+        for span in _inline_spans(hits, definitions):
+            start = span.start + origins[bisect_right(inline_starts, span.start) - 1]
+            end = span.end + origins[bisect_right(inline_starts, span.end - 1) - 1]
+            refs.append(InlineSpan(start, end, span.definitions))
+    return (text, refs) if any(ref.definitions for ref in refs) else (message, [])

@@ -5,8 +5,17 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from core.channels._message_references import InlineSpan, fit_references, resolve_references
+from core.channels._message_references import (
+    InlineSpan,
+    fit_references,
+    parse_markdown,
+    resolve_references,
+)
+
+if TYPE_CHECKING:
+    from markdown_it.token import Token
 
 # CommonMark fences: up to three spaces of indentation, then three or more backticks
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
@@ -49,17 +58,14 @@ class _ListItem:
         return start > 1 and rest[start - 1] == "\n"
 
 
-def _list_lines(message: str) -> dict[int, _ListItem]:
+def _list_lines(message: str, tokens: list[Token]) -> dict[int, _ListItem]:
     """Associate each list line, including lazy continuations, with its item.
 
     Key by the length of the remaining source. Earlier replacements can
     change the number of digits but leave the next suffix unchanged.
     """
-    from markdown_it import MarkdownIt
-
-    # A marker alone is not evidence of a list (e.g. years in a paragraph).
-    # Only the original document knows which item belongs to which list.
-    tokens = MarkdownIt("commonmark").disable("inline").parse(message)
+    # Use the original block boundaries but measure the actual lines after
+    # relocating definitions. Their line numbers, not their offsets, are stable.
     source = re.split(r"\r\n?|\n", message)
     suffixes = [len(message), *(len(message) - m.end() for m in re.finditer(r"\r\n?|\n", message))]
     lines: dict[int, _ListItem] = {}
@@ -112,9 +118,14 @@ def split_message(
         raise ValueError("max_chars must be positive")
     chunks: list[str] = []
     refs: list[InlineSpan] = []
-    if reference_links and "]:" in message and measure(message) > limit:
-        message, refs = resolve_references(message)
-    lines = _list_lines(message) if ordered_lists and measure(message) > limit else {}
+    lines: dict[int, _ListItem] = {}
+    references = reference_links and "]:" in message
+    if (ordered_lists or references) and measure(message) > limit:
+        tokens = parse_markdown(message, references=references)
+        if references:
+            message, refs = resolve_references(message, tokens)
+        if ordered_lists:
+            lines = _list_lines(message, tokens)
     rest = message
     fence: _Fence | None = None
     while rest:
@@ -148,8 +159,14 @@ def split_message(
             if len(tail) == item.remaining and measure(item.marker) < limit:
                 marker = item.marker
         definitions = dict.fromkeys(
-            ref.definition for ref in selected if ref.definition and ref.end <= -len(tail)
+            definition
+            for ref in selected
+            if ref.end <= -len(tail)
+            for definition in ref.definitions
         )
+        for ref in selected:
+            if ref.in_place and ref.end <= -len(tail):
+                definitions.pop(ref.in_place, None)
         if definitions:
             chunk = "".join(definitions) + "\n" + chunk
         rest = _ORDERED_ITEM.sub(marker, tail, count=1) if marker else tail
