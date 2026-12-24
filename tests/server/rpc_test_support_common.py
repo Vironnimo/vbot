@@ -578,9 +578,13 @@ class StubAgentResolver:
         changes: Mapping[str, Any],
         *,
         expected_model: str | None = None,
+        expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         return await self._overrides.update_session_overrides_async(
-            address, changes, expected_model=expected_model
+            address,
+            changes,
+            expected_model=expected_model,
+            expected_generation_id=expected_generation_id,
         )
 
     def resolve_working_project(

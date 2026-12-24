@@ -208,14 +208,20 @@ class Conversation:
             result["working_project_id"] = self.project
         return result
 
+    @property
+    def expected_generation_id(self) -> str | None:
+        """The Session opened by the user, even after its Timeline was evicted."""
+        if self.session is None:
+            return None
+        generation = self.generation_id or self.facts.get("history_generation")
+        return generation if isinstance(generation, str) and generation else None
+
     def submission(self, text: str, *, attachments: bool = True) -> JsonObject:
         """The `chat.stream` request; ``attachments=False`` leaves the uploads in the draft."""
         result = self.params()
         result["reply_surface"] = "tui"
-        if self.session is not None:
-            generation = self.generation_id or self.facts.get("history_generation")
-            if isinstance(generation, str) and generation:
-                result["expected_generation_id"] = generation
+        if generation := self.expected_generation_id:
+            result["expected_generation_id"] = generation
         if self.session is None:
             result["new_session"] = {}
             if self.pending_session_id:

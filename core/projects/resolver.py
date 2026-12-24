@@ -153,7 +153,13 @@ class SessionMetadataStore(Protocol):
 
     async def metadata_value_async(self, address: SessionAddress, key: str) -> Any: ...
 
-    def mutate_metadata(self, address: SessionAddress, mutation: Callable[[Any], None]) -> Any: ...
+    def mutate_metadata(
+        self,
+        address: SessionAddress,
+        mutation: Callable[[Any], None],
+        *,
+        expected_generation_id: str | None = None,
+    ) -> Any: ...
 
     def ensure_metadata(
         self,
@@ -734,10 +740,14 @@ class AgentResolver:
         changes: Mapping[str, Any],
         *,
         expected_model: str | None = None,
+        expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         """Event-Loop-safe :meth:`update_session_overrides` on the Session database's pool."""
         return await self._session_resolution.update_session_overrides_async(
-            address, changes, expected_model=expected_model
+            address,
+            changes,
+            expected_model=expected_model,
+            expected_generation_id=expected_generation_id,
         )
 
     def prepare_temporary_config(

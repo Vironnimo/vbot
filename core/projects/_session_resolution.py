@@ -634,6 +634,7 @@ class SessionResolution:
         changes: Mapping[str, Any],
         *,
         expected_model: str | None = None,
+        expected_generation_id: str | None = None,
         inherited_model: str | None = None,
     ) -> AgentOverrides:
         """Replace or clear some of one Session's Agent overrides; return the result.
@@ -647,6 +648,7 @@ class SessionResolution:
             address,
             self._validated_patch(changes),
             expected_model=expected_model,
+            expected_generation_id=expected_generation_id,
             inherited_model=inherited_model,
         )
 
@@ -669,6 +671,7 @@ class SessionResolution:
         *,
         capture_from: RuntimeAgent | None = None,
         expected_model: str | None = None,
+        expected_generation_id: str | None = None,
         inherited_model: str | None = None,
     ) -> AgentOverrides:
         if self._owner._sessions is None:
@@ -698,7 +701,9 @@ class SessionResolution:
                 if not getattr(capture_from, "builtin", None):
                     self._bind_access(metadata, capture_from)
 
-        updated = self._owner._sessions.mutate_metadata(address, mutate)
+        updated = self._owner._sessions.mutate_metadata(
+            address, mutate, expected_generation_id=expected_generation_id
+        )
         return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
 
     async def update_session_overrides_async(
@@ -707,6 +712,7 @@ class SessionResolution:
         changes: Mapping[str, Any],
         *,
         expected_model: str | None = None,
+        expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         """Event-Loop-safe :meth:`update_session_overrides` on the Session database's pool."""
         if self._owner._sessions is None:
@@ -725,6 +731,7 @@ class SessionResolution:
             address,
             changes,
             expected_model=expected_model,
+            expected_generation_id=expected_generation_id,
             inherited_model=inherited_model,
         )
         return result
