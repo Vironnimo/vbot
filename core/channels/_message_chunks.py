@@ -11,9 +11,6 @@ from dataclasses import dataclass
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 _ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
-_BLOCK_START = re.compile(
-    r"^ {0,3}(?:>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$|=+\s*$)"
-)
 
 
 @dataclass(frozen=True)
@@ -43,10 +40,6 @@ class _ListItem:
         label = self.number if int(self.number) == self.ordinal else str(self.ordinal)
         return f"{self.indent}{label}{self.delimiter}"
 
-    def contains(self, line: str) -> bool:
-        content_indent = len(self.indent) + len(self.number) + 2
-        return line.startswith((" " * content_indent, "\t"))
-
     def starts_inside(self, rest: str) -> bool:
         # A wider ordinal on the first line can also make rest longer than
         # remaining. Only a real line boundary permits moving this item.
@@ -60,40 +53,31 @@ def _list_lines(message: str) -> dict[int, _ListItem]:
     Key by the length of the remaining source. Earlier replacements can
     change the number of digits but leave the next suffix unchanged.
     """
+    from markdown_it import MarkdownIt
+
+    # A marker alone is not evidence of a list (e.g. years in a paragraph).
+    # Only the original document knows which item belongs to which list.
+    tokens = MarkdownIt("commonmark").disable("inline").parse(message)
+    source = re.split(r"\r\n?|\n", message)
+    suffixes = [len(message), *(len(message) - m.end() for m in re.finditer(r"\r\n?|\n", message))]
     lines: dict[int, _ListItem] = {}
-    remaining = len(message)
-    fence: _Fence | None = None
-    current: _ListItem | None = None
-    blank = False
-    for line in message.split("\n"):
-        if fence:
-            if fence.closes(line):
-                fence = None
-        elif opener := _FENCE_OPEN.match(line):
-            fence = _Fence(line, opener.group(1))
-            while current and not current.contains(line):
-                current = current.parent
-        elif item := _ORDERED_ITEM.match(line):
-            indent, number, delimiter = item.groups()
-            # A nested list has its own counter. Resume its parent when
-            # the next marker returns to the outer indentation.
-            ordinal = int(number)
-            while current and not current.contains(line):
-                if current.indent == indent and current.delimiter == delimiter:
-                    ordinal = current.ordinal + 1
-                current = current.parent
-            current = _ListItem(remaining, indent, number, delimiter, ordinal, current)
-            lines[remaining] = current
-        elif current and line.strip():
-            # CommonMark lets ordinary paragraph text continue without
-            # indentation. A new block after a blank line must be indented.
-            if blank or _BLOCK_START.match(line):
-                while current and not current.contains(line):
-                    current = current.parent
-            if current:
-                lines[remaining] = current
-        blank = not line.strip()
-        remaining -= len(line) + 1
+    ordinals: dict[int, int] = {}
+    for token in tokens:
+        if token.type == "ordered_list_open":
+            ordinals[token.level + 1] = int(token.attrs.get("start", 1))
+        elif token.type == "list_item_open" and token.info and token.map:
+            start, end = token.map
+            ordinal = ordinals[token.level]
+            ordinals[token.level] += 1
+            marker = _ORDERED_ITEM.match(source[start])
+            if marker is None:
+                continue
+            remaining = suffixes[start]
+            indent, number, delimiter = marker.groups()
+            item = _ListItem(remaining, indent, number, delimiter, ordinal, lines.get(remaining))
+            for line in range(start, end):
+                if source[line].strip():
+                    lines[suffixes[line]] = item
     return lines
 
 

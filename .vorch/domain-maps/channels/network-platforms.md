@@ -26,7 +26,7 @@ Outbound files use `files.getUploadURLExternal`, raw-byte upload, then `files.co
 
 ## Mattermost
 
-The shared splitter keeps multiline ordered items together where possible and preserves the next ordinal when a new Mattermost post starts inside a continuous ordered list. Nested lists and indented code fences leave the parent list's counter intact. Markers inside fenced code stay untouched.
+For overlong Mattermost messages, the shared splitter uses the original CommonMark document's ordered-list boundaries and start values. It keeps multiline items together where possible and continues the ordinal when a post starts inside a list. Nested lists have their own counter. Markers in paragraphs and code stay untouched.
 
 Each multipart request carries one file and must return one file ID before the adapter posts the message. Each post requires a post ID to count as delivered. A missing or invalid receipt stops the send without retrying the uncertain write.
 

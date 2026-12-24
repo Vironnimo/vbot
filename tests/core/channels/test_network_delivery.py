@@ -140,6 +140,29 @@ async def test_chunk_retry_never_replays_delivered_text(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("intro", "last"),
+    [
+        ("Milestones:\n2024. ", "2030. Target"),
+        ("Milestones:\n2024. ", "2070. Target"),
+        ("Milestones:\n2024. ", "\n2030. Target"),
+        ("Files:\n801) ", "905) Target"),
+        ("Files:\n801) ", "910) Target"),
+    ],
+)
+async def test_mattermost_keeps_numbers_in_paragraphs_and_new_lists(
+    tmp_path: Path, intro: str, last: str
+) -> None:
+    h = make_adapter(tmp_path, "mattermost")
+    first = intro.ljust(3498, "x")
+    try:
+        await h.adapter.send_text("C1", first + "\n" + last)
+        assert h.posted_texts() == [first, last.lstrip("\n")]
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("start", "continuation"),
     [
         (1, ""),
