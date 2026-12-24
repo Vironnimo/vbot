@@ -26,15 +26,16 @@ const nameCollator = new Intl.Collator(undefined, {
 });
 
 /** Absolute on the server: `/x`, `\x`, `C:/x`, `C:\x`, `~` or `~/x`. */
-export function isAbsolutePath(text) {
+export function isAbsolutePath(text, nativeSeparator) {
   if (typeof text !== 'string' || text === '') return false;
   return (
     text.startsWith('/') ||
-    text.startsWith('\\') ||
-    DRIVE_PREFIX.test(text) ||
     text === '~' ||
     text.startsWith('~/') ||
-    text.startsWith('~\\')
+    (nativeSeparator !== '/' &&
+      (text.startsWith('\\') ||
+        DRIVE_PREFIX.test(text) ||
+        text.startsWith('~\\')))
   );
 }
 
@@ -42,9 +43,12 @@ export function isAbsolutePath(text) {
  * Split typed text at its last separator into the directory part (with its
  * trailing separator) and the name prefix being typed.
  */
-export function splitTypedPath(text) {
+export function splitTypedPath(text, nativeSeparator) {
   const value = typeof text === 'string' ? text : '';
-  const index = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+  const index =
+    nativeSeparator === '/'
+      ? value.lastIndexOf('/')
+      : Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
   return { parent: value.slice(0, index + 1), prefix: value.slice(index + 1) };
 }
 
@@ -52,8 +56,9 @@ export function splitTypedPath(text) {
  * An absolute typed path in the server's listing form: forward slashes, no
  * repeated or trailing separator except on a root (`/`, `C:/`).
  */
-export function normalizeServerPath(text) {
-  const slashed = String(text ?? '').replace(/\\/g, '/');
+export function normalizeServerPath(text, nativeSeparator) {
+  const value = String(text ?? '');
+  const slashed = nativeSeparator === '/' ? value : value.replace(/\\/g, '/');
   const unc = slashed.startsWith('//');
   let path = `${unc ? '//' : ''}${slashed.slice(unc ? 2 : 0).replace(/\/{2,}/g, '/')}`;
   while (path.length > 1 && path.endsWith('/') && !DRIVE_ROOT.test(path)) {
@@ -67,9 +72,10 @@ export function normalizeServerPath(text) {
  * chose; a root (`/`, `C:/`, `C:\`) keeps its own. A folder accepted while
  * typing ends with one so completion can continue, the field's value not.
  */
-export function trimTrailingSeparator(text) {
+export function trimTrailingSeparator(text, nativeSeparator) {
   let path = typeof text === 'string' ? text : '';
-  while (/[\\/]$/.test(path) && !TYPED_ROOT.test(path)) {
+  const trailing = nativeSeparator === '/' ? /\/$/ : /[\\/]$/;
+  while (trailing.test(path) && !TYPED_ROOT.test(path)) {
     path = path.slice(0, -1);
   }
   return path;
@@ -92,9 +98,9 @@ function comparablePath(text) {
 }
 
 /** A path inside a root in listing form ('' = the root); null leaves it. */
-export function normalizeRootPath(text) {
+export function normalizeRootPath(text, nativeSeparator) {
   const segments = String(text ?? '')
-    .split(/[\\/]/)
+    .split(nativeSeparator === '/' ? '/' : /[\\/]/)
     .filter((segment) => segment && segment !== '.');
   if (segments.includes('..')) return null;
   return segments.join('/');
@@ -105,13 +111,14 @@ export function normalizeRootPath(text) {
  * the text names nothing listable: relative text without a root, or absolute
  * text (or text leaving the root) with one.
  */
-export function listingPathFor(parent, { root = '' } = {}) {
+export function listingPathFor(parent, { root = '', nativeSeparator } = {}) {
   if (typeof parent !== 'string') return null;
+  const absolute = isAbsolutePath(parent, nativeSeparator);
   if (root) {
-    return isAbsolutePath(parent) ? null : normalizeRootPath(parent);
+    return absolute ? null : normalizeRootPath(parent, nativeSeparator);
   }
-  if (!parent || !isAbsolutePath(parent)) return null;
-  return normalizeServerPath(parent);
+  if (!absolute) return null;
+  return normalizeServerPath(parent, nativeSeparator);
 }
 
 /** The listed directory's parent, or null at a root. */
@@ -178,14 +185,17 @@ export function matchingEntries(entries, prefix, { mode = 'directory' } = {}) {
  * directory gets the separator the user typed last (`/` by default) so
  * completion can continue inside it.
  */
-export function completeTypedPath(text, entry) {
-  const { parent } = splitTypedPath(text);
+export function completeTypedPath(text, entry, nativeSeparator) {
+  const { parent } = splitTypedPath(text, nativeSeparator);
   const completed = `${parent}${entry.name}`;
-  if (entry.kind !== 'directory' || /[\\/]$/.test(entry.name)) {
+  if (
+    entry.kind !== 'directory' ||
+    entry.name.endsWith('/') ||
+    (nativeSeparator !== '/' && entry.name.endsWith('\\'))
+  ) {
     return completed;
   }
-  const separator = parent.lastIndexOf('\\') > parent.lastIndexOf('/');
-  return `${completed}${separator ? '\\' : '/'}`;
+  return `${completed}${parent.endsWith('\\') ? '\\' : '/'}`;
 }
 
 /**
@@ -391,13 +401,19 @@ export function unusedFolderName(base, entries) {
 /**
  * Per-picker memory of listings: per folder (path, root and file inclusion)
  * and name `prefix`, a listing is requested once. A folder failure applies
- * only to uncached prefixes. A complete (not truncated) listing answers every
- * longer prefix of its own, since it holds all their entries; callers match
- * names themselves. `refresh` forgets the folder and asks again.
+ * only to uncached prefixes. The closest successful prefix answers a longer
+ * one only when complete: a truncated result can contain names missing from
+ * a broader snapshot. `refresh` forgets the folder and asks again.
  */
 export function createListingCache(listDirectory) {
   const folders = new Map();
+  // One listing source represents one server filesystem. Until it answers,
+  // typed paths accept both Windows and POSIX syntax.
+  let separator;
   return {
+    get separator() {
+      return separator;
+    },
     list(params, { refresh = false } = {}) {
       const key = JSON.stringify([
         params.path ?? null,
@@ -406,28 +422,30 @@ export function createListingCache(listDirectory) {
       ]);
       let folder = folders.get(key);
       if (!folder || refresh) {
-        folder = { requests: new Map(), complete: [], failed: null };
+        folder = { requests: new Map(), snapshots: [], failed: null };
         folders.set(key, folder);
       }
       const needle = foldText(String(params.prefix ?? ''));
-      const covering = folder.complete.find((known) =>
+      if (folder.requests.has(needle)) return folder.requests.get(needle);
+      const covering = folder.snapshots.find((known) =>
         needle.startsWith(known.needle),
       );
-      if (covering) return Promise.resolve(covering.listing);
-      if (folder.requests.has(needle)) return folder.requests.get(needle);
+      if (covering && !covering.listing?.truncated)
+        return Promise.resolve(covering.listing);
       if (folder.failed) return folder.failed;
       const pending = Promise.resolve().then(() => listDirectory(params));
       folder.requests.set(needle, pending);
       // Callers handle the failure; the cached copy must not report it again.
       pending.then(
         (listing) => {
-          if (listing?.truncated) return;
+          separator = listing?.separator;
           // Overlapping reads can return different snapshots. Prefer the
           // closest prefix regardless of which request finished first.
-          folder.complete.push({ needle, listing });
-          folder.complete.sort((a, b) => b.needle.length - a.needle.length);
+          folder.snapshots.push({ needle, listing });
+          folder.snapshots.sort((a, b) => b.needle.length - a.needle.length);
         },
         () => {
+          folder.requests.delete(needle);
           folder.failed ??= pending;
         },
       );

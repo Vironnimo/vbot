@@ -506,6 +506,64 @@ describe('PathField', () => {
     expect(document.body.querySelector('.path-browser')).toBeNull();
   });
 
+  it.each(['file', 'directory'])(
+    'preserves a POSIX %s ending in literal backslashes on confirmation and blur',
+    async (mode) => {
+      const entry = mode === 'file' ? file : dir;
+      const name = 'Plan\\\\';
+      const onSelect = vi.fn();
+      const input = render({
+        value: '/work',
+        mode,
+        onSelect,
+        listDirectory: fakeServer(
+          {
+            '/work': { entries: [entry('Plan'), entry(name)] },
+            [`/work/${name}`]: { entries: [] },
+          },
+          '/',
+        ),
+      });
+      document.querySelector('.path-field__browse').click();
+      await settle();
+      const row = [...document.querySelectorAll('.path-browser__row')].find(
+        (row) => row.textContent.includes(name),
+      );
+      if (mode === 'directory')
+        row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      else row.click();
+      await settle();
+      document
+        .querySelector('.path-browser .modal-footer .btn-primary')
+        .click();
+      await settle();
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(`/work/${name}`);
+      input.focus();
+      input.blur();
+      flushSync();
+      expect(props.value).toBe(`/work/${name}`);
+      input.focus();
+      type(input, '/work/Pl');
+      await settle();
+      const suggestion = [
+        ...document.querySelectorAll('.path-field__option'),
+      ].find((option) => option.textContent.includes(name));
+      suggestion.click();
+      await settle();
+      expect(props.value).toBe(
+        `/work/${name}${mode === 'directory' ? '/' : ''}`,
+      );
+      if (mode === 'directory')
+        expect(props.listDirectory).toHaveBeenLastCalledWith({
+          path: `/work/${name}`,
+          include_files: false,
+        });
+      input.blur();
+      flushSync();
+      expect(props.value).toBe(`/work/${name}`);
+    },
+  );
+
   it('starts an empty field at the nearest folder of its start path that lists', async () => {
     const listDirectory = fakeServer({
       places: { path: '', entries: [dir('C:/')] },

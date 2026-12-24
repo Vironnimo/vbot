@@ -346,6 +346,39 @@ describe('createListingCache', () => {
     ]);
   });
 
+  it.each(['wide', 'narrow'])(
+    'respects a truncated prefix even if the %s request settles last',
+    async (last) => {
+      const wide = Promise.withResolvers();
+      const narrow = Promise.withResolvers();
+      const cut = { entries: [dir('Albatros'), dir('Alpen')], truncated: true };
+      const fresh = { entries: [dir('Almond')] };
+      const cache = createListingCache(
+        vi
+          .fn()
+          .mockReturnValueOnce(wide.promise)
+          .mockReturnValueOnce(narrow.promise)
+          .mockResolvedValueOnce(fresh),
+      );
+      const list = (prefix) => cache.list({ path: '/home', prefix });
+      const broad = list('a');
+      const exact = list('al');
+      const old = { entries: [dir('Alpen'), dir('Alpenland')] };
+      if (last === 'wide') {
+        narrow.resolve(cut);
+        await exact;
+        wide.resolve(old);
+      } else {
+        wide.resolve(old);
+        await broad;
+        narrow.resolve(cut);
+      }
+      await Promise.all([broad, exact]);
+      await expect(list('al')).resolves.toBe(cut);
+      await expect(list('alm')).resolves.toBe(fresh);
+    },
+  );
+
   it('uses the longest complete prefix when concurrent listings differ', async () => {
     const listing = { entries: [dir('Alpen')] };
     const cache = createListingCache(
