@@ -13,8 +13,9 @@ One goal per Session, in open Session metadata `goal`
 `updated_at`. Forks strip it; an Agent Takeover keeps it, paused; `/handoff`
 does not carry it. Session summaries (`session.get`, `session.list`) expose
 `objective`, `status`, `pause_reason`, `turns` and `max_turns` as `goal`.
-An Agent-reported block stores its concrete `blocked_reason`; completing or
-resuming clears it. A new `blocked` status requires three automatic turns and
+An Agent-reported block stores its concrete `blocked_reason`; `/goal` without
+arguments shows it only while blocked and only when present. Both Session
+summaries omit it. Completing or resuming clears it. A new `blocked` status requires three automatic turns and
 a non-empty reason. The Agent judges whether the same condition persisted;
 the kernel checks the turn count only.
 
