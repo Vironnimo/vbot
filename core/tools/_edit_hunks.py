@@ -177,11 +177,13 @@ def _context_not_found(content: str, hint: str, hunk: _Hunk, path: object) -> _P
     # A block of unchanged lines before this one locates it; its report names
     # the first line that differs, like the report for the lines to replace.
     block = "\n" in hint
-    if block and details["candidates"]:
+    # A single @@ hint normally shows both lines already. Explain it too when
+    # the Tool output makes a literal and an escaped tag look identical.
+    if details["candidates"] and (block or "<" in hint or "&lt;" in hint):
         difference = first_difference(
             content, hint, details["candidates"][0]["line"], whole_lines=True
         )
-        if difference is not None:
+        if difference is not None and (block or difference.get("reminder_tag")):
             details["difference"] = {**difference, "source": "patch"}
     return _PatchError(
         "context_not_found",
