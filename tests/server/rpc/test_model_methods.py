@@ -1179,6 +1179,9 @@ async def test_model_favorites_change_one_id_at_a_time_and_reach_other_windows(
     added = await rpc_result(state, "model.set_favorite", model=" retired/model ", favorite=True)
     assert added == {"models": ["openai/gpt", "retired/model"]}
     assert resource_changes(state, "model_favorites")
+    repeated = await rpc_result(state, "model.set_favorite", model="openai/gpt", favorite=True)
+    assert repeated == added
+    assert await rpc_result(state, "model.favorites") == added
 
     removed = await rpc_result(state, "model.set_favorite", model="openai/gpt", favorite=False)
     assert removed == {"models": ["retired/model"]}

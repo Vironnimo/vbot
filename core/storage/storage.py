@@ -582,13 +582,12 @@ class StorageManager:
         """Add or remove one favorite Model id and return the resulting ids."""
 
         def apply(settings: dict[str, Any]) -> list[str]:
-            favorites = [
-                entry
-                for entry in normalize_model_favorites(settings.get("model_favorites"))
-                if entry != model
-            ]
+            favorites = normalize_model_favorites(settings.get("model_favorites"))
             if favorite:
-                favorites.append(model)
+                if model not in favorites:
+                    favorites.append(model)
+            elif model in favorites:
+                favorites.remove(model)
             if favorites:
                 settings["model_favorites"] = favorites
             else:
