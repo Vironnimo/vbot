@@ -159,7 +159,10 @@ def split_message(
             if len(tail) == item.remaining and measure(item.marker) < limit:
                 marker = item.marker
         definitions = dict.fromkeys(
-            ref.definition for ref in selected if ref.definition and ref.end <= -len(tail)
+            definition
+            for ref in selected
+            if ref.end <= -len(tail)
+            for definition in ref.definitions
         )
         for ref in selected:
             if ref.in_place and ref.end <= -len(tail):
