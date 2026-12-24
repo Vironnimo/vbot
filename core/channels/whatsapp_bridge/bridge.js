@@ -138,7 +138,8 @@ input.on('line', line => {
       if (request.action !== 'activate') emit({ id: request.id, ok: true, ...result });
     } catch (error) {
       if (request?.action === 'activate') fail('activation_failed');
-      const code = request?.action === 'download' && error?.message === 'media_expired' ? 'media_expired' : 'operation_failed';
+      const code = request?.action === 'download' && ['media_expired', 'media_too_large'].includes(error?.message)
+        ? error.message : 'operation_failed';
       emit({ id: request?.id, ok: false, error: code, possibly_delivered: error?.possiblyDelivered === true });
     }
   });
