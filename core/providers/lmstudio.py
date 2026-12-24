@@ -19,7 +19,7 @@ from core.models.models import (
 from core.providers._local_load import learned_window, load_oom, request_floor
 from core.providers.adapter import ModelLookup
 from core.providers.credentials import PROVIDER_ACCESS_WORKERS
-from core.providers.errors import CatalogEntrySkipped, ProviderError
+from core.providers.errors import CatalogEntrySkipped, NetworkError, ProviderError
 from core.providers.http import (
     classify_http_status,
     decode_response_json,
@@ -220,7 +220,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
         async with self._model_load_lock:
             try:
                 model = await self._native_model(bare)
-            except ProviderError:
+            except ProviderError, NetworkError:
                 # Keep the last confirmed value. The normal request handles an
                 # unavailable server through the Model-step error/fallback path.
                 return
