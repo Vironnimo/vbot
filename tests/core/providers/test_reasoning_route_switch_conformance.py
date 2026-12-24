@@ -491,6 +491,7 @@ def _persist_and_restore(data_dir: Path, messages: list[ChatMessage]) -> list[Ch
         pytest.param("openai", "gpt-6.1-sol", "subscription", id="gpt61-responses"),
         pytest.param("opencode-zen", "gpt-6.1-sol", "api-key", id="zen-gpt61-no-replay"),
         pytest.param("opencode-go", "deepseek-v4.1-flash", "api-key", id="go-readable-responses"),
+        pytest.param("opencode-go", "hy4-flash", "api-key", id="go-hy41-flash"),
         pytest.param("opencode-go", "longcat-2.5-preview-free", "api-key", id="longcat-replay"),
         pytest.param("ollama-cloud", "deepseek-v4.1-flash", "api-key", id="chat-reasoning"),
         pytest.param("ollama-cloud", "kimi-k3.1-pro", "api-key", id="ollama-kimi-k31"),
@@ -511,6 +512,7 @@ async def test_bundled_models_replay_only_readable_reasoning_after_an_account_sw
     adapter = _bundled_adapter(provider_id)
     profile = adapter.wire_profile(model_id).protocol
     readable_field = "reasoning" if provider_id == "ollama-cloud" else "reasoning_content"
+    response_field = "reasoning" if model_id == "hy4-flash" else readable_field
     scope = f"{provider_id}/{model_id}::{connection}:default"
     other_account_scope = f"{provider_id}/{model_id}::{connection}:other"
     response = (
@@ -523,7 +525,7 @@ async def test_bundled_models_replay_only_readable_reasoning_after_an_account_sw
     payloads: dict[bool, dict[str, Any]] = {}
     try:
         normalized = adapter.normalize_response(
-            _native_response(profile, readable_field), model_id=model_id
+            _native_response(profile, response_field), model_id=model_id
         )
         assistant = assistant_turn_from_response(
             f"{provider_id}/{model_id}", normalized, reasoning_scope=scope

@@ -470,8 +470,17 @@ def test_wire_media_support_follows_the_routed_wire() -> None:
 
 @pytest.mark.asyncio
 async def test_savant_responses_estimates_and_sends_the_pdf() -> None:
-    adapter, _, config = bundled_go()
+    # The promotional id is absent from fresh catalogs. Exercise its verified
+    # profile against its original listing, independently of the paid ids.
     model_id = "subq-savant-1.4-free"
+    model = OpenCodeGoAdapter.normalize_catalog_entry(
+        {
+            "id": model_id,
+            "api": {"responses": {}},
+            "capabilities": {"reasoning": {"supported": True, "effort": ["low", "high", "max"]}},
+        }
+    )
+    adapter = go_adapter(lambda _: model)
     document = {
         "type": "document",
         "filename": "note.pdf",
@@ -489,8 +498,7 @@ async def test_savant_responses_estimates_and_sends_the_pdf() -> None:
         }
         assert adapter.estimate_request_input_tokens(messages, model_id=model_id) > 0
         with respx.mock:
-            url = adapter.openai_compatible_base_url(config.base_url) + "/responses"
-            route = respx.post(url).mock(
+            route = respx.post(RESPONSES_URL).mock(
                 return_value=success_response("responses", streaming=False)
             )
             await adapter.send(messages, model_id=model_id, thinking_effort="none")

@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-23T12:37:27.952365+00:00",
+  "fetched_at": "2026-12-24T22:35:17.687506+00:00",
   "models": {
     "beam": {
       "capabilities": {
@@ -1400,6 +1400,55 @@
           "output": 3.0
         },
         "source": "models.dev:ollama-cloud/nemotron-3-ultra"
+      }
+    },
+    "nemotron-3.5-super": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "medium"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "nemotron-super",
+      "max_output_tokens": 8192,
+      "metadata": {
+        "ollama": {
+          "remote": true
+        }
+      },
+      "name": "nemotron-3.5-super",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.025,
+          "input": 0.19,
+          "output": 0.63
+        },
+        "source": "models.dev:ollama-cloud/nemotron-3.5-super"
       }
     }
   },

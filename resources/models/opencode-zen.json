@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-23T12:37:27.953438+00:00",
+  "fetched_at": "2026-12-24T22:35:17.700467+00:00",
   "models": {
     "amazon-ergo-1.0": {
       "capabilities": {
@@ -5881,7 +5881,7 @@
           }
         }
       },
-      "name": "Hy4 flash Free",
+      "name": "Hy4.1 flash Free",
       "pricing": {
         "rates": {
           "cache_read": 0.0,
@@ -7342,8 +7342,7 @@
     "nemotron-3.5-super-vl-free": {
       "capabilities": {
         "input_modalities": [
-          "text",
-          "image"
+          "text"
         ],
         "json_mode": false,
         "output_modalities": [
@@ -7370,12 +7369,10 @@
         "supported_voices": [],
         "task_types": [
           "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
+          "text_output"
         ],
         "tools": true,
-        "vision": true
+        "vision": false
       },
       "connections": [
         "account"
@@ -7390,9 +7387,7 @@
           "max_input_tokens": 1048576,
           "reported_modalities": {
             "input_modalities": [
-              "text",
-              "image/jpeg",
-              "image/png"
+              "text"
             ],
             "output_modalities": [
               "text"
@@ -7862,80 +7857,6 @@
           "output": 0.382
         },
         "source": "opencode-zen:qwen3.8-omni-flash"
-      }
-    },
-    "subq-savant-1.4-free": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "low",
-            "high",
-            "max"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "response_format",
-          "tools",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "account"
-      ],
-      "context_window": 4194304,
-      "family": "subq-savant",
-      "max_output_tokens": 4194304,
-      "metadata": {
-        "opencode_zen": {
-          "catalog_protocol": "responses",
-          "npm": "@ai-sdk/openai",
-          "reported_modalities": {
-            "input_modalities": [
-              "text",
-              "image/png",
-              "image/jpeg",
-              "image/webp",
-              "application/pdf"
-            ],
-            "output_modalities": [
-              "text"
-            ]
-          },
-          "sampling": {
-            "temperature": false,
-            "top_k": false,
-            "top_p": true
-          },
-          "structured_output": true
-        }
-      },
-      "name": "SubQ Savant 1.4 Free",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.0,
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "opencode-zen:subq-savant-1.4-free"
       }
     },
     "text-embedding-3-large": {

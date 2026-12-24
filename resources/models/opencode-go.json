@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-23T12:37:27.949795+00:00",
+  "fetched_at": "2026-12-24T22:35:17.687794+00:00",
   "models": {
     "beam-contributor": {
       "capabilities": {
@@ -1370,7 +1370,7 @@
           "zdr": true
         }
       },
-      "name": "Hy4 flash",
+      "name": "Hy4.1 flash",
       "pricing": {
         "rates": {
           "cache_read": 0.003,
@@ -2886,12 +2886,11 @@
         "source": "opencode-go:step-5"
       }
     },
-    "subq-savant-1.4-free": {
+    "subq-savant-1.4": {
       "capabilities": {
         "input_modalities": [
           "text",
-          "image",
-          "pdf"
+          "image"
         ],
         "json_mode": true,
         "output_modalities": [
@@ -2916,9 +2915,7 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding",
-          "file_input",
-          "file_understanding"
+          "image_understanding"
         ],
         "tools": true,
         "vision": true
@@ -2954,14 +2951,89 @@
           "zdr": false
         }
       },
-      "name": "SubQ Savant 1.4 Free",
+      "name": "SubQ Savant 1.4",
       "pricing": {
         "rates": {
-          "cache_read": 0.0,
-          "input": 0.0,
-          "output": 0.0
+          "cache_read": 0.01,
+          "input": 0.1,
+          "output": 0.5
         },
-        "source": "opencode-go:subq-savant-1.4-free"
+        "source": "opencode-go:subq-savant-1.4"
+      }
+    },
+    "subq-savant-1.5": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "tools",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 4194304,
+      "family": "subq-savant",
+      "max_output_tokens": 4194304,
+      "metadata": {
+        "opencode_go": {
+          "catalog_protocol": "responses",
+          "npm": "@ai-sdk/openai",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/png",
+              "image/jpeg",
+              "image/webp",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": true
+          },
+          "structured_output": true,
+          "zdr": false
+        }
+      },
+      "name": "SubQ Savant 1.5",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.01,
+          "input": 0.1,
+          "output": 0.5
+        },
+        "source": "opencode-go:subq-savant-1.5"
       }
     },
     "text-embedding-3-small": {

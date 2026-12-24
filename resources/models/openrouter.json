@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-23T12:37:27.958906+00:00",
+  "fetched_at": "2026-12-24T22:35:17.711899+00:00",
   "models": {
     "aion-labs/aion-2.0": {
       "capabilities": {
@@ -8462,7 +8462,7 @@
       "name": "DeepSeek: DeepSeek V4 Flash Vision Exp",
       "pricing": {
         "rates": {
-          "cache_read": 0.00686,
+          "cache_read": 0.0069,
           "input": 0.2156,
           "output": 0.6468
         },
@@ -8491,7 +8491,6 @@
           "frequency_penalty",
           "include_reasoning",
           "logit_bias",
-          "logprobs",
           "max_completion_tokens",
           "max_tokens",
           "min_p",
@@ -8508,7 +8507,6 @@
           "tool_choice",
           "tools",
           "top_k",
-          "top_logprobs",
           "top_p"
         ],
         "supported_voices": [],
@@ -8535,8 +8533,8 @@
       "pricing": {
         "rates": {
           "cache_read": 0.2,
-          "input": 0.888188,
-          "output": 1.5082
+          "input": 0.87894,
+          "output": 1.5146
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-pro"
       }
@@ -8567,7 +8565,6 @@
           "logprobs",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -8755,7 +8752,7 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
       "pricing": {
         "rates": {
-          "cache_read": 0.00294,
+          "cache_read": 0.0029,
           "input": 0.098,
           "output": 0.294
         },
@@ -8783,16 +8780,25 @@
           "supported": true
         },
         "supported_parameters": [
+          "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
+          "presence_penalty",
           "reasoning",
           "reasoning_effort",
+          "repetition_penalty",
           "response_format",
+          "seed",
+          "stop",
           "structured_outputs",
+          "temperature",
           "tool_choice",
           "tools",
-          "top_logprobs"
+          "top_k",
+          "top_logprobs",
+          "top_p"
         ],
         "supported_voices": [],
         "task_types": [
@@ -8809,7 +8815,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 943718,
+      "max_output_tokens": 65536,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -8818,9 +8824,9 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash 1017 (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.006,
-          "input": 0.3,
-          "output": 1.2
+          "cache_read": 0.0021,
+          "input": 0.21,
+          "output": 1.1
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash-1017:tee"
       }
@@ -8885,7 +8891,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 4096,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -8894,9 +8900,9 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
       "pricing": {
         "rates": {
-          "cache_read": 0.003,
-          "input": 0.15,
-          "output": 0.6
+          "cache_read": 0.01,
+          "input": 0.012,
+          "output": 0.12
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash-1214"
       }
@@ -8924,6 +8930,7 @@
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
           "presence_penalty",
@@ -8956,7 +8963,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 393216,
+      "max_output_tokens": 65536,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -8965,9 +8972,9 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.077,
-          "input": 0.55,
-          "output": 1.4
+          "cache_read": 0.0021,
+          "input": 0.21,
+          "output": 1.1
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash-1214:tee"
       }
@@ -13652,9 +13659,8 @@
       "name": "Google: Gemma 3 4B",
       "pricing": {
         "rates": {
-          "cache_read": 0.02,
-          "input": 0.04,
-          "output": 0.05
+          "input": 0.05,
+          "output": 0.1
         },
         "source": "models.dev:openrouter/google/gemma-3-4b-it"
       }
@@ -13871,7 +13877,6 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -16343,7 +16348,9 @@
                 "values": [
                   "mp3",
                   "pcm",
-                  "wav"
+                  "wav",
+                  "opus",
+                  "flac"
                 ]
               },
               "speed": {
@@ -16900,7 +16907,9 @@
                 "values": [
                   "mp3",
                   "pcm",
-                  "wav"
+                  "wav",
+                  "opus",
+                  "flac"
                 ]
               },
               "speed": {
@@ -16972,8 +16981,8 @@
       "name": "MagicPath: Juice 1",
       "pricing": {
         "rates": {
-          "input": 3.2,
-          "output": 17.6
+          "input": 4.0,
+          "output": 22.0
         },
         "source": "models.dev:openrouter/juice/juice-1"
       }
@@ -17876,7 +17885,7 @@
       ],
       "context_window": 131072,
       "family": "llama",
-      "max_output_tokens": 117964,
+      "max_output_tokens": 16384,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
@@ -17885,9 +17894,8 @@
       "name": "Meta: Llama 3.1 8B Instruct",
       "pricing": {
         "rates": {
-          "cache_read": 0.025,
-          "input": 0.05,
-          "output": 0.08
+          "input": 0.02,
+          "output": 0.04
         },
         "source": "models.dev:openrouter/meta-llama/llama-3.1-8b-instruct"
       }
@@ -18247,7 +18255,7 @@
       ],
       "context_window": 1048576,
       "family": "muse-ember",
-      "max_output_tokens": 943718,
+      "max_output_tokens": 524288,
       "metadata": {
         "openrouter": {
           "modality": "text+image+file+audio+video->text"
@@ -18257,7 +18265,6 @@
       "pricing": {
         "rates": {
           "cache_read": 0.004,
-          "cache_write": 0.125,
           "input": 0.1,
           "output": 0.5
         },
@@ -18292,6 +18299,7 @@
         },
         "supported_parameters": [
           "include_reasoning",
+          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "reasoning_effort",
@@ -18369,6 +18377,7 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
+          "max_completion_tokens",
           "max_tokens",
           "min_p",
           "presence_penalty",
@@ -18876,6 +18885,7 @@
         },
         "supported_parameters": [
           "include_reasoning",
+          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "reasoning_effort",
@@ -19170,6 +19180,7 @@
         },
         "supported_parameters": [
           "include_reasoning",
+          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "reasoning_effort",
@@ -20971,7 +20982,7 @@
       ],
       "context_window": 1048576,
       "family": "minimax-m",
-      "max_output_tokens": 943718,
+      "max_output_tokens": 524288,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"
@@ -23365,9 +23376,9 @@
       "name": "MoonshotAI: Kimi K3.1 Pro",
       "pricing": {
         "rates": {
-          "cache_read": 0.141,
-          "input": 1.41,
-          "output": 7.087
+          "cache_read": 0.15,
+          "input": 0.3,
+          "output": 8.0
         },
         "source": "models.dev:openrouter/moonshotai/kimi-k3.1-pro"
       }
@@ -23505,9 +23516,9 @@
       "name": "MoonshotAI: Kimi K3 (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.140045,
-          "input": 1.85,
-          "output": 9.5
+          "cache_read": 0.17411,
+          "input": 2.3,
+          "output": 12.0
         },
         "source": "models.dev:openrouter/moonshotai/kimi-k3:tee"
       }
@@ -33519,7 +33530,7 @@
       ],
       "context_window": 262144,
       "family": "qwen",
-      "max_output_tokens": 235929,
+      "max_output_tokens": 81920,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"
@@ -33529,7 +33540,7 @@
       "pricing": {
         "rates": {
           "cache_read": 0.05,
-          "input": 0.15,
+          "input": 0.14,
           "output": 1.0
         },
         "source": "models.dev:openrouter/qwen/qwen3.5-35b-a3b"
@@ -34048,7 +34059,6 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -37829,6 +37839,50 @@
         "source": "models.dev:openrouter/scaledown/summarize"
       }
     },
+    "scaledown/toolcall-fast": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "max_tokens",
+          "tool_choice",
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 100000,
+      "max_output_tokens": 90000,
+      "metadata": {
+        "openrouter": {
+          "modality": "text->text"
+        }
+      },
+      "name": "ScaleDown: Toolcall Fast",
+      "pricing": {
+        "rates": {
+          "input": 0.04,
+          "output": 0.0
+        },
+        "source": "models.dev:openrouter/scaledown/toolcall-fast"
+      }
+    },
     "sentence-transformers/all-minilm-l12-v2": {
       "capabilities": {
         "input_modalities": [
@@ -39609,7 +39663,6 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
-          "max_completion_tokens",
           "max_tokens",
           "min_p",
           "presence_penalty",
@@ -39641,7 +39694,7 @@
       ],
       "context_window": 1048576,
       "family": "hy-flash",
-      "max_output_tokens": 65536,
+      "max_output_tokens": 471859,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -39650,11 +39703,81 @@
       "name": "Tencent: Hy4 flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.003,
-          "input": 0.07,
-          "output": 0.281
+          "cache_read": 0.0015,
+          "input": 0.035,
+          "output": 0.1405
         },
         "source": "models.dev:openrouter/tencent/hy4-flash"
+      }
+    },
+    "tencent/hy4.1-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "high"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "max_completion_tokens",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "hy-flash",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image->text"
+        }
+      },
+      "name": "Tencent: Hy4.1 flash",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.0015,
+          "input": 0.035,
+          "output": 0.1405
+        },
+        "source": "models.dev:openrouter/tencent/hy4.1-flash"
       }
     },
     "thedrummer/cydonia-24b-v4.1": {
@@ -40043,9 +40166,9 @@
       "name": "Thinking Machines: Inkling 2 Mini",
       "pricing": {
         "rates": {
-          "cache_read": 0.012,
-          "input": 0.06,
-          "output": 0.24
+          "cache_read": 0.01176,
+          "input": 0.02475,
+          "output": 0.099
         },
         "source": "models.dev:openrouter/thinkingmachines/inkling-2-mini"
       }
@@ -40263,81 +40386,6 @@
           "output": 1.0
         },
         "source": "models.dev:openrouter/thinkingmachines/inkling-2-small:tee"
-      }
-    },
-    "thinkingmachines/inkling-small": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image",
-          "audio"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "max"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "frequency_penalty",
-          "include_reasoning",
-          "logit_bias",
-          "max_tokens",
-          "min_p",
-          "presence_penalty",
-          "reasoning",
-          "reasoning_effort",
-          "repetition_penalty",
-          "seed",
-          "stop",
-          "temperature",
-          "tool_choice",
-          "tools",
-          "top_k",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding",
-          "audio_input",
-          "speech_to_text"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 524288,
-      "family": "inkling-small",
-      "max_output_tokens": 262144,
-      "metadata": {
-        "openrouter": {
-          "interleaved_field": "reasoning_content",
-          "modality": "text+image+audio->text"
-        }
-      },
-      "name": "Thinking Machines: Inkling Small",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.1,
-          "input": 0.45,
-          "output": 1.2
-        },
-        "source": "models.dev:openrouter/thinkingmachines/inkling-small"
       }
     },
     "tngtech/deepseek-r1t2-chimera": {
@@ -42604,7 +42652,6 @@
           "logprobs",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -42748,7 +42795,6 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
-          "max_completion_tokens",
           "max_tokens",
           "min_p",
           "parallel_tool_calls",
@@ -43233,6 +43279,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -43693,7 +43740,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 4096,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -43702,9 +43749,9 @@
       "name": "DeepSeek: DeepSeek Flash Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.003,
-          "input": 0.15,
-          "output": 0.6
+          "cache_read": 0.01,
+          "input": 0.012,
+          "output": 0.12
         },
         "source": "models.dev:openrouter/~deepseek/deepseek-flash-latest"
       }
@@ -43732,6 +43779,7 @@
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
           "presence_penalty",
@@ -43764,7 +43812,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 393216,
+      "max_output_tokens": 65536,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -43773,9 +43821,9 @@
       "name": "DeepSeek: DeepSeek Flash Latest (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.077,
-          "input": 0.55,
-          "output": 1.4
+          "cache_read": 0.0021,
+          "input": 0.21,
+          "output": 1.1
         },
         "source": "models.dev:openrouter/~deepseek/deepseek-flash-latest:tee"
       }
@@ -43806,7 +43854,6 @@
           "logprobs",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -44575,9 +44622,9 @@
       "name": "MoonshotAI: Kimi Latest (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.140045,
-          "input": 1.85,
-          "output": 9.5
+          "cache_read": 0.17411,
+          "input": 2.3,
+          "output": 12.0
         },
         "source": "models.dev:openrouter/~moonshotai/kimi-latest:tee"
       }
@@ -44653,9 +44700,9 @@
       "name": "MoonshotAI: Kimi Pro Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.141,
-          "input": 1.41,
-          "output": 7.087
+          "cache_read": 0.15,
+          "input": 0.3,
+          "output": 8.0
         },
         "source": "models.dev:openrouter/~moonshotai/kimi-pro-latest"
       }
@@ -45526,7 +45573,6 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
-          "max_completion_tokens",
           "max_tokens",
           "min_p",
           "parallel_tool_calls",
@@ -45682,6 +45728,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",

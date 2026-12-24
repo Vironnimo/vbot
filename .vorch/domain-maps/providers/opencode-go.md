@@ -77,7 +77,7 @@ Go lists `muse-ember-1.1-free` on Responses with a 1,048,576-token context, 270,
 
 ## SubQ Savant 1.4 Free (2026-12-06)
 
-The [Go catalog](https://opencode.ai/inference/go/v1/models) recommends Responses for `subq-savant-1.4-free` and reports a 4,194,304-token window. Raw Go requests accepted PDF input and rejected reasoning effort `none` with HTTP 400. Marking Reasoning mandatory maps an explicit off selection to `low`. The API-key Adapter completed send, stream, all three published efforts, sampling, a Tool-result continuation and PNG recognition. A separate request through the Adapter returned a code from a synthetic PDF in the requested JSON schema. The exact profile admits PNG, JPEG, WebP and PDF. [OpenCode Go](https://opencode.ai/docs/console/go/) describes the price as promotional and permits retention for abuse review while excluding training.
+The [Go catalog](https://opencode.ai/inference/go/v1/models) dropped `subq-savant-1.4-free` by 2026-12-24. Its exact wire profile still applies to older listings. Raw Go Responses requests accepted PDF input and rejected effort `none` with HTTP 400, so the profile maps off to the lowest level (`low`). The Adapter returned a code from a synthetic PDF in the requested JSON schema. The paid `subq-savant-1.4` and `subq-savant-1.5` have separate ids and do not inherit these findings.
 
 Replaying the Tool turn's opaque Reasoning item added 30 input tokens both within the Run and in a later Run (486 to 516 and 534 to 564). The answer turn's item produced no measurable difference.
 
@@ -121,6 +121,21 @@ The **override** (`resources/models/opencode-go.overrides.json`) carries only ve
 ### Go catalog additions (2026-12-03)
 
 `step-5`, `beam-contributor` and `hy4-flash` completed streamed chat and Tool continuations. Step 5 accepts low through max and suppresses reasoning with explicit none. Beam Contributor still reasons with none, so vBot requests low. Hy4 Flash uses its discovered controls.
+
+### Hy4.1 Flash (2026-12-24)
+
+The public and authenticated [Go lists](https://opencode.ai/inference/go/v1/models) use the existing `hy4-flash` id for Hy4.1 Flash. On `opencode-go:api-key`, [Chat Completions](https://opencode.ai/docs/console/api/inference/) at `POST /inference/go/openai/v1/chat/completions` returned `reasoning` and `reasoning_details` in both completed and streamed responses. Read `reasoning` first and replay only its text as `reasoning_content`. Omitted effort and `high` produced Reasoning. Explicit `none` returned zero Reasoning tokens and supported parallel Tool Calls.
+
+Keep `full_history` because requests with Tools consume both earlier Tool turns and answers. Input tokens below compare omitted Reasoning, original readable replay and the same text in visible content. The Adapter streams used Chat history restored from SQLite.
+
+| History varied | Direct HTTP | Adapter stream |
+| --- | --- | --- |
+| Tool continuation | 223/249/249 | 242/324/324 |
+| Earlier Run's Tool Call | 248/274/274 | 564/646/646 |
+| Earlier answer with Tools | 274/281/281 | 351/646/646 |
+| Earlier answer without Tools | 59/59/123 | 60/60/106 |
+
+PNG, JPEG, GIF and WebP inputs were identified in order with JSON Schema and all three sampling parameters. Two parallel Tool Results with images also completed under `high`. The [catalog limits](https://opencode.ai/docs/console/api/models/) are 1,048,576 context, 983,040 input and 65,536 output. Go accepted a 65,537-token allowance for a short answer. The generation ceiling and sampling effects remain unmeasured.
 
 ### Kimi K3.2 Flash (2026-12-23)
 
