@@ -30,6 +30,7 @@ Coverage lives in `tests/core/tools/test_telegram_delivery.py` for dispatch and 
 | `To edit a message, supply text, caption or buttons.` | Identifies the editable parts when the call specifies only the message. |
 | `For a buttons-only edit, omit parse_mode.` | Formatting requires text or a caption. Omitting it permits replacing the keyboard alone. |
 | `Nothing was sent or changed.` | The handler states the outcome once, including for shared file and keyboard validation errors. |
+| `Telegram rejected the photo upload: ...` / `If a document is acceptable, use media_type="document".` | An explicitly requested photo cannot silently become a document. Only a known-unsent photo rejection suggests this alternative, not a permission failure, partial result or timeout. Auto-detected uploads use the adapter fallback (`channels/telegram.md`). |
 | `For a regular poll, omit poll_explanation.` / `For a quiz, supply correct_option_ids.` | An explanation belongs to a quiz. Distinguishes a missing quiz answer from the line-break limit. |
 | `text "<…>" is a stand-in.` / `To send without text, call telegram with` | Keeps placeholders out of sends and edits. The files-only correction keeps the destination, reply and delivery options. A keyboard can require text, so no files-only call is suggested with buttons. |
 | `Invalid Telegram IDs were omitted.` | Opaque Channel settings must not turn into guessed Telegram destinations. The other usable IDs remain available. |

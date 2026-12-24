@@ -35,11 +35,11 @@ from ._telegram_actions import (
     perform_telegram_action,
 )
 from ._telegram_api import (
+    TelegramPhotoRejectedError,
     _buttons_to_markup,
     _load_telegram,
     _load_telegram_error,
     _markup_to_buttons,
-    _PhotoRejectedError,
     _telegram_error_boundary,
 )
 from ._telegram_messages import (
@@ -355,7 +355,7 @@ class TelegramTransport:
 
         try:
             await send(is_image)
-        except _PhotoRejectedError:
+        except TelegramPhotoRejectedError:
             if not is_image:
                 raise
         else:

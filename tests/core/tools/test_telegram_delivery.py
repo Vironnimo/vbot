@@ -11,9 +11,11 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from telegram.error import BadRequest, TimedOut
 
 from core.channels import ChannelConfig, ChannelError, ChecklistItem, checklist_keyboard
 from core.channels._telegram_actions import TelegramAction, TelegramReceipt
+from core.channels._telegram_transport import TelegramTransport
 from core.channels.adapter import ConversationFacts, RouteFacts
 from core.channels.telegram import TelegramChannelAdapter
 from core.chat.messages import ReplySurface
@@ -27,6 +29,7 @@ from tests.core.channels.channels_test_support import (
 from tests.core.channels.channels_test_support import (
     make_service as make_channel_service,
 )
+from tests.core.channels.telegram_test_support import PNG_BYTES
 from tests.core.tools.channel_send_test_support import (
     delivered,
     make_chat_sessions,
@@ -237,6 +240,68 @@ def test_a_done_label_without_a_checklist_reports_no_effect(tmp_path: Path, butt
     assert "done_label" in data["note"]
     action = tool.delivered_action(origin=RouteFacts(agent_id="agent-1", session_id="session-1"))
     assert action.buttons == ([[InteractionButton("A", "chk:a")]] if buttons else None)
+
+
+@pytest.mark.parametrize("album", [False, True])
+@pytest.mark.asyncio
+async def test_auto_detected_photos_fall_back_only_on_photo_refusal(
+    tmp_path: Path, album: bool
+) -> None:
+    tool = _TelegramDelivery(tmp_path / "workspace")
+    bot = AsyncMock()
+    transport = TelegramTransport("tg-main", lambda: bot, None)
+
+    async def perform(_channel: str, action: TelegramAction, **kwargs: Any) -> TelegramReceipt:
+        return await transport.perform(action)
+
+    tool.service.telegram_action.side_effect = perform
+    files = ["one.png", "two.png"] if album else ["one.png"]
+    for name in files:
+        (tool.workspace / name).write_bytes(PNG_BYTES + name.encode())
+    args = {
+        "action": "send",
+        "text": "Timetable",
+        "file_paths": files,
+        "topic_id": 42,
+        "reply_to_message_id": 7,
+    }
+    photo = bot.send_media_group if album else bot.send_photo
+    rejected = BadRequest("PHOTO_INVALID_DIMENSIONS")
+    photo.side_effect = rejected
+    message = refused(await tool.dispatch({**args, "media_type": "photo"}), "channel_error")
+    assert 'media_type="document"' in message
+    photo.side_effect = BadRequest("Not enough rights to send photos")
+    denied = refused(await tool.dispatch(args), "channel_error")
+    assert "media_type" not in denied
+    photo.side_effect = TimedOut()
+    assert (await tool.dispatch(args))["error"]["code"] == "delivery_unconfirmed"
+    assert photo.await_count == 3
+    bot.send_document.assert_not_awaited()
+    tool.service.record_outbound_note.assert_not_awaited()
+
+    messages = [
+        SimpleNamespace(message_id=91 + i, is_topic_message=True, message_thread_id=42)
+        for i in range(len(files))
+    ]
+    photo.side_effect = [rejected, messages] if album else rejected
+    bot.send_document.return_value = messages[0]
+    result = delivered(await tool.dispatch(args))
+    assert result["message_ids"] == [m.message_id for m in messages]
+    assert result["topic_id"] == 42
+    tool.service.record_outbound_note.assert_awaited_once()
+    sent = (bot.send_media_group if album else bot.send_document).await_args.kwargs
+    assert (sent["chat_id"], sent["message_thread_id"]) == (111, 42)
+    assert sent["reply_parameters"].message_id == 7
+    if album:
+        assert [part.type for part in sent["media"]] == ["document", "document"]
+        assert [part.caption for part in sent["media"]] == ["Timetable", None]
+        uploads = [part.media for part in sent["media"]]
+    else:
+        assert sent["caption"] == "Timetable"
+        uploads = [sent["document"]]
+    assert [(upload.filename, upload.input_file_content) for upload in uploads] == [
+        (name, PNG_BYTES + name.encode()) for name in files
+    ]
 
 
 @pytest.mark.usefixtures("current_format_data_directory")

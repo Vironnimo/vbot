@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from core.channels import ChannelConfig, ChannelConfigError, ChannelError, checklist_keyboard
 from core.channels._telegram_actions import SHARED_TELEGRAM_ACTIONS, TelegramAction, TelegramReceipt
+from core.channels._telegram_api import TelegramPhotoRejectedError
 from core.channels.adapter import RouteFacts
 from core.channels.config import telegram_chats_for
 from core.tools._channel_payloads import (
@@ -153,7 +154,7 @@ def register_telegram_tool(
             reason = str(error).strip().rstrip(".")
             return tool_failure("invalid_arguments", f"Nothing was sent or changed. {reason}.")
         except ChannelError as error:
-            return _failure(error)
+            return _failure(error, explicit_photo=arguments.get("media_type") == "photo")
 
     registry.register(
         TELEGRAM_TOOL_NAME,
@@ -412,7 +413,9 @@ async def _perform(
     return tool_success(result)
 
 
-def _failure(error: ChannelError, receipt: TelegramReceipt | None = None) -> JsonObject:
+def _failure(
+    error: ChannelError, receipt: TelegramReceipt | None = None, *, explicit_photo: bool = False
+) -> JsonObject:
     cause = error.user_message.strip().rstrip(".") or "Telegram returned no reason"
     if error.possibly_delivered or receipt is not None:
         confirmed = (
@@ -425,6 +428,12 @@ def _failure(error: ChannelError, receipt: TelegramReceipt | None = None) -> Jso
             f"{confirmed}{cause}. It may already be visible in the chat. Do not repeat the "
             "action unless the user says it did not arrive.",
             retryable=False,
+        )
+    if explicit_photo and isinstance(error, TelegramPhotoRejectedError):
+        return tool_failure(
+            "channel_error",
+            f"Nothing was sent or changed. Telegram rejected the photo upload: {cause}. "
+            'If a document is acceptable, use media_type="document".',
         )
     return tool_failure(
         "channel_error",
