@@ -283,7 +283,13 @@ class EmailChannelAdapter(ChannelAdapter):
     async def _sync_folder(self, mailbox: MailboxConnection, folder: str) -> bool:
         status = await self._mailbox_io(mailbox, mailbox.status, folder)
         database = self._mail_state.database
-        watermark = await database.run_async(self._mail_state.watermark, self._config.id, folder)
+        watermark = await database.run_async(
+            self._mail_state.watermark,
+            self._config.id,
+            folder,
+            account=self._account,
+            uid_validity=status.uid_validity,
+        )
         if (
             watermark is None
             or watermark.account != self._account
@@ -341,10 +347,11 @@ class EmailChannelAdapter(ChannelAdapter):
         selected_validity: int | None,
     ) -> bool:
         """Route one mail; False when its triggers could not take it yet."""
+        fallback_id = watermark.fallback_message_id(self._config.id, folder, uid)
         mail: ParsedMail = await self._mailbox_pool.run(
             parse_mail,
             raw,
-            fallback_message_id=watermark.fallback_message_id(self._config.id, folder, uid),
+            fallback_message_id=fallback_id,
             trusted_authserv_ids=self._settings.trusted_authserv_ids,
         )
         if header_only:
@@ -356,7 +363,7 @@ class EmailChannelAdapter(ChannelAdapter):
         address = self._settings.address
         if (
             self._settings.mailbox_access
-            and folder.casefold() != "inbox"
+            and folder != "INBOX"
             and mail.sender == address
             and address not in mail.delivered_to
             and not (mail.has_received_header and address in mail.recipients)
@@ -365,13 +372,20 @@ class EmailChannelAdapter(ChannelAdapter):
         database = self._mail_state.database
         if await database.run_async(self._mail_state.is_outbound, self._config.id, mail.message_id):
             return True
+        aliases = (
+            watermark.inbox_receipt_aliases(self._config.id, uid)
+            if folder == "INBOX"
+            and mail.header_message_id is None
+            and mail.message_id == fallback_id
+            else ()
+        )
         allowed = mail.sender in self._allowed
         trusted = mail.sender_authenticated or not self._settings.require_sender_authentication
         if allowed and not trusted:
             # The operator sees why an allowed sender gets no answer.
             self._denied.record(chat_id=mail.sender, kind="direct", display_name=mail.sender_name)
         if allowed and trusted and not mail.automatic:
-            return await self._to_conversation(mail)
+            return await self._to_conversation(mail, aliases)
         sink = self._mail_sink()
         if sink is None:
             return True
@@ -389,6 +403,7 @@ class EmailChannelAdapter(ChannelAdapter):
                     folder=folder,
                     received_at=utc_now_timestamp(),
                     mailbox_reference=reference,
+                    receipt_aliases=aliases,
                 )
             )
         except Exception:
@@ -401,8 +416,8 @@ class EmailChannelAdapter(ChannelAdapter):
             return False
         return True
 
-    async def _to_conversation(self, mail: ParsedMail) -> bool:
-        if await self._received.has_received(self._config.id, mail.message_id):
+    async def _to_conversation(self, mail: ParsedMail, aliases: tuple[str, ...]) -> bool:
+        if await self._received.has_received(self._config.id, mail.message_id, *aliases):
             return True
         await self._mail_state.database.run_async(
             self._mail_state.record_message,

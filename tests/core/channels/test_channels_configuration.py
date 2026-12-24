@@ -291,6 +291,10 @@ def test_email_config_fills_its_defaults_and_round_trips(tmp_path: Path) -> None
         config.email.updated({"trusted_authserv_ids": [" MX.Example.com ", "mx.example.com"]})
     )
     assert trusted.trusted_authserv_ids == ("mx.example.com",)
+    folders = EmailSettings.from_dict(
+        config.email.updated({"folders": [" Inbox ", "Archiv", "INBOX", "archiv", "ınbox"]})
+    )
+    assert folders.folders == ("INBOX", "Archiv", "archiv", "ınbox")
     moved = EmailSettings.from_dict(
         config.email.updated({"address": "new@example.com", "smtp_port": 465})
     )

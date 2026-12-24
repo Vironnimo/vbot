@@ -326,6 +326,7 @@ class CronInbox[Item: InboxItem]:
         make: Callable[[int], Item] | None,
         *,
         key: str | None = None,
+        key_aliases: tuple[str, ...] = (),
         wanted: Callable[[], bool] = lambda: True,
     ) -> tuple[InboxAdded, InboxState[Item] | None]:
         """Store one arrival for the job's next Run and wake its task.
@@ -344,6 +345,8 @@ class CronInbox[Item: InboxItem]:
                 return "refused", None
             state = await self._state(job_id)
             duplicate = key is not None and await self._already_took(state, key)
+            if key_aliases and not set(key_aliases).isdisjoint(state.keys):
+                duplicate = True
             # The caller's check may have changed while reading the state or receipts.
             if not wanted():
                 return "refused", None

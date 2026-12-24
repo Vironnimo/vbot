@@ -287,6 +287,7 @@ class CronEmails(CronInbox[WaitingMail]):
                     job_id,
                     lambda seq: WaitingMail.of(mail, seq),
                     key=mail.message_id,
+                    key_aliases=mail.receipt_aliases,
                     wanted=partial(wanted, job_id),
                 )
             except CronStorageError as error:

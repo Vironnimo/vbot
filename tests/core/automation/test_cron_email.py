@@ -186,6 +186,9 @@ async def test_a_matching_mail_is_stored_once_and_starts_one_run_with_escaped_da
     assert _state(service, job_id)["mails"] == []
     # The Message-ID stays taken after its Run.
     await service.accept_mail(mail)
+    await service.accept_mail(
+        replace(mail, message_id="canonical", receipt_aliases=(mail.message_id,))
+    )
     assert _state(service, job_id)["mails"] == []
 
 

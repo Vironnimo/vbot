@@ -223,6 +223,7 @@ def make_adapter(
     *,
     require_sender_authentication: bool = True,
     mailbox: FakeMailbox | None = None,
+    folders: tuple[str, ...] = ("INBOX",),
     engine: FakeEngine | None = None,
     send_mail: MailSender | None = None,
     channel_id: str = _CHANNEL,
@@ -241,6 +242,7 @@ def make_adapter(
         email=EmailSettings.from_dict(
             {
                 **_SETTINGS.to_dict(),
+                "folders": list(folders),
                 "require_sender_authentication": require_sender_authentication,
             }
         ),
@@ -632,6 +634,71 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
     assert len(harness.engine.inbound) == 2
     # Back to the normal wait once the mail is taken.
     assert harness.clock.delays[-1] == email_module.POLL_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_inbox_aliases_share_a_cursor_and_receipts_on_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inbox = FakeFolder()
+    engine = FakeEngine()
+    anonymous = make_mail().replace(b"Message-ID:", b"X-Id:")
+    aliases = dict.fromkeys(("INBOX", "Inbox", "iNbOx"), inbox)
+
+    async def sync(*folders: str, during_poll: bool = False) -> None:
+        clock = Clock()
+        monkeypatch.setattr(email_module, "_sleep", clock.sleep)
+        adapter, _, _, _, _, _ = make_adapter(
+            tmp_path,
+            folders=folders,
+            mailbox=FakeMailbox(aliases, supports_idle=False),
+            engine=engine,
+        )
+        task = asyncio.create_task(adapter.start())
+        try:
+            await wait_until(lambda: len(clock.delays) == 1, timeout=2)
+            if during_poll:
+                inbox.add(anonymous)
+                await clock.tick()
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    await sync("iNbOx")
+    inbox.add(make_mail())
+    await sync("INBOX", "Inbox", during_poll=True)
+    await sync("Inbox", "INBOX")
+    assert [facts.message_id for facts, _, _ in engine.inbound] == [
+        "<m1@example.com>",
+        "<1.2.21b902efb003@mail.vbot.invalid>",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_old_inbox_cursors_replay_unreceipted_uids_only(harness: Harness) -> None:
+    # Before normalization, a fresh INBOX registration could skip pending UID 3,
+    # while UID 2 had already been admitted under an older spelling.
+    harness.state.database.write(
+        lambda connection: connection.execute(
+            "UPDATE channel_email_mailboxes SET folder = 'iNbOx' WHERE channel_id = ?", (_CHANNEL,)
+        )
+    )
+    harness.state.database.write(
+        lambda connection: connection.execute(
+            "INSERT INTO channel_email_mailboxes "
+            "(channel_id, folder, account, account_key, uid_validity, last_uid, updated_at) "
+            "SELECT channel_id, 'INBOX', account, account_key, uid_validity, 3, updated_at "
+            "FROM channel_email_mailboxes WHERE channel_id = ?",
+            (_CHANNEL,),
+        )
+    )
+    await harness.state.record_received(_CHANNEL, "<1.2.ff99d4d3027d@mail.vbot.invalid>")
+    harness.inbox.add(make_mail().replace(b"Message-ID:", b"X-Id:"))
+    await harness.deliver(make_mail())
+    await harness.clock.tick()
+    assert [facts.message_id for facts, _, _ in harness.engine.inbound] == ["<m1@example.com>"]
+    assert harness.state.email.watermark(_CHANNEL, "Inbox") == MailboxWatermark(_ACCOUNT, 1, 3)
 
 
 @pytest.mark.asyncio

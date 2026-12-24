@@ -13,10 +13,11 @@ import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import product
 from pathlib import Path
 
 from core.channels._access_state import _registered_self_user_id
-from core.channels.config import ChannelError, _normalize_channel_id
+from core.channels.config import ChannelError, _normalize_channel_id, canonical_email_folder
 from core.channels.mail import MailboxAccount
 from core.channels.storage import ChannelStorage
 from core.database import Database
@@ -24,6 +25,7 @@ from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
 # Recent mails kept per Channel for reply threading and own-mail recognition.
 EMAIL_MESSAGE_WINDOW = 4096
+_INBOX_NAMES = tuple("".join(chars) for chars in product(*zip("INBOX", "inbox", strict=True)))
 
 
 def bind_legacy_mailboxes(connection: sqlite3.Connection, data_root: Path) -> None:
@@ -76,7 +78,21 @@ class MailboxWatermark:
         assert self.account is not None
         # A restore can rewind this folder past several existing Cron receipts.
         # Keep their namespace for the lifetime of the adopted folder generation.
-        scope = folder if self.legacy_receipt else self.account.key + folder
+        prefix = "" if self.legacy_receipt else self.account.key
+        return self._receipt(channel_id, uid, prefix + canonical_email_folder(folder))
+
+    def inbox_receipt_aliases(self, channel_id: str, uid: int) -> tuple[str, ...]:
+        """Old spellings can survive in either receipt window even after a restore."""
+        assert self.account is not None
+        prefixes = ("", self.account.key) if self.legacy_receipt else (self.account.key,)
+        return tuple(
+            self._receipt(channel_id, uid, prefix + spelling)
+            for prefix in prefixes
+            for spelling in _INBOX_NAMES
+            if spelling != "INBOX" or prefix != prefixes[0]
+        )
+
+    def _receipt(self, channel_id: str, uid: int, scope: str) -> str:
         folder_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:12]
         return f"<{self.uid_validity}.{uid}.{folder_key}@{channel_id}.vbot.invalid>"
 
@@ -110,14 +126,28 @@ class EmailMailState:
     def database(self) -> Database:
         return self._database
 
-    def watermark(self, channel_id: str, folder: str) -> MailboxWatermark | None:
+    def watermark(
+        self,
+        channel_id: str,
+        folder: str,
+        *,
+        account: MailboxAccount | None = None,
+        uid_validity: int | None = None,
+    ) -> MailboxWatermark | None:
         normalized_id = _normalize_channel_id(channel_id)
+        folder = canonical_email_folder(folder)
+        # Older registrations could skip a backlog under a new spelling. Start at
+        # the earliest cursor for this account generation and let receipts dedupe.
         with self._database.read() as connection:
             row = connection.execute(
-                "SELECT account, account_key, uid_validity, last_uid, legacy_receipt "
+                "SELECT account, account_key, uid_validity, min(last_uid), max(legacy_receipt) "
                 "FROM channel_email_mailboxes "
-                "WHERE channel_id = ? AND folder = ?",
-                (normalized_id, folder),
+                "WHERE channel_id = ? AND "
+                "(folder = ? OR (? = 'INBOX' AND folder = 'INBOX' COLLATE NOCASE)) "
+                "GROUP BY account, account_key, uid_validity "
+                "ORDER BY (account_key = ? AND uid_validity = ?) DESC, "
+                "max(updated_at) DESC LIMIT 1",
+                (normalized_id, folder, folder, account.key if account else None, uid_validity),
             ).fetchone()
         if row is None:
             return None
@@ -128,11 +158,18 @@ class EmailMailState:
     def save_watermark(self, channel_id: str, folder: str, watermark: MailboxWatermark) -> None:
         """Record the folder's watermark; refused for an unregistered Channel."""
         normalized_id = _normalize_channel_id(channel_id)
+        folder = canonical_email_folder(folder)
         updated_at = utc_now_timestamp()
 
         def save(connection: sqlite3.Connection) -> None:
             _registered_self_user_id(connection, normalized_id)
             assert watermark.account is not None
+            if folder == "INBOX":
+                connection.execute(
+                    "DELETE FROM channel_email_mailboxes WHERE channel_id = ? "
+                    "AND folder = 'INBOX' COLLATE NOCASE AND folder != 'INBOX'",
+                    (normalized_id,),
+                )
             connection.execute(
                 "INSERT INTO channel_email_mailboxes "
                 "(channel_id, folder, account, account_key, uid_validity, last_uid, "

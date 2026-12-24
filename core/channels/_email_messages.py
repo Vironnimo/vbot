@@ -89,6 +89,7 @@ class ParsedMail:
         folder: str,
         received_at: str,
         mailbox_reference: MailboxReference | None,
+        receipt_aliases: tuple[str, ...] = (),
     ) -> InboundMail:
         return InboundMail(
             channel_id=channel_id,
@@ -105,6 +106,7 @@ class ParsedMail:
             text_cut=self.text_cut,
             sender_authserv_id=self.sender_authserv_id,
             mailbox_reference=mailbox_reference,
+            receipt_aliases=receipt_aliases,
             attachments=tuple(
                 MailAttachment(
                     filename=attachment.filename,
