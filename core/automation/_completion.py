@@ -9,7 +9,8 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from core.chat import ChatLoop, ChatMessage, ReplySurface, reply_surface_from_note
+from core.automation._cron_jobs import CronJobValidationError, CronServiceError
+from core.chat import ChatLoop, ChatMessage, ChatSessionError, ReplySurface, reply_surface_from_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, SubAgentMessage
 from core.runs import (
     SILENT_ANSWER,
@@ -29,6 +30,7 @@ from core.utils.logging import get_logger
 from core.utils.workers import finish_despite_cancel
 
 if TYPE_CHECKING:
+    from core.automation.cron import CronService
     from core.secrets.agent_secrets import AgentSecrets
     from core.sessions import ChatSession, ChatSessionManager
 
@@ -70,6 +72,28 @@ OwnedCompletionValidator = Callable[[SessionAddress, RunExecutionOwner], None]
 CompletionChangedCallback = Callable[[SessionAddress], None]
 
 
+def _schedule_options(
+    source: RunContinuationSource | None, *, delegated: bool = False
+) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    if source is None:
+        return options
+    if delegated or source.parent_source is not None or source.schedule_id is not None:
+        options["continuation_source"] = source
+    if source.schedule_id is not None:
+        options.update(
+            schedule_id=source.schedule_id,
+            notification_policy=source.notification_policy,
+            completion_activity=source.completion_activity,
+            contributes_to_agent_activity=False,
+        )
+        if source.schedule_scope is not None:
+            options["schedule_scope"] = source.schedule_scope
+        if source.run_overrides is not None and not source.run_overrides.is_empty:
+            options["run_overrides"] = source.run_overrides
+    return options
+
+
 @dataclass
 class _CompletionNotice:
     id: str
@@ -94,6 +118,7 @@ class _CompletionNotice:
     subagent_message: SubAgentMessage | None = None
     schedule_options: dict[str, Any] = field(default_factory=dict)
     expected_session_generation_id: str | None = None
+    restore_command_source: bool = False
     # Retain producer input until durable delivery. A relocated retry must
     # protect against its current scope, rather than reuse an earlier mask.
     original_body: str | None = None
@@ -130,12 +155,14 @@ class _CompletionDeliveryCoordinator:
         chat_loop: ChatLoop,
         run_manager: ChatRunManager,
         sessions: ChatSessionManager | None,
+        cron: Callable[[], CronService | None],
         secret_masker: Callable[[], SecretMasker] = lambda: EMPTY_MASKER,
         secrets: AgentSecrets | None = None,
     ) -> None:
         self._chat_loop = chat_loop
         self._run_manager = run_manager
         self._sessions = sessions
+        self._cron = cron
         self._secret_masker = secret_masker
         self._secrets = secrets
         self._buckets: dict[SessionAddress, _CompletionBucket] = {}
@@ -289,42 +316,31 @@ class _CompletionDeliveryCoordinator:
         ) or self._run_was_user_cancelled(origin_run_id)
         if suppress_run:
             self._suppress_origin(address, origin_run_id)
-        schedule_options: dict[str, Any] = {}
         source = continuation_source
         if source is None:
             with suppress(RunNotFoundError):
                 source = self._run_manager.get(origin_run_id).capture_continuation_source()
-        if source is not None:
-            has_parent_source = source.parent_source is not None
-            while source is not None and (
-                source.project_id,
-                source.agent_id,
-                source.session_id,
-            ) != (address.project_id, address.agent_id, address.session_id):
-                source = source.parent_source
-            if source is not None and (source.schedule_id is not None or has_parent_source):
-                schedule_options["continuation_source"] = source
-            if source is not None and source.schedule_id is not None:
-                schedule_options.update(
-                    {
-                        "schedule_id": source.schedule_id,
-                        "notification_policy": source.notification_policy,
-                        "completion_activity": source.completion_activity,
-                        "contributes_to_agent_activity": False,
-                    }
-                )
-                if source.schedule_scope is not None:
-                    schedule_options["schedule_scope"] = source.schedule_scope
-                if source.run_overrides is not None and not source.run_overrides.is_empty:
-                    schedule_options["run_overrides"] = source.run_overrides
+        delegated = source is not None and source.parent_source is not None
+        while source is not None and (
+            source.project_id,
+            source.agent_id,
+            source.session_id,
+        ) != (address.project_id, address.agent_id, address.session_id):
+            source = source.parent_source
         if expected_session_generation_id is None and source is not None:
             expected_session_generation_id = source.generation_id
         delivered = asyncio.get_running_loop().create_future()
         notice = _CompletionNotice(
             id=notice_id,
             origin_run_id=origin_run_id,
-            schedule_options=schedule_options,
+            schedule_options=_schedule_options(source, delegated=delegated),
             expected_session_generation_id=expected_session_generation_id,
+            restore_command_source=(
+                notice_id.startswith("command:")
+                and execution_owner is None
+                and expected_session_generation_id is not None
+                and (source is None or source.generation_id != expected_session_generation_id)
+            ),
             # Results carry command output and terminal screens: every path
             # into the Session (note, Run input, owned Run) takes this body.
             body=body if self._secrets is not None else self._secret_masker().mask(body),
@@ -511,13 +527,83 @@ class _CompletionDeliveryCoordinator:
                 self._confirm(notice)
         return message
 
+    async def _restore_command_source(
+        self, bucket: _CompletionBucket, first: _CompletionNotice, pending: list[_CompletionNotice]
+    ) -> None:
+        """Recover an evicted command origin before deciding whether or where to wake."""
+        from core.automation.auto_resume import restore_continuation_source
+
+        generation_id = first.expected_session_generation_id
+        assert generation_id is not None
+
+        def same_origin(notice: _CompletionNotice) -> bool:
+            return (
+                notice.origin_run_id == first.origin_run_id
+                and notice.expected_session_generation_id == generation_id
+            )
+
+        # A sibling may already be bound while we looked up another origin.
+        # Rebinding would give the same Schedule distinct delivery callbacks.
+        options = next(
+            (
+                n.schedule_options
+                for n in pending
+                if not n.restore_command_source
+                and n.execution_owner is None
+                and n.id.startswith("command:")
+                and same_origin(n)
+            ),
+            None,
+        )
+        if options is None and self._sessions is not None:
+            with suppress(ChatSessionError, CronServiceError):
+                source = await restore_continuation_source(
+                    self._sessions, self._cron(), bucket.address, generation_id, first.origin_run_id
+                )
+                # Older Schedules can still lack a configuration digest after
+                # binding. They cannot prove this command belongs to today's job.
+                self._check_command_source(source)
+                options = _schedule_options(source)
+
+        # Collect after the await: siblings may have arrived or been withdrawn.
+        notices = [
+            notice
+            for notice in bucket.notices.values()
+            if notice.restore_command_source and same_origin(notice)
+        ]
+        if options is None:
+            # A move can invalidate the address during lookup. Retry in the
+            # destination bucket before treating the origin as unverifiable.
+            if error := await self._follow_moved_sessions(bucket, notices):
+                raise error from None
+            for notice in self._still_pending(bucket, notices):
+                notice.suppress_run = True
+            self._changed(bucket.address)
+        else:
+            for notice in notices:
+                notice.schedule_options = options.copy()
+                notice.restore_command_source = False
+
+    def _check_command_source(self, source: RunContinuationSource | None) -> None:
+        """Check the original configuration again at admission, after Chat preflight."""
+        while source is not None:
+            if source.schedule_id is not None:
+                cron = self._cron()
+                if cron is None or not cron.can_retry_run(
+                    SessionAddress(source.project_id, source.agent_id, source.session_id),
+                    source.schedule_id,
+                    source.schedule_scope,
+                ):
+                    raise CronJobValidationError("The original Automation has changed.")
+            source = source.parent_source
+
     async def _deliver(
         self,
         address: SessionAddress,
         bucket: _CompletionBucket,
     ) -> None:
         admission_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-        surface_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
+        lookup_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
         try:
             while bucket.notices:
                 boundary_run = next(iter(bucket.notices.values())).boundary_run
@@ -573,10 +659,18 @@ class _CompletionDeliveryCoordinator:
                     await hold.wait()
                     continue
 
-                # A Schedule owns its destination. A Channel used elsewhere in
-                # this Session cannot take delivery of its background results.
                 first = pending[0]
                 try:
+                    # Live commands and checkpoints pin the original Run and
+                    # generation. Keep notices withdrawable during lookup, then
+                    # reconsider the boundary before grouping by source.
+                    unresolved = next((n for n in pending if n.restore_command_source), None)
+                    if unresolved is not None:
+                        await self._restore_command_source(bucket, unresolved, pending)
+                        lookup_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
+                        continue
+                    # A Schedule owns its destination. A Channel used elsewhere in
+                    # this Session cannot take delivery of its background results.
                     reply_surface = (
                         await self._latest_reply_surface(address)
                         if self._run_relay is not None
@@ -584,19 +678,18 @@ class _CompletionDeliveryCoordinator:
                         else None
                     )
                 except Exception:
-                    if surface_retry_delay == _COMPLETION_RETRY_INITIAL_SECONDS:
+                    if lookup_retry_delay == _COMPLETION_RETRY_INITIAL_SECONDS:
                         _LOGGER.warning(
-                            "Cannot read completion reply surface; retrying (agent=%s session=%s)",
+                            "Cannot read completion source or reply surface; retrying "
+                            "(agent=%s session=%s)",
                             address.agent_id,
                             address.session_id,
                             exc_info=True,
                         )
-                    await _sleep(surface_retry_delay)
-                    surface_retry_delay = min(
-                        surface_retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS
-                    )
+                    await _sleep(lookup_retry_delay)
+                    lookup_retry_delay = min(lookup_retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS)
                     continue
-                surface_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
+                lookup_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
                 # Reconsider the next source if the first notice was withdrawn
                 # during lookup, since it may have a different destination.
                 pending = self._still_pending(bucket, pending)
@@ -669,6 +762,17 @@ class _CompletionDeliveryCoordinator:
                             for notice in pending
                         ):
                             schedule_options = {}
+                        if (
+                            expected_generation is not None
+                            and continuation_source is not None
+                            and any(n.id.startswith("command:") for n in pending)
+                        ):
+                            schedule_options = dict(
+                                schedule_options,
+                                start_guard=partial(
+                                    self._check_command_source, continuation_source
+                                ),
+                            )
                         start = self._chat_loop.start_run(
                             address.agent_id,
                             message,

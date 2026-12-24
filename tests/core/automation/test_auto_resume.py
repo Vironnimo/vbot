@@ -31,6 +31,7 @@ from core.runs import (
     RunContinuationSource,
     RunExecutionOwner,
     RunKind,
+    RunNotFoundError,
 )
 from core.sessions import (
     SESSION_GOAL_META_KEY,
@@ -329,6 +330,8 @@ class _FakeChatLoop:
         project_id: str | None = None,
         **kw: Any,
     ) -> Run:
+        if guard := kw.get("start_guard"):
+            guard()
         self.calls.append(
             {
                 "agent_id": agent_id,
@@ -772,7 +775,181 @@ async def test_hold_completion_wakes_lets_recovered_command_join_resumed_run(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("origin", ["subagent", "system", "manual_cron"])
+@pytest.mark.parametrize("evicted", [False, True])
+async def test_command_wake_requires_the_original_automation_at_admission(
+    tmp_path: Path, evicted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions, completed_run_retention_limit=1)
+    loop = _FakeChatLoop(manager)
+    cron, _ = make_service(tmp_path)
+    runtime = SimpleNamespace(cron_service=cron)
+    service = TriggerService(loop, manager, runtime, sessions=sessions)  # type: ignore[arg-type]
+    try:
+        address = SessionAddress(None, "main", "report")
+        generation = _create_session(sessions, address)
+        job = await cron.create_job(
+            agent_id="main", prompt="Report", schedule_type="interval", interval_seconds=60
+        )
+        origin = await loop.start_run(
+            address.agent_id,
+            "Report",
+            session_id=address.session_id,
+            run_kind=RunKind.CRON,
+            schedule_id=job.id,
+            schedule_scope=job.approval_scope(),
+            expected_session_generation_id=generation,
+        )
+        await origin.wait()
+        if evicted:
+            other = await loop.start_run("main", "Other", session_id="other")
+            await other.wait()
+            with pytest.raises(RunNotFoundError):
+                manager.get(origin.id)
+        started: list[Run] = []
+        manager.add_run_started_callback(started.append)
+
+        def result(name: str) -> asyncio.Future[None]:
+            return service.submit_completion(
+                address,
+                notice_id=f"command:{name}",
+                origin_run_id=origin.id,
+                expected_session_generation_id=generation,
+                body=name,
+            )
+
+        if evicted:
+            # A second command finishes while the first recovers the shared origin.
+            lookup = sessions.continuation_source
+            siblings: list[asyncio.Future[None]] = []
+
+            async def recover(*args: Any) -> RunContinuationSource:
+                if not siblings:
+                    siblings.append(result("sibling result"))
+                return await lookup(*args)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(sessions, "continuation_source", recover)
+                await result("early result")
+                await asyncio.gather(*siblings)
+            [follow_up] = started
+            await follow_up.wait()
+            content = loop.calls[-1]["content"]
+            assert "early result" in content and "sibling result" in content
+            assert follow_up.schedule_id == job.id
+            assert follow_up.refuses_approvals and not follow_up.contributes_to_agent_activity
+            started.clear()
+
+        start = loop.start_run
+
+        async def change_in_preflight(*args: Any, **kwargs: Any) -> Run:
+            await cron.update_job(job.id, prompt="A different task")
+            return await start(*args, **kwargs)
+
+        loop.start_run = change_in_preflight  # type: ignore[method-assign]
+        await result("late result")
+        assert not started
+        notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
+        assert sum("late result" in (m.content or "") for m in notes) == 1
+    finally:
+        await service.aclose()
+        await manager.aclose()
+        await cron.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "origin", ["ordinary", "stopped", "missing", "legacy", "moved_automation", "no_scope"]
+)
+async def test_recovered_command_only_wakes_a_verified_origin(
+    tmp_path: Path, origin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    loop = _FakeChatLoop(manager)
+    cron, _ = make_service(tmp_path)
+    runtime = SimpleNamespace(cron_service=cron)
+    service = TriggerService(loop, manager, runtime, sessions=sessions)  # type: ignore[arg-type]
+    try:
+        original = SessionAddress(None, "main", "work")
+        moved = SessionAddress(None, "other" if origin == "moved_automation" else "main", "moved")
+        job = await cron.create_job(
+            agent_id="main", prompt="Report", schedule_type="interval", interval_seconds=60
+        )
+        if origin == "legacy":
+            _admit_and_finish(
+                sessions,
+                original,
+                run_id="older",
+                run_kind="cron",
+                schedule_id=job.id,
+                status="completed",
+                completion_reason=None,
+            )
+        automation = origin in ("moved_automation", "no_scope")
+        generation = _admit_and_finish(
+            sessions,
+            original,
+            run_id="work",
+            run_kind="cron" if automation else "system" if origin == "legacy" else "user",
+            schedule_id=job.id if automation else None,
+            schedule_scope=job.approval_scope() if origin == "moved_automation" else None,
+            status="cancelled" if origin == "stopped" else "completed",
+            completion_reason="user" if origin == "stopped" else None,
+        )
+        await sessions.move(original, moved)
+        _create_session(sessions, original)
+        # A transient failure while following a move must not lose sibling notices.
+        backoff = AsyncMock()
+        if origin == "ordinary":
+            monkeypatch.setattr("core.automation._completion._sleep", backoff)
+            lookup = sessions.generation_address
+            attempts = 0
+
+            def locate(generation_id: str) -> SessionAddress | None:
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise DatabaseUnavailableError("read failed")
+                return lookup(generation_id)
+
+            monkeypatch.setattr(sessions, "generation_address", locate)
+        await asyncio.gather(
+            *(
+                service.submit_completion(
+                    original,
+                    notice_id=f"command:{key}",
+                    origin_run_id="unknown" if origin == "missing" else "work",
+                    expected_session_generation_id=generation,
+                    body=f"command result {key}",
+                )
+                for key in ("one", "two")
+            )
+        )
+        assert not sessions.get(original).load_active()
+        if origin == "ordinary":
+            backoff.assert_awaited_once()
+            [call] = loop.calls
+            assert (call["agent_id"], call["session_id"]) == (moved.agent_id, moved.session_id)
+            assert call["expected_session_generation_id"] == generation
+            assert call.get("schedule_id") is None
+            assert (
+                "command result one" in call["content"] and "command result two" in call["content"]
+            )
+        else:
+            assert not loop.calls
+            notes = [m for m in sessions.get(moved).load_active() if m.role == "note"]
+            assert sum("command result" in (m.content or "") for m in notes) == 1
+    finally:
+        await service.aclose()
+        await manager.aclose()
+        await cron.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["subagent", "system", "manual_cron", "command"])
 async def test_restarted_work_continues_the_automation_without_another_fire(
     tmp_path: Path, origin: str
 ) -> None:
@@ -841,7 +1018,7 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
             assert candidate is not None and candidate.parent_source is not None
             assert candidate.parent_source.schedule_id == job.id
             assert service.can_retry_run(child, candidate)
-        else:
+        elif origin != "command":
             _admit_and_finish(
                 sessions,
                 parent,
@@ -857,6 +1034,14 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
         coordinator.set_cron_service(cron)
         coordinator.activate()
         await coordinator.wait_until_idle()
+        if origin == "command":
+            await service.submit_completion(
+                parent,
+                notice_id="command:recovered",
+                origin_run_id="fire",
+                expected_session_generation_id=parent_gen,
+                body="command result",
+            )
         [run] = resumed
         await run.wait()
         if origin == "subagent":
@@ -886,6 +1071,8 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
         assert run.completion_activity
         assert run.run_overrides == replace(settings, permission_rules=job.permission_rules)
         assert not run.contributes_to_agent_activity
+        if origin == "command":
+            assert run.refuses_approvals
         assert cron.get_job(job.id).last_run_id is None
         # A changed configuration must never silently re-authorize earlier work.
         await cron.update_job(job.id, prompt="A different task")
@@ -893,6 +1080,18 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
             assert not service.can_retry_run(child, candidate)
         with pytest.raises(CronJobValidationError):
             await restore_continuation_source(sessions, cron, parent, parent_gen, run.id)
+        if origin == "command":
+            await service.submit_completion(
+                parent,
+                notice_id="command:stale",
+                origin_run_id="fire",
+                expected_session_generation_id=parent_gen,
+                body="stale result",
+            )
+            assert resumed == [run]
+            assert any(
+                "stale result" in (m.content or "") for m in sessions.get(parent).load_active()
+            )
     finally:
         await coordinator.aclose()
         await cron.aclose()

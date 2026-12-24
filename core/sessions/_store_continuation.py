@@ -67,6 +67,21 @@ def steer(
     record(connection, run_key, str(state["generation_id"]), source)
 
 
+def ambiguous_origin(connection: sqlite3.Connection, session_key: int) -> bool:
+    """Older background turns could be marked user or system without a Schedule."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM sessions s WHERE s.session_key = ? AND ("
+            f"{_store_values._SUBAGENT_SQL} OR "
+            f"(({_store_values._AUTOMATION_SQL} OR EXISTS (SELECT 1 FROM session_review_forks f "
+            "WHERE f.session_key = s.session_key)) "
+            f"AND NOT {_store_values._HAS_PERSONAL_INPUT}))",
+            (session_key,),
+        ).fetchone()
+        is not None
+    )
+
+
 def read(
     connection: sqlite3.Connection,
     address: SessionAddress,
@@ -80,7 +95,7 @@ def read(
     if state["generation_id"] != generation_id:
         raise SessionNotFoundError("The Session was replaced.")
     run = connection.execute(
-        "SELECT r.run_key, n.schedule_id, "
+        "SELECT r.run_key, r.run_kind, r.status, r.completion_reason, n.schedule_id, "
         "(SELECT e.cron_approval_scope FROM entries e WHERE e.run_key = r.run_key "
         "AND e.cron_approval_scope IS NOT NULL LIMIT 1) AS approval_scope "
         "FROM runs r LEFT JOIN run_notifications n ON n.run_key = r.run_key "
@@ -89,6 +104,10 @@ def read(
     ).fetchone()
     if run is None:
         raise SessionNotFoundError("The original Run is no longer available.")
+    if run["status"] == "cancelled" and run["completion_reason"] == "user":
+        raise ChatSessionError("The user stopped the original Run.")
+    if run["run_kind"] in ("cron", "calendar") and not run["schedule_id"]:
+        raise ChatSessionError("The original Automation cannot be verified.")
     rows = connection.execute(
         "SELECT c.depth, c.generation_id, c.schedule_id, c.schedule_scope, "
         "c.model, c.thinking_effort, s.project_id, s.agent_id, "
@@ -98,8 +117,14 @@ def read(
         (run["run_key"],),
     ).fetchall()
     if not rows:
-        if state["subagent_parent_id"] or state["is_subagent"]:
+        if state["subagent_parent_id"] or state["is_subagent"] or run["run_kind"] == "subagent":
             raise ChatSessionError("The original delegation cannot be verified.")
+        if (
+            run["run_kind"] in ("user", "system")
+            and not run["schedule_id"]
+            and ambiguous_origin(connection, state["session_key"])
+        ):
+            raise ChatSessionError("The original Run source cannot be verified.")
         return RunContinuationSource(
             agent_id=address.agent_id,
             session_id=address.session_id,

@@ -6,7 +6,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_continuation, _store_values
+from core.sessions import _store_continuation
 from core.sessions._types import (
     BOOTSTRAP_WORK_ID_PREFIX,
     AutoResumeCandidate,
@@ -282,14 +282,7 @@ def retry_candidate(
         kind in ("user", "system")
         and row["source_key"] is None
         and not schedule_id
-        and connection.execute(
-            "SELECT 1 FROM sessions s WHERE s.session_key = ? AND ("
-            f"{_store_values._SUBAGENT_SQL} OR "
-            f"(({_store_values._AUTOMATION_SQL} OR EXISTS (SELECT 1 FROM session_review_forks f "
-            "WHERE f.session_key = s.session_key)) "
-            f"AND NOT {_store_values._HAS_PERSONAL_INPUT}))",
-            (session_key,),
-        ).fetchone()
+        and _store_continuation.ambiguous_origin(connection, session_key)
     ):
         return None
     # A Channel command or a later internal turn may carry a Channel
