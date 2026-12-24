@@ -362,22 +362,25 @@ class TaskBindingResolver:
         operation: Callable[[TaskAttempt], Awaitable[T]],
         *,
         bindings: tuple[TaskModelBinding, ...] | None = None,
+        validate_waiting: Callable[[TaskAttempt], object] | None = None,
     ) -> T:
         """Run one task against its configured chain, without nested HTTP retries.
 
         Every candidate keeps its own options and Usage. Cancellation, invalid
         input, refusals, ambiguous outcomes and sealed attempts never replay.
-        A settings snapshot applies for the whole operation.
+        A settings snapshot applies for the whole operation. An optional local
+        check rejects incompatible candidates even when a wait prevents sending.
         """
         if bindings is None:
             primary = await TASK_BINDING_WORKERS.run(self.binding_for, task_type)
             bindings = (primary, *getattr(primary, "fallbacks", ()))
         if len(bindings) == 1:
             resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, bindings[0])
-            if self._failures:
-                self._check_wait(self._route_key(bindings[0]))
             try:
-                result = await operation(TaskAttempt(*resolved))
+                single = TaskAttempt(*resolved)
+                if self._failures:
+                    self._check_wait(self._route_key(bindings[0]), single, validate_waiting)
+                result = await operation(single)
             except TaskCandidateMismatchError as exc:
                 raise exc.error from exc
             except TaskError as exc:
@@ -392,16 +395,17 @@ class TaskBindingResolver:
             if self._failures:
                 self._mark_recovered(self._route_key(bindings[0]), task_type, 0)
             return result
-        candidates, probe_only = self._candidates(bindings)
+        candidates, ready_count = self._candidates(bindings)
         last_failure: Exception | None = None
         last_skipped: Exception | None = None
         blocked = False
         provider_attempts = 0
         for index, (binding, key) in enumerate(candidates):
+            probe_only = index >= ready_count
             if probe_only and (last_failure is not None or blocked):
                 break
             incompatible = False
-            follows = not probe_only and index + 1 < len(candidates)
+            follows = index + 1 < ready_count
             speech = task_type in {"speech_to_text", "text_to_speech", "live_voice"}
             attempts = (2 if follows else 3) if speech else (3 if follows else 4)
             if self._failures.get(key, _RouteFailure()).pause:
@@ -417,14 +421,15 @@ class TaskBindingResolver:
                     # can also have learned of a longer wait while we yielded.
                     if number and _clock() >= deadline:
                         break
+                    candidate = TaskAttempt(*resolved)
                     try:
-                        self._check_wait(key)
+                        self._check_wait(key, candidate, validate_waiting)
                     except (ProviderRateLimitError, TaskError) as exc:
                         blocked = True
                         last_skipped = exc
                         incompatible = True
                         break
-                    attempt = TaskAttempt(*resolved)
+                    attempt = candidate
                     with caller_owns_retries():
                         result = await operation(attempt)
                     self._mark_recovered(key, task_type, index)
@@ -494,10 +499,17 @@ class TaskBindingResolver:
         while len(self._failures) > 128:
             self._failures.pop(next(iter(self._failures)))
 
-    def _check_wait(self, key: str) -> None:
+    def _check_wait(
+        self,
+        key: str,
+        attempt: TaskAttempt,
+        validate_waiting: Callable[[TaskAttempt], object] | None,
+    ) -> None:
         state = self._failures.get(key)
         if state is None or (wait := state.retry_at - _clock()) <= 0:
             return
+        if validate_waiting is not None:
+            validate_waiting(attempt)
         seconds = math.ceil(wait)
         unit = "second" if seconds == 1 else "seconds"
         error = ProviderRateLimitError(
@@ -541,26 +553,26 @@ class TaskBindingResolver:
 
     def _candidates(
         self, bindings: tuple[TaskModelBinding, ...]
-    ) -> tuple[list[tuple[TaskModelBinding, str]], bool]:
-        """Return eligible routes and whether only one may be probed."""
-        candidates = [(binding, self._route_key(binding)) for binding in bindings]
+    ) -> tuple[list[tuple[TaskModelBinding, str]], int]:
+        """Prefer ready routes, retaining one probe if none can handle this call."""
         failures = self._failures.copy()
         now = _clock()
-        ready = [
-            item
-            for item in candidates
-            if (state := failures.get(item[1])) is None
-            or max(state.probe_at, state.retry_at) <= now
-        ]
-        if ready:
-            return ready, False
+        ready = []
+        cooling = []
+        for binding in bindings:
+            key = self._route_key(binding)
+            state = failures.get(key)
+            if state is None or max(state.probe_at, state.retry_at) <= now:
+                ready.append((binding, key))
+            else:
+                cooling.append((binding, key))
         # A missing or incompatible route cannot take the one allowed probe.
         # Order every candidate so preflight and execution can skip such routes
         # and still encounter the shortest Provider wait first.
-        candidates.sort(
+        cooling.sort(
             key=lambda item: (max(now, failures[item[1]].retry_at), failures[item[1]].probe_at)
         )
-        return candidates, True
+        return ready + cooling, len(ready)
 
     def resolve(
         self, task_type: str, *, validate: Callable[[TaskAttempt], object] | None = None

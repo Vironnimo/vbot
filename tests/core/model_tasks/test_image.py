@@ -25,13 +25,15 @@ from core.model_tasks import (
     ImageService,
     ImageTooLargeError,
     ImageUnsupportedTargetError,
+    task_execution,
 )
 from core.model_tasks import artifacts as artifact_module
 from core.model_tasks import image as image_module
 from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
 from core.model_tasks.image_profile import ImageWire, build_image_profile
 from core.model_tasks.image_types import GeneratedImage, ImageGenerationResult
-from core.providers.errors import ProviderError, ProviderOutcomeUnknownError
+from core.model_tasks.model_tasks import TaskModelBinding
+from core.providers.errors import ProviderError, ProviderOutcomeUnknownError, ProviderRateLimitError
 from core.utils import ids
 from core.utils.errors import ConfigError
 from core.utils.workers import BoundedWorkerPool
@@ -569,6 +571,73 @@ async def test_generate_applies_call_choices_over_settings(
         await service.generate("a cat", call_options=call_options)
 
     assert (client.options, client.prompt) == (wire_options, "a cat")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [False, True], ids=["aspect-ratio", "source-image"])
+async def test_generation_probes_a_cooling_route_when_the_ready_fallback_cannot_do_the_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: bool
+) -> None:
+    now = 0
+    monkeypatch.setattr(task_execution, "_clock", lambda: now)
+    primary = _RoutingModelTasks(
+        _image_model({"aspect_ratio": {"type": "enum", "values": ("1:1", "16:9")}})
+    )
+    limited = _image_model({})
+    limited.capabilities.input_modalities = ("text",)
+    binding = TaskModelBinding(
+        TASK_IMAGE_GENERATION,
+        "openrouter/alpha::api-key",
+        fallbacks=(TaskModelBinding(TASK_IMAGE_GENERATION, "openrouter/beta::api-key"),),
+    )
+    monkeypatch.setattr(primary, "binding_for", lambda _: binding)
+    profile = primary.image_profile
+    monkeypatch.setattr(
+        primary,
+        "image_profile",
+        lambda ref: (
+            profile(ref) if ref.model_id == "alpha" else build_image_profile(limited, "openrouter")
+        ),
+    )
+    service = ImageService(primary, cast(Any, object()))
+    client = _RecordingImageClient()
+    generate = client.generate
+    calls = []
+
+    async def respond(prompt: str, **kwargs: Any) -> ImageGenerationResult:
+        calls.append(prompt)
+        if len(calls) == 1:
+            error = ProviderRateLimitError("busy")
+            error.retry_after = 60
+            raise error
+        return await generate(prompt, **kwargs)
+
+    monkeypatch.setattr(client, "generate", respond)
+    path = tmp_path / "photo.png"
+    path.write_bytes(_PNG_3X2)
+    request: dict[str, Any] = (
+        {"source_paths": [path]} if source else {"call_options": {"aspect_ratio": "16:9"}}
+    )
+    with patch(
+        "core.model_tasks.image_providers.ProviderImageClient.from_runtime", return_value=client
+    ):
+        with pytest.raises(ImageExecutionError) as failed:
+            await service.generate("initial", **request)
+        assert failed.value.attempts_made == 1
+        now = 1
+        with pytest.raises(ImageExecutionError) as blocked:
+            await service.generate("blocked", **request)
+        assert blocked.value.attempts_made == 0
+        assert isinstance(blocked.value.__cause__, ProviderRateLimitError)
+        assert blocked.value.__cause__.retry_after == 59
+        await service.generate("simple")
+        now = 60
+        await service.generate("probe", **request)
+    assert calls == ["initial", "simple", "probe"]
+    if source:
+        assert client.input_images[0].data == _PNG_3X2
+    else:
+        assert client.options == {"aspect_ratio": "16:9"}
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,8 @@ A Session Video attempt seals when the Provider accepts its job. A definitive te
 
 A failed route cools down for 15 minutes, doubling to one hour after further failures, with a two-attempt probe after expiry. Success clears it even when the route ran alone while fallbacks were disabled. Route identity includes task, target/Connection/Account and options. State is process-local and bounded. If all routes cool down, one probe uses the first suitable route due back among those whose explicit Provider wait has elapsed. A failed preflight or an incompatible per-call choice does not consume this probe. A Provider wait applies across requests, even while a retry sleeps. If every route is still blocked, execution reports the shortest remaining wait with zero attempts. Preflight can still describe the target. Selection never rewrites Settings. TTS seals an attempt before delivering its first non-empty audio chunk; a Live call seals after its wire opens. Video/Music/image ambiguous-outcome errors retain their existing no-resubmission boundary. Decision items fall back independently using the call's snapshotted native profiles/options, never replaying completed siblings.
 
+Ready candidates that all fail local resolution or reject the requested choices do not rule out the single cooldown probe. A real execution failure on a ready route does. Image generation also checks source-image and option compatibility locally before reporting a blocked route's wait, without opening files or sending a request.
+
 ## Agent-facing text
 
 | Text | Reason |

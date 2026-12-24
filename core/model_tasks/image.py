@@ -353,8 +353,8 @@ class ImageService:
         if not normalized_prompt:
             raise ImageConfigurationError("Prompt must not be empty")
 
-        async def execute(attempt: TaskAttempt) -> ImageGenerationResult:
-            _binding, options, target_ref = attempt.binding, attempt.options, attempt.target
+        def prepare(attempt: TaskAttempt) -> tuple[ImageProfile, JsonObject]:
+            options, target_ref = attempt.options, attempt.target
 
             try:
                 if target_ref.kind == "local":
@@ -383,10 +383,13 @@ class ImageService:
                     wire_options = profile.wire_options(call_options or {}, options)
                 except ImageCallOptionError as exc:
                     raise ImageOptionError(str(exc)) from exc
-                merged_options = {**options, **profile.fixed_options, **wire_options}
+                return profile, {**options, **profile.fixed_options, **wire_options}
             except (ImageUnsupportedTargetError, ImageTooLargeError, ImageOptionError) as exc:
                 raise TaskCandidateMismatchError(exc) from exc
 
+        async def execute(attempt: TaskAttempt) -> ImageGenerationResult:
+            target_ref = attempt.target
+            profile, merged_options = prepare(attempt)
             input_images = await load_image_inputs_async(
                 source_paths or (),
                 max_size_bytes=self._max_input_bytes,
@@ -459,7 +462,9 @@ class ImageService:
                 )
                 raise ImageExecutionError(safe_error) from exc
 
-        return await self._resolver.execute(TASK_IMAGE_GENERATION, execute)
+        return await self._resolver.execute(
+            TASK_IMAGE_GENERATION, execute, validate_waiting=prepare
+        )
 
     async def analyze(
         self,
