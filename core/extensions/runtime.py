@@ -239,6 +239,14 @@ class ExtensionRuntime:
                 "Archiving owner-managed Sessions of removed Extensions failed", exc_info=True
             )
 
+    async def quiesce(self) -> None:
+        """Stop mutations and owned work, keeping registrations live for draining Runs."""
+        self._closing = True
+        async with self._mutation_lock:
+            registry = self._get_registry()
+            if registry is not None:
+                await self._finish_mutation(registry.quiesce_all(), name="quiesce")
+
     async def aclose(self) -> None:
         """Reject new mutations and drain the admitted one before shutdown."""
         self._closing = True

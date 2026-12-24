@@ -114,7 +114,7 @@ Explicit reload and Settings mutations that reload, enable or disable Extensions
 
 While the runtime is closing, reload and enable/disable changes, like a lookup of an unbound owner host, raise `ExtensionUnavailableError`, an expected `VBotError`: RPC reports it as `domain_error`, and `GET /api/extension-runs/{token}/events` answers 404 for it like an unknown token, instead of an internal error.
 
-Once admitted, reload, live disable, and startup finish their structural work before propagating caller cancellation; cancellation while waiting for admission makes no changes. A later mutation failure is logged with its operation and traceback before caller cancellation propagates. Async Runtime shutdown closes Extension mutation admission and drains the admitted operation under the same lock before shutting down the final registry and clearing service references.
+Once admitted, reload, live disable, and startup finish their structural work before propagating caller cancellation; cancellation while waiting for admission makes no changes. A later mutation failure is logged with its operation and traceback before caller cancellation propagates. Async Runtime shutdown closes Extension mutation admission and drains the admitted operation under the same lock and quiesces the final registry. Its registrations, integrations and host services stay live until active Runs finish cancellation. Only then does Runtime shut down that registry and clear service references.
 
 Reload and live disable read their persisted Settings on a bounded worker and pass
 that snapshot into Recall recovery/rebuild; live backend and registry changes stay

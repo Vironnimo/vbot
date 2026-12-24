@@ -478,6 +478,7 @@ class Run:
         self.error: BaseException | None = None
         self.cancel_requested = False
         self.cancel_reason: str | None = None
+        self.approval_pending_at_cancel: bool | None = None
         # Who asked for the cancel, for the terminal log line only.
         self.cancel_initiator: str | None = None
         self._next_sequence = 1
@@ -768,6 +769,11 @@ class Run:
             return
         self.cancel_reason = reason
         self.cancel_initiator = initiator
+        # Cancelling the executor retires its waiters before terminal persistence.
+        # A shutdown must remember even one unanswered sibling request.
+        self.approval_pending_at_cancel = any(
+            not future.done() for future, _ in self._approval_ids.values()
+        )
         self.cancel_requested = True
         self._approvals_changed.set()
         # A Run cancel subsumes every still-active per-call cancel. Fire those

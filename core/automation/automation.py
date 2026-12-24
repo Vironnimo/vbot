@@ -247,6 +247,10 @@ class TriggerService:
         """Commit ready results and return their Note for the next Model request."""
         return await self._completion_delivery.deliver_to_request(run, session)
 
+    async def stop_completion_workers(self) -> None:
+        """Stop follow-up Runs but keep accepting results for the shutdown flush."""
+        await self._completion_delivery.stop_workers()
+
     async def aclose(self) -> None:
         """Stop and drain automatic background-completion delivery."""
         await self._completion_delivery.aclose()

@@ -141,6 +141,7 @@ class _CompletionDeliveryCoordinator:
         self._buckets: dict[SessionAddress, _CompletionBucket] = {}
         self._suppressed_origins: dict[SessionAddress, list[str]] = {}
         self._run_relay: Callable[[Run, ReplySurface], Awaitable[None]] | None = None
+        self._stopping = False
         self._closed = False
         self._owned_run_starter: Callable[..., Awaitable[Run]] | None = None
         self._owned_completion_validator: OwnedCompletionValidator | None = None
@@ -371,7 +372,7 @@ class _CompletionDeliveryCoordinator:
         return True
 
     def _start_delivery(self, bucket: _CompletionBucket) -> None:
-        if not self._closed and (bucket.delivery_task is None or bucket.delivery_task.done()):
+        if not self._stopping and (bucket.delivery_task is None or bucket.delivery_task.done()):
             bucket.delivery_task = asyncio.create_task(
                 self._deliver(bucket.address, bucket),
                 name=f"completion-delivery:{bucket.address.agent_id}",
@@ -431,7 +432,7 @@ class _CompletionDeliveryCoordinator:
 
     async def deliver_to_request(self, run: Run, session: ChatSession) -> ChatMessage | None:
         """Persist ready results for the next request of their active boundary Run."""
-        if self._closed:
+        if self._stopping:
             return None
         address = SessionAddress(
             project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
@@ -469,7 +470,7 @@ class _CompletionDeliveryCoordinator:
             ):
                 raise error
             remaining = self._still_pending(bucket, pending)
-            if self._closed or any(notice.suppress_run for notice in remaining):
+            if self._stopping or any(notice.suppress_run for notice in remaining):
                 _claim(pending, False)
                 return None
             _claim([notice for notice in pending if notice not in remaining], False)
@@ -631,7 +632,7 @@ class _CompletionDeliveryCoordinator:
                     ):
                         raise error
                     _claim(pending, False)
-                    if self._closed:
+                    if self._stopping:
                         return
                     pending = self._reject_inadmissible_owned(
                         address, bucket, self._still_pending(bucket, pending)
@@ -808,7 +809,7 @@ class _CompletionDeliveryCoordinator:
                     self._changed(address)
                     await self._persist_without_run(address, bucket, undelivered)
         except BaseException as error:
-            closing = self._closed and isinstance(error, asyncio.CancelledError)
+            closing = self._stopping and isinstance(error, asyncio.CancelledError)
             if not closing:
                 # Closing settles the remaining notices itself (see ``aclose``).
                 self._fail(bucket, list(bucket.notices.values()), error)
@@ -1224,17 +1225,9 @@ class _CompletionDeliveryCoordinator:
         if len(origins) > _SUPPRESSED_ORIGIN_LIMIT:
             del origins[: len(origins) - _SUPPRESSED_ORIGIN_LIMIT]
 
-    async def aclose(self) -> None:
-        """Stop delivery workers and settle every producer-facing Future.
-
-        Results still pending are persisted as a System Reminder, the durable
-        fallback used when a follow-up Run cannot start, so they survive a
-        restart. Owned results are withdrawn instead: their owner closed first.
-        Sessions must still be open.
-        """
-        if self._closed:
-            return
-        self._closed = True
+    async def stop_workers(self) -> None:
+        """Keep late results pending for aclose while Runtime drains Runs and commands."""
+        self._stopping = True
         for event in self._held_wakes.values():
             event.set()
         self._held_wakes.clear()
@@ -1247,6 +1240,19 @@ class _CompletionDeliveryCoordinator:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def aclose(self) -> None:
+        """Stop delivery workers and settle every producer-facing Future.
+
+        Results still pending are persisted as a System Reminder, the durable
+        fallback used when a follow-up Run cannot start, so they survive a
+        restart. Owned results are withdrawn instead: their owner closed first.
+        Sessions must still be open.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        await self.stop_workers()
         while self._buckets:
             address, bucket = next(iter(self._buckets.items()))
             pending = [

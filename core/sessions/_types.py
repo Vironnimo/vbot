@@ -165,6 +165,7 @@ class SessionRunCompletion:
     contributes_to_activity: bool = True
     notification_policy: str | None = None
     cancelled_by_user: bool = False
+    approval_pending_at_cancel: bool | None = None
 
 
 BOOTSTRAP_WORK_ID_PREFIX = "boot_work"

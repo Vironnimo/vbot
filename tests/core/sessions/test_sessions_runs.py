@@ -616,6 +616,44 @@ async def test_restart_reports_and_keeps_the_approval_a_run_waited_for(manager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("all_answered", [False, True])
+async def test_shutdown_checks_all_live_approvals_before_cancelling_waiters(manager, all_answered):
+    session = manager.create("coder")
+    runs = ChatRunManager(persistence=manager)
+    both_pending = asyncio.Event()
+
+    def observed(snapshot):
+        if len(snapshot["requests"]) == 2:
+            both_pending.set()
+
+    runs.add_approvals_changed_callback(observed)
+
+    async def execute(run):
+        await session.for_run(run.id).append_async(ChatMessage.user("continue"))
+        async with asyncio.TaskGroup() as group:
+            for key in ("first", "second"):
+                request = {"tool_name": "bash", "tool_call_id": key}
+                group.create_task(runs.request_approval(run, request, [key], [key]))
+            await asyncio.Event().wait()
+
+    try:
+        run = await runs.start(session.address, execute)
+        await both_pending.wait()
+        first, second = runs.approvals_snapshot()["requests"]
+        # The most recent request is the only one in the crash recovery record.
+        assert runs.resolve_approval(second["id"], "allow")
+        if all_answered:
+            assert runs.resolve_approval(first["id"], "allow")
+    finally:
+        await runs.aclose()
+
+    assert run.cancel_reason == "shutdown"
+    assert runs.approvals_snapshot()["requests"] == []
+    snapshot = manager.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+    assert [c.run_id for c in snapshot.candidates] == ([run.id] if all_answered else [])
+
+
+@pytest.mark.asyncio
 async def test_run_summary_lists_the_accesses_a_run_refused_without_asking(manager, monkeypatch):
     from core.sessions import _store_runs
 
