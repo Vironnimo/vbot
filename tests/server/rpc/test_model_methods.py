@@ -1178,9 +1178,13 @@ async def test_model_favorites_change_one_id_at_a_time_and_reach_other_windows(
     await rpc_result(state, "model.set_favorite", model="openai/gpt", favorite=True)
     added = await rpc_result(state, "model.set_favorite", model=" retired/model ", favorite=True)
     assert added == {"models": ["openai/gpt", "retired/model"]}
-    assert resource_changes(state, "model_favorites")
-    repeated = await rpc_result(state, "model.set_favorite", model="openai/gpt", favorite=True)
-    assert repeated == added
+    assert len(resource_changes(state, "model_favorites")) == 2
+    revision = state.runtime.storage.settings_revision
+    for model, favorite in (("openai/gpt", True), ("absent/model", False)):
+        repeated = await rpc_result(state, "model.set_favorite", model=model, favorite=favorite)
+        assert repeated == added
+    assert state.runtime.storage.settings_revision == revision
+    assert len(resource_changes(state, "model_favorites")) == 2
     assert await rpc_result(state, "model.favorites") == added
 
     removed = await rpc_result(state, "model.set_favorite", model="openai/gpt", favorite=False)
@@ -1188,6 +1192,7 @@ async def test_model_favorites_change_one_id_at_a_time_and_reach_other_windows(
     assert await rpc_result(state, "model.favorites") == removed
     cleared = await rpc_result(state, "model.set_favorite", model="retired/model", favorite=False)
     assert cleared == {"models": []}
+    assert len(resource_changes(state, "model_favorites")) == 4
     assert "model_favorites" not in state.runtime.storage.load_settings()
 
     # A change through the Settings paths reaches open windows just the same.

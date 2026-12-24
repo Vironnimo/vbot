@@ -692,12 +692,13 @@ async def _set_model_favorite(state: Any, params: JsonObject) -> JsonObject:
     if not isinstance(favorite, bool):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.favorite must be a boolean")
     try:
-        favorites = await _MODEL_READ_WORKERS.run(
+        favorites, changed = await _MODEL_READ_WORKERS.run(
             state.runtime.storage.set_model_favorite, model, favorite
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    publish_resource_changed(state, RESOURCE_KIND_MODEL_FAVORITES)
+    if changed:
+        publish_resource_changed(state, RESOURCE_KIND_MODEL_FAVORITES)
     return {"models": favorites}
 
 

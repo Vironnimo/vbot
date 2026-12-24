@@ -578,23 +578,24 @@ class StorageManager:
 
         return normalize_model_favorites(self._settings_section("model_favorites"))
 
-    def set_model_favorite(self, model: str, favorite: bool) -> list[str]:
-        """Add or remove one favorite Model id and return the resulting ids."""
+    def set_model_favorite(self, model: str, favorite: bool) -> tuple[list[str], bool]:
+        """Return the resulting favorite ids and whether the selection changed."""
 
-        def apply(settings: dict[str, Any]) -> list[str]:
+        with document_change(self.settings_path), self._settings_lock:
+            settings = self._load_settings_for_update()
             favorites = normalize_model_favorites(settings.get("model_favorites"))
+            if (model in favorites) == favorite:
+                return favorites, False
             if favorite:
-                if model not in favorites:
-                    favorites.append(model)
-            elif model in favorites:
+                favorites.append(model)
+            else:
                 favorites.remove(model)
             if favorites:
                 settings["model_favorites"] = favorites
             else:
                 settings.pop("model_favorites", None)
-            return favorites
-
-        return self.update_settings(apply)
+            self.save_settings(settings)
+            return favorites, True
 
     def load_subagent_settings(self) -> dict[str, int]:
         """Return normalized persisted Sub-Agent settings."""
