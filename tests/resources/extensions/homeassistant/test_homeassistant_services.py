@@ -539,7 +539,7 @@ async def test_call_service_names_candidates_instead_of_acting_on_a_name(
     ("requested", "state", "service", "changed"),
     [
         ({}, "on", "turn_on", False),
-        ({"brightness_pct": 60}, "on", "turn_on", False),
+        ({"brightness_pct": 50}, "on", "turn_on", False),
         ({}, "off", "turn_off", False),
         ({}, "unavailable", "turn_off", False),
         ({}, "unknown", "turn_off", False),
@@ -587,9 +587,78 @@ async def test_call_service_reports_observed_target_state(
     if requested:
         assert "brightness=128" in data["content"]
         assert "50.2%" in data["content"]
-        assert "60%" not in data["content"]
     else:
         assert "brightness" not in data["content"]
+
+
+_WHITE = {
+    "brightness": 128,
+    "color_temp_kelvin": 3000,
+    "rgb_color": [255, 167, 87],
+    "hs_color": [28.6, 65.9],
+    "effect": None,
+}
+_RED = {
+    "brightness": 128,
+    "color_temp_kelvin": None,
+    "rgb_color": [255, 41, 20],
+    "hs_color": [5.1, 92.2],
+}
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    ("requested", "reported", "unreported"),
+    [
+        # A light that still answers with its white values from before the color command
+        ({"rgb_color": [255, 40, 20]}, _WHITE, ["rgb_color"]),
+        ({"hs_color": [5, 92], "brightness_pct": 50}, _WHITE, ["hs_color"]),
+        ({"color_name": "red"}, _WHITE, ["color_name"]),
+        ({"color_temp_kelvin": 4000}, _RED, ["color_temp_kelvin"]),
+        ({"brightness_pct": 90, "effect": "Candle"}, _WHITE, ["brightness_pct", "effect"]),
+        # Reached values, with the rounding devices apply
+        ({"rgb_color": [255, 40, 20]}, _RED, []),
+        ({"rgb_color": [128, 20, 10]}, _RED, []),
+        ({"hs_color": [359, 93]}, {"hs_color": [2.0, 91.0]}, []),
+        ({"color_name": "Dark Orange"}, {"rgb_color": [255, 141, 2]}, []),
+        ({"color_temp_kelvin": 3030, "effect": "none"}, _WHITE, []),
+        # Fields without a comparable attribute never count as a difference
+        ({"transition": 2, "color_name": "homeassistant"}, _WHITE, []),
+        ({"rgb_color": [255, 40, 20]}, {"rgb_color": None}, []),
+    ],
+)
+async def test_call_service_separates_values_not_reported_yet_from_unchanged(
+    requested: dict[str, Any], reported: dict[str, Any], unreported: list[str], changed: bool
+) -> None:
+    current = {**_KITCHEN, "attributes": {**_KITCHEN["attributes"], **reported}}
+    respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(
+        return_value=httpx.Response(200, json=[current] if changed else [])
+    )
+    if not changed:
+        respx.get(f"{HASS_URL}/api/states/light.kitchen").mock(
+            return_value=httpx.Response(200, json=current)
+        )
+
+    data = assert_success_envelope(
+        await dispatch(
+            tools_with_token(),
+            HA_CALL_SERVICE_NAME,
+            {
+                "domain": "light",
+                "service": "turn_on",
+                "entity_id": "light.kitchen",
+                "data": requested,
+            },
+        )
+    )
+
+    assert data["changed"] == int(changed)
+    assert data.get("unconfirmed", []) == (["light.kitchen"] if unreported else [])
+    assert ("[unchanged]" in data["content"]) is (not changed and not unreported)
+    if unreported:
+        assert ", ".join(unreported) in data["note"]
 
 
 @respx.mock

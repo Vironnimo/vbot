@@ -52,6 +52,7 @@ from ._listing import (
     states,
     valid_state,
 )
+from ._requested import unreported_fields
 from ._wakeword import WakewordCommands
 
 # ---------------------------------------------------------------------------
@@ -63,6 +64,7 @@ _DEFAULT_HASS_URL = "http://homeassistant.local:8123"
 # Unchanged service targets whose current state a service result reports.
 _TARGET_CHECK_LIMIT = 10
 _RESPONSE_CHARACTERS = 16000
+_UNKNOWN_STATES = ("unavailable", "unknown")
 
 # Values that could be a mistyped name, worth looking up for candidates.
 _NAME_LIKE_RE = re.compile(r"^[\w .'()-]+$")
@@ -663,7 +665,18 @@ async def _handle_call_service(
     changed = list({entry["entity_id"]: entry for entry in reported}.values())
     changed_ids = {entry["entity_id"] for entry in changed}
     attributes = tuple(key for key in data if isinstance(key, str))
-    lines = [entity_line(entry, attributes) for entry in changed]
+    # Entities that answered with values from before the call: accepted, not reported yet.
+    pending: dict[str, list[str]] = {}
+
+    def observed_line(entry: dict[str, Any], *, unchanged: bool) -> str:
+        line = entity_line(entry, attributes)
+        fields = [] if entry["state"] in _UNKNOWN_STATES else unreported_fields(entry, data)
+        if fields:
+            pending[entry["entity_id"]] = fields
+            return f"{line} [requested {', '.join(fields)} not reported yet]"
+        return f"{line} [unchanged]" if unchanged else line
+
+    lines = [observed_line(entry, unchanged=False) for entry in changed]
     observed = list(changed)
     missing: list[str] = []
     unchecked = [entity for entity in entities if entity not in changed_ids]
@@ -676,8 +689,8 @@ async def _handle_call_service(
             else:
                 unverified[entity] = _state_read_failure(check_failure)
         elif valid_state(current, entity):
-            observed.append({**current, "entity_id": entity})
-            lines.append(f"{entity_line(current, attributes)} [unchanged]")
+            observed.append(current)
+            lines.append(observed_line(current, unchanged=True))
         else:
             unverified[entity] = "state read returned no valid entity state"
     for entity in unchecked[_TARGET_CHECK_LIMIT:]:
@@ -709,22 +722,31 @@ async def _handle_call_service(
             f"Could not find {', '.join(missing)} after {effect}. "
             f"Find the id with {HA_LIST_ENTITIES_NAME} {listing}."
         )
-    elif not changed and not unverified:
+    elif not changed and not unverified and not pending:
         result["note"] = "Home Assistant reported no entity state changes."
     for entry in observed:
-        if entry.get("state") in ("unavailable", "unknown"):
+        if entry.get("state") in _UNKNOWN_STATES:
             unverified[entry["entity_id"]] = f"state is {entry['state']}"
-    unconfirmed = list(unverified)
-    if unconfirmed:
-        result["unconfirmed"] = unconfirmed
+    if unverified or pending:
+        result["unconfirmed"] = [*unverified, *pending]
+    if unverified:
         lines.extend(f"{entity}: [unconfirmed: {reason}]" for entity, reason in unverified.items())
         note = (
             f"Home Assistant accepted {effect}, but the requested outcome is not confirmed "
-            f"for {', '.join(unconfirmed)}. "
-            f"{_check_call(unconfirmed)} before reporting success or "
+            f"for {', '.join(unverified)}. "
+            f"{_check_call(list(unverified))} before reporting success or "
             "repeating the service."
         )
         result["note"] = f"{result['note']} {note}" if missing else note
+    if pending:
+        fields = ", ".join(dict.fromkeys(field for names in pending.values() for field in names))
+        note = (
+            f"Home Assistant accepted {effect}, but {', '.join(pending)} still reports other "
+            f"values than requested for {fields}. Many devices report a new value only at their "
+            "next poll, so this does not mean that the call failed. Do not repeat it: tell the "
+            "user what was sent and that the device has not confirmed it yet."
+        )
+        result["note"] = f"{result['note']} {note}" if "note" in result else note
     result.update(response_fields)
     if response_problem == "missing":
         result["response_note"] = (
