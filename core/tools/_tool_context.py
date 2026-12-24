@@ -87,7 +87,7 @@ def _path_argument(path: str | Path, *, windows: bool) -> str | Path:
 
 
 class ToolApprovalCancelledError(Exception):
-    """Only this Tool's pending approval was cancelled by the user."""
+    """The user cancelled this Tool call while it waited, before it did anything."""
 
 
 class ToolSecretCommitError(Exception):
@@ -206,7 +206,9 @@ ToolApprovalHook = Callable[
     Awaitable[ApprovalAnswer],
 ]
 ToolApprovalRefreshHook = Callable[[bool], Awaitable[tuple[PermissionBoundary, JsonObject]]]
-ToolApprovalWaitHook = Callable[[Awaitable[ApprovalAnswer]], Awaitable[ApprovalAnswer]]
+ToolApprovalWaitHook = Callable[[Awaitable[Any]], Awaitable[Any]]
+# Given a Tool, how to wait for its unfinished earlier calls; None when there are none.
+ToolEarlierCallsHook = Callable[[str], Callable[[], Awaitable[object]] | None]
 
 
 # (skill_name, wrapped_content, loaded_package) -> newly_activated. The content
@@ -364,6 +366,9 @@ class ToolContext:
     # decide whether it is safe to release early for a pending Steer.
     background_registration_hook: Callable[[Callable[[], bool]], None] | None = None
     _background_wait_hook: Callable[[ToolBackgroundCallback], None] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    earlier_calls_hook: ToolEarlierCallsHook | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
     note_hook: ToolNoteHook | None = None
@@ -529,9 +534,37 @@ class ToolContext:
         invocation, display_cwd = self._approval_invocation(arguments, cwd)
         object.__setattr__(self, "approval_requested", True)
         object.__setattr__(self, "_approval_waited", True)
-        waiting = asyncio.ensure_future(
+        allowed = await self._wait_without_slot(
             self.approval_hook(self, reason, requirements, arguments, display_cwd)
         )
+        if not allowed and not self.is_cancelled() and not is_unattended_run_kind(self.run_kind):
+            object.__setattr__(self, "approval_rejected", True)
+        if allowed is True and all(
+            requirement.computer_id == self.permission_access.computer_id
+            for requirement in requirements
+        ):
+            self._approved_invocations.add(invocation)
+        return bool(allowed) and not self.is_cancelled()
+
+    def unfinished_earlier_calls(self, tool_name: str) -> Callable[[], Awaitable[None]] | None:
+        """Return how to wait for this Assistant response's earlier *tool_name* calls.
+
+        ``None`` when every such call has finished. The wait ends once each has
+        finished, moved to the background or was cancelled, and at once when
+        this call or its Run is cancelled. It holds no execution slot.
+        """
+        wait = self.earlier_calls_hook(tool_name) if self.earlier_calls_hook else None
+        if wait is None:
+            return None
+
+        async def finish() -> None:
+            await self._wait_without_slot(wait())
+
+        return finish
+
+    async def _wait_without_slot[T](self, pending: Awaitable[T]) -> T:
+        """Wait without an execution slot until *pending* settles or this call is cancelled."""
+        waiting = asyncio.ensure_future(pending)
         # The wrapper includes slot reacquisition; stopping the Tool must also
         # interrupt that wait after the approval Future has already settled.
         finishing = (
@@ -548,7 +581,7 @@ class ToolContext:
 
         self.on_cancel(cancel_wait)
         try:
-            allowed = await finishing
+            result = await finishing
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if (
@@ -564,14 +597,7 @@ class ToolContext:
             raise asyncio.CancelledError
         if self.was_cancelled_by_user():
             raise ToolApprovalCancelledError
-        if not allowed and not self.is_cancelled() and not is_unattended_run_kind(self.run_kind):
-            object.__setattr__(self, "approval_rejected", True)
-        if allowed is True and all(
-            requirement.computer_id == self.permission_access.computer_id
-            for requirement in requirements
-        ):
-            self._approved_invocations.add(invocation)
-        return bool(allowed) and not self.is_cancelled()
+        return cast(T, result)
 
     def invocation_approved(self, arguments: JsonObject, *, cwd: Path | None = None) -> bool:
         """Whether the operator approved this exact invocation in this Tool call."""
@@ -1288,6 +1314,10 @@ class ToolExecutionConfig:
     cancel_check_hook: ToolCancelCheckHook | None = None
     tool_call_cancel_registrar: ToolCallCancelRegistrar | None = None
     tool_call_cancel_check: ToolCallCancelCheck | None = None
+    # The parent call's earlier calls, for a batch whose own calls have no such order.
+    earlier_calls_hook: ToolEarlierCallsHook | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
     note_hook: ToolNoteHook | None = None
     skill_activation_hook: ToolCallSkillActivationHook | None = None
     tool_call_result_persisted_registrar: ToolCallResultPersistedRegistrar | None = None

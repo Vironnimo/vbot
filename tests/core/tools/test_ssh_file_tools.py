@@ -455,3 +455,19 @@ async def test_file_tools_require_live_ssh_access_before_connection_and_after_re
     result = await call(tmp_path, {"path": "a"}, name="read", tools=tools, ssh_directory=directory)
     assert result["error"]["code"] == "file_read_error"
     assert "SSH host unavailable" in text(result)
+
+
+@pytest.mark.asyncio
+async def test_ssh_read_looks_again_once_an_earlier_command_created_the_file(tmp_path, monkeypatch):
+    directory = SshDirectory("devbox", "/repo")
+    host = _Host(directory)
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(host.client))
+
+    async def command_ends():
+        host.files["/repo/chart.txt"] = b"rendered\n"
+
+    ctx = context(tmp_path, ssh_directory=directory, earlier_calls_hook=lambda _tool: command_ends)
+    result = await registry(read=True).dispatch(
+        replace(ctx, tool_name="read"), {"path": "chart.txt"}
+    )
+    assert "1| rendered" in text(result)

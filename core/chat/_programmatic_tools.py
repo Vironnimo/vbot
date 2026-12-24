@@ -88,6 +88,8 @@ class ProgrammaticTools(_EmittingToolRegistry):
             )
             if parent.tool_name == CALL_TOOL_NAME
             else config.tool_call_cancel_check,
+            # The Assistant response orders the parent, not the calls it makes.
+            earlier_calls_hook=parent.unfinished_earlier_calls,
             skill_activation_hook=self._activate_programmatic_skill,
             # Loading a definition for Python does not establish that the Model
             # consumed it. The existing catalog remains available to the Model.

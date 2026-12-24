@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -34,8 +35,12 @@ from core.tools import (
     READ_TOOL_PARAMETERS,
     ChangeTracker,
     FileReadState,
+    ToolCall,
+    ToolContext,
     ToolContractError,
+    ToolExecutor,
     tool_failure_for_exception,
+    tool_success,
 )
 from core.tools.file_state import StaleReason
 from core.tools.model_names import SHELL_MODEL_NAME
@@ -54,6 +59,7 @@ from tests.core.tools.read_test_support import (
     read_registry,
     xlsx_bytes,
 )
+from tests.core.tools.tools_test_support import make_execution_config
 
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="Windows sharing and lock violations")
 
@@ -1706,3 +1712,80 @@ async def test_text_binary_and_video_reads_never_load_the_whole_file(
     assert SHELL_MODEL_NAME in error and "text/plain" not in error
     restricted = failure(await read(tmp_path, search, context=without_shell), "invalid_arguments")
     assert SHELL_MODEL_NAME not in restricted
+
+
+# --- Reads sent together with the command that creates the file ----------------
+
+
+@pytest.mark.parametrize("created", [True, False])
+@pytest.mark.asyncio
+async def test_read_looks_again_once_an_earlier_command_of_the_response_ended(
+    tmp_path: Path, created: bool
+) -> None:
+    registry = read_registry()
+    read_waits = asyncio.Event()
+
+    async def bash(context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        # Like a command waiting for approval: the read runs in the only slot.
+        assert context.approval_wait_hook is not None
+        await context.approval_wait_hook(read_waits.wait())
+        if created:
+            tmp_path.joinpath("chart.txt").write_text("rendered", encoding="utf-8")
+        return tool_success({"status": "completed" if created else "running"})
+
+    async def probe(_context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        # Gets the slot only once the waiting read has released it.
+        read_waits.set()
+        return tool_success({})
+
+    registry.register("bash", "Command.", {"type": "object"}, bash)
+    registry.register("probe", "Probe.", {"type": "object"}, probe)
+
+    async with asyncio.timeout(10):
+        results = await ToolExecutor(registry, per_run_limit=1).execute_many(
+            [
+                ToolCall("command", "bash", {}),
+                ToolCall("read", "read", {"path": "chart.txt"}),
+                ToolCall("probe", "probe", {}),
+            ],
+            make_execution_config(allowed_tools=["*"], workspace=tmp_path),
+        )
+
+    if created:
+        assert content(results[1]) == "1| rendered"
+    else:
+        failure(results[1], "file_not_found")
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "command-after-read"])
+@pytest.mark.asyncio
+async def test_read_answers_beside_a_command_it_does_not_depend_on(
+    tmp_path: Path, found: bool
+) -> None:
+    registry = read_registry()
+    release = asyncio.Event()
+    if found:
+        tmp_path.joinpath("chart.txt").write_text("rendered", encoding="utf-8")
+
+    async def bash(_context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        await release.wait()
+        return tool_success({})
+
+    registry.register("bash", "Command.", {"type": "object"}, bash)
+    command = ToolCall("command", "bash", {})
+    reading = ToolCall("read", "read", {"path": "chart.txt"})
+    batch = ToolExecutor(registry).start_batch(
+        make_execution_config(allowed_tools=["*"], workspace=tmp_path)
+    )
+    try:
+        for tool_call in (command, reading) if found else (reading, command):
+            batch.add(tool_call)
+        result = await asyncio.wait_for(batch.result(1 if found else 0), 10)
+    finally:
+        release.set()
+        await batch.results()
+
+    if found:
+        assert content(result) == "1| rendered"
+    else:
+        failure(result, "file_not_found")

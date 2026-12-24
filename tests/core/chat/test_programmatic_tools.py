@@ -11,6 +11,7 @@ import pytest
 
 import core.tools.execute_code as execute_code
 from core.chat._model_step import ModelStepBoundary
+from core.chat.messages import ToolCall
 from core.chat.wire_shaping import _embed_notes_into_request
 from core.extensions import ExtensionRegistry
 from core.runs import TOOL_CALL_RESULT_EVENT, RunCancelledError
@@ -473,3 +474,52 @@ async def test_programmatic_positional_values_fill_parameters_in_schema_order(
     else:
         assert result.results[0]["ok"] is True
         assert received == [expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_proxied_call_waits_for_the_proxied_command_before_it(
+    tmp_path: Path, cancelled: bool
+) -> None:
+    tools = ToolRegistry()
+    register_call_tool(tools)
+    waiting, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def bash(_context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        await release.wait()
+        finished.set()
+        return tool_success({})
+
+    async def follower(context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        earlier = context.unfinished_earlier_calls("bash")
+        assert earlier is not None
+        assert context.unfinished_earlier_calls("follower") is None
+        waiting.set()
+        await earlier()
+        return tool_success({"after_command": finished.is_set()})
+
+    for name, handler in (("bash", bash), ("follower", follower)):
+        tools.register(name, "test-sentinel", {"type": "object"}, handler)
+    harness = ToolDispatchHarness(tmp_path, tools)
+    dispatch = asyncio.create_task(
+        harness.dispatch(
+            [ToolCall(target, "call_tool", {"name": target}) for target in ("bash", "follower")]
+        )
+    )
+    async with asyncio.timeout(10):
+        await waiting.wait()
+        if cancelled:
+            assert harness.run.cancel_tool_call("follower")
+            while all(event.type != TOOL_CALL_RESULT_EVENT for event in harness.run.events):
+                await asyncio.sleep(0)
+            assert not finished.is_set()
+        release.set()
+        dispatched = await dispatch
+
+    command, following = dispatched.results
+    assert command["ok"]
+    if cancelled:
+        assert following["error"]["code"] == "cancelled_by_user"
+    else:
+        assert following == tool_success({"after_command": True})

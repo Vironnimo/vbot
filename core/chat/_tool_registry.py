@@ -200,6 +200,12 @@ class _EmittingToolRegistry(ToolRegistry):
         )
 
     @override
+    def target_name(self, name: str, arguments: Any) -> str | None:
+        """Delegate which wrapped Tool handles a call."""
+        resolver = getattr(self._registry, "target_name", None)
+        return cast(str | None, resolver(name, arguments)) if callable(resolver) else name
+
+    @override
     def schema_fingerprint(self, name: str) -> str:
         """Return the wrapped registry's Tool schema fingerprint."""
         resolver = getattr(self._registry, "schema_fingerprint", None)

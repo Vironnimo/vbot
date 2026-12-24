@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,7 @@ from core.tools._tool_context import (
     ToolCancelCheckHook,
     ToolCancelRegistrationHook,
     ToolContext,
+    ToolEarlierCallsHook,
     ToolExecutionConfig,
     ToolResultPersistedCallback,
     ToolResultPersistedHook,
@@ -32,7 +33,7 @@ DEFAULT_TOOL_CONCURRENCY_LIMIT = 500
 
 
 class _BatchSlot:
-    """Let a sibling in this batch run while a Tool waits for an operator decision."""
+    """Let a sibling in this batch run while a Tool waits for a decision or another call."""
 
     def __init__(self, semaphore: asyncio.Semaphore) -> None:
         self._semaphore = semaphore
@@ -135,6 +136,7 @@ class ToolExecutor:
         index: int,
         config: ToolExecutionConfig,
         per_run_semaphore: asyncio.Semaphore,
+        earlier_calls_hook: ToolEarlierCallsHook,
     ) -> JsonObject:
         async with _BatchSlot(per_run_semaphore) as slot:
             # Per-call cancel hooks close over tool_call.id so concurrent sibling
@@ -189,6 +191,7 @@ class ToolExecutor:
                 cancellation_hook=config.cancellation_hook,
                 cancel_registration_hook=cancel_registration_hook,
                 cancel_check_hook=cancel_check_hook,
+                earlier_calls_hook=earlier_calls_hook,
                 note_hook=config.note_hook,
                 skill_activation_hook=(
                     partial(config.skill_activation_hook, tool_call.id)
@@ -278,6 +281,7 @@ class ToolBatch:
         self._context = context
         self._per_run_semaphore = asyncio.Semaphore(executor._per_run_limit)
         self._tasks: list[asyncio.Task[JsonObject]] = []
+        self._calls: list[ToolCall] = []
         # Serial calls wait for the entire group. Parallel calls wait only
         # for the latest serial call or the last closed group of file changes.
         self._group: list[asyncio.Task[JsonObject]] = []
@@ -304,6 +308,7 @@ class ToolBatch:
             context=self._context.copy() if self._context is not None else None,
         )
         self._tasks.append(task)
+        self._calls.append(tool_call)
         self._group.append(task)
         if policy == "serial":
             self._barrier = _after_all([task])
@@ -355,8 +360,26 @@ class ToolBatch:
             # Cancelling one waiter must not release or cancel its siblings.
             await asyncio.shield(barrier)
         return await self._executor._execute_one(
-            tool_call, index, self._config, self._per_run_semaphore
+            tool_call,
+            index,
+            self._config,
+            self._per_run_semaphore,
+            self._config.earlier_calls_hook or partial(self._earlier_calls, index),
         )
+
+    def _earlier_calls(self, index: int, tool_name: str) -> Callable[[], Awaitable[object]] | None:
+        """Return how to wait for the unfinished *tool_name* calls before position *index*.
+
+        A call never waits for a later one, so calls cannot wait for each other.
+        """
+        registry = self._executor._registry
+        unfinished = [
+            task
+            for task, call in zip(self._tasks[:index], self._calls[:index], strict=True)
+            if not task.done() and registry.target_name(call.name, call.arguments) == tool_name
+        ]
+        # Ending asyncio.wait early, unlike gather, leaves the other calls running.
+        return partial(asyncio.wait, unfinished) if unfinished else None
 
 
 def _build_per_call_cancel_hooks(

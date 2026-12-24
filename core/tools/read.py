@@ -607,15 +607,25 @@ def make_read_handler(
             arguments = arguments.copy()
             del arguments["offset"]
 
-        observation = None
-        if context.ssh_directory is None:
-            prepared = await run_tool_worker(prepare_read, context, arguments)
-        else:
+        async def look() -> tuple[JsonObject | _PreparedAudio, _RemoteObservation | None]:
+            if context.ssh_directory is None:
+                return await run_tool_worker(prepare_read, context, arguments), None
             observation = _RemoteObservation()
             prepared = await run_tool_worker_guarded(
                 check_ssh_access, prepare_read, context, arguments, observation
             )
             await check_ssh_access()
+            return prepared, observation
+
+        # A Model often sends the command that creates a file and the read of
+        # it together. Asked before looking: a command that ends in between
+        # can have created the file after the look.
+        earlier_commands = context.unfinished_earlier_calls(BASH_TOOL_NAME)
+        prepared, observation = await look()
+        if earlier_commands is not None and _is_missing(prepared):
+            await earlier_commands()
+            await context.revalidate_permissions()
+            prepared, observation = await look()
         if isinstance(prepared, _PreparedAudio):
             key = (
                 context.session_generation_id or context.session_id,
@@ -661,6 +671,11 @@ def make_read_handler(
         return result
 
     return read_handler
+
+
+def _is_missing(prepared: JsonObject | _PreparedAudio) -> bool:
+    error = None if isinstance(prepared, _PreparedAudio) else prepared.get("error")
+    return error is not None and error["code"] == "file_not_found"
 
 
 def _read_extracted_document(
