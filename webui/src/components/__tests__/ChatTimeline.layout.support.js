@@ -69,13 +69,17 @@ export function installFakeLayout({
 
   function flow() {
     const boxes = new Map();
+    const content = column();
+    const shift = Number.parseFloat(content?.style.marginTop) || 0;
+    const trackHeight = Number.parseFloat(content?.parentElement.style.height);
     let height = 0;
-    for (const child of column()?.children ?? []) {
+    for (const child of content?.children ?? []) {
       const childBoxHeight = childHeight(child);
-      boxes.set(child, { top: height, height: childBoxHeight });
+      boxes.set(child, { top: shift + height, height: childBoxHeight });
       height += childBoxHeight;
     }
-    return { boxes, height: Math.max(viewportHeight, height) };
+    const columnHeight = Math.max(viewportHeight, height);
+    return { boxes, shift, columnHeight, height: trackHeight || columnHeight };
   }
 
   function currentScrollTop() {
@@ -94,7 +98,8 @@ export function installFakeLayout({
     }
     const content = column();
     if (element === content) {
-      return { top: -currentScrollTop(), height: flow().height };
+      const { shift, columnHeight } = flow();
+      return { top: shift - currentScrollTop(), height: columnHeight };
     }
     if (content && element.parentElement === content) {
       const childBox = flow().boxes.get(element);

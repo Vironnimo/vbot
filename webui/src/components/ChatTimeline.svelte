@@ -536,8 +536,8 @@
     };
   });
 
-  function handlePointerDown() {
-    controller?.noteUserInput();
+  function handlePointerDown(event) {
+    controller?.noteUserInput({ pointer: event });
   }
 
   // The scroller's real scrollbar width (0 with overlay scrollbars), so the
@@ -788,25 +788,28 @@
 
 <div class="chat-timeline">
   <section class="messages" bind:this={scrollContainer}>
-    <div class="messages__content" bind:this={timelineContent}>
-      <ContributionSurface
-        surface="chat.timeline"
-        context={{
-          ...uiContext,
-          run_id: currentRun?.runId ?? uiContext.run_id ?? '',
-          run_active: uiContext.run_active ?? currentRun?.status === 'running',
-        }}
-        data={{ items: presentedItems }}
-        commands={{ 'timeline.latest': () => jumpToLatest() }}
-        builtins={[
-          {
-            id: 'core:chat.timeline',
-            title: t('chat.title'),
-            order: 10,
-            render: timelineContribution,
-          },
-        ]}
-      />
+    <div class="messages__range">
+      <div class="messages__content" bind:this={timelineContent}>
+        <ContributionSurface
+          surface="chat.timeline"
+          context={{
+            ...uiContext,
+            run_id: currentRun?.runId ?? uiContext.run_id ?? '',
+            run_active:
+              uiContext.run_active ?? currentRun?.status === 'running',
+          }}
+          data={{ items: presentedItems }}
+          commands={{ 'timeline.latest': () => jumpToLatest() }}
+          builtins={[
+            {
+              id: 'core:chat.timeline',
+              title: t('chat.title'),
+              order: 10,
+              render: timelineContribution,
+            },
+          ]}
+        />
+      </div>
     </div>
   </section>
   {#if showJumpToLatest}

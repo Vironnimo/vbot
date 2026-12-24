@@ -224,6 +224,91 @@ describe('ChatTimeline virtualization', () => {
     expect(mountedRowIds().at(-1)).toBe('history-run-answer-39');
   });
 
+  it('keeps the thumb range fixed until release and transfers the visible position to measured rows', async () => {
+    let extra = 0;
+    const onLoadOlder = vi.fn(async () => {
+      props.hasOlderHistory = false;
+      props.sessionState.timelineItems = [
+        ...historyTurns(10, 'older-'),
+        ...props.sessionState.timelineItems,
+      ];
+      return true;
+    });
+    const props = await mountWithLayout(
+      {
+        sessionState: sessionWithHistory('drag', historyTurns(40)),
+        onLoadOlder,
+      },
+      { rowHeight: (row) => rowHeight(row) + extra },
+    );
+    const scroller = document.querySelector('.messages');
+    Object.defineProperties(scroller, {
+      clientWidth: { value: 590 },
+      offsetWidth: { value: 600 },
+    });
+    function press(clientY) {
+      scroller.dispatchEvent(
+        new MouseEvent('pointerdown', { clientX: 595, clientY }),
+      );
+      return layout.maxScrollTop();
+    }
+    function release(clientY) {
+      window.dispatchEvent(
+        new MouseEvent('pointerup', { clientX: 595, clientY }),
+      );
+    }
+    const travel = press(480);
+    layout.scrollTo(travel * 0.4, { upward: false });
+    extra = 60;
+    await layout.settle();
+    expect(layout.maxScrollTop()).toBe(travel);
+    expect(layout.scrollTop()).toBe(travel * 0.4);
+    const anchor = layout.firstVisibleRowId();
+    const top = layout.rowTop(anchor);
+    release(200);
+    await layout.settle();
+    expect(layout.maxScrollTop()).not.toBe(travel);
+    expectSameTop(layout.rowTop(anchor), top);
+
+    // Pointerup can precede the final native movement. It still belongs to
+    // the same track, even if rows measured during this drag have grown.
+    const next = press(200);
+    extra += 120;
+    await layout.settle();
+    release(480);
+    layout.scrollTo(next, { upward: false });
+    scroller.dispatchEvent(new Event('scrollend'));
+    await layout.settle();
+    expect(layout.maxScrollTop()).toBeGreaterThan(next);
+    expect(layout.scrollTop()).toBe(layout.maxScrollTop());
+    expect(mountedRowIds().at(-1)).toBe('history-run-answer-39');
+
+    // A fast drag can also lose its last step altogether. Both ends are
+    // still reachable, and a release in the middle must not snap to one.
+    press(480);
+    layout.scrollTo(next / 3, { upward: false });
+    release(0);
+    await layout.settle();
+    expect(layout.scrollTop()).toBe(0);
+    press(20);
+    layout.scrollTo(next / 2);
+    release(VIEWPORT_HEIGHT);
+    await layout.settle();
+    expect(layout.scrollTop()).toBe(layout.maxScrollTop());
+
+    // Prepending older History waits until the user lets go at the top.
+    props.hasOlderHistory = true;
+    flushSync();
+    press(480);
+    layout.scrollTo(0, { upward: false });
+    await layout.settle();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    release(0);
+    await layout.settle();
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    expectSameTop(layout.rowTop('user-0'), 0);
+  });
+
   it('keeps the reading position while rows with unexpected heights mount above and below it', async () => {
     await mountWithLayout({
       sessionState: sessionWithHistory('session-read', historyTurns(20)),

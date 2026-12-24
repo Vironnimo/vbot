@@ -30,6 +30,7 @@
 import { trackInteractionHolds } from './chatScroll/interactionHolds.js';
 import { createLayoutModel } from './chatScroll/layoutModel.js';
 import { createTimelineWindow } from './chatScroll/timelineWindow.js';
+import { startScrollbarDrag } from './chatScroll/scrollbarDrag.js';
 import {
   captureReadingAnchor,
   readingAnchorTop,
@@ -85,6 +86,7 @@ export function createChatScrollController(
   // Give a gesture one frame before following new output. Corrections
   // above the reader still belong to the DOM change that caused them.
   let inputFrame = null;
+  let scrollbarDrag = null;
   // Each Session owns its pending page; a slow request must not block a
   // different Session after navigation.
   const loadingOlderSessions = new Set();
@@ -284,6 +286,7 @@ export function createChatScrollController(
   function maybeRequestLoadOlder({ automatic = false, explicit = false } = {}) {
     if (
       destroyed ||
+      (scrollbarDrag && !explicit) ||
       restorePending ||
       (automatic &&
         (!hasLayout() || olderHistoryFailed || hasOlderHistoryError())) ||
@@ -327,7 +330,7 @@ export function createChatScrollController(
   }
 
   function maybeLoadRunGaps() {
-    if (destroyed || restorePending || !hasLayout()) {
+    if (destroyed || scrollbarDrag || restorePending || !hasLayout()) {
       return;
     }
     const elements = Array.from(
@@ -494,7 +497,7 @@ export function createChatScrollController(
   function settlePosition() {
     // Retained Chat views still receive content updates while display:none.
     // Zero geometry must neither consume a restore nor replace an anchor.
-    if (!container.offsetHeight) return;
+    if (!container.offsetHeight || scrollbarDrag) return;
     if (restorePending) {
       applyRestore();
       return;
@@ -565,6 +568,7 @@ export function createChatScrollController(
   // Save the outgoing session's viewport, then prepare the incoming one. Must
   // run before the DOM swap so anchors are captured against the old content.
   function sessionChanged(sessionId) {
+    finishScrollbarDrag();
     saveViewport(currentSessionId);
     releaseReservedRows();
     currentSessionId = sessionId || '';
@@ -654,6 +658,7 @@ export function createChatScrollController(
   }
 
   function forceFollowOnNextRestore() {
+    finishScrollbarDrag();
     finishInput();
     const viewport = viewportFor(currentSessionId);
     viewport.pinned = true;
@@ -663,11 +668,50 @@ export function createChatScrollController(
     aimWindow(viewport);
   }
 
-  function noteUserInput({ upward = null, disclosure = false } = {}) {
+  function finishScrollbarDrag() {
+    if (!scrollbarDrag) return;
+    const viewport = viewportFor(currentSessionId);
+    const { endpoint } = scrollbarDrag;
+    const top = hasLayout() ? scrollbarDrag.align() : null;
+    if (top !== null) {
+      viewport.pinned = endpoint
+        ? endpoint === 'bottom'
+        : followsTail(viewport, container.scrollTop);
+    }
+    scrollbarDrag.clear();
+    scrollbarDrag = null;
+    if (top === null) return;
+    // Transfer the last displayed point to the real range before paint.
+    // Only now may the next prepend or resize correct through an anchor.
+    if (viewport.pinned) {
+      viewport.anchorId = '';
+      writeBottom();
+    } else {
+      writeScroll(endpoint === 'top' ? 0 : top);
+      captureAnchor(viewport);
+    }
+    queueContentChanged();
+  }
+
+  function noteUserInput({
+    upward = null,
+    disclosure = false,
+    pointer = null,
+  } = {}) {
+    finishScrollbarDrag();
     if (destroyed || !container.offsetHeight) return;
     if (restorePending || disclosure) {
       restorePending = false;
       acceptMotion(container.scrollTop);
+    }
+    if (pointer && virtualActive) {
+      scrollbarDrag = startScrollbarDrag(
+        container,
+        content,
+        pointer,
+        finishScrollbarDrag,
+      );
+      if (scrollbarDrag) finishInput();
     }
     if (upward === null) return;
     if (upward && container.scrollTop <= 0) {
@@ -900,6 +944,8 @@ export function createChatScrollController(
 
   function handleResize(entries) {
     const layoutReady = hasLayout();
+    if (entries.some((entry) => entry.target === container))
+      finishScrollbarDrag();
     const column = entries.find((entry) => entry.target === content);
     if (column) {
       contentWidth =
@@ -998,6 +1044,7 @@ export function createChatScrollController(
     // While a gesture may still move, keep the window around the saved
     // anchor. A prepend can put the old numeric offset many pages away.
     if (inputFrame !== null) return false;
+    scrollbarDrag?.align();
     const origin = listOrigin();
     if (origin === null) {
       return false;
@@ -1028,6 +1075,8 @@ export function createChatScrollController(
 
   function destroy() {
     destroyed = true;
+    scrollbarDrag?.clear();
+    scrollbarDrag = null;
     container.removeEventListener('scroll', handleContainerScroll);
     if (contentSyncFrame !== null) {
       cancelFrame(contentSyncFrame);
@@ -1055,6 +1104,7 @@ export function createChatScrollController(
     // Mount a viewport row in reading mode, then align the rendered match,
     // which may be deep inside a tall Markdown row.
     revealRow(id) {
+      finishScrollbarDrag();
       const viewport = viewportFor(currentSessionId);
       restorePending = false;
       finishInput();
