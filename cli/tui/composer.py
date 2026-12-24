@@ -247,23 +247,20 @@ async def copy(app: ConversationApp) -> None:
 
 
 async def input_history(app: ConversationApp) -> None:
-    def where(value: dict[str, Any]) -> str:
-        """Name the conversation a draft belongs to; it need not be the current one."""
+    def draft_label(value: dict[str, Any], text: str) -> str:
         session = value.get("session") or "new conversation"
-        return f"{value.get('agent', '')} · {session}"
+        return f"Unsent draft · {value.get('agent', '')} · {session} · {text}"
+
+    def search_text(value: str | dict[str, Any]) -> str:
+        return value if isinstance(value, str) else draft_label(value, value["text"])
 
     choices: list[tuple[str, Any]] = [
-        (f"Unsent draft · {where(value)} · {one_line(value['text'], 60)}", value)
+        (draft_label(value, one_line(value["text"], 60)), value)
         for value in reversed(app.submissions.saved_drafts)
         if value.get("operation") != "chat.edit"
     ]
     choices.extend((one_line(text), text) for text in reversed(app.submissions.history))
-    selected = await app.push_screen_wait(
-        Picker(
-            "Input history",
-            choices,
-        )
-    )
+    selected = await app.push_screen_wait(Picker("Input history", choices, search_text=search_text))
     if selected:
         if isinstance(selected, dict):
             roots = selected.get("mention_roots", {})

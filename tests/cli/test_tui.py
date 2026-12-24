@@ -12,7 +12,7 @@ from unittest.mock import ANY, AsyncMock
 
 import httpx
 import pytest
-from textual.widgets import TextArea
+from textual.widgets import Input, TextArea
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
@@ -533,6 +533,37 @@ async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
         )
         assert not server.sent.is_set()
         assert app.query_one("#composer", TextArea).text == "Do not send"
+
+
+@pytest.mark.asyncio
+async def test_input_history_searches_beyond_message_and_draft_previews() -> None:
+    server = Server()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        assert app.conversation is not None
+        prefix = "Workshop " * 20 + "\n"
+        text = prefix + "Nordlicht"
+        draft = {**app.submissions.snapshot(app.conversation), "text": prefix + "Rotbuche"}
+        app.submissions.saved_drafts.append(draft)
+        app.submissions.history.append(text)
+        await pilot.press("alt+up")
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, Picker)
+        field = picker.query_one(Input)
+        for query, matches in (
+            ("Workshop", [draft, text]),
+            ("main rotbuche", [draft]),
+            ("nordlicht", [text]),
+        ):
+            field.value = query
+            await pilot.pause()
+            assert [value for _, value in picker.filtered] == matches
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.query_one("#composer", TextArea).text == text
+        assert not server.sent.is_set()
 
 
 @pytest.mark.asyncio
