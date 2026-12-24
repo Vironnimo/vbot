@@ -591,12 +591,23 @@ async def test_completion_delivery_aclose_persists_pending_results_and_rejects_l
         await sessions.run_async(sessions.retarget_identity_agent_sessions, "coder", "renamed")
         session = sessions.get(SessionAddress(None, "renamed", "session-one"))
 
+    if origin_run is not None:
+        await trigger_service.stop_completion_workers()
+        await run_manager.aclose()
+        # A command stopped after its Run must still reach the Session without a wake.
+        stopped = _submit(trigger_service, "command:stopped", "stopped result", origin_id)
+        await asyncio.sleep(0)
+        assert not stopped.done()
     await trigger_service.aclose()
 
     await asyncio.wait_for(pending, timeout=1)
     notes = _notes(session)
     assert len(notes) == 1
     assert "pending result" in notes[0]
+    if origin_run is not None:
+        await asyncio.wait_for(stopped, timeout=1)
+        assert "stopped result" in notes[0]
+        assert completion_loop.start_attempts == 0
     # An owned result is withdrawn: its owner closed before completion delivery.
     assert owned.cancelled()
     assert "owned result" not in notes[0]

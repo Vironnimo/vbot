@@ -814,28 +814,11 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
     run_started = asyncio.Event()
     background_started = asyncio.Event()
     background_count = 0
-    commands_stopped = asyncio.Event()
-    run_continued = asyncio.Event()
 
     async def execute(_run: Run) -> str:
         run_started.set()
-        # A Run continues with the result of a command the shutdown stopped.
-        await commands_stopped.wait()
-        try:
-            _ = runtime.system_prompts, runtime.extensions
-        finally:
-            run_continued.set()
         await asyncio.Event().wait()
         return "unreachable"
-
-    stop_commands = runtime.command_manager.shutdown
-
-    async def stop_commands_while_the_run_continues() -> None:
-        await stop_commands()
-        commands_stopped.set()
-        await run_continued.wait()
-
-    monkeypatch.setattr(runtime.command_manager, "shutdown", stop_commands_while_the_run_continues)
 
     async def background_work() -> None:
         nonlocal background_count
@@ -910,6 +893,79 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
 
 
 @pytest.mark.asyncio
+async def test_shutdown_keeps_shell_review_live_until_runs_cancel(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.chat import ChatMessage
+    from tests.core.extensions.extension_test_support import tool_context
+    from tests.core.runtime.runtime_test_support import write_extension
+
+    write_extension(
+        config.data_dir,
+        "reviewer",
+        "def register(api):\n"
+        "    def review(context, *, request): raise AssertionError('inactive reviewer ran')\n"
+        "    api.register_shell_reviewer(review, active=lambda: False)\n",
+    )
+    runtime = Runtime(config)
+    runtime.start()
+    runs = runtime.chat_run_manager
+    session = runtime.chat_sessions.create("main")
+    registry = runtime.extensions
+    assert registry is not None
+    reviewer = registry.registration_identity("reviewer")
+    draining = asyncio.Event()
+    reviewed = asyncio.Event()
+    decisions: list[bool] = []
+
+    async def review(command: str) -> bool:
+        return await registry.review_shell(
+            tool_context("bash", config.data_dir),
+            {"command": command},
+            command=command,
+            shell="bash",
+            cwd=config.data_dir,
+            environment={},
+        )
+
+    async def execute(run: Run) -> str:
+        try:
+            await session.for_run(run.id).append_async(ChatMessage.user("continue"))
+            await draining.wait()
+            # Both calls reach the review gate during shutdown, before Run cancellation.
+            decisions.extend(await asyncio.gather(review("pwd"), review("ls")))
+        finally:
+            reviewed.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            _ = runtime.system_prompts
+            assert registry.is_registration_current(reviewer)
+        return "unreachable"
+
+    drain_runs = runs.aclose
+
+    async def drain_after_review() -> None:
+        draining.set()
+        await reviewed.wait()
+        await drain_runs()
+
+    monkeypatch.setattr(runs, "aclose", drain_after_review)
+    run = await runs.start(session.address, execute)
+    await runtime.aclose()
+    assert decisions == [True, True]
+    assert run.status == RunStatus.CANCELLED
+    assert run.cancel_reason == "shutdown"
+    assert not registry.is_registration_current(reviewer)
+    sessions = ChatSessionManager(config.data_dir, maintain_search=False)
+    try:
+        snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert [c.run_id for c in snapshot.candidates] == [run.id]
+    finally:
+        sessions.close()
+
+
+@pytest.mark.asyncio
 async def test_runtime_shutdown_stops_subagent_forwarding_before_cancelling_runs(
     config: Config, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -973,9 +1029,7 @@ async def test_runtime_shutdown_stops_subagent_forwarding_before_cancelling_runs
 
 # Every shutdown step in dependency order, named after the recording services below.
 _ASYNC_SHUTDOWN = (
-    "extension_runtime.aclose",
-    "extension_services.close",
-    "extension_databases.aclose",
+    "extension_runtime.quiesce",
     "provider_usage.astop",
     "subagent_activity.close_forwarding",
     "session_activity.aclose",
@@ -983,13 +1037,17 @@ _ASYNC_SHUTDOWN = (
     "cron.aclose",
     "archive_retention.aclose",
     "session_space_reclaim.aclose",
-    "commands.shutdown",
     "video_collection.aclose",
-    "triggers.aclose",
+    "triggers.stop_completion_workers",
     "reflection.aclose",
     "librarian.aclose",
     "session_titles.aclose",
     "chat_runs.aclose",
+    "commands.shutdown",
+    "triggers.aclose",
+    "extension_runtime.aclose",
+    "extension_services.close",
+    "extension_databases.aclose",
     "subagent_activity.drain_activity",
     "video.aclose",
     "speech.aclose",
@@ -1014,7 +1072,7 @@ _ASYNC_SHUTDOWN = (
     "sessions.close",
     "logging.close",
 )
-# Synchronous shutdown keeps the order but cannot drain admitted work, Runs or traces.
+# Synchronous shutdown closes Extensions immediately and skips asynchronous drains.
 _SYNC_SHUTDOWN = (
     "extensions.fire_shutdown_blocking",
     "extension_services.close",
@@ -1065,6 +1123,8 @@ def _recording_service(
         close=partial(call, "close"),
         fire_shutdown_blocking=partial(call, "fire_shutdown_blocking"),
         aclose=partial(acall, "aclose"),
+        quiesce=partial(acall, "quiesce"),
+        stop_completion_workers=partial(acall, "stop_completion_workers"),
         astop=partial(acall, "astop"),
         fire_shutdown=partial(acall, "fire_shutdown"),
         close_forwarding=partial(acall, "close_forwarding"),

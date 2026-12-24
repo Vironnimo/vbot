@@ -61,7 +61,7 @@ def _run_synchronous_steps(runtime: Runtime) -> list[tuple[str, Exception]]:
     runtime._started = False
     failures: list[tuple[str, Exception]] = []
     try:
-        for step in _steps(runtime):
+        for step in _steps(runtime, asynchronous=False):
             if step.stop is None:
                 continue
             try:
@@ -79,7 +79,7 @@ async def run_shutdown_async(runtime: Runtime) -> None:
     closing = asyncio.current_task()
     failures: list[tuple[str, Exception]] = []
     try:
-        for step in _steps(runtime):
+        for step in _steps(runtime, asynchronous=True):
             if step.aclose is None or (step.requires_clean_drain and failures):
                 continue
             try:
@@ -97,21 +97,9 @@ async def run_shutdown_async(runtime: Runtime) -> None:
     _raise_failures(failures)
 
 
-def _steps(runtime: Runtime) -> Iterator[_Step]:
-    """Yield every shutdown step in dependency order, each just before it runs.
-
-    Extensions shut down while the services their handlers call are live. Producers stop
-    before the work they feed drains, and active Runs drain before readiness is
-    withdrawn and the Decision, Speech and Provider services they call close. Tracked
-    processes and terminals end before the temporary files they may use are swept, and
-    the databases close last. Draining admitted Extension work, Runs, Sub-Agent activity
-    files and handed-off Debug traces needs the Event Loop, so those steps have no
-    synchronous operation.
-    """
+def _close_extensions(runtime: Runtime) -> Iterator[_Step]:
     extensions = runtime._extensions
     if runtime._extension_runtime is not None:
-        # An admitted reload still needs the live Runtime refresh callbacks:
-        # drain it and close Extension admission first.
         yield _Step(
             "extensions",
             None if extensions is None else extensions.fire_shutdown_blocking,
@@ -122,6 +110,26 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
     if (host := runtime._extension_host_factory) is not None:
         yield _Step("extension_services", host.close_services, host.close_services)
         yield _Step("extension_databases", host.databases.close, host.databases.aclose)
+
+
+def _steps(runtime: Runtime, *, asynchronous: bool) -> Iterator[_Step]:
+    """Yield every shutdown step in dependency order, each just before it runs.
+
+    Producers stop before the work they feed drains. Active Runs drain before
+    command shutdown can wake them, Extension registrations retire, readiness is
+    withdrawn and the Decision, Speech and Provider services they call close. Tracked
+    processes and terminals end before the temporary files they may use are swept, and
+    the databases close last. Draining admitted Extension work, Runs, Sub-Agent activity
+    files and handed-off Debug traces needs the Event Loop, so those steps have no
+    synchronous operation.
+    """
+    if not asynchronous:
+        yield from _close_extensions(runtime)
+    elif runtime._extension_runtime is not None:
+        # Drain an admitted reload while its refresh callbacks still have live services.
+        yield _Step("extension_quiesce", None, runtime._extension_runtime.quiesce)
+    elif runtime._extensions is not None:
+        yield _Step("extension_quiesce", None, runtime._extensions.quiesce_all)
     if (provider_usage := runtime._provider_usage) is not None:
         # A sample reads Provider credentials through the Runtime; stop the
         # sampler while they are readable.
@@ -155,13 +163,10 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
     if (config_backups := runtime._config_backups) is not None:
         # The last check backs up a configuration changed since the previous one.
         yield _Step("config_backups", config_backups.stop, config_backups.aclose)
-    if (commands := runtime._command_manager) is not None:
-        # Before triggers close, so a background command's stopped result is submitted.
-        yield _Step("commands", None, commands.shutdown)
     if (video := runtime._video) is not None and video.recovery is not None:
         yield _Step("video collection", None, video.recovery.close)
     if (triggers := runtime._trigger_service) is not None:
-        yield _Step("triggers", None, triggers.aclose)
+        yield _Step("completion_workers", None, triggers.stop_completion_workers)
     if (goals := runtime._goal_service) is not None:
         # Before Runs drain, so the Runs shutdown cancels start no automatic turn.
         yield _Step("goals", None, goals.aclose)
@@ -174,9 +179,13 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("session_titles", None, titles.aclose)
     if (runs := runtime._chat_run_manager) is not None:
         yield _Step("chat_runs", None, runs.aclose)
-    # A Run works on until its cancellation above, for example on the result of a
-    # command stopped before it, and reads Runtime services on the way. Refused,
-    # it would end as failed, and the next start would not resume it.
+    if (commands := runtime._command_manager) is not None:
+        # Keep accepting background results until the last command has stopped.
+        yield _Step("commands", None, commands.shutdown)
+    if triggers is not None:
+        yield _Step("triggers", None, triggers.aclose)
+    if asynchronous:
+        yield from _close_extensions(runtime)
     yield _Step("readiness", None, partial(_withdraw_readiness, runtime))
     if (subagents := runtime._subagent_coordinator) is not None:
         # Every Run has ended; each Sub-Agent activity file records its outcome.
