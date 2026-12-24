@@ -11,6 +11,17 @@ export function isChatAgent(agent) {
 export function firstChatAgent(agents = []) {
   return agents.find(isChatAgent);
 }
+
+// A partial roster can confirm a selection but cannot disprove one.
+export function reconcileChatAgent(agents, selectedId, incomplete) {
+  if (
+    selectedId &&
+    (incomplete || agents.some((agent) => agent.id === selectedId))
+  ) {
+    return selectedId;
+  }
+  return (firstChatAgent(agents) ?? agents[0])?.id ?? '';
+}
 export function privateAgents(agents = [], ownerId) {
   return agents.filter((agent) => {
     const placement = agentPlacement(agent);

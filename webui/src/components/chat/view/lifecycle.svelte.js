@@ -43,8 +43,13 @@ export function createChatViewLifecycle(context) {
         selectAgent(chatState, context.sharedSelectedAgentId);
       }
       const previousAgentId = chatState.selectedAgentId;
+      const wasUnlisted =
+        chatState.agentsIncomplete &&
+        previousAgentId &&
+        !target.agentById(previousAgentId);
       const selectedAgentId = setAgents(chatState, rows, {
         preserveSessionSelection: context.preserveSessionSelection,
+        incomplete: roster?.agentsIncomplete === true,
       });
       if (
         !first &&
@@ -58,6 +63,12 @@ export function createChatViewLifecycle(context) {
         void chatController.loadAdoptedSelectionHistory();
       }
       if (
+        wasUnlisted &&
+        selectedAgentId === previousAgentId &&
+        target.agentById(selectedAgentId)
+      ) {
+        void chatController.loadAdoptedSelectionHistory();
+      } else if (
         first &&
         roster &&
         !context.pendingSessionNavigation &&

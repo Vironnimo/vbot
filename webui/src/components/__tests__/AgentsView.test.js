@@ -1605,9 +1605,10 @@ describe('AgentsView', () => {
     expect(onAgentSelected).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'researcher' }),
     );
-    expect(onAgentsChanged).toHaveBeenCalledWith([
-      expect.objectContaining({ id: 'researcher' }),
-    ]);
+    expect(onAgentsChanged).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: 'researcher' })],
+      false,
+    );
   });
 
   // Leaving the editor saves the change too, once the decision is made.

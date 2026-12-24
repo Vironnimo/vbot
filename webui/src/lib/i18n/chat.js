@@ -161,6 +161,8 @@ export default Object.freeze({
   'chat.sessionSettings.fastHint':
     'Faster responses for this chat, starting with the next model request. Uses 2.5× the included subscription allowance or 2× purchased credits. New chats start with Standard.',
   'chat.noAgentSelected': 'Choose an agent to start chatting.',
+  'chat.incompleteRoster':
+    'Some Agents could not be loaded. Retry or choose an available Agent.',
   'chat.noAgents': 'No agents are available yet.',
   'chat.newSession': 'New session',
   'chat.newSessionShortcut': 'New session (Ctrl + Shift + O)',

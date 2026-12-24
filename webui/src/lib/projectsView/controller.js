@@ -248,6 +248,7 @@ export function createProjectsController({
     state.selectedProjectId = projectId;
     onProjectSelected(projectId);
     resetSelectionState(project);
+    if (!project) return;
     if (scan) {
       applyScan(scan);
       return;
@@ -283,24 +284,34 @@ export function createProjectsController({
     });
   }
 
-  function applyProjectList(projects) {
+  function publishProjectList({ projects, incomplete }) {
     pendingProjectList = null;
     state.projects = projects;
+    state.projectsIncomplete = incomplete;
     state.orderRevision = latestOrderRevision;
     state.projectsLoaded = true;
-    const listed = (projectId) =>
-      state.projects.find((project) => project.project_id === projectId);
-    const projectToOpen =
-      listed(targetProjectId()) ??
-      listed(state.selectedProjectId) ??
-      state.projects[0] ??
-      null;
-    if (projectToOpen) {
+  }
+
+  function resolveProjectId(preferred) {
+    return (
+      [preferred, state.selectedProjectId].find(
+        (id) =>
+          id &&
+          (state.projectsIncomplete ||
+            state.projects.some((row) => row.project_id === id)),
+      ) ??
+      state.projects[0]?.project_id ??
+      ''
+    );
+  }
+
+  function applyProjectList(list) {
+    publishProjectList(list);
+    const projectId = resolveProjectId(targetProjectId());
+    if (projectId) {
       const expandedMembers =
-        projectToOpen.project_id === state.selectedProjectId
-          ? state.expandedMembers
-          : {};
-      selectProject(projectToOpen.project_id);
+        projectId === state.selectedProjectId ? state.expandedMembers : {};
+      selectProject(projectId);
       state.expandedMembers = expandedMembers;
     } else {
       clearSelectedProject();
@@ -311,8 +322,7 @@ export function createProjectsController({
     if (!active || !pendingProjectList || !projectReloadCanApply()) {
       return false;
     }
-    const projects = pendingProjectList;
-    applyProjectList(projects);
+    applyProjectList(pendingProjectList);
     return true;
   }
 
@@ -326,14 +336,17 @@ export function createProjectsController({
       if (!active || requestId !== listRequestId) {
         return false;
       }
-      const projects = normalizeProjects(result?.projects);
+      const list = {
+        projects: normalizeProjects(result?.projects),
+        incomplete: result?.incomplete === true,
+      };
       latestOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
         : 0;
       if (reload && !projectReloadCanApply()) {
-        pendingProjectList = projects;
+        pendingProjectList = list;
       } else {
-        applyProjectList(projects);
+        applyProjectList(list);
       }
       return true;
     } catch (error) {
@@ -647,9 +660,7 @@ export function createProjectsController({
       }
       const savedProject = normalizeProject(result?.project);
       if (pendingProjectList) {
-        state.projects = pendingProjectList;
-        state.orderRevision = latestOrderRevision;
-        pendingProjectList = null;
+        publishProjectList(pendingProjectList);
       } else if (savedProject.project_id) {
         state.projects = state.projects.map((candidate) =>
           candidate.project_id === savedProject.project_id
@@ -1061,6 +1072,7 @@ export function createProjectsController({
     destroy,
     invalidateScan,
     initialize,
+    resolveProjectId,
     isOverrideBusy,
     loadCatalogs,
     loadProjects,

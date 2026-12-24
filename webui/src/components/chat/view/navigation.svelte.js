@@ -506,6 +506,11 @@ export function createChatViewNavigation(context) {
       return;
     }
     const agents = context.chatState.agents;
+    context.chatState.unlistedAgentSessions =
+      context.chatState.unlistedAgentSessions.map(([id, held]) => [
+        id,
+        id === agentId && held === removedId ? landingId : held,
+      ]);
     if (
       agents.some(
         (agent) =>

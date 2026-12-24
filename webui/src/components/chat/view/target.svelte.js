@@ -58,6 +58,7 @@ export function createChatViewTarget(context) {
   // every later run is a user-initiated dropdown switch that jumps to the
   // project default.
   let initialProjectRestoreDone = false;
+  let restoreAfterListing = $state(false);
 
   // Whether the active agent is a project (config) team agent. When false the
   // chat is on an identity agent and every RPC payload is byte-identical to
@@ -96,11 +97,20 @@ export function createChatViewTarget(context) {
   $effect(() => {
     const projectId = teamProjectId;
     if (!projectId || projectId !== lastLoadedProjectId) return;
-    const scan = context.projects.find(
+    const listed = context.projects.find(
       (project) => project.project_id === projectId,
-    )?.scan;
+    );
+    // The initial project.show failed while the Project was unlisted.
+    // Retry the remembered choice even if the returning row has no scan.
+    if (restoreAfterListing && listed && selectedProjectAgentId) {
+      void loadProjectTeam(projectId, {
+        restoreAgentId: selectedProjectAgentId,
+        keepOverride: true,
+      });
+      return;
+    }
+    const scan = listed?.scan;
     if (!scan || scan === listedProjectScan) return;
-
     listedProjectScan = scan;
     projectTeamLoadVersion += 1;
     projectTeam = normalizeProjectTeam(scan);
@@ -447,7 +457,10 @@ export function createChatViewTarget(context) {
     const switchProject = (action) =>
       isInitialRestore ? action() : context.navigation.asStep(action);
     if (!projectId) {
-      void switchProject(async () => clearProjectContext());
+      void switchProject(async () => {
+        clearProjectContext();
+        await context.chatController.loadAdoptedSelectionHistory();
+      });
       if (!isInitialRestore) {
         context.layout.requestComposerFocus();
       }
@@ -474,6 +487,7 @@ export function createChatViewTarget(context) {
 
   // Drop the Project context: back to the identity-only chat.
   const clearProjectContext = () => {
+    restoreAfterListing = false;
     projectTeamLoadVersion += 1;
     projectTeam = [];
     teamProjectId = '';
@@ -481,7 +495,6 @@ export function createChatViewTarget(context) {
     projectReport = null;
     projectScanError = '';
     selectedProjectAgentId = '';
-    context.onProjectAgentSelected?.('');
     loadingProjectTeam = false;
   };
 
@@ -499,16 +512,20 @@ export function createChatViewTarget(context) {
     projectId,
     { restoreAgentId = null, keepOverride = false } = {},
   ) => {
-    listedProjectScan =
-      context.projects.find((project) => project.project_id === projectId)
-        ?.scan ?? null;
+    restoreAfterListing = false;
+    const listed = context.projects.find(
+      (project) => project.project_id === projectId,
+    );
+    listedProjectScan = listed?.scan ?? null;
     const requestVersion = ++projectTeamLoadVersion;
     const isCurrent = () =>
       requestVersion === projectTeamLoadVersion &&
       context.selectedProjectId === projectId;
     loadingProjectTeam = true;
     projectScanError = '';
-    selectedProjectAgentId = '';
+    // Do not expose the remembered Identity Agent as a substitute while
+    // the Project Agent is still unresolved or its read fails.
+    selectedProjectAgentId = restoreAgentId || '';
     try {
       const result = await context.chatController.loadProject(projectId);
       // A newer selection may have superseded this one mid-flight.
@@ -534,6 +551,8 @@ export function createChatViewTarget(context) {
         null;
       if (target) {
         await openProjectAgent(target.agent_id, { keepOverride });
+      } else {
+        selectedProjectAgentId = '';
       }
     } catch (error) {
       if (!isCurrent()) {
@@ -541,6 +560,7 @@ export function createChatViewTarget(context) {
       }
       projectTeam = [];
       teamProjectId = projectId;
+      restoreAfterListing = Boolean(restoreAgentId && !listed);
       projectReport = null;
       projectScanError = `${t('chat.project.loadError')} ${error.message}`;
     } finally {
@@ -662,6 +682,7 @@ export function createChatViewTarget(context) {
     }
     lastLoadedProjectId = '';
     clearProjectContext();
+    context.onProjectAgentSelected?.('');
     context.onProjectSelected?.('');
   };
 
@@ -728,6 +749,7 @@ export function createChatViewTarget(context) {
   // report stand in at once; `project.show` then re-reads both. A failed read
   // keeps the listed ones and surfaces the scan error notice.
   const openProjectTeam = async (projectId) => {
+    restoreAfterListing = false;
     initialProjectRestoreDone = true;
     lastLoadedProjectId = projectId;
     const listed = context.projects.find(

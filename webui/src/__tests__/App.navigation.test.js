@@ -1048,6 +1048,144 @@ describe('App navigation', () => {
     });
   });
 
+  async function invalidateCatalog(kind, sequence) {
+    await subscribeServerEventsMock.mock.calls[0][0].onEvent({
+      type: 'resource_changed',
+      sequence,
+      payload: { kind },
+    });
+    await vi.dynamicImportSettled();
+    flushSync();
+  }
+
+  it('keeps an unlisted Agent through partial startup and refresh, including a local draft', async () => {
+    const alpha = { id: 'alpha', name: 'Alpha', current_session_id: 'a' };
+    const beta = { id: 'beta', name: 'Beta', current_session_id: 'b' };
+    let roster = { agents: [alpha], complete: false };
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        history: () => assistantHistory('reply', 'Existing reply'),
+        methods: { 'agent.list': () => roster },
+      }),
+    );
+    localStorage.setItem('vbot.selectedAgentId', 'beta');
+    mountApp();
+    await waitForCondition(() =>
+      expect(document.querySelector('button.agent-pill')).toBeTruthy(),
+    );
+    expect(selectedAgentName()).not.toBe('Alpha');
+    expect(localStorage.getItem('vbot.selectedAgentId')).toBe('beta');
+    expect(document.querySelector('.msg-input')).toBeNull();
+    expect(rpcMock).not.toHaveBeenCalledWith(
+      'chat.timeline',
+      expect.objectContaining({ agent_id: 'alpha' }),
+    );
+
+    sidebarNavButton('agents').click();
+    await waitForCondition(() => expect(agentButton('alpha')).toBeTruthy());
+    expect(agentShown('alpha')).toBe(false);
+    expect(localStorage.getItem('vbot.selectedAgentId')).toBe('beta');
+    roster = { agents: [alpha, beta] };
+    await invalidateCatalog('agents', 1);
+    await waitForCondition(() => expect(agentShown('beta')).toBe(true));
+    sidebarNavButton('chat').click();
+    await waitForCondition(() => {
+      expect(window.location.hash).toBe('#chat/beta/b');
+      expect(document.body.textContent).toContain('Existing reply');
+      expect(rpcMock).toHaveBeenCalledWith(
+        'chat.timeline',
+        expect.objectContaining({ agent_id: 'beta', session_id: 'b' }),
+      );
+    });
+    labelledButton('chat.newSession').click();
+    await waitForCondition(() =>
+      expect(window.location.hash).toBe('#chat/beta'),
+    );
+    roster = { agents: [], complete: false };
+    await invalidateCatalog('agents', 2);
+    expect(localStorage.getItem('vbot.selectedAgentId')).toBe('beta');
+    roster = { agents: [alpha, beta] };
+    await invalidateCatalog('agents', 3);
+    expect(selectedAgentName()).toBe('Beta');
+    expect(window.location.hash).toBe('#chat/beta');
+    roster = { agents: [alpha] };
+    await invalidateCatalog('agents', 4);
+    expect(window.location.hash).toBe('#chat/alpha/a');
+    expect(localStorage.getItem('vbot.selectedAgentId')).toBe('alpha');
+  });
+
+  it('recovers the remembered Team member and managed Project after a partial catalog', async () => {
+    const alpha = { project_id: 'alpha', display_name: 'Alpha' };
+    const beta = {
+      project_id: 'beta',
+      display_name: 'Beta',
+      scan: {
+        team: [
+          { agent_id: 'reviewer', display_name: 'Reviewer' },
+          { agent_id: 'writer', display_name: 'Writer' },
+        ],
+      },
+    };
+    let catalog = { projects: [alpha], incomplete: true };
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        agents: [{ id: 'personal', name: 'Personal', current_session_id: 'p' }],
+        methods: {
+          'project.list': () => structuredClone(catalog),
+          'project.show': ({ project_id }) => {
+            const project = catalog.projects.find(
+              (row) => row.project_id === project_id,
+            );
+            if (!project) throw new Error('Unreadable');
+            return structuredClone({ project, scan: project.scan });
+          },
+        },
+      }),
+    );
+    localStorage.setItem('vbot.selectedProjectId', 'beta');
+    localStorage.setItem('vbot.selectedProjectAgentId', 'writer');
+    localStorage.setItem('vbot.managedProjectId', 'beta');
+    window.history.replaceState(null, '', '#projects');
+    mountApp();
+    const panel = (id) =>
+      document.querySelector(`[data-testid="project-panel-${id}"]`);
+    const expectBeta = () => {
+      expect(localStorage.getItem('vbot.selectedProjectId')).toBe('beta');
+      expect(localStorage.getItem('vbot.selectedProjectAgentId')).toBe(
+        'writer',
+      );
+      expect(localStorage.getItem('vbot.managedProjectId')).toBe('beta');
+      expect(panel('alpha')).toBeNull();
+    };
+    await waitForCondition(() =>
+      expect(
+        document.querySelector('[data-testid="project-toggle-alpha"]'),
+      ).toBeTruthy(),
+    );
+    expectBeta();
+    expect(document.querySelector('.msg-input')).toBeNull();
+    catalog = { projects: [alpha, beta] };
+    await invalidateCatalog('projects', 1);
+    await waitForCondition(() => expect(panel('beta')).toBeTruthy());
+    expectBeta();
+    catalog = { projects: [alpha], incomplete: true };
+    await invalidateCatalog('projects', 2);
+    expectBeta();
+    catalog = { projects: [alpha, beta] };
+    await invalidateCatalog('projects', 3);
+    await waitForCondition(() => expect(panel('beta')).toBeTruthy());
+    sidebarNavButton('chat').click();
+    await waitForCondition(() =>
+      expect(window.location.hash).toBe('#chat/writer@beta'),
+    );
+    catalog = { projects: [alpha] };
+    await invalidateCatalog('projects', 4);
+    expect(localStorage.getItem('vbot.selectedProjectId')).toBeNull();
+    expect(localStorage.getItem('vbot.selectedProjectAgentId')).toBeNull();
+    expect(localStorage.getItem('vbot.managedProjectId')).toBeNull();
+    expect(window.location.hash).toBe('#chat/personal/p');
+  });
+
   it('opens an Extension page deep link once the page catalog has loaded', async () => {
     const pages = Promise.withResolvers();
     const declarations = Promise.withResolvers();

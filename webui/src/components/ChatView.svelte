@@ -1204,6 +1204,19 @@
     <Banner variant="neutral" class="chat-view__state-banner">
       {t('loading.agents')}
     </Banner>
+  {:else if !boundSession && !target.activeAgent && !target.projectAgentActive && chatState.agentsIncomplete}
+    <Banner variant="warn" class="chat-view__state-banner">
+      {t('chat.incompleteRoster')}
+      <Button
+        variant="tertiary"
+        onClick={() =>
+          sharedRoster
+            ? sharedRoster.reloadAgentsFromServer()
+            : chatController.loadAgents({
+                preferredAgentId: sharedSelectedAgentId,
+              })}>{t('common.retry')}</Button
+      >
+    </Banner>
   {:else if !boundSession && chatState.agentsError && (sharedRoster ? !sharedRoster.agentsLoaded : !chatState.agents.length)}
     <Banner variant="error" class="chat-view__state-banner">
       {chatState.agentsError}

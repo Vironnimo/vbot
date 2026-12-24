@@ -54,6 +54,7 @@ export function createProjectsState({ selectedProjectId = '' } = {}) {
     reorderingProjects: false,
     // The first Project list has been applied.
     projectsLoaded: false,
+    projectsIncomplete: false,
     loadingProjects: false,
     listError: '',
     statusMessage: '',
