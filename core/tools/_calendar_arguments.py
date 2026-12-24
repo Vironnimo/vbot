@@ -23,9 +23,10 @@ import json
 import re
 from collections.abc import Mapping
 from contextlib import suppress
-from datetime import date, timedelta
+from datetime import date, timedelta, tzinfo
 from typing import Any
 
+from core.calendar.recurrence import resolve_local_span
 from core.tools._durations import duration_minutes
 from core.tools._named_zones import named_zone
 from core.tools.call_syntax import (
@@ -664,7 +665,7 @@ def _rule_text(value: Any, problems: _Problems) -> Any:
             parts.append(f"{name}={text.replace('-', '') if name == 'UNTIL' else text}".upper())
         value = ";".join(sorted(parts, key=lambda part: not part.startswith("FREQ=")))
     if isinstance(value, str) and value.strip().upper().startswith("RRULE:"):
-        return value.strip()[6:].strip()
+        return value.strip()[6:].strip() or value
     return value
 
 
@@ -827,6 +828,11 @@ def _read_event(arguments: dict[str, Any], original_start: str | None, problems:
     """create, update and delete: an event's times, rule and the occurrence they name."""
     action = arguments["action"]
     when = arguments.pop(WHEN_FIELD, None)
+    if when is not None and action == "delete":
+        raise ToolContractError(
+            REFUSAL_PREFIX + f'when "{when}" cannot select what to delete. '
+            "Use delete with the intended event or occurrence id from list."
+        )
     if isinstance(when, str) and _is_time(when):
         when = when.strip()
         if "start" not in arguments:
@@ -836,6 +842,11 @@ def _read_event(arguments: dict[str, Any], original_start: str | None, problems:
                 REFUSAL_PREFIX + f'start "{arguments["start"]}" and when "{when}" disagree. '
                 "Send only the intended start."
             )
+    elif when is not None and action in {"create", "update"}:
+        raise ToolContractError(
+            REFUSAL_PREFIX + f'when "{when}" does not specify one start. '
+            "Send start as a date or date-time instead."
+        )
     for name in ("time_min", "time_max", "query"):
         arguments.pop(name, None)
     if original_start is not None:
@@ -860,14 +871,40 @@ def _read_event(arguments: dict[str, Any], original_start: str | None, problems:
             )
 
 
-def _read_length(arguments: dict[str, Any], problems: _Problems) -> None:
+def resolve_event_length(arguments: dict[str, Any], zone: tzinfo) -> dict[str, Any]:
+    """Resolve the deferred length once the event's named zone is known."""
+    resolved = dict(arguments)
+    problems = _Problems()
+    _read_length(resolved, problems, zone=zone)
+    problems.raise_if_any(resolved)
+    return resolved
+
+
+def _read_length(
+    arguments: dict[str, Any], problems: _Problems, *, zone: tzinfo | None = None
+) -> None:
     """Turn a create or update length into the end it gives, counted from the start sent."""
     length = arguments.pop("duration")
     minutes = duration_minutes(length)
     start = arguments.get("start")
     start = start.strip() if isinstance(start, str) else None
-    end = None if minutes is None or start is None else _end_after(start, minutes)
-    if end is None:
+    if (
+        zone is None
+        and minutes is not None
+        and start
+        and not _DATE.match(start)
+        and arguments["action"] in {"create", "update"}
+    ):
+        # The registry has no application zone or stored series at normalization time.
+        arguments["duration"] = minutes
+        return
+    try:
+        ends = None if minutes is None or start is None else _end_after(start, minutes, zone)
+    except OverflowError:
+        problems.add(f'duration "{length}" exceeds the calendar range; send end instead.')
+        arguments.setdefault("end", STAND_INS["end"])
+        return
+    if ends is None:
         if minutes is None:
             reason = f'duration "{length}" is not a length'
         elif start is None:
@@ -879,26 +916,37 @@ def _read_length(arguments: dict[str, Any], problems: _Problems) -> None:
         problems.add(f"{reason}; send end instead.")
         arguments.setdefault("end", STAND_INS["end"])
         return
-    if "end" in arguments and not _same_time(arguments["end"], end):
-        problems.choose('"end" and "duration" give different ends:', [{}, {"end": end}])
+    if "end" in arguments and not any(_same_time(arguments["end"], end) for end in ends):
+        problems.choose('"end" and "duration" give different ends:', [{}, {"end": ends[0]}])
         return
-    arguments["end"] = end
+    arguments["end"] = ends[0]
 
 
-def _end_after(start: str, minutes: int) -> str | None:
-    """The end ``minutes`` after a start, on the wall clock; None when the kinds do not fit."""
+def _end_after(start: str, minutes: int, zone: tzinfo | None) -> tuple[str, ...] | None:
+    """The nominal end to store and, when distinct, its equivalent exact instant."""
     if _DATE.match(start):
         if minutes % 1440:
             return None
         try:
-            return (date.fromisoformat(start) + timedelta(days=minutes // 1440)).isoformat()
+            return ((date.fromisoformat(start) + timedelta(days=minutes // 1440)).isoformat(),)
         except ValueError:
             return None
     try:
         begin = parse_schedule_datetime(start)
     except ValueError:
         return None
-    return (begin + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    length = timedelta(minutes=minutes)
+    if zone is None:
+        return ((begin + length).isoformat(timespec="seconds"),)
+    if begin.tzinfo is not None:
+        begin = begin.astimezone(zone).replace(tzinfo=None)
+    end = begin + length
+    if begin.fold:
+        # A local time alone would select the first occurrence of this hour.
+        return (end.replace(tzinfo=zone, fold=1).isoformat(timespec="seconds"),)
+    # Preserve the nominal series length even when a spring gap shifts the endpoints.
+    _, last = resolve_local_span(begin, zone, length)
+    return end.isoformat(timespec="seconds"), last.isoformat(timespec="seconds")
 
 
 def _is_time(text: str) -> bool:
@@ -941,6 +989,7 @@ __all__ = [
     "normalize_calendar_arguments",
     "refusal",
     "render_call",
+    "resolve_event_length",
 ]
 
 

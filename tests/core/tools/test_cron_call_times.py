@@ -62,6 +62,7 @@ def fires_in(tmp_path: Path, zone: str, schedule: str) -> list[datetime]:
         ({"schedule": "every 90 minutes"}, "interval", 5400),
         ({"schedule": "every 1 week"}, "interval", 604800),
         ({"interval": "PT30M"}, "interval", 1800),
+        ({"interval": "P1DT2H"}, "interval", 93600),
         ({"interval_seconds": 7200}, "interval", 7200),
         ({"everyMs": 3600000}, "interval", 3600),
         ({"every": "2h"}, "interval", 7200),
@@ -242,6 +243,10 @@ def test_bare_duration_is_refused_with_both_readings(tool: CronTool) -> None:
 
     assert f'{{"action":"create","prompt":"{JOB_PROMPT}","schedule":"in 30m"}}' in message
     assert f'{{"action":"create","prompt":"{JOB_PROMPT}","schedule":"every 30m"}}' in message
+
+
+def test_duration_without_time_after_separator_does_not_schedule_a_job(tool: CronTool) -> None:
+    tool.refused({"action": "create", "prompt": JOB_PROMPT, "interval": "P2DT"})
 
 
 def test_two_schedules_without_a_type_are_refused(tool: CronTool) -> None:

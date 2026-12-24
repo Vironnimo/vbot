@@ -37,6 +37,7 @@ from core.tools._calendar_arguments import (
     normalize_calendar_arguments,
     refusal,
     render_call,
+    resolve_event_length,
 )
 from core.tools._calendar_pages import CalendarResultTooLargeError
 from core.tools._calendar_read import _CalendarRead, _not_a_time
@@ -311,6 +312,15 @@ class _CalendarTool(_CalendarRead):
                 self._read_jobs()
             if action == "update" and "kind" in arguments:
                 raise CalendarCallRefusedError("calendar was not run: kind applies on create.")
+            if action in {"create", "update"} and "duration" in arguments:
+                zone_name = arguments.get("timezone")
+                if not zone_name and action == "update" and "id" in arguments:
+                    parsed = parse_occurrence_id(arguments["id"])
+                    stored = self._calendar.get_event(parsed[0] if parsed else arguments["id"])
+                    zone_name = stored.tz_name
+                arguments = resolve_event_length(
+                    arguments, named_timezone(zone_name or self._calendar.system_timezone_name())
+                )
             if REMINDER_FIELD in arguments or ATTENDEES_FIELD in arguments:
                 raise CalendarCallRefusedError(
                     self._unsupported_refusal(arguments, context.offers("cron"))
@@ -322,6 +332,7 @@ class _CalendarTool(_CalendarRead):
                     self._calendar.projection(),
                     self._jobs,
                     self._now,
+                    jobs_incomplete=self._cron is not None and self._cron.catalog_incomplete,
                     programmatic=context.programmatic,
                 )
                 return await _CALENDAR_READS.run(getattr(reader, "_" + action), arguments)

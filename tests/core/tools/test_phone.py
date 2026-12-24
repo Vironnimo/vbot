@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from core.computers import ComputerError, ComputerRegistry
 from core.tools.phone import register_phone_tools
 from core.tools.tools import JsonObject, ToolDefinitionProfileContext, ToolRegistry
+from tests.core.tools.scheduling_tool_support import clock_at
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
 pytestmark = pytest.mark.asyncio
@@ -180,6 +183,37 @@ async def test_calendar_uses_the_local_day_but_preserves_android_all_day_dates(
     rejected = await dispatch_as_executor(tools, ctx, {"when": "2026-03-01..2026-04-01"})
     assert rejected["error"]["code"] == "invalid_arguments"
     computers.call_phone.assert_awaited_once()
+
+
+@pytest.mark.parametrize("when", ["today", "this week", "this month"])
+async def test_calendar_continuation_keeps_interval_and_phone_across_midnight(
+    tools: ToolRegistry, computers: Mock, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    # Sunday, end of month and a DST transition in Berlin.
+    before = datetime.fromisoformat("2030-03-31T23:59:58+02:00")
+    after = datetime.fromisoformat("2030-04-01T00:00:01+02:00")
+    monkeypatch.setattr("core.tools.phone.datetime", clock_at(before))
+    computers.call_phone.return_value = {"events": [], "next_offset": 50}
+    ctx = make_context("phone_calendar")
+    arguments = {"when": when, "phone": "Pixel"}
+    page = await dispatch_as_executor(tools, ctx, arguments)
+    original = computers.call_phone.await_args.args[-1]
+    text = page["data"]["content"]
+    follow, _ = json.JSONDecoder().raw_decode(text, text.index("{"))
+    python = await dispatch_as_executor(
+        tools, make_context("phone_calendar", programmatic=True), arguments
+    )
+    assert python["data"]["next_call"] == follow
+    monkeypatch.setattr("core.tools.phone.datetime", clock_at(after))
+    computers.call_phone.return_value = {"events": [], "next_call": {"phone": "Other"}}
+    ctx = make_context("phone_calendar", programmatic=True)
+    final = await dispatch_as_executor(tools, ctx, follow)
+    assert final["data"] == {"events": []}
+    computers.call_phone.assert_awaited_with(
+        ctx, "Pixel", "extension:android:calendar", "list", {**original, "offset": 50}
+    )
+    await dispatch_as_executor(tools, ctx, arguments)
+    assert computers.call_phone.await_args.args[-1]["start"] != original["start"]
 
 
 async def test_contact_search_by_name_returns_numbers_and_emails(

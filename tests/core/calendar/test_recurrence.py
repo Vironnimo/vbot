@@ -30,6 +30,7 @@ def _starts(service: CalendarService, lower: str, upper: str) -> list[str]:
     [
         pytest.param("rrule:freq=weekly;byday=mo,we", "FREQ=WEEKLY;BYDAY=MO,WE", id="prefix-case"),
         pytest.param(" FREQ=DAILY; COUNT=3 ;", "FREQ=DAILY;COUNT=3", id="spaces"),
+        (" RRULE: FREQ = WEEKLY ; BYDAY = MO, WE ", "FREQ=WEEKLY;BYDAY=MO,WE"),
         pytest.param("BYDAY=1MO;FREQ=MONTHLY", "FREQ=MONTHLY;BYDAY=1MO", id="freq-first"),
         pytest.param("", None, id="empty"),
     ],
@@ -93,6 +94,37 @@ def test_invalid_rule_is_refused_without_storing(
     with pytest.raises(CalendarValidationError, match=message):
         service.create_event(title="R", start=start, rrule=rule)
     assert service.list_events() == []
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=DAILY;COUNT=1 0",
+        "FREQ=DAILY;BYHOUR=1 2",
+        "FREQ=DAILY;BYMINUTE=3\t0",
+        "RRULE:",
+        ";;;",
+        "rrule: ; ;",
+        "FREQ=MONTHLY;BYSETPOS=-1;COUNT=3",
+    ],
+)
+def test_incomplete_rule_cannot_create_or_replace_a_series(
+    service: CalendarService, tmp_path: Path, rule: str
+) -> None:
+    start = "2030-01-07T09:00"
+    with pytest.raises(CalendarValidationError):
+        service.create_event(title="Invalid", start=start, rrule=rule)
+    event = service.create_event(
+        title="Review", start=start, rrule="FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3"
+    )
+    asyncio.run(
+        service.update_occurrence(occurrence_id(event.id, "2030-02-28T09:00:00"), title="Special")
+    )
+    asyncio.run(service.delete_occurrence(occurrence_id(event.id, "2030-03-29T09:00:00")))
+    before = service.list_events()
+    with pytest.raises(CalendarValidationError):
+        asyncio.run(service.update_event(event.id, rrule=rule, title="Invalid"))
+    assert CalendarService(tmp_path, tz="Europe/Berlin").list_events() == before
 
 
 def test_timed_rule_keeps_its_wall_clock_time_across_dst(service: CalendarService) -> None:

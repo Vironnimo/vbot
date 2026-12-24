@@ -6,6 +6,7 @@ phone call is ever interpreted as a server or Session Computer path.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -30,10 +31,11 @@ _PHONE = {
     "type": "string",
     "description": "Phone name or id. Omit unless you have access to several phones.",
 }
+_MAX_OFFSET = 2_147_483_647 - 50  # Android needs room for one more page.
 _OFFSET = {
     "type": "integer",
     "minimum": 0,
-    "maximum": 2_147_483_647 - 50,  # Android needs room for one more page.
+    "maximum": _MAX_OFFSET,
     "default": 0,
     "description": "Omit unless continuing with the returned offset.",
 }
@@ -138,6 +140,19 @@ def register_phone_tools(
                 return tool_failure(error.code, error.message)
             try:
                 text = _render(resource, operation, params, reply)
+                if resource == "calendar":
+                    # The phone supplies rows and a position, never the next Tool call.
+                    reply = {key: value for key, value in reply.items() if key != "next_call"}
+                    if "next_offset" in reply:
+                        follow = _calendar_continuation(
+                            params, reply["next_offset"], arguments.get("phone")
+                        )
+                        reply["next_call"] = follow
+                        text += (
+                            "\nContinue with "
+                            + json.dumps(follow, ensure_ascii=False, separators=(",", ":"))
+                            + "."
+                        )
             except KeyError, ValueError, TypeError, OverflowError, OSError:
                 message = (
                     "The phone did not confirm the change. Read the file before trying again."
@@ -251,6 +266,16 @@ def _request(
     return action, params
 
 
+def _calendar_continuation(params: JsonObject, offset: int, phone: str | None) -> JsonObject:
+    """Reuse the exact half-open wire interval, even after a relative date rolls over."""
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    bounds = [(epoch + timedelta(milliseconds=params[key])).isoformat() for key in ("start", "end")]
+    call: JsonObject = {"when": "..".join(bounds), "offset": offset}
+    if phone is not None:
+        call["phone"] = phone
+    return call
+
+
 def _page_entries(resource: str, reply: JsonObject) -> list[JsonObject]:
     entries = reply["events" if resource == "calendar" else resource]
     if not isinstance(entries, list):
@@ -306,9 +331,10 @@ def _render(resource: str, operation: str, params: JsonObject, reply: JsonObject
     text = label + ":\n" + ("\n".join(rows) if rows else "(none)")
     if "next_offset" in reply:
         offset = reply["next_offset"]
-        if type(offset) is not int or offset <= params["offset"]:
+        if type(offset) is not int or not params["offset"] < offset <= _MAX_OFFSET:
             raise ValueError
-        text += f"\nContinue with offset={offset}."
+        if resource != "calendar":
+            text += f"\nContinue with offset={offset}."
     return text
 
 

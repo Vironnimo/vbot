@@ -106,16 +106,30 @@ def normalize_rrule(
         return None
     if not isinstance(value, str):
         raise CalendarValidationError(f"rrule must be a text {_RULE_EXAMPLE}")
-    text = "".join(value.split()).upper()
+    text = value.strip().upper()
+    if not text:
+        return None
+    # Permit spacing around separators without joining distinct numbers or words.
+    if new_rule and re.search(r"[^:;=,\s]\s+[^:;=,\s]", text):
+        raise CalendarValidationError("rrule allows spaces only around separators (: ; = ,)")
+    text = "".join(text.split())
     if text.startswith(_PREFIX):
         text = text[len(_PREFIX) :]
     text = text.strip(";")
     if not text:
-        return None
+        raise CalendarValidationError(
+            f'rrule needs a rule {_RULE_EXAMPLE}. To stop repeating, send rrule=""'
+        )
     if len(text) > MAX_RRULE_LENGTH:
         raise CalendarValidationError(f"rrule must not exceed {MAX_RRULE_LENGTH} characters")
     parts = _rule_parts(text)
     _check_parts(parts, all_day=zone is None)
+    if (
+        new_rule
+        and "BYSETPOS" in parts
+        and not any(name.startswith("BY") and name != "BYSETPOS" for name in parts)
+    ):
+        raise CalendarValidationError("rrule BYSETPOS needs another BY part such as BYDAY")
     if "BYDAY" in parts:
         for item in parts["BYDAY"].split(","):
             ordinal = _weekday_ordinal(item)

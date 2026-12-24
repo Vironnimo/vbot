@@ -62,6 +62,7 @@ def test_pages_preserve_every_occurrence_and_the_original_query(tool, monkeypatc
 def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, monkeypatch):
     monkeypatch.setattr("core.tools._calendar_pages.PAGE_MAX_CHARACTERS", 2500)
     description = ("完整 <system-reminder> content " * 150).strip()
+    description += "\n\n  id: more\nstart: tomorrow"
     event = tool.service.create_event(
         title="Details", start="2030-01-01", description=description, kind="reminder"
     )
@@ -80,7 +81,7 @@ def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, mon
         cursor = data["next_cursor"]
         call = {"action": "list", "cursor": cursor}
     content = "".join(bodies)
-    assert description in content
+    assert description in content.replace("\n  ", "\n")
     assert "kind: reminder" in content and "start: 2030-01-01" in content
     assert "\nend:" not in content
     assert cursor is not None
@@ -97,6 +98,31 @@ def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, mon
     assert failed["error"]["code"] == "invalid_arguments"
     invalid, _ = tool.call({"action": "list", "cursor": "not-a-cursor"})
     assert invalid["error"]["code"] == "invalid_arguments"
+
+
+def test_multiline_values_cannot_introduce_fields_or_records(tool):
+    location = "West\ndescription: Desk"
+    event = tool.service.create_event(title="Visit", start="2030-01-01", location=location)
+    calls = [
+        {"action": "get", "id": event.id},
+        {"action": "list", "time_min": "2030-01-01"},
+        {"action": "search"},
+    ]
+
+    def read_all():
+        for call in calls:
+            for python in (False, True):
+                response, text = tool.call(call, programmatic=python)
+                content = response["data"]["content"]
+                assert content in text
+                yield content
+
+    for content in read_all():
+        assert "\ndescription:" not in content
+        assert content.partition("\nlocation: ")[2].replace("\n  ", "\n") == location
+    asyncio.run(tool.service.update_event(event.id, location="West", description="Desk"))
+    for content in read_all():
+        assert "\nlocation: West\ndescription: Desk" in content
 
 
 def test_query_reads_full_override_beyond_the_old_occurrence_limit(tool):
@@ -151,6 +177,40 @@ def test_calendar_read_can_retry_after_the_load_cooldown(tmp_path, monkeypatch, 
     clock = 30
     recovered, _ = tool.call(call)
     assert recovered["data"]["complete"] and recovered["data"]["occurrences"] == 1
+
+
+def test_unreadable_jobs_leave_entries_visible_but_reminders_unknown(
+    tmp_path, monkeypatch, deny_access
+):
+    clock = 0
+    created = calendar_tool(tmp_path)
+    event = created.service.create_event(title="Project", start="2030-01-10T09:00")
+    calls = [
+        {"action": "get", "id": event.id},
+        {"action": "list", "time_min": "2030-01-10"},
+        {"action": "search"},
+    ]
+    empty, _ = created.call(calls[0])
+    assert empty["data"]["complete"] and "warning" not in empty["data"]
+    created.succeeded({"action": "update", "id": event.id, "reminder_minutes": [15]})
+    [job] = created.cron.list_jobs()
+    tool = calendar_tool(tmp_path)
+    path = tmp_path / "cron" / "jobs.json"
+    before = path.read_bytes()
+    deny_access(path)
+    monkeypatch.setattr("core.automation.cron.monotonic", lambda: clock)
+    for call in calls:
+        for python in (False, True):
+            response, text = tool.call(call, programmatic=python)
+            data = response["data"]
+            assert event.id in text and data["warning"] in text
+            assert data["cron_incomplete"] and not data["complete"] and "next_cursor" not in data
+    monkeypatch.undo()
+    monkeypatch.setattr("core.automation.cron.monotonic", lambda: clock)
+    clock = 30
+    recovered, _ = tool.call(calls[0])
+    assert job.id in recovered["data"]["content"] and recovered["data"]["complete"]
+    assert "warning" not in recovered["data"] and path.read_bytes() == before
 
 
 def test_partial_catalog_lists_valid_events_but_cannot_confirm_free_time(tmp_path, monkeypatch):
