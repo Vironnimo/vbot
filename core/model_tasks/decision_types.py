@@ -160,6 +160,14 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
                     or not math.isclose(sum(probabilities.values()), 1, abs_tol=0.02)
                 ):
                     raise invalid()
+                if kind == "score":
+                    # Rounded probabilities may not sum to exactly one. Compare
+                    # on the level scale without changing either reported value.
+                    mean = math.fsum(
+                        int(level) * p for level, p in probabilities.items()
+                    ) / math.fsum(probabilities.values())
+                    if not math.isclose(mean, answer["score"], abs_tol=0.02):
+                        raise invalid()
                 normalized["probabilities"] = dict(probabilities)
         result[identifier] = normalized
     usage = payload.get("usage", {})

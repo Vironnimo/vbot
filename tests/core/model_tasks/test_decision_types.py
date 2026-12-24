@@ -85,6 +85,31 @@ def test_rejects_incomplete_or_unusable_provider_answers(answer):
     assert error.value.code == "invalid_result"
 
 
+@pytest.mark.parametrize(
+    ("score", "weights", "valid"),
+    [
+        (2, [1, 0, 0], False),
+        (0, [0, 0, 1], False),
+        (1, [0.5, 0, 0.5], True),
+        (0.67, [0.333, 0.667, 0], True),
+    ],
+)
+def test_score_must_agree_with_its_distribution(score, weights, valid):
+    question = {**QUESTIONS[1], "criteria": ["Low", "Medium", "High"]}
+    answer = {
+        "type": "score",
+        "score": score,
+        "probabilities": {str(i): p for i, p in enumerate(weights)},
+    }
+    payload = {"model": "fixture", "answers": {"severity": answer}}
+    if valid:
+        assert validate_answers(payload, [question])["answers"] == payload["answers"]
+    else:
+        with pytest.raises(DecisionError) as error:
+            validate_answers(payload, [question])
+        assert error.value.code == "invalid_result"
+
+
 def test_rejects_provider_cost_outside_the_numeric_range():
     payload = copy.deepcopy(RESULT)
     payload["usage"]["cost"] = 10**400

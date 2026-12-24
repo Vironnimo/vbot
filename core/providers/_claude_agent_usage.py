@@ -94,16 +94,20 @@ def _known(window_type: object, status: object) -> TypeGuard[str]:
     )
 
 
+def window_reset(entry: Mapping[str, Any]) -> str | None:
+    """Read the SDK and raw forms identically for observations, warnings and rejections."""
+    value = entry.get("resets_at")
+    return _epoch_to_iso(value if value is not None else entry.get("resetsAt"))
+
+
 def _window(window_type: str, entry: Mapping[str, Any]) -> UsageWindow | None:
     utilization = _as_number(entry.get("utilization"))
     if utilization is None or utilization < 0:
         return None
-    reset_value = entry.get("resets_at")
-    reset_at = _epoch_to_iso(reset_value if reset_value is not None else entry.get("resetsAt"))
     label, duration = _WINDOWS[window_type]
     return UsageWindow(
         label=label,
         used_percent=clamp_percent(min(utilization, 1.0) * 100),
-        reset_at=reset_at,
+        reset_at=window_reset(entry),
         window_seconds=duration,
     )

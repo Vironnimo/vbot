@@ -17,35 +17,12 @@ from core.database import write_bootstrap_marker
 from core.providers.accounts import ConnectionRef
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.providers.usage import ProviderUsageService
-from tests.core.providers.usage_test_support import FakeCredentials
+from tests.core.providers.usage_test_support import FakeCredentials, FakeResponse, FakeTransport
 from tests.server.rpc_test_support import JsonObject, rpc_error, rpc_result
 
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
-
-
-class _FakeResponse:
-    def __init__(self, payload: Any) -> None:
-        self.status_code = 200
-        self._payload = payload
-
-    def json(self) -> Any:
-        return self._payload
-
-    @property
-    def text(self) -> str:
-        return ""
-
-
-class _FakeTransport:
-    def __init__(self, payload: Any) -> None:
-        self._payload = payload
-
-    async def get(
-        self, url: str, *, headers: Any, timeout: float, params: Any = None
-    ) -> _FakeResponse:
-        return _FakeResponse(self._payload)
 
 
 class _FakeProviders:
@@ -142,7 +119,9 @@ def _openai_state() -> SimpleNamespace:
         usable={"openai:subscription"},
         extras={"openai:subscription": {"chatgpt_account_id": "acct-123"}},
     )
-    service = ProviderUsageService(runtime, transport=_FakeTransport(_OPENAI_BODY))
+    service = ProviderUsageService(
+        runtime, transport=FakeTransport(FakeResponse(payload=_OPENAI_BODY))
+    )
     return SimpleNamespace(runtime=runtime, usage_service=service)
 
 
@@ -152,7 +131,7 @@ async def history_state(tmp_path: Path) -> AsyncIterator[SimpleNamespace]:
     state = _openai_state()
     state.usage_service = ProviderUsageService(
         state.runtime,
-        transport=_FakeTransport(_OPENAI_BODY),
+        transport=FakeTransport(FakeResponse(payload=_OPENAI_BODY)),
         data_root=tmp_path,
     )
     try:

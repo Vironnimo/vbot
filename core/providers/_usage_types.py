@@ -168,6 +168,10 @@ class UsageReport:
 class UsageFetchError(Exception):
     """A fetcher failure carrying a short, user-safe message (no token data)."""
 
+    def __init__(self, message: str, *, retry_after: float = 0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class _ProviderLookupProtocol(Protocol):
     def get(self, provider_id: str) -> Any: ...
@@ -213,6 +217,9 @@ class UsageResponse(Protocol):
 
     @property
     def status_code(self) -> int: ...
+
+    @property
+    def headers(self) -> Mapping[str, str]: ...
 
     def json(self) -> Any: ...
 

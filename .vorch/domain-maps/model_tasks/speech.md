@@ -430,9 +430,10 @@ OpenAI-compatible TTS returns raw audio bytes. `response_format` is Provider-spe
 stays top-level. OpenRouter receives only OpenAI speaking instructions nested under
 `provider.options.openai.instructions` when `instructions` is set (gated on
 `model.capabilities.supported_parameters`); other OpenAI-compatible Providers receive
-`instructions` at the top level. If the Provider omits `content-type`,
-`SpeechSynthesisResult.media_type` is derived from `response_format`; an empty success
-body is rejected as an unknown outcome rather than persisted as an empty artifact.
+`instructions` at the top level.
+An explicit audio content type wins; for generic or absent content types the decoder
+and artifact use `response_format` from the final payload, including `extra_options`.
+An empty success body is rejected as an unknown outcome rather than persisted as an empty artifact.
 
 Mistral sends `voice_id`, `response_format` and `stream`, consuming Base64 `audio_data`
 from JSON, or `speech.audio.delta` SSE events with a required `speech.audio.done`

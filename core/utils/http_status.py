@@ -76,7 +76,7 @@ def is_retryable_status(
     return idempotent and status_code in IDEMPOTENT_RETRYABLE_STATUS_CODES
 
 
-def parse_retry_after(headers: Mapping[str, str]) -> float | None:
+def parse_retry_after(headers: Mapping[str, str], *, now: datetime | None = None) -> float | None:
     """Parse a server's requested retry delay from response headers.
 
     On 429/503 (and similar) servers commonly signal how long to wait before
@@ -91,6 +91,7 @@ def parse_retry_after(headers: Mapping[str, str]) -> float | None:
         headers: The response headers. Lookups use lowercase keys, so the
             mapping must either be case-insensitive (``httpx.Headers``) or
             already lowercase-keyed.
+        now: The current time for an HTTP-date; defaults to the clock.
 
     Returns:
         The delay in seconds, clamped to ``>= 0``, or ``None`` when no usable
@@ -130,7 +131,7 @@ def parse_retry_after(headers: Mapping[str, str]) -> float | None:
         return None
     if retry_at.tzinfo is None:
         retry_at = retry_at.replace(tzinfo=UTC)
-    delta = (retry_at - datetime.now(UTC)).total_seconds()
+    delta = (retry_at - (now or datetime.now(UTC))).total_seconds()
     return delta if delta > 0 else 0.0
 
 
@@ -193,7 +194,7 @@ def parse_rate_limit_retry_after(
         The delay in seconds, clamped to ``>= 0``, or ``None`` when the
         response reports no usable wait.
     """
-    retry_after = parse_retry_after(headers)
+    retry_after = parse_retry_after(headers, now=now)
     if retry_after is not None:
         return retry_after
     current = now or datetime.now(UTC)

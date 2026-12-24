@@ -85,6 +85,53 @@ def executable(configured_path: str | None = None) -> str:
     return str(Path(selected).resolve())
 
 
+def catalog_facts(raw: Mapping[str, Any]) -> JsonObject:
+    """Only known facts can take precedence over another listing of the same Model."""
+    facts: JsonObject = {}
+    for field in ("displayName", "description", "resolvedModel"):
+        value = raw.get(field)
+        if isinstance(value, str) and value.strip():
+            facts[field] = value.strip()
+    window = raw.get("contextWindow")
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        facts["contextWindow"] = window
+    if isinstance(raw.get("supportsThinkingOff"), bool):
+        facts["supportsThinkingOff"] = raw["supportsThinkingOff"]
+    levels = raw.get("supportedEffortLevels")
+    if isinstance(levels, list | tuple):
+        known = [level for level in levels if level in ("low", "medium", "high", "xhigh", "max")]
+        if known:
+            facts["supportedEffortLevels"] = known
+    return facts
+
+
+def _catalog_models(models: list[Any]) -> list[JsonObject]:
+    by_id: dict[str, list[tuple[str, JsonObject]]] = {}
+    for model in models:
+        if not isinstance(model, dict) or model.get("value") == "default":
+            continue
+        facts = catalog_facts(model)
+        source = model.get("value")
+        source = source if isinstance(source, str) else ""
+        # Moving aliases such as `opus` can be the only listing of a new generation.
+        exact = facts.get("resolvedModel") or source
+        if exact and exact != "default":
+            by_id.setdefault(exact, []).append((source, facts))
+    entries = []
+    for exact, sources in by_id.items():
+        # Prefer the pinned entry, then named aliases in lexical order. Break
+        # duplicate-source ties on the sanitized facts, never SDK array order.
+        sources.sort(
+            key=lambda pair: (pair[0] != exact, pair[0], json.dumps(pair[1], sort_keys=True))
+        )
+        entry: JsonObject = {"value": exact}
+        for _, facts in sources:
+            for key, value in facts.items():
+                entry.setdefault(key, value)
+        entries.append(entry)
+    return entries
+
+
 def login_info(info: Any) -> JsonObject:
     info = info if isinstance(info, dict) else {}
     version = info.get("claude_code_version")
@@ -112,41 +159,10 @@ def login_info(info: Any) -> JsonObject:
         and isinstance(account.get("subscriptionType"), str)
         and bool(account["subscriptionType"].strip())
     )
-    models: list[JsonObject] = []
-    by_id: dict[str, JsonObject] = {}
-    for model in info.get("models", []):
-        if not isinstance(model, dict) or model.get("value") == "default":
-            continue
-        entry = {
-            key: model[key]
-            for key in (
-                "value",
-                "displayName",
-                "description",
-                "supportedEffortLevels",
-                "supportsThinkingOff",
-                "resolvedModel",
-                "contextWindow",
-            )
-            if key in model
-        }
-        # Claude Code lists its newest generation only under moving aliases such
-        # as `opus`; the resolved id names the exact Model and stays stable.
-        resolved = entry.get("resolvedModel")
-        if isinstance(resolved, str) and resolved.strip():
-            entry["value"] = resolved.strip()
-        value = entry.get("value")
-        if isinstance(value, str) and value in by_id:
-            for key, item in entry.items():
-                by_id[value].setdefault(key, item)
-            continue
-        if isinstance(value, str):
-            by_id[value] = entry
-        models.append(entry)
     result: JsonObject = {
         "connected": connected,
         "status": "ready" if connected else "logged_out",
-        "models": models,
+        "models": _catalog_models(info.get("models", [])),
         "subscription": subscription,
     }
     if not connected:

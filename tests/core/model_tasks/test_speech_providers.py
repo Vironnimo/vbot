@@ -492,6 +492,14 @@ async def test_mistral_tts_rejects_unusable_results_without_repeating_generation
             ("audio/mpeg", "pcm", None),
             id="model-specific-voice",
         ),
+        pytest.param(
+            "test-tts",
+            {"extra_options": {"response_format": "wav"}},
+            {"content-type": "application/octet-stream"},
+            {"response_format": "wav"},
+            ("audio/wav", "wav", None),
+            id="format-from-final-payload",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -602,9 +610,13 @@ async def test_pcm_synthesis_returns_a_playable_wav_with_the_original_samples(
     async def on_audio(chunk: SpeechAudioChunk) -> None:
         chunks.append(chunk)
 
+    options: dict[str, Any] = {"response_format": "pcm"}
+    if content_type.startswith("application/octet-stream"):
+        options = {"extra_options": options}
     result = await _client(provider_id, "test-tts").synthesize(
-        "hello", options={"response_format": "pcm"}, on_audio=on_audio if streaming else None
+        "hello", options=options, on_audio=on_audio if streaming else None
     )
+    assert json.loads(route.calls.last.request.content)["response_format"] == "pcm"
 
     assert (result.media_type, result.format, result.generation_id) == (
         "audio/wav",

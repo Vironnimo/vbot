@@ -910,6 +910,29 @@ def test_native_model_aliases_become_their_exact_resolved_models() -> None:
     assert older.model_id == "claude-opus-5"
     assert not older.capabilities.reasoning.mandatory
 
+    pinned = {
+        "value": latest.model_id,
+        "displayName": latest.name,
+        "contextWindow": 1_000_000,
+        "supportedEffortLevels": ["low", "high"],
+        "supportsThinkingOff": False,
+    }
+    alias: dict[str, Any] = {
+        "value": "opus",
+        "resolvedModel": latest.model_id,
+        "displayName": "",
+        "contextWindow": None,
+        "supportedEffortLevels": [],
+        "supportsThinkingOff": None,
+    }
+    for other in (alias, {**alias, "supportsThinkingOff": True, "contextWindow": 8192}):
+        for entries in ([pinned, other], [other, pinned]):
+            [raw] = login_info({"claude_code_version": "2.1.357", "models": entries})["models"]
+            merged = ClaudeAgentAdapter.normalize_catalog_entry(raw)
+            assert (merged.name, merged.context_window) == (latest.name, latest.context_window)
+            assert merged.capabilities.reasoning.levels == ("low", "high")
+            assert merged.capabilities.reasoning.mandatory
+
 
 def test_context_estimator_reserves_media_instead_of_counting_base64(
     native_registry: ClaudeAgentSessions,
@@ -1776,8 +1799,20 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
     assert state.usage["reasoning_tokens"] == expected
 
 
-@pytest.mark.parametrize("latest_status", ["allowed", "allowed_warning", "rejected"])
-def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(latest_status: str) -> None:
+@pytest.mark.parametrize(
+    ("latest_status", "reset_fields", "has_reset"),
+    [
+        ("allowed", {"resets_at": 1_792_800_000}, False),
+        ("allowed_warning", {"resets_at": 1_792_800_000_000}, False),
+        ("rejected", {"resets_at": 1_792_800_000}, True),
+        ("rejected", {"resetsAt": 1_792_800_000_000}, True),
+        ("rejected", {"resetsAt": "invalid"}, False),
+        ("rejected", {}, False),
+    ],
+)
+def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(
+    latest_status: str, reset_fields: dict[str, Any], has_reset: bool
+) -> None:
     zone = timezone(timedelta(hours=2), "CEST")
     state = StreamState({}, subscription=True, display_timezone=zone)
     for status in ("rejected", latest_status):
@@ -1787,7 +1822,7 @@ def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(latest_sta
                 "rate_limit_info": {
                     "status": status,
                     "rate_limit_type": "seven_day",
-                    "resets_at": 1_792_800_000,
+                    **reset_fields,
                 },
             }
         )
@@ -1804,7 +1839,7 @@ def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(latest_sta
             {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429}
         )
     reset = failure.value.resets_at
-    assert (reset is not None) is (latest_status == "rejected")
+    assert (reset is not None) is has_reset
     if reset is not None:
         assert reset.timestamp() == 1_792_800_000
         assert f"{reset.astimezone(zone):%Y-%m-%d %H:%M %Z}" in str(failure.value)

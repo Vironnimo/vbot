@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from functools import wraps
 from typing import Any
 
@@ -778,6 +779,24 @@ async def test_report_probes_only_the_requested_connections() -> None:
             id="ollama-success-for-sixty-seconds",
         ),
         pytest.param("openai", FakeResponse(status_code=429), 60.0, id="error-for-sixty-seconds"),
+        pytest.param(
+            "openai",
+            FakeResponse(429, headers={"retry-after": "180"}),
+            180.0,
+            id="long-provider-wait",
+        ),
+        pytest.param(
+            "openai",
+            FakeResponse(503, headers={"retry-after": "45"}),
+            60.0,
+            id="short-provider-wait",
+        ),
+        pytest.param(
+            "openai",
+            FakeResponse(429, headers={"retry-after": "invalid"}),
+            60.0,
+            id="invalid-provider-wait",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -795,11 +814,42 @@ async def test_report_caches_each_snapshot_until_its_ttl(
     first.providers[0].windows.clear()
     now = 1000.0 + ttl - 0.1
     cached = await service.report()
+    assert len(transport.calls) == 1
     now = 1000.0 + ttl
     await service.report()
 
     assert cached.to_dict()["providers"] == first_snapshot
     assert len(transport.calls) == 2
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.asyncio
+async def test_usage_honors_endpoint_waits_without_blocking_other_measurements(status: int) -> None:
+    start = datetime(2030, 5, 8, 12, tzinfo=UTC)
+    now = 0
+    wait = FakeResponse(
+        status,
+        headers={"retry-after": format_datetime(start + timedelta(seconds=180), usegmt=True)},
+    )
+    transport = FakeTransport({**USAGE_RESPONSES, "wham/usage": wait, "/key": wait})
+    service = ProviderUsageService(
+        usage_runtime("openai", "openrouter"),
+        transport=transport,
+        monotonic=lambda: now,
+        clock=lambda: start + timedelta(seconds=now),
+    )
+    for now in (0, 60, 120):
+        primary, partial = (await service.report()).providers
+        assert primary.error and "12:03" in primary.error
+        assert partial.credits == _OPENROUTER_CREDITS and not partial.windows and not partial.error
+        if now == 0:
+            transport._responses.update(USAGE_RESPONSES)
+    assert sum(url.endswith("/credits") for url, _ in transport.calls) == 3
+    assert len(transport.calls) == 5
+    now = 180
+    primary, full = (await service.report()).providers
+    assert not primary.error and primary.windows and full.windows
+    assert len(transport.calls) == 8
 
 
 @pytest.mark.asyncio
