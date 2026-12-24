@@ -204,19 +204,51 @@ async def test_mattermost_resolves_references_in_each_post(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("message", "starts"),
+    ("message", "starts", "keep_second_section"),
     [
         (
             "2024. " + "x" * 3480 + "\n\n[t]: https://example.com\n\n2030. Target [t]\n",
             [2024, 2030],
+            True,
         ),
-        ("7. " + "x" * 3465 + "\n1. Target [t]\n\n[t]: https://example.com", [7, 8]),
-        ("801) File\n\n[t]: https://example.com\n\n905) Target [t]\n\n" + "x" * 3500, [801, 905]),
+        ("7. " + "x" * 3465 + "\n1. Target [t]\n\n[t]: https://example.com", [7, 8], False),
+        (
+            "801) File\n\n[t]: https://example.com\n\n905) Target [t]\n\n" + "x" * 3500,
+            [801, 905],
+            False,
+        ),
+        (
+            "2024. "
+            + ("word " * 696).rstrip()
+            + "\n\n[t]: https://example.com\n\n2030. "
+            + ("word " * 400).rstrip()
+            + "\n      "
+            + ("word " * 290).rstrip()
+            + " [t]\n",
+            [2024, 2030],
+            True,
+        ),
+        (
+            "2024. "
+            + "x" * 3480
+            + "\n\n[t]: https://example.com\n\n2030. Target [t] "
+            + "x" * 2000
+            + "\n"
+            + "y" * 1600,
+            [2024, 2030],
+            False,
+        ),
     ],
-    ids=["definition-at-cut", "definition-forces-cut", "definition-inside-post"],
+    ids=[
+        "definition-at-cut",
+        "definition-forces-cut",
+        "definition-inside-post",
+        "definition-fits-once",
+        "oversize-multiline-item",
+    ],
 )
 async def test_mattermost_link_definitions_preserve_list_boundaries(
-    tmp_path: Path, message: str, starts: list[int]
+    tmp_path: Path, message: str, starts: list[int], keep_second_section: bool
 ) -> None:
     h = make_adapter(tmp_path, "mattermost")
     renderer = MarkdownIt("commonmark")
@@ -224,6 +256,9 @@ async def test_mattermost_link_definitions_preserve_list_boundaries(
         await h.adapter.send_text("C1", message)
         posts = h.posted_texts()
         assert all(len(post) <= 3500 for post in posts)
+        assert all(renderer.render(post).strip() for post in posts)
+        if keep_second_section:
+            assert posts == message.split("\n\n", 1)
         blocks = [block for post in posts for block in renderer.parse(post)]
         assert [
             block.attrs.get("start", 1) for block in blocks if block.type == "ordered_list_open"

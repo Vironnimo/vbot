@@ -167,6 +167,10 @@ def split_message(
         for ref in selected:
             if ref.in_place and ref.end <= -len(tail):
                 definitions.pop(ref.in_place, None)
+                # Moving a multiline item may leave only the invisible list
+                # separator. The next post budgets its own definitions afresh.
+                if chunk.strip() == rest[len(rest) + ref.start : len(rest) + ref.end].strip():
+                    chunk = ""
         if definitions:
             chunk = "".join(definitions) + "\n" + chunk
         rest = _ORDERED_ITEM.sub(marker, tail, count=1) if marker else tail

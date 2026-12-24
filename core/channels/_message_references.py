@@ -48,6 +48,7 @@ def fit_references(
     """Reserve each needed definition once. Stop before the first link that won't fit."""
     selected: list[InlineSpan] = []
     seen: set[str] = set()
+    in_place: set[str] = set()
     first = bisect_left(refs, -len(rest), key=lambda ref: ref.start)
     for index in range(first, len(refs)):
         ref = refs[index]
@@ -56,7 +57,7 @@ def fit_references(
             break
         extra = 0
         for definition in ref.definitions:
-            if definition not in seen:
+            if definition not in seen and definition not in in_place:
                 extra += measure(definition) + (0 if seen else measure("\n"))
                 seen.add(definition)
         if end + extra > budget or measure(rest[:end]) + extra > budget:
@@ -66,6 +67,10 @@ def fit_references(
             break
         budget -= extra
         selected.append(ref)
+        if ref.in_place:
+            # Later uses cannot be kept without this separator. Earlier uses
+            # still need their reservation if a preferred cut precedes it.
+            in_place.add(ref.in_place)
     return budget, selected
 
 
