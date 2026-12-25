@@ -672,6 +672,19 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             ),
         ),
         case(
+            "$s = @'\n"
+            r'x = "See https://data.example\n\n2. Next https://a.example/\r\nhttps://b.example"'
+            "\n'@; Set-Content probe.py $s; & python.exe probe.py",
+            id="embedded URLs in mixed scripts end at escaped whitespace",
+            paths=("write w/p/probe.py", "read w/p/probe.py"),
+            urls=("https://data.example", "https://a.example/", "https://b.example"),
+        ),
+        case(
+            r"viewer.exe 'https://host.example\n2' 'See https://host.example\n@other.example'",
+            id="literal address operands and possible userinfo are never shortened",
+            urls=(r"https://host.example\n2", r"https://host.example\n@other.example"),
+        ),
+        case(
             "$url = 'https://pipe.example/'; $url | Invoke-WebRequest; "
             "Set-Content log.txt -Value 'https://pass.example/' -PassThru | Invoke-RestMethod",
             id="pipeline web targets include URLs from assignments and forwarded content",

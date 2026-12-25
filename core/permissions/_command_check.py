@@ -100,8 +100,8 @@ _UNAVAILABLE_HINT: Final = "Run it again; if this repeats, tell the user."
 # A recursive read over a denied folder: what reads the same files and works.
 _DENIED_BELOW_HINT: Final = "Name only the allowed files or folders the command needs."
 _RG_QUOTE_HINT: Final = (
-    "If this path belongs to an rg search pattern, put the pattern in single quotes "
-    "or escape inner double quotes with a backtick."
+    "If this path belongs to an rg search pattern, use single quotes and double any "
+    "inner single quotes, or escape inner double quotes with a backtick."
 )
 
 
@@ -488,7 +488,7 @@ class CommandChecker:
                         and access.source.startswith("\\")
                     )
                 )
-                and '\\"' in access.source
+                and access.source
                 and not access.source.startswith(("'", '"'))
                 and any(
                     command.shell == "powershell"
@@ -774,6 +774,14 @@ class CommandChecker:
 
 
 def _rg_pattern_fragment(command: SimpleCommand, source: str, text: str) -> bool:
+    # A backslash can be the last character of the bound pattern. PowerShell
+    # then passes the text touching its closing quote (even just ':') as a path.
+    if any(word.literal_data and word.text.endswith("\\") for word in command.words) and (
+        '\\"' + source in command.source or "\\'" + source in command.source
+    ):
+        return True
+    if '\\"' not in source:
+        return False
     if source in command.source:
         return True
     # A mistaken \" can end the quoted pattern just before a regex alternation.

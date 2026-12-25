@@ -733,13 +733,30 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                 ),
                 (
                     "$files='src/a','src/b'; foreach ($f in $files) { "
-                    'Write-Output "=== $f"; Get-Content $f }',
+                    'Write-Output "=== $($f.Substring(0,3))"; Get-Content $f }',
                     None,
                     "printing-a-heading-keeps-the-literal-list",
                 ),
                 (
+                    "$files=@('src/a','secrets/b'); foreach ($f in $files) { "
+                    "rg term $f | Select-Object -First 10 }",
+                    "deny_rule",
+                    "slicing-search-results-still-checks-every-path",
+                ),
+                (
+                    "$files=@('src/a'); foreach ($f in $files) { "
+                    "if (Test-Path $f) { Get-Content -Raw $f } }",
+                    None,
+                    "one-literal-in-an-assigned-array",
+                ),
+                (
+                    "$files=@('secrets/a'); foreach ($f in $files) { Get-Content $f }",
+                    "deny_rule",
+                    "one-literal-in-an-assigned-array-still-needs-read-access",
+                ),
+                (
                     "foreach ($f in 'a','b') { Get-Content \"src/$f\" }; "
-                    "$names='a','b'; foreach ($n in $names) { Get-Content \"src/$n.txt\" }",
+                    "$names='a','b'; foreach ($n in $names) { Get-Content \"src/$($n).txt\" }",
                     None,
                     "interpolated-loop-names-inside",
                 ),
@@ -747,6 +764,16 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$f\" }",
                     "deny_rule",
                     "interpolated-loop-checks-every-name",
+                ),
+                (
+                    "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$($f)\" }",
+                    "deny_rule",
+                    "interpolated-subexpression-checks-every-name",
+                ),
+                (
+                    "foreach ($f in 'a','b') { Get-Content \"src/$($f; $other)\" }",
+                    "unanalyzable",
+                    "interpolated-subexpression-with-other-output",
                 ),
                 (
                     "foreach ($f in 'a','../../outside') { Set-Content \"src/$f\" x }",
@@ -777,6 +804,7 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     )
                     for label, items in (
                         ("dynamic", "'src/a',$other"),
+                        ("single-expression", "$other"),
                         ("additional-output", "'src/a','src/b'; $other"),
                         ("redirected", "'src/a','src/b' > out"),
                     )
@@ -917,6 +945,15 @@ async def test_powershell_search_refusals_distinguish_syntax_and_binding_errors(
     split = await assess(r'rg -n "start|prefix\"|other|\"label:|description\(\)" src')
     assert split is not None and split.reason == "unsafe_form"
     assert "backtick" in (split.hint or "")
+
+    for line in (r'rg "field\": \"value" src', r"rg 'x\'value\'z:' src"):
+        joined = await assess(line)
+        assert joined is not None and joined.reason == "unsafe_form"
+        assert joined.hint == split.hint
+
+    stream = await assess(r'rg "field\" ./file.txt:label')
+    assert stream is not None and stream.reason == "unsafe_form"
+    assert stream.hint is None
 
     fragment = await assess(r'rg "from [\"]\$pkg/api/|to [\"]end" src')
     assert fragment is not None and fragment.reason == "unanalyzable"

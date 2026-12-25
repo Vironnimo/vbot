@@ -76,6 +76,28 @@ _GIT_UNTRACKED = frozenset({"clean", "mv", "rm", "worktree"})
 _GIT_STASH_TREE = frozenset({"push", "save", "pop", "apply", "branch"})
 _GIT_STASH_UNTRACKED = frozenset({"-u", "--include-untracked", "-a", "--all"})
 _GIT_APPLY_READ_ONLY = frozenset({"--check", "--stat", "--numstat", "--summary"})
+# Even with --check, --index can restore missing files and --3way can write Git objects.
+_GIT_APPLY_INSPECTION_OPTIONS = (
+    _GIT_APPLY_READ_ONLY | (_GIT_VALUES["apply"] - {"--build-fake-ancestor"}) | {
+        "-R", "--reverse", "-z", "-v", "--verbose", "-q", "--quiet", "--cached",
+        "--ignore-space-change", "--ignore-whitespace", "--unidiff-zero", "--allow-overlap",
+        "--inaccurate-eof", "--recount", "--allow-empty", "--no-add",
+    }
+)  # fmt: skip
+
+
+def apply_writes(arguments: Sequence[str | None]) -> bool:
+    """Only a proven inspection is read-only; Git also accepts abbreviated options."""
+    if None in arguments:
+        return True
+    options, _, _ = _git_arguments(list(enumerate(arguments)), _GIT_VALUES["apply"])
+    if not _GIT_APPLY_READ_ONLY.intersection(options):
+        return True
+    return any(
+        option.partition("=")[0] not in _GIT_APPLY_INSPECTION_OPTIONS
+        and not re.fullmatch(r"-[pC][0-9]+", option)
+        for option in options
+    )
 
 
 def changed_files(
@@ -97,7 +119,6 @@ def changed_files(
     action = before[0][1] if before else None
     flags = {option.partition("=")[0] for option in options}
     pathspecs: list[tuple[Word, str | None]] = []
-    consumed: set[int] = set()
     work_tree = subcommand in _GIT_WORK_TREE
     if (
         (subcommand, action) in (("submodule", "foreach"), ("bisect", "run"))
@@ -133,10 +154,7 @@ def changed_files(
     elif subcommand == "worktree" and action in ("remove", "move"):
         pathspecs = before[1:]
     elif subcommand == "apply":
-        for word, _ in operands:
-            analysis.access(context, raw, "read", word, glob=False, tier="a")
-        consumed = {id(word) for word, _ in operands}
-        if not (flags & _GIT_APPLY_READ_ONLY or "--cached" in flags) or "--apply" in flags:
+        if "--cached" not in flags or flags & {"--no-cached", "--apply"}:
             # From inside a repository it changes only files below its folder.
             pathspecs = [(Word.literal(".", source=raw.source), ".")]
     tracked = subcommand not in _GIT_UNTRACKED and not (
@@ -160,7 +178,7 @@ def changed_files(
         analysis.access(
             context, raw, "write", Word.literal(".", source=raw.source), glob=False, tier="a"
         )
-    return consumed | {id(word) for word, _ in pathspecs}
+    return {id(word) for word, _ in pathspecs}
 
 
 def read_files(
@@ -188,6 +206,11 @@ def read_files(
         before = before[1:]
     paths: list[tuple[Word, str | None]] = []
     for word, text in before + (after or []):
+        if subcommand == "apply":
+            if text != "-":
+                analysis.access(context, raw, "read", word, glob=False, tier="a")
+            consumed.add(id(word))
+            continue
         if text is not None and text.startswith(":"):
             _git_index_read(analysis, context, raw, word, text)
             consumed.add(id(word))
@@ -255,13 +278,13 @@ def _git_index_read(
         )
 
 
-def _git_arguments(
-    rest: Sequence[tuple[Word, str | None]], values: frozenset[str]
-) -> tuple[list[str], list[tuple[Word, str | None]], list[tuple[Word, str | None]] | None]:
+def _git_arguments[T](
+    rest: Sequence[tuple[T, str | None]], values: frozenset[str]
+) -> tuple[list[str], list[tuple[T, str | None]], list[tuple[T, str | None]] | None]:
     """A git subcommand's options, its operands before ``--`` and after it (None without)."""
     options: list[str] = []
-    before: list[tuple[Word, str | None]] = []
-    after: list[tuple[Word, str | None]] | None = None
+    before: list[tuple[T, str | None]] = []
+    after: list[tuple[T, str | None]] | None = None
     index = 0
     while index < len(rest):
         word, text = rest[index]
