@@ -19,7 +19,7 @@ from core.channels import ChannelError
 from core.channels._conversation_routing import ChannelSessionRouting
 from core.channels.adapter import RouteFacts
 from core.database import DatabaseUnavailableError
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from tests.core.chat.chat_loop_support import (
     BlockingStubAdapter,
     StubAgent,
@@ -44,6 +44,7 @@ from .engine_test_support import (
     make_conversation,
     make_engine,
     make_new_only_dispatcher,
+    settle_replies,
 )
 
 _ADDRESS = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
@@ -176,10 +177,11 @@ async def test_queued_telegram_reply_rechecks_the_exact_origin(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["in_place", "by_replacement_engine", "authorized", "withdrawn", "stopped"]
+    "outcome",
+    ["in_place", "by_replacement_engine", "authorized", "withdrawn", "stopped", "committing"],
 )
 async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queue(
-    tmp_path: Path, outcome: str
+    tmp_path: Path, outcome: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent_id = "research"
     provider = BlockingStubAdapter()
@@ -227,11 +229,37 @@ async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queu
         elif outcome == "stopped":
             await engine.stop()
             assert not runs.pending_steering(active)
+        elif outcome == "committing":
+            # Stop after the final authorization check but before the append commits.
+            append = ChatSession.append_many_async
+            writing = asyncio.Event()
+            release = asyncio.Event()
+
+            async def hold_append(target: ChatSession, messages: Any, **kwargs: Any) -> Any:
+                if any(m.role == "user" for m in messages):
+                    writing.set()
+                    await release.wait()
+                return await append(target, messages, **kwargs)
+
+            monkeypatch.setattr(ChatSession, "append_many_async", hold_append)
+            provider.release.set()
+            await asyncio.wait_for(writing.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
+            stopping = asyncio.create_task(engine.stop())
+            await asyncio.sleep(0)
+            release.set()
+            await stopping
         provider.release.set()
         await active.wait()
         await drain(engine, reply.chat_id)
-        if outcome == "authorized":
+        if outcome in {"authorized", "committing"}:
             assert len(provider.requests) == 2
+            if outcome == "committing":
+                assert not transport.sent
+                engine = make_channel_engine(tmp_path, config, trigger, sessions)
+                current[0] = engine
+                connect(engine, transport)
+                engine.start()
+                await settle_replies(engine)
             assert transport.sent_texts == ["Late"]
             assert [
                 m.content

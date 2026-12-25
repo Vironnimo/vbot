@@ -10,7 +10,7 @@ Manual Run retry needs a live ingress reply plan and Tool limits. Each live engi
 
 ## Run relay
 
-`ChannelReplies` follows the Queue item's future until a Steer commits or a successor Run starts. Until then the admission stays owed. For each Run, one relay per Channel target and thread owns the answer, using the first reply reference. Subsequent messages reaching that same Run and destination settle their notices without another send. Distinct destinations each keep their own reply. The Run's active Tool destination follows delivered input. Manual retry uses the latest input's route and keeps the combined live Tool limits.
+`ChannelReplies` follows the Queue item's future until a Steer commits or a successor Run starts. Until then the admission stays owed. Engine stop withdraws waiting input without waiting for media preparation or the Session lock. For an append already under the Queue item's commit lock, stop drains the handoff: a successful delivery still records or joins the Run reply, while an uncommitted input keeps its admission notice. For each Run, one relay per Channel target and thread owns the answer, using the first reply reference. Subsequent messages reaching that same Run and destination settle their notices without another send. Distinct destinations each keep their own reply. The Run's active Tool destination follows delivered input. Manual retry uses the latest input's route and keeps the combined live Tool limits.
 
 Assistant messages with phase `commentary` are progress updates. They cannot become an answer or hide the Run's failure or cancellation.
 
