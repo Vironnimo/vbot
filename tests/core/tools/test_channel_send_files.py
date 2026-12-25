@@ -193,6 +193,10 @@ def test_relative_paths_start_in_the_working_directory(tmp_path: Path) -> None:
         pytest.param({"file_paths": ["missing.pdf"]}, id="missing-file"),
         pytest.param({"file_paths": ["two-kb.bin"]}, id="kilobytes-over-limit"),
         pytest.param(
+            {"message": "caption", "file_paths": ["note.txt", "growing.bin"]},
+            id="grows-past-limit",
+        ),
+        pytest.param(
             {
                 "message": "Pick",
                 "file_paths": ["note.txt"],
@@ -202,12 +206,26 @@ def test_relative_paths_start_in_the_working_directory(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_files_that_cannot_be_sent_are_refused(tmp_path: Path, arguments: dict[str, Any]) -> None:
+def test_files_that_cannot_be_sent_are_refused(
+    tmp_path: Path, arguments: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     tool = channel_send(tmp_path)
     _workspace_files(tool.workspace)
     (tool.workspace / "shots").mkdir()
     (tool.workspace / "missing.pdf.txt").write_bytes(b"x")
     (tool.workspace / "two-kb.bin").write_bytes(bytes(2048))
+    if "growing.bin" in arguments.get("file_paths", []):
+        growing = tool.workspace / "growing.bin"
+        growing.write_bytes(b"small")
+        original_open = Path.open
+
+        def open_after_growth(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path == growing:
+                with original_open(path, "ab") as output:
+                    output.write(bytes(2048))
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_after_growth)
 
     result = refused(tool.call(arguments))
 
@@ -235,7 +253,7 @@ def test_unreadable_media_markers_are_not_sent_as_text(tmp_path: Path, message: 
     assert tool.sent() == []
 
 
-@pytest.mark.parametrize("operation", ["stat", "read_bytes"])
+@pytest.mark.parametrize("operation", ["stat", "open"])
 @pytest.mark.parametrize(
     "error", [PermissionError("localized reason"), OSError("localized reason"), TimeoutError()]
 )
