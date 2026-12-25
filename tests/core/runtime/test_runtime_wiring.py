@@ -9,7 +9,7 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import cast
 
 import pytest
 
@@ -267,32 +267,33 @@ def test_start_prepares_the_canonical_data_directory(shared_runtime: Runtime) ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["run", "queue", "command", "terminal"])
 async def test_scratch_retention_observes_each_live_resource_owner(
-    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, source: str
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session = runtime.chat_sessions.create("main")
-    address = session.address
-    folder = await runtime.scratch_areas.folder_for(address)
-    marker = runtime.scratch_areas.state_root / folder.area.name / ".activity"
-    os.utime(marker, (1, 1))
-    run = Run(run_id="run_scratch", agent_id="main", session_id=address.session_id)
-    monkeypatch.setattr(runtime.chat_runs, "active_runs", lambda: [run] if source == "run" else [])
-    monkeypatch.setattr(
-        runtime.chat_runs,
-        "all_queued",
-        lambda: [(address, cast(Any, None))] if source == "queue" else [],
-    )
-    for name, manager in (
-        ("command", runtime.command_manager),
-        ("terminal", runtime.terminal_manager),
-    ):
-        active: set[SessionAddress] = {address} if source == name else set()
-        monkeypatch.setattr(manager, "busy_addresses", lambda active=active: active)
+    scratch = runtime.scratch_areas
+    addresses = {
+        source: runtime.chat_sessions.create("main", source).address
+        for source in ("run", "queue", "command", "terminal", "idle")
+    }
+    folders = {source: await scratch.folder_for(address) for source, address in addresses.items()}
+    markers = {
+        source: scratch.state_root / folder.area.name / ".activity"
+        for source, folder in folders.items()
+    }
+    for marker in markers.values():
+        os.utime(marker, (1, 1))
 
-    assert await runtime.scratch_areas.sweep() == 0
-    assert folder.own.is_dir()
-    assert marker.stat().st_mtime > 1
+    run = Run(run_id="run_scratch", agent_id="main", session_id=addresses["run"].session_id)
+    monkeypatch.setattr(runtime.chat_runs, "active_runs", lambda: [run])
+    monkeypatch.setattr(runtime.chat_runs, "all_queued", lambda: [(addresses["queue"], None)])
+    monkeypatch.setattr(runtime.command_manager, "busy_addresses", lambda: {addresses["command"]})
+    monkeypatch.setattr(runtime.terminal_manager, "busy_addresses", lambda: {addresses["terminal"]})
+
+    removed = await scratch.sweep()
+    assert {source for source, folder in folders.items() if not folder.own.is_dir()} == {"idle"}
+    assert removed == 1
+    for source in ("run", "queue", "command", "terminal"):
+        assert markers[source].stat().st_mtime > 1, source
 
 
 @pytest.mark.asyncio

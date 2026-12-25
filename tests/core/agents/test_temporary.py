@@ -17,7 +17,6 @@ from core.agents import AgentPlacement, AgentStore, TemporaryAgentConfig, Tempor
 from core.agents.temporary_execution import TemporaryExecutionGroups, TemporaryRunInput
 from core.chat import ChatError, ChatMessage, ChatSessionError
 from core.chat._run_permissions import session_permissions
-from core.database import write_bootstrap_marker
 from core.permissions import (
     BoundaryContext,
     PermissionBoundary,
@@ -52,9 +51,8 @@ from tests.core.chat.chat_loop_support import (
 
 
 @pytest.fixture
-def sessions(tmp_path: Path) -> Iterator[ChatSessionManager]:
-    write_bootstrap_marker(tmp_path)
-    manager = ChatSessionManager(tmp_path)
+def sessions(tmp_path: Path, current_format_data_directory: None) -> Iterator[ChatSessionManager]:
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     yield manager
     manager.close()
 
@@ -132,9 +130,9 @@ def _bind_participant(
     )
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_temporary_agent_create_is_idempotent_without_identity_files(tmp_path: Path) -> None:
-    write_bootstrap_marker(tmp_path)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     registry = TemporaryAgentRegistry(sessions)
     config = _config(
         tmp_path,
@@ -166,7 +164,7 @@ def test_temporary_agent_create_is_idempotent_without_identity_files(tmp_path: P
     assert not (tmp_path / "agents").exists()
     sessions.close()
 
-    reopened_sessions = ChatSessionManager(tmp_path)
+    reopened_sessions = ChatSessionManager(tmp_path, maintain_search=False)
     reopened = TemporaryAgentRegistry(reopened_sessions)
     restored = reopened.create(
         owner_name="extension", group_id="group", participant_id="participant", config=config
@@ -185,10 +183,10 @@ def test_temporary_agent_create_is_idempotent_without_identity_files(tmp_path: P
     reopened_sessions.close()
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_temporary_agent_creation_is_race_safe_and_canonicalizes_config(tmp_path: Path) -> None:
-    write_bootstrap_marker(tmp_path)
-    first_sessions = ChatSessionManager(tmp_path)
-    second_sessions = ChatSessionManager(tmp_path)
+    first_sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    second_sessions = ChatSessionManager(tmp_path, maintain_search=False)
     config = _config(
         tmp_path, allowed_skills=["shared"], tools={"nested": {"first": 1, "second": 2}}
     )
@@ -866,9 +864,9 @@ class GroupTestChat:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
 async def test_group_initial_is_durable_idempotent_across_close_and_reopen(tmp_path):
-    write_bootstrap_marker(tmp_path)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     current = SimpleNamespace(name="fixture", epoch="registration")
     manager = ChatRunManager(persistence=sessions)
     chat = GroupTestChat(sessions, manager)
@@ -939,7 +937,7 @@ async def test_group_initial_is_durable_idempotent_across_close_and_reopen(tmp_p
             "DELETE FROM kernel_migrations WHERE name = 'sessions.0014_extension_input_origin'"
         )
         db.commit()
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     manager = ChatRunManager(persistence=sessions)
     groups = TemporaryExecutionGroups(
         TemporaryAgentRegistry(sessions),

@@ -25,7 +25,6 @@ from core.chat import ChatMessage, ChatSessionManager
 from core.chat.messages import SubAgentMessage
 from core.computers.policy import working_directory_execution
 from core.computers.ssh import SshDirectory
-from core.database import write_bootstrap_marker
 from core.permissions import PermissionBoundary, PermissionCeiling
 from core.projects import (
     AgentOverrides,
@@ -33,7 +32,7 @@ from core.projects import (
     ModelConfigurationError,
     ResolutionAgentNotFoundError,
 )
-from core.runs import ChatRunManager, Run, RunAdmission, RunKind, RunStatus
+from core.runs import ChatRunManager, Run, RunAdmission, RunKind
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets
 from core.sessions import SessionAddress
@@ -45,6 +44,7 @@ from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME, register_bac
 from core.tools.command_manager import CommandManager
 from core.tools.subagent import SUBAGENT_TOOL_NAME, register_subagent_tools
 from core.tools.tools import ToolContext, ToolRegistry, tool_failure_for_exception
+from tests.session_store_support import prepare_session_store
 
 JsonObject = dict[str, Any]
 
@@ -322,8 +322,7 @@ class SubAgentHarness:
     """The registered Sub-Agent Tools over real Sessions and a real Run manager."""
 
     def __init__(self, data_dir: Path) -> None:
-        if not (data_dir / "data-store.json").exists():
-            write_bootstrap_marker(data_dir)
+        prepare_session_store(data_dir)
         self.sessions = ChatSessionManager(data_dir, maintain_search=False)
         self.manager = ChatRunManager(persistence=self.sessions)
         self.loop = ScriptedLoop(self.sessions)
@@ -357,6 +356,9 @@ class SubAgentHarness:
             cast(Any, self.runtime), self.triggers, secrets=self.secrets
         )
         self.coordinator.install(self.manager)
+        self._work_changed = asyncio.Event()
+        self.manager.add_run_finished_callback(lambda _run: self._work_changed.set())
+        self.coordinator.add_forwarding_changed_callback(lambda _address: self._work_changed.set())
         self.registry = self._registry(CommandManager())
         self.parent = self.sessions.create("parent").address
         self.events: list[tuple[str, JsonObject]] = []
@@ -466,6 +468,13 @@ class SubAgentHarness:
         self.loop.hold(content).set()
         await self.settle()
 
+    async def answer_for(self, turn: Turn) -> Notice:
+        """Wait for this turn's delivery while other work remains blocked."""
+        async with asyncio.timeout(2):
+            await turn.input_persisted.wait()
+            assert turn.run is not None
+            return await self.triggers.wait_for_notice(f"subagent:{turn.run.id}")
+
     async def start_turn(
         self, session: SessionAddress, content: str, *, kind: RunKind = RunKind.SYSTEM
     ) -> Run:
@@ -478,19 +487,12 @@ class SubAgentHarness:
 
     async def settle(self) -> None:
         """Wait until no Run is active and every forwarding task has finished."""
-        for _ in range(400):
-            await asyncio.sleep(0.005)
-            active = [run for run in self.manager.active_runs() if run.status is RunStatus.RUNNING]
-            if not active and not self.coordinator._forwarding.followed_runs():  # noqa: SLF001
-                break
+        forwarding = self.coordinator._forwarding  # noqa: SLF001
+        async with asyncio.timeout(2):
+            while self.manager.active_runs() or forwarding.followed_runs():
+                self._work_changed.clear()
+                await self._work_changed.wait()
         await self.coordinator.drain_activity()
-
-    async def until(self, condition: Callable[[], bool]) -> None:
-        for _ in range(400):
-            if condition():
-                return
-            await asyncio.sleep(0.005)
-        raise AssertionError("condition not reached")
 
     async def close(self) -> None:
         for gate in self.loop.gates.values():
@@ -504,8 +506,7 @@ class SubAgentHarness:
 
 
 @pytest_asyncio.fixture
-async def harness(tmp_path: Path, current_format_data_directory: None) -> AsyncIterator[Any]:
-    del current_format_data_directory
+async def harness(tmp_path: Path) -> AsyncIterator[Any]:
     subject = SubAgentHarness(tmp_path)
     try:
         yield subject

@@ -9,20 +9,24 @@ import hashlib
 import itertools
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePath
-from typing import Any, TextIO
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, TextIO
 
 import pytest
 
 from core.utils import config, tokens
 from tests import cpu_pool
 from tests.session_store_support import empty_session_store_template
+
+if TYPE_CHECKING:
+    from core.models.models import Model
 
 _CRASH_LOG = pytest.StashKey[TextIO]()
 _TEST_SHARD = pytest.StashKey[tuple[int, int]]()
@@ -97,12 +101,18 @@ if os.name == "nt":
     tempfile.tempdir = str(_temp_root)
 
 
-@pytest.fixture(autouse=True)
-def _remove_inherited_vbot_run_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Require tests to opt into vBot Run context explicitly."""
-    for name in tuple(os.environ):
-        if name.startswith("VBOT_RUN_"):
-            monkeypatch.delenv(name)
+_TEMP_NUMBERS = itertools.count()
+
+
+@pytest.fixture
+def tmp_path(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Keep pytest's private worker root without rescanning every sibling for a suffix."""
+    if request.config.getini("tmp_path_retention_policy") != "all":
+        # Let pytest handle per-test cleanup when the configured policy requires it.
+        path: Path = request.getfixturevalue("tmp_path")
+        return path
+    label = re.sub(r"\W", "_", request.node.name[:24])
+    return tmp_path_factory.mktemp(f"{label}_{next(_TEMP_NUMBERS)}", numbered=False)
 
 
 @pytest.fixture(scope="session")
@@ -114,7 +124,9 @@ _HOME_NUMBERS = itertools.count()
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(_home_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _test_environment(
+    _home_root: Path, request: pytest.FixtureRequest, _no_disk_syncs: None
+) -> Iterator[pytest.MonkeyPatch]:
     """Give every test an empty home directory of its own.
 
     ``Path.home()`` and ``~`` read HOME on POSIX and USERPROFILE on Windows,
@@ -126,18 +138,28 @@ def _isolated_home(_home_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     home = _home_root / str(next(_HOME_NUMBERS))
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    checkout_marker = config._WORKTREE_FILE
-    find_cwd_marker = config._find_worktree_file_from_cwd
-    monkeypatch.setattr(config, "_WORKTREE_FILE", home / ".vbot-worktree")
-    monkeypatch.setattr(
-        config,
-        "_find_worktree_file_from_cwd",
-        lambda: None if (marker := find_cwd_marker()) == checkout_marker else marker,
-    )
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    monkeypatch.delenv("VBOT_SECRET_KEY_FILE", raising=False)
+    # The test's monkeypatch.undo() must never expose the real home or remove
+    # the Runtime and Session store guards in the middle of a test.
+    with pytest.MonkeyPatch.context() as patch:
+        for name in tuple(os.environ):
+            if name.startswith("VBOT_RUN_"):
+                patch.delenv(name)
+        patch.setenv("HOME", str(home))
+        patch.setenv("USERPROFILE", str(home))
+        checkout_marker = config._WORKTREE_FILE
+        find_cwd_marker = config._find_worktree_file_from_cwd
+        patch.setattr(config, "_WORKTREE_FILE", home / ".vbot-worktree")
+        patch.setattr(
+            config,
+            "_find_worktree_file_from_cwd",
+            lambda: None if (marker := find_cwd_marker()) == checkout_marker else marker,
+        )
+        patch.delenv("XDG_CONFIG_HOME", raising=False)
+        patch.delenv("VBOT_SECRET_KEY_FILE", raising=False)
+        if request.node.get_closest_marker("durable") is not None:
+            patch.setattr("core.database.database.SYNCHRONOUS_OVERRIDE", None)
+            patch.setattr(os, "fsync", _REAL_FSYNC)
+        yield patch
 
 
 _REAL_FSYNC = os.fsync
@@ -168,17 +190,6 @@ def _no_disk_syncs() -> Iterator[None]:
         yield
 
 
-@pytest.fixture(autouse=True)
-def _durable_disk_syncs(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, _no_disk_syncs: None
-) -> None:
-    """Restore the production disk syncs for a test marked ``durable``."""
-    if request.node.get_closest_marker("durable") is None:
-        return
-    monkeypatch.setattr("core.database.database.SYNCHRONOUS_OVERRIDE", None)
-    monkeypatch.setattr(os, "fsync", _REAL_FSYNC)
-
-
 @pytest.fixture(scope="session", autouse=True)
 def _warm_token_estimation_encoding() -> None:
     """Load the token estimation encoding once per worker, before the first test.
@@ -206,46 +217,11 @@ def current_format_data_directory(tmp_path: Path, current_session_store_template
     shutil.copy2(current_session_store_template / "sessions.db", tmp_path)
 
 
-_VBOT_LOGGER_NAMESPACE = "vbot"
-
-
-@dataclass(frozen=True)
-class _LoggerState:
-    level: int
-    propagate: bool
-    disabled: bool
-    handlers: tuple[logging.Handler, ...]
-
-    @classmethod
-    def capture(cls, logger: logging.Logger) -> _LoggerState:
-        return cls(
-            level=logger.level,
-            propagate=logger.propagate,
-            disabled=logger.disabled,
-            handlers=tuple(logger.handlers),
-        )
-
-    def apply(self, logger: logging.Logger) -> None:
-        # setLevel clears the effective-level cache on every logger.
-        if logger.level != self.level:
-            logger.setLevel(self.level)
-        logger.propagate = self.propagate
-        logger.disabled = self.disabled
-        logger.handlers = list(self.handlers)
-
-
-_PRISTINE_LOGGER_STATE = _LoggerState(
-    level=logging.NOTSET, propagate=True, disabled=False, handlers=()
-)
-
-
-def _vbot_loggers() -> dict[str, logging.Logger]:
-    return {
-        name: logger
-        for name, logger in list(logging.Logger.manager.loggerDict.items())
-        if isinstance(logger, logging.Logger)
-        and (name == _VBOT_LOGGER_NAMESPACE or name.startswith(f"{_VBOT_LOGGER_NAMESPACE}."))
-    }
+def _vbot_loggers() -> Iterator[tuple[str, logging.Logger]]:
+    # A background thread can register a logger during iteration.
+    for name, logger in logging.Logger.manager.loggerDict.copy().items():
+        if (name == "vbot" or name.startswith("vbot.")) and isinstance(logger, logging.Logger):
+            yield name, logger
 
 
 def _managed_root_handlers() -> list[logging.Handler]:
@@ -256,8 +232,7 @@ def _managed_root_handlers() -> list[logging.Handler]:
     ]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_vbot_loggers() -> Iterator[None]:
+def _restore_vbot_loggers() -> Iterator[None]:
     """Keep ``vbot`` logger configuration isolated across tests.
 
     ``LogManager`` configures the ``vbot`` namespace for production: it sets the
@@ -278,11 +253,22 @@ def _isolate_vbot_loggers() -> Iterator[None]:
     handlers are restored the same way; the root's other handlers belong to
     pytest, which swaps them per test phase.
     """
-    snapshot = {name: _LoggerState.capture(logger) for name, logger in _vbot_loggers().items()}
+    # Most loggers are pristine. They need no saved object or new handler list.
+    snapshot = {
+        name: (logger.level, logger.propagate, logger.disabled, tuple(logger.handlers))
+        for name, logger in _vbot_loggers()
+        if logger.level or not logger.propagate or logger.disabled or logger.handlers
+    }
     managed_root_handlers = _managed_root_handlers()
     yield
-    for name, logger in _vbot_loggers().items():
-        snapshot.get(name, _PRISTINE_LOGGER_STATE).apply(logger)
+    for name, logger in _vbot_loggers():
+        level, propagate, disabled, handlers = snapshot.get(name, (logging.NOTSET, True, False, ()))
+        if logger.level != level:
+            logger.setLevel(level)  # Also clears the effective-level cache.
+        logger.propagate = propagate
+        logger.disabled = disabled
+        if logger.handlers or handlers:
+            logger.handlers = list(handlers)
     root = logging.getLogger()
     for handler in _managed_root_handlers():
         if handler not in managed_root_handlers:
@@ -292,8 +278,21 @@ def _isolate_vbot_loggers() -> Iterator[None]:
             root.addHandler(handler)
 
 
+@pytest.fixture(scope="module")
+def isolated_module_loggers() -> Iterator[None]:
+    """Also restore the levels set by a Runtime that outlives an individual test."""
+    yield from _restore_vbot_loggers()
+
+
 @pytest.fixture(autouse=True)
-def _close_test_session_stores(_isolate_vbot_loggers: None) -> Iterator[None]:
+def _isolate_vbot_loggers() -> Iterator[None]:
+    yield from _restore_vbot_loggers()
+
+
+@pytest.fixture(autouse=True)
+def _close_test_session_stores(
+    _isolate_vbot_loggers: None, _test_environment: pytest.MonkeyPatch
+) -> Iterator[None]:
     """Close test-owned stores that would otherwise leave a search worker alive."""
     from core.sessions.store import SessionStore
 
@@ -305,20 +304,19 @@ def _close_test_session_stores(_isolate_vbot_loggers: None) -> Iterator[None]:
 
     # Higher-scoped fixtures create their stores before this function fixture.
     # Retain only stores opened in the test's own scope and close them in reverse.
-    with contextlib.ExitStack() as stores, pytest.MonkeyPatch.context() as tracker:
+    with contextlib.ExitStack() as stores:
 
         def tracked_init(store: SessionStore, *args: Any, **kwargs: Any) -> None:
             initialize(store, *args, **kwargs)
             stores.callback(close, store)
 
-        # A test can undo its own patches and then open another store.
-        tracker.setattr(SessionStore, "__init__", tracked_init)
+        _test_environment.setattr(SessionStore, "__init__", tracked_init)
         yield
 
 
 @pytest.fixture(autouse=True)
 def _require_loop_started_runtimes_closed(
-    monkeypatch: pytest.MonkeyPatch, _close_test_session_stores: None
+    _test_environment: pytest.MonkeyPatch, _close_test_session_stores: None
 ) -> Iterator[None]:
     """Fail a test that leaves a ``Runtime`` started inside an Event Loop running.
 
@@ -350,8 +348,8 @@ def _require_loop_started_runtimes_closed(
         await original_start_async(runtime, defer_background=defer_background)
         started.append((runtime, runtime.performance, runtime.canonical_databases()))
 
-    monkeypatch.setattr(runtime_class, "start", start)
-    monkeypatch.setattr(runtime_class, "start_async", start_async)
+    _test_environment.setattr(runtime_class, "start", start)
+    _test_environment.setattr(runtime_class, "start_async", start_async)
     yield
     leaked = {
         id(runtime)
@@ -438,3 +436,75 @@ def _event_loop_running() -> bool:
     except RuntimeError:
         return False
     return True
+
+
+_RESOURCES = Path(__file__).resolve().parents[1] / "resources"
+
+
+@pytest.fixture(scope="session")
+def _bundled_models() -> dict[tuple[str, str], Model]:
+    """Assemble the checkout's immutable Model records once per worker."""
+    from core.models.models import ModelRegistry
+    from core.models.query import ModelQuery
+
+    registry = ModelRegistry.load(_RESOURCES, custom_providers={})
+    return {(provider, model.model_id): model for provider, model in registry.query(ModelQuery())}
+
+
+@pytest.fixture
+def bundled_runtime_models(
+    monkeypatch: pytest.MonkeyPatch, _bundled_models: dict[tuple[str, str], Model]
+) -> None:
+    """Reuse only frozen Models at bootstrap. Each Runtime owns a fresh mutable registry."""
+    from core.models.models import ModelRegistry
+    from core.runtime import _bootstrap
+
+    def load(
+        resources_dir: Path,
+        *,
+        runtime_models_dir: Path,
+        custom_providers: Mapping[str, Mapping[str, Any]],
+    ) -> ModelRegistry:
+        if resources_dir == _RESOURCES and custom_providers == {}:
+            with contextlib.suppress(OSError):
+                if not any(runtime_models_dir.iterdir()):
+                    return ModelRegistry(_bundled_models)
+        # Preserve normal loading for custom resources, populated or unreadable catalogs.
+        return ModelRegistry.load(
+            resources_dir, runtime_models_dir=runtime_models_dir, custom_providers=custom_providers
+        )
+
+    monkeypatch.setattr(_bootstrap, "ModelRegistry", SimpleNamespace(load=load))
+
+
+@pytest.fixture(scope="session")
+def _runtime_database_template(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, tuple[Path, ...]]:
+    """Build empty canonical stores without running any startup services."""
+    from core.database import open_database, write_bootstrap_marker
+    from core.runtime.databases import canonical_database_specs
+
+    template = tmp_path_factory.mktemp("runtime-databases")
+    write_bootstrap_marker(template)
+    specs = canonical_database_specs(template)
+    for spec in specs:
+        open_database(spec).close()
+    paths = (Path("data-store.json"), *(spec.path.relative_to(template) for spec in specs))
+    return template, paths
+
+
+@pytest.fixture
+def initialized_runtime_config(
+    tmp_path: Path,
+    _runtime_database_template: tuple[Path, tuple[Path, ...]],
+    bundled_runtime_models: None,
+) -> config.Config:
+    """Start services with private copies of the empty stores and the bundled Models."""
+    template, paths = _runtime_database_template
+    data_dir = tmp_path / "data"
+    for path in paths:
+        target = data_dir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(template / path, target)
+    return config.Config(data_dir=data_dir)

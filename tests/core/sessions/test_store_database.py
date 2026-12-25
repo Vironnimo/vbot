@@ -45,10 +45,11 @@ def _address(session_id: str, project_id: str | None = None) -> SessionAddress:
     return SessionAddress(project_id=project_id, agent_id="coder", session_id=session_id)
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_background_checkpoints_keep_exact_data_encrypted_across_restarts(tmp_path: Path) -> None:
     key = "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5"
     checkpoint = {"transcript": {"head": [key], "tail": []}, "body": key, "pending": True}
-    with closing(SessionStore(tmp_path / "sessions.db")) as store:
+    with closing(SessionStore(tmp_path / "sessions.db", maintain_search=False)) as store:
         manager = ChatSessionManager(tmp_path, store)
         session = manager.create("coder", "checkpoint")
         generation = session.generation_id
@@ -67,7 +68,7 @@ def test_background_checkpoints_keep_exact_data_encrypted_across_restarts(tmp_pa
         for path in tmp_path.glob("sessions.db*"):
             assert key.encode() not in path.read_bytes()
         manager.close()
-    with closing(SessionStore(tmp_path / "sessions.db")) as reopened:
+    with closing(SessionStore(tmp_path / "sessions.db", maintain_search=False)) as reopened:
         assert reopened.execution.background_command_read()[0]["checkpoint"] == expected
 
 
@@ -87,10 +88,11 @@ def test_the_session_database_is_a_canonical_generation_one_database(tmp_path: P
     }
 
 
+@pytest.mark.usefixtures("fresh_data_directory")
 def test_opening_registers_the_database_and_keeps_its_identity_in_kernel_meta(
     tmp_path: Path,
 ) -> None:
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(tmp_path / "sessions.db", maintain_search=False)
     store.close()
 
     marker = read_marker(tmp_path)
@@ -105,11 +107,12 @@ def test_opening_registers_the_database_and_keeps_its_identity_in_kernel_meta(
     assert "projection_version" not in store_meta
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_session_operations_keep_owner_errors_and_classify_storage_failures(tmp_path: Path) -> None:
     # Corrupt Session rows are a database corruption, never an owner error.
     assert issubclass(SessionStoreCorruptError, DatabaseCorruptError)
     assert not issubclass(SessionStoreCorruptError, ChatSessionError)
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(tmp_path / "sessions.db", maintain_search=False)
     address = _address("duplicate")
     try:
         store.create(address)
@@ -153,6 +156,7 @@ def test_session_operations_keep_owner_errors_and_classify_storage_failures(tmp_
         store.close()
 
 
+@pytest.mark.usefixtures("fresh_data_directory")
 def test_the_store_opens_after_an_additive_schema_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -161,7 +165,7 @@ def test_the_store_opens_after_an_additive_schema_change(
     )
     with monkeypatch.context() as older:
         older.setattr(_store_schema, "SCHEMA_SQL", old_schema)
-        with closing(SessionStore(tmp_path / "sessions.db")) as store:
+        with closing(SessionStore(tmp_path / "sessions.db", maintain_search=False)) as store:
             store.ensure_live(_address("session"))
             # A prior writer named every column it knew.
             store._execute_write(
@@ -178,7 +182,7 @@ def test_the_store_opens_after_an_additive_schema_change(
         + "\nALTER TABLE sessions ADD COLUMN reconcile_probe INTEGER NOT NULL DEFAULT 0;",
     )
 
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(tmp_path / "sessions.db", maintain_search=False)
     try:
         probe = store._read(
             lambda connection: connection.execute(
@@ -203,78 +207,70 @@ def test_the_store_opens_after_an_additive_schema_change(
         store.close()
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_the_store_refuses_a_database_of_a_newer_generation(tmp_path: Path) -> None:
     database = tmp_path / "sessions.db"
-    SessionStore(database).close()
     with closing(sqlite3.connect(database)) as connection:
         connection.execute(f"PRAGMA user_version = {FORMAT_GENERATION + 1}")
         connection.commit()
     original = database.read_bytes()
 
     with pytest.raises(DatabaseFormatError, match="newer than this vBot supports"):
-        SessionStore(database)
+        SessionStore(database, maintain_search=False)
     assert database.read_bytes() == original
 
 
-@pytest.mark.parametrize(
-    "migration_name",
-    [
+def test_session_ownership_migrations_refuse_older_writers_without_changing_data(
+    manager: ChatSessionManager,
+    tmp_path: Path,
+) -> None:
+    migrations = (
         "sessions.0004_restore_provenance",
         "sessions.0016_archive_secret_cleanup",
         "sessions.0017_bootstrap_run_receipts",
         "sessions.0018_session_secret_generations",
         "sessions.0019_ssh_working_directory",
         "sessions.0020_takeover_ssh_authority",
-    ],
-)
-def test_session_ownership_migrations_refuse_older_writers_without_changing_data(
-    tmp_path: Path,
-    migration_name: str,
-) -> None:
+    )
     database = tmp_path / "sessions.db"
-    manager = ChatSessionManager(tmp_path)
     manager.create("coder", session_id="retained").append(ChatMessage.user("Keep this history"))
     manager.close()
-    # Exercise normal migration application, not just a fresh database's ledger.
-    with closing(sqlite3.connect(database)) as connection:
-        connection.execute("DELETE FROM kernel_migrations WHERE name = ?", (migration_name,))
-        connection.commit()
-    ChatSessionManager(tmp_path).close()
+    # Apply the pending migrations together, then try each incompatible writer independently.
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.executemany(
+            "DELETE FROM kernel_migrations WHERE name = ?", [(name,) for name in migrations]
+        )
     spec = session_database_spec(database)
-    older_spec = replace(
-        spec,
-        migrations=tuple(
-            migration for migration in spec.migrations if migration.name != migration_name
-        ),
-    )
-    before = {
-        path.relative_to(tmp_path): path.read_bytes()
-        for path in tmp_path.rglob("*")
-        if path.is_file()
-    }
+    open_database(spec).close()
 
-    with pytest.raises(DatabaseFormatError):
-        open_database(older_spec).close()
+    def files() -> dict[Path, bytes]:
+        return {
+            path.relative_to(tmp_path): path.read_bytes()
+            for path in tmp_path.rglob("*")
+            if path.is_file()
+        }
 
-    # A format refusal must not mutate history, the marker, or recovery state.
-    assert {
-        path.relative_to(tmp_path): path.read_bytes()
-        for path in tmp_path.rglob("*")
-        if path.is_file()
-    } == before
-    manager = ChatSessionManager(tmp_path)
-    try:
-        assert [message.content for message in manager.get(_address("retained")).load()] == [
+    before = files()
+    for name in migrations:
+        older_spec = replace(
+            spec,
+            migrations=tuple(migration for migration in spec.migrations if migration.name != name),
+        )
+        with pytest.raises(DatabaseFormatError, match=re.escape(name)):
+            open_database(older_spec).close()
+        # A format refusal must not mutate history, the marker, or recovery state.
+        assert files() == before, name
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as reopened:
+        assert [message.content for message in reopened.get(_address("retained")).load()] == [
             "Keep this history"
         ]
-    finally:
-        manager.close()
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_a_populated_database_keeps_every_row_when_tables_are_added(tmp_path: Path) -> None:
     """Opening a copied populated database adds missing tables and preserves every row."""
     database = tmp_path / "sessions.db"
-    store = SessionStore(database)
+    store = SessionStore(database, maintain_search=False)
     address = SessionAddress("project", "agent", "retained")
     try:
         store.ensure_live(address)
@@ -361,7 +357,7 @@ def test_a_populated_database_keeps_every_row_when_tables_are_added(tmp_path: Pa
         source.backup(destination)
     shutil.copy2(tmp_path / "data-store.json", copy_directory / "data-store.json")
 
-    SessionStore(copied_database).close()
+    SessionStore(copied_database, maintain_search=False).close()
 
     with closing(sqlite3.connect(copied_database)) as verification:
         assert verification.execute("PRAGMA user_version").fetchone() == (FORMAT_GENERATION,)
@@ -375,44 +371,40 @@ def test_a_populated_database_keeps_every_row_when_tables_are_added(tmp_path: Pa
             assert verification.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_a_damaged_database_without_a_snapshot_raises_and_is_preserved(tmp_path: Path) -> None:
     database = tmp_path / "sessions.db"
-    SessionStore(database).close()
     database.write_bytes(b"X" * 8192)
 
     with pytest.raises(DatabaseCorruptError):
-        SessionStore(database)
+        SessionStore(database, maintain_search=False)
     assert database.read_bytes() == b"X" * 8192
     assert not (tmp_path / "quarantine").exists()
 
 
-def test_a_damaged_database_is_restored_from_the_data_snapshot(tmp_path: Path) -> None:
-    manager = ChatSessionManager(tmp_path)
-    try:
-        manager.create("coder", session_id="kept").append(ChatMessage.user("kept history"))
-        snapshot = create_data_snapshot(tmp_path, reason="test", databases=(manager.database,))
-    finally:
-        manager.close()
+def test_a_damaged_database_is_restored_from_the_data_snapshot(
+    tmp_path: Path, manager: ChatSessionManager
+) -> None:
+    manager.create("coder", session_id="kept").append(ChatMessage.user("kept history"))
+    snapshot = create_data_snapshot(tmp_path, reason="test", databases=(manager.database,))
+    manager.close()
     assert snapshot is not None
     manifest = json.loads((snapshot / SNAPSHOT_MANIFEST_NAME).read_text(encoding="utf-8"))
     assert manifest["members"]["sessions"]["facts"]["session_count"] == 1
     assert manifest["members"]["sessions"]["facts"]["entry_count"] == 1
     (tmp_path / "sessions.db").write_bytes(b"X" * 8192)
 
-    manager = ChatSessionManager(tmp_path)
-    try:
-        messages = manager.get(_address("kept")).load()
-    finally:
-        manager.close()
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as reopened:
+        messages = reopened.get(_address("kept")).load()
     assert [message.content for message in messages] == ["kept history"]
     (quarantine,) = (tmp_path / "quarantine" / "sessions").iterdir()
     assert re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{8}", quarantine.name)
 
 
+@pytest.mark.usefixtures("controlled_index")
 def test_search_index_health_is_reported_as_owner_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda _index: None)
     manager = ChatSessionManager(tmp_path)
     try:
         manager.create("coder", session_id="indexed").append(ChatMessage.user("searchable"))
@@ -456,10 +448,10 @@ def test_search_index_health_is_reported_as_owner_details(
     assert member["details"]["fts"]["state"] == "degraded"
 
 
+@pytest.mark.usefixtures("controlled_index")
 def test_explicit_search_coverage_checks_retain_evidence_and_prevent_false_misses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda _index: None)
     sidecar = tmp_path / "session-search.db"
     manager = ChatSessionManager(tmp_path)
     try:
@@ -511,8 +503,9 @@ def test_explicit_search_coverage_checks_retain_evidence_and_prevent_false_misse
     assert sidecar.read_bytes() == original_index
 
 
-def test_subagent_reply_routing_upgrades_existing_sessions_once(tmp_path: Path) -> None:
-    manager = ChatSessionManager(tmp_path)
+def test_subagent_reply_routing_upgrades_existing_sessions_once(
+    tmp_path: Path, manager: ChatSessionManager
+) -> None:
     old = manager.create("worker", session_id="old").address
     resumed = manager.create("worker", session_id="resumed").address
     plain = manager.create("worker", session_id="plain").address
@@ -535,7 +528,7 @@ def test_subagent_reply_routing_upgrades_existing_sessions_once(tmp_path: Path) 
             "DELETE FROM kernel_migrations WHERE name = 'sessions.0003_subagent_reply_targets'"
         )
         connection.commit()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         assert manager.get_metadata(old)["subagent_reply_target"] == "user"
         assert manager.get_metadata(old)["future"] == {"keep": True}
@@ -547,7 +540,7 @@ def test_subagent_reply_routing_upgrades_existing_sessions_once(tmp_path: Path) 
         assert session.load()[-1].subagent_reply_target == "parent"
     finally:
         manager.close()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         assert manager.get_metadata(old)["subagent_reply_target"] == "parent"
         assert manager.get(old).load()[-1].subagent_reply_target == "parent"
@@ -558,8 +551,8 @@ def test_subagent_reply_routing_upgrades_existing_sessions_once(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_restore_provenance_adopts_only_unambiguous_legacy_parent_generations(
     tmp_path: Path,
+    manager: ChatSessionManager,
 ) -> None:
-    manager = ChatSessionManager(tmp_path)
     unique = manager.create("coder", session_id="unique").address
     reused = manager.create("coder", session_id="reused").address
     children = []
@@ -583,7 +576,7 @@ async def test_restore_provenance_adopts_only_unambiguous_legacy_parent_generati
             "DELETE FROM kernel_migrations WHERE name = 'sessions.0004_restore_provenance'"
         )
         connection.commit()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         ledger = manager.archive_ledger
         ledger.begin_restore(unique_entry.entry_id, {"target_id": "unique-restored"})
@@ -599,7 +592,7 @@ async def test_restore_provenance_adopts_only_unambiguous_legacy_parent_generati
         )
     finally:
         manager.close()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         assert manager.subagent_children(_address("unique-restored")) == [children[0]]
         assert manager.subagent_children(reused) == [children[1]]
@@ -610,8 +603,8 @@ async def test_restore_provenance_adopts_only_unambiguous_legacy_parent_generati
 @pytest.mark.asyncio
 async def test_review_lineage_upgrade_captures_proven_sources_and_survives_moves(
     tmp_path: Path,
+    manager: ChatSessionManager,
 ) -> None:
-    manager = ChatSessionManager(tmp_path)
     source = manager.create("coder", session_id="source").address
     review = (await manager.fork(source, run_kind=RunKind.MEMORY_REFLECTION)).address
     elsewhere = (
@@ -624,7 +617,7 @@ async def test_review_lineage_upgrade_captures_proven_sources_and_survives_moves
             "DELETE FROM kernel_migrations WHERE name = 'sessions.0006_review_lineage'"
         )
         connection.commit()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     moved = SessionAddress("project", "new-agent", source.session_id)
     try:
         assert manager.review_forks(source) == (review,)
@@ -633,7 +626,7 @@ async def test_review_lineage_upgrade_captures_proven_sources_and_survives_moves
         assert manager.review_forks(source) == ()
     finally:
         manager.close()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         assert manager.review_forks(moved) == (review,)
         manager.delete(moved)
@@ -644,8 +637,9 @@ async def test_review_lineage_upgrade_captures_proven_sources_and_survives_moves
 
 
 @pytest.mark.asyncio
-async def test_attachment_delivery_survives_fork_migration_and_source_deletion(tmp_path: Path):
-    manager = ChatSessionManager(tmp_path)
+async def test_attachment_delivery_survives_fork_migration_and_source_deletion(
+    tmp_path: Path, manager: ChatSessionManager
+):
     source = manager.create("coder", "source")
     child = await manager.fork(source.address)
     grandchild = await manager.fork(child.address)
@@ -657,7 +651,7 @@ async def test_attachment_delivery_survives_fork_migration_and_source_deletion(t
             "DELETE FROM kernel_migrations WHERE name = 'sessions.0021_attachment_delivery_scopes'"
         )
         connection.commit()
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
 
         async def delivery(address: SessionAddress) -> str | None:
@@ -680,10 +674,11 @@ async def test_attachment_delivery_survives_fork_migration_and_source_deletion(t
 
 
 @pytest.mark.asyncio
-async def test_notification_migration_preserves_only_the_known_latest_read_state(tmp_path: Path):
+async def test_notification_migration_preserves_only_the_known_latest_read_state(
+    tmp_path: Path, manager: ChatSessionManager
+):
     from core.runs import Run
 
-    manager = ChatSessionManager(tmp_path)
     session = manager.create("coder")
     for run_id in ("older", "latest"):
         run = Run(run_id=run_id, agent_id="coder", session_id=session.id)
@@ -705,7 +700,7 @@ async def test_notification_migration_preserves_only_the_known_latest_read_state
     with sqlite3.connect(tmp_path / "sessions.db") as db:
         db.execute("DELETE FROM run_notifications")
         db.execute("DELETE FROM kernel_migrations WHERE name = 'sessions.0008_run_notifications'")
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         summary = manager.summary(address)
         assert summary is not None

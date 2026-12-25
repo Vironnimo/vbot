@@ -268,7 +268,7 @@ async def test_owned_run_survives_reopen_and_requires_exact_durable_terminal(
     complete_run(owned, _summary("owned"))
     manager.close()
 
-    reopened = ChatSessionManager(tmp_path)
+    reopened = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         records = reopened.owned_runs(owner_name="fixture", group_id="group")
         assert records[0].start_sequence == 2

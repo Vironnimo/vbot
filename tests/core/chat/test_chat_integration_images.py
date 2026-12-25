@@ -95,7 +95,7 @@ async def test_image_recording_correlates_preparation_transport_latency_and_cach
         return next(replies)
 
     route = respx_mock.post(url__regex=r".*/chat/completions").mock(side_effect=exchange)
-    with start_runtime() as runtime:
+    async with start_runtime() as runtime:
         agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
         Path(agent.workspace, "diagram.png").write_bytes(_PNG_BYTES)
         record = runtime.attachment_store.store("private-image.png", _PNG_BYTES)
@@ -183,7 +183,7 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
             },
         )
     adapter = LimitedAdapter(responses)
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
@@ -281,7 +281,7 @@ async def test_known_image_limit_keeps_the_first_images_and_all_tool_results(
             },
         )
     adapter = LimitedAdapter(responses)
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
@@ -415,7 +415,7 @@ async def test_provider_media_overflow_defers_fresh_images_until_reopened(
             },
         )
     adapter = LimitedAdapter(responses)
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
@@ -505,7 +505,7 @@ async def test_conditional_image_limit_expires_after_the_affected_request(
     adapter = LimitedAdapter(
         [read("early"), read("large"), read("a", "b", "c"), read("d"), {"content": "done"}]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
@@ -555,7 +555,7 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
             return await super().send(messages, model_id=model_id, **kwargs)
 
     adapter = LimitedAdapter({"content": "done", "tool_calls": None})
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
@@ -680,7 +680,7 @@ async def test_read_image_stays_on_its_tool_result_until_compaction_for_vision_m
             {"content": "I can see the diagram.", "tool_calls": None},
         ]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         timelines = RunTimelines(runtime.chat_run_manager)
         agent = runtime.agents.create(
             "coder", "Coder Agent", model="fake-provider/fake-model-vision"
@@ -825,7 +825,7 @@ async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
         ]
         + [{"content": "done", "tool_calls": None}]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
@@ -978,7 +978,7 @@ async def test_long_mixed_image_run_keeps_images_and_can_reopen_originals(
             return await super().send(messages, model_id=model_id, **kwargs)
 
     adapter = RebuildingAdapter(responses)
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         loop = runtime.chat_loop
         wire = OpenAICompatibleAdapter(
             runtime.providers.get("fake-provider"),
@@ -1164,7 +1164,7 @@ async def test_read_image_degrades_to_note_for_non_vision_model(
             {"content": "I cannot view the image directly.", "tool_calls": None},
         ]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder",
             "Coder Agent",
@@ -1268,7 +1268,7 @@ async def test_fork_replays_attachment_paths_within_its_current_permission_bound
         return _delivery_paths(_image_parts(messages))
 
     adapter = FakeAdapter([read("diagram.png"), finished])
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder",
             "Coder",
@@ -1381,7 +1381,7 @@ async def test_full_network_upload_trims_old_tool_batches_once_before_dispatch(
         )
 
     respx_mock.post(url__regex=r".*/chat/completions").mock(side_effect=reply)
-    with start_runtime() as runtime:
+    async with start_runtime() as runtime:
         agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
         for index in range(3):
             Path(agent.workspace, f"{index}.png").write_bytes(_PNG_BYTES)
@@ -1429,7 +1429,7 @@ async def test_learned_gateway_body_threshold_spares_uploads_and_preserves_fresh
             return await super().send(messages, model_id=model_id, **kwargs)
 
     adapter = Gateway({"content": "done", "tool_calls": None})
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )

@@ -14,7 +14,7 @@ from core.chat import MessageSender, ReplySurface
 from core.projects import AgentOverrides
 from core.runs import ActiveRunError, ChatRunManager, Run, RunAdmissionBlockedError
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
+pytestmark = pytest.mark.asyncio
 
 
 def make_run(run_id: str, agent_id: str = "coder", session_id: str = "session-one") -> Run:

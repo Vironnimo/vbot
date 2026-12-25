@@ -23,8 +23,6 @@ from core.utils.ssh_authority import ssh_work_authority
 from tests.core.automation.cron_test_support import FakeChats
 from tests.core.sessions.history_fixtures import complete_run
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
-
 
 class StubRun:
     def __init__(
@@ -564,6 +562,7 @@ async def test_editing_a_job_rearms_it_and_clears_its_run_references(
         ("interrupted", "failed", "failed"),
     ],
 )
+@pytest.mark.usefixtures("current_format_data_directory")
 async def test_restart_reconciles_terminal_run_before_retry(
     tmp_path: Path,
     run_status: str,
@@ -584,7 +583,7 @@ async def test_restart_reconciles_terminal_run_before_retry(
     unrelated = await creator.create_job(
         agent_id="main", prompt="Unrelated", schedule_type="startup", startup_mode="once"
     )
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     session = sessions.create("main", session_id="bootstrap-session")
     session = session.start_run("run-before-crash")
     complete_run(
@@ -649,6 +648,7 @@ async def test_restart_reconciles_terminal_run_before_retry(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("admission", ["absent", "completed", "deleted", "interrupted", "legacy"])
+@pytest.mark.usefixtures("current_format_data_directory")
 async def test_once_job_retries_only_when_its_claim_was_not_admitted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission: str
 ) -> None:
@@ -657,7 +657,7 @@ async def test_once_job_retries_only_when_its_claim_was_not_admitted(
         agent_id="main", prompt="Startup work", schedule_type="startup", startup_mode="once"
     )
     jobs_path = tmp_path / "cron" / "jobs.json"
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         if admission in {"completed", "deleted", "interrupted"}:
             session = sessions.create("main")

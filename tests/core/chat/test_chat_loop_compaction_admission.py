@@ -185,13 +185,17 @@ async def test_trigger_counts_this_runs_measurement_or_the_selected_wire_estimat
     runtime = compaction_runtime(tmp_path, adapter=WireEstimateAdapter(95), context_window=100)
     agent = runtime.agents.get("coder")
     session = runtime.chat_sessions.create("coder", session_id="session-one")
-    session.append(ChatMessage.user("Earlier"))
-    session.append(
-        ChatMessage.assistant(
-            model=agent.model, content="x" * 50_000, usage={"input_tokens": 20, "output_tokens": 0}
-        )
+    session.append_many(
+        [
+            ChatMessage.user("Earlier"),
+            ChatMessage.assistant(
+                model=agent.model,
+                content="earlier " * 128,
+                usage={"input_tokens": 20, "output_tokens": 0},
+            ),
+            ChatMessage.user("Current"),
+        ]
     )
-    session.append(ChatMessage.user("Current"))
     service = StubCompactionService(should_auto=False)
 
     probe = await auto_compact(

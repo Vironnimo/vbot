@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -30,12 +29,6 @@ from tests.directory_links import link_directory
 
 _MIGRATION = "sessions.0001_archive_entries"
 _BASE = datetime(2026, 8, 13, 21, 0, tzinfo=UTC)
-
-
-def _open(data_dir: Path, template: Path) -> ChatSessionManager:
-    for name in ("data-store.json", "sessions.db"):
-        shutil.copy2(template / name, data_dir)
-    return ChatSessionManager(data_dir)
 
 
 def _archive_rows(data_dir: Path, archived_at: datetime, *session_ids: str) -> None:
@@ -69,11 +62,10 @@ def _entries(manager: ChatSessionManager) -> dict[tuple[str, str], ArchiveEntry]
 
 def test_migration_adopts_legacy_trees_and_the_sessions_their_archives_left(
     tmp_path: Path,
-    current_session_store_template: Path,
+    manager: ChatSessionManager,
     monkeypatch: pytest.MonkeyPatch,
     deny_access: Callable[[Path], None],
 ) -> None:
-    manager = _open(tmp_path, current_session_store_template)
     for agent_id, session_id in (
         ("deepseek", "d-1"),
         ("deepseek", "d-2"),
@@ -137,7 +129,7 @@ def test_migration_adopts_legacy_trees_and_the_sessions_their_archives_left(
     _touch(archive / "projects/team", _BASE - timedelta(days=2))
     started = format_canonical_timestamp(datetime.now(UTC) - timedelta(seconds=1))
 
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     entries = _entries(manager)
 
     assert set(entries) == {
@@ -218,7 +210,7 @@ def test_migration_adopts_legacy_trees_and_the_sessions_their_archives_left(
     # Adopting again finds everything recorded.
     manager.close()
     _forget_migration(tmp_path)
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     assert _entries(manager).keys() == entries.keys()
     manager.close()
     monkeypatch.undo()
@@ -227,9 +219,8 @@ def test_migration_adopts_legacy_trees_and_the_sessions_their_archives_left(
 
 
 def test_startup_repair_adopts_archived_sessions_written_without_an_entry(
-    tmp_path: Path, current_session_store_template: Path
+    tmp_path: Path, manager: ChatSessionManager
 ) -> None:
-    manager = _open(tmp_path, current_session_store_template)
     manager.create("coder", session_id="one")
     manager.create("coder", session_id="two")
     _archive_rows(tmp_path, _BASE, "one", "two")
@@ -243,4 +234,3 @@ def test_startup_repair_adopts_archived_sessions_written_without_an_entry(
         2,
         format_canonical_timestamp(_BASE),
     )
-    manager.close()

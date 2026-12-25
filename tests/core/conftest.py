@@ -24,13 +24,13 @@ async def _skip_backoff_wait(_delay: float) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_retry_backoff_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_retry_backoff_waits(_test_environment: pytest.MonkeyPatch) -> None:
     """Skip ``core.utils.retry`` backoff waits in every core test.
 
     A test that observes the waits patches ``core.utils.retry._sleep`` itself.
     """
-    monkeypatch.setattr("core.utils.retry._sleep", _skip_backoff_wait)
-    monkeypatch.setattr("core.model_tasks.task_execution._sleep", _skip_backoff_wait)
+    _test_environment.setattr("core.utils.retry._sleep", _skip_backoff_wait)
+    _test_environment.setattr("core.model_tasks.task_execution._sleep", _skip_backoff_wait)
 
 
 @pytest.fixture

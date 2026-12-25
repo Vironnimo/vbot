@@ -48,7 +48,7 @@ async def test_agent_sends_message_and_persists_assistant_response(
 ) -> None:
     adapter = FakeAdapter({"content": "assistant response", "reasoning": None, "tool_calls": None})
 
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", "Coder Agent", model="fake-provider/fake-model-v1", thinking_effort="high"
         )
@@ -103,7 +103,7 @@ async def test_switching_model_during_a_tool_turn_applies_to_the_waiting_run(
             {"content": "Continued."},
         ]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder",
             model="fake-provider/fake-model-v1",
@@ -173,7 +173,7 @@ async def test_switching_between_readable_and_encrypted_reasoning_keeps_each_rou
         ]
     )
     first, second = "fake-provider/fake-model-v1", "fake-provider/fake-model-vision"
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", model=first, tool_access={"mode": "selected", "allowed": ["work"]}
         )
@@ -232,7 +232,7 @@ async def test_local_midnight_appends_one_reminder_and_preserves_the_request_pre
         monkeypatch.setattr("core.chat.local_date.datetime", clock_at(after))
         return tool_success({})
 
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.storage.save_settings(
             {**runtime.storage.load_settings(), "timezone": "Europe/Berlin"}
         )
@@ -295,7 +295,7 @@ async def test_read_tool_batch_persists_each_result_and_counts_one_iteration_per
         ]
     )
 
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         timelines = RunTimelines(runtime.chat_run_manager)
         reflection = RecordingReflection()
         agent = runtime.agents.create(
@@ -393,7 +393,7 @@ async def test_change_stats_stream_after_each_tool_round_and_match_terminal(
             for index in range(3)
         ]
 
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         if ending == "tool":
 
             def finish(context: Any, _arguments: Any) -> Any:
@@ -498,7 +498,7 @@ async def test_a_librarian_session_works_on_the_skills_of_its_agent(
         ]
     )
 
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", "Coder Agent", model="fake-provider/fake-model-v1", tool_access=ALL_TOOLS
         )
@@ -534,10 +534,11 @@ async def test_a_librarian_session_works_on_the_skills_of_its_agent(
         )
 
 
-def test_runtime_prompt_includes_workspace_files_and_filtered_tool_skill_metadata(
+@pytest.mark.asyncio
+async def test_runtime_prompt_includes_workspace_files_and_filtered_tool_skill_metadata(
     start_runtime: StartRuntime,
 ) -> None:
-    with start_runtime() as runtime:
+    async with start_runtime() as runtime:
         _write_skill(runtime.storage.data_dir, "agent-cli", "Delegate coding tasks")
         _write_skill(runtime.storage.data_dir, "news", "Fetch news")
         runtime.reload_skills()

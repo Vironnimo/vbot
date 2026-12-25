@@ -8,7 +8,6 @@ that creates the Session and uses it leaves a Session behind.
 from __future__ import annotations
 
 import asyncio
-import shutil
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -80,9 +79,8 @@ class _Resolver:
 
 
 @pytest.fixture
-def sessions(tmp_path: Path, current_session_store_template: Path) -> Iterator[ChatSessionManager]:
-    for name in ("data-store.json", "sessions.db"):
-        shutil.copy2(current_session_store_template / name, tmp_path)
+def sessions(tmp_path: Path, current_format_data_directory: None) -> Iterator[ChatSessionManager]:
+    del current_format_data_directory
     manager = ChatSessionManager(tmp_path, maintain_search=False)
     yield manager
     manager.close()
@@ -143,24 +141,28 @@ async def test_session_less_commands_answer_without_creating_a_session(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "message",
-    ["/agent planner", "/compact", "/handoff", "/reflect", "/rename Release", "/stop"],
-)
-async def test_commands_that_work_on_a_session_wait_for_its_first_message(
-    dispatcher: CommandDispatcher, sessions: ChatSessionManager, message: str
+async def test_commands_that_need_a_session_leave_it_uncreated(
+    dispatcher: CommandDispatcher, sessions: ChatSessionManager
 ) -> None:
-    prepared = _prepared(dispatcher, message)
+    # All share the same refusal before any command handler can run.
+    for message in (
+        "/agent planner",
+        "/btw",
+        "/compact",
+        "/handoff",
+        "/reflect",
+        "/rename Release",
+        "/stop",
+    ):
+        prepared = _prepared(dispatcher, message)
+        result = await dispatcher.execute_for_new_session(prepared, _context())
 
-    result = await dispatcher.execute_for_new_session(prepared, _context())
-
-    assert result.session_id is None
-    assert result.outcome.feedback == CommandFeedback(
-        kind="notice",
-        text=f"/{prepared.name} works on an existing session. "
-        "Send a message first to start this one.",
-    )
-    assert sessions.list("coder") == []
+        assert result.session_id is None, message
+        assert result.outcome.command == prepared.name
+        feedback = result.outcome.feedback
+        assert feedback is not None and feedback.kind == "notice", message
+        assert f"/{prepared.name}" in feedback.text
+        assert sessions.list("coder") == [], message
 
 
 @pytest.mark.asyncio

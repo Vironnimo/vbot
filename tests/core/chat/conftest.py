@@ -8,7 +8,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def recovery_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+def recovery_waits(_test_environment: pytest.MonkeyPatch) -> list[float]:
     """Record every Chat recovery backoff instead of waiting for it.
 
     Autouse, so no Chat test waits out a real backoff; a test that asserts the
@@ -21,5 +21,5 @@ def recovery_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         waits.append(delay)
         await asyncio.sleep(0)
 
-    monkeypatch.setattr("core.chat.recovery._sleep", record)
+    _test_environment.setattr("core.chat.recovery._sleep", record)
     return waits

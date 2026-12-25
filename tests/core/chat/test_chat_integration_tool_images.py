@@ -67,7 +67,7 @@ async def test_read_video_delivers_the_original_only_on_a_compatible_route(
             return await super().send(messages, model_id=model_id, **kwargs)
 
     adapter = VideoAdapter([{"tool_calls": calls}, {"content": "done"}])
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
         source = Path(agent.workspace, "clip.mp4")
         source.write_bytes(raw)
@@ -168,7 +168,7 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
             if m["role"] == "user" and isinstance(m["content"], list)
         )
 
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         assert runtime.extensions is not None
         runtime.extensions._records.append(  # noqa: SLF001 - real owner with in-memory desktop
             ExtensionRecord(
@@ -309,7 +309,7 @@ async def test_exact_tool_pixels_survive_storage_and_replay_alongside_ordinary_i
             {"content": "done"},
         ]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access={"mode": "all"}
         )
@@ -381,7 +381,7 @@ async def test_tool_images_keep_their_order_across_live_rebuilds(
             {"content": "done"},
         ]
     )
-    with start_runtime(adapter) as runtime:
+    async with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access={"mode": "all"}
         )

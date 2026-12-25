@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from weakref import ref
 
 import pytest
@@ -34,11 +35,11 @@ async def test_concurrent_run_admissions_keep_every_run_kind(manager) -> None:
 
 
 @pytest.mark.timeout(120)  # Covers durable writes and the store's bounded SQLite contention retry.
-def test_two_managers_append_concurrently_without_losing_messages(tmp_path) -> None:
-    first = ChatSessionManager(tmp_path)
-    second = ChatSessionManager(tmp_path)
+def test_two_managers_append_concurrently_without_losing_messages(
+    manager: ChatSessionManager,
+) -> None:
     address = _address("coder", "session-one")
-    first.create("coder", session_id=address.session_id)
+    manager.create("coder", session_id=address.session_id)
     barrier = threading.Barrier(2)
 
     def append(manager: ChatSessionManager, prefix: str) -> None:
@@ -47,47 +48,39 @@ def test_two_managers_append_concurrently_without_losing_messages(tmp_path) -> N
         for index in range(20):
             session.append(ChatMessage.user(f"{prefix}-{index}"))
 
-    try:
+    with closing(ChatSessionManager(manager.data_dir, maintain_search=False)) as second:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
-                pool.submit(append, first, "first"),
+                pool.submit(append, manager, "first"),
                 pool.submit(append, second, "second"),
             ]
             for future in futures:
                 future.result()
 
-        contents = [message.content for message in first.get(address).load()]
+        contents = [message.content for message in manager.get(address).load()]
         assert len(contents) == 40
         assert set(contents) == {
             *(f"first-{index}" for index in range(20)),
             *(f"second-{index}" for index in range(20)),
         }
-    finally:
-        second.close()
-        first.close()
 
 
-def test_two_managers_get_or_create_one_live_generation(tmp_path) -> None:
-    first = ChatSessionManager(tmp_path)
-    second = ChatSessionManager(tmp_path)
+def test_two_managers_get_or_create_one_live_generation(manager: ChatSessionManager) -> None:
     address = _address("coder", "session-one")
     barrier = threading.Barrier(2)
 
     def create(manager: ChatSessionManager):
-        barrier.wait()
+        barrier.wait(timeout=10)
         return manager.get_or_create(address)
 
-    try:
+    with closing(ChatSessionManager(manager.data_dir, maintain_search=False)) as second:
         with ThreadPoolExecutor(max_workers=2) as pool:
             handles = [
-                pool.submit(create, first),
+                pool.submit(create, manager),
                 pool.submit(create, second),
             ]
             assert [future.result().address for future in handles] == [address, address]
-        assert [session.id for session in first.list("coder")] == [address.session_id]
-    finally:
-        second.close()
-        first.close()
+        assert [session.id for session in manager.list("coder")] == [address.session_id]
 
 
 def test_write_lock_is_reentrant_for_child_tasks(manager) -> None:
