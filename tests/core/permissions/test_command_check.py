@@ -733,9 +733,26 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                 ),
                 (
                     "$files='src/a','src/b'; foreach ($f in $files) { "
-                    'Write-Output "=== $f"; Get-Content $f }',
+                    'Write-Output "=== $($f.Substring(0,3))"; Get-Content $f }',
                     None,
                     "printing-a-heading-keeps-the-literal-list",
+                ),
+                (
+                    "$files=@('src/a','secrets/b'); foreach ($f in $files) { "
+                    "rg term $f | Select-Object -First 10 }",
+                    "deny_rule",
+                    "slicing-search-results-still-checks-every-path",
+                ),
+                (
+                    "$files=@('src/a'); foreach ($f in $files) { "
+                    "if (Test-Path $f) { Get-Content -Raw $f } }",
+                    None,
+                    "one-literal-in-an-assigned-array",
+                ),
+                (
+                    "$files=@('secrets/a'); foreach ($f in $files) { Get-Content $f }",
+                    "deny_rule",
+                    "one-literal-in-an-assigned-array-still-needs-read-access",
                 ),
                 (
                     "foreach ($f in 'a','b') { Get-Content \"src/$f\" }; "
@@ -777,6 +794,7 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     )
                     for label, items in (
                         ("dynamic", "'src/a',$other"),
+                        ("single-expression", "$other"),
                         ("additional-output", "'src/a','src/b'; $other"),
                         ("redirected", "'src/a','src/b' > out"),
                     )

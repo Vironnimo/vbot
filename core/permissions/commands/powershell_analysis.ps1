@@ -231,7 +231,8 @@ function Get-VariableDriveTest($Node) {
     }
     if ($target.kind -ne 'paths') { return $null }
     foreach ($word in $target.arguments) {
-        foreach ($item in @($word.items)) {
+        $elements = if ($null -ne $word.items) { $word.items } else { @($word) }
+        foreach ($item in $elements) {
             if ($null -eq $item -or $item.parts.Count -ne 1 -or $item.parts[0].k -ne 's' -or
                 $item.parts[0].v -notmatch '^[a-zA-Z_][a-zA-Z0-9_]*$') { return $null }
         }
@@ -432,6 +433,8 @@ function Get-AssignedLiteralList($Right) {
         if ($block.Traps.Count -or $block.Statements.Count -ne 1 -or
             $block.Statements[0].Background) { return $null }
         $value = Get-SoleExpression $block.Statements[0]
+        # @('one') is a list too, but its inner expression has no comma.
+        if ($value -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return $value }
     }
     if ($value -isnot [System.Management.Automation.Language.ArrayLiteralAst]) { return $null }
     foreach ($item in $value.Elements) {
@@ -457,9 +460,16 @@ function Get-LiteralList($Reference) {
     if ($Reference.Extent.StartOffset -lt $next.Extent.StartOffset -or
         $Reference.Extent.EndOffset -gt $next.Extent.EndOffset) { return $null }
     $unknown = $next.Find({ param($n)
-        $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -or
-        ($n -is [System.Management.Automation.Language.CommandAst] -and
-            $n.GetCommandName() -notin 'Get-Content', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'Write-Output', 'Write-Host', 'echo', 'rg')
+        if ($n -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
+            # Only the loop's own literal strings are known to be immutable here.
+            return -not ($next -is [System.Management.Automation.Language.ForEachStatementAst] -and
+                -not $n.Static -and $n.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $n.Member.Value -eq 'Substring' -and
+                $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                (Get-ReferenceName $n.Expression) -eq (Get-ReferenceName $next.Variable))
+        }
+        $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -notin 'Get-Content', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'Select-Object', 'Write-Output', 'Write-Host', 'echo', 'rg'
     }, $true)
     if (-not $unknown) { return $list.value }
     return $null
