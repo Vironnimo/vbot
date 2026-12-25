@@ -60,6 +60,8 @@ Programmatic Tool activity uses the existing Assistant declaration and Tool Resu
 
 Assistant `thinking_effort` records the effective rendered effort alongside the Model: absent means it was not recorded or a Provider budget has no comparable effort level, an empty string means Provider default, `none` means disabled, and `on` means enabled by a binary toggle without a comparable effort level. An explicit rendered effort level takes precedence. It survives History and lineage copies, but request shaping removes it from Model Context. The nullable `assistant_entries` column is an additive generation-1 change.
 
+Migration `sessions.0032_temporary_session_origins` follows exact same-scope Parent generations from surviving temporary bindings, including archived ones. It never guesses from a reused address or an already purged binding. Older readers are refused because they would expose surviving descendants after purge (`sessions/owned-execution.md`).
+
 ## Payload compression
 
 Ordinary Tool result text, Assistant reasoning and its summary and metadata, and the Tool call's argument, rejection and result display/timing/media fields can store a single checksummed UTF-8 Zstd frame in a nullable `*_zstd` column. The original text column carries the value when the frame is absent. A packed field clears the original column, with `{}` as the required placeholder for `tool_call_payloads.arguments_json`. Structured message blocks, imported provenance and sealed ancillary payloads keep their existing formats. Reads preserve null, empty text and the exact serialized JSON. A damaged or incomplete frame fails the read.

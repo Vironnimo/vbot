@@ -786,6 +786,13 @@ CREATE TABLE temporary_session_bindings (
   UNIQUE (owner_name, group_id, participant_id)
 ) STRICT;
 
+CREATE TABLE temporary_session_origins (
+  session_key INTEGER PRIMARY KEY REFERENCES sessions (session_key) ON DELETE CASCADE,
+  root_generation_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE temporary_group_titles (
   owner_name TEXT NOT NULL,
   group_id TEXT NOT NULL,

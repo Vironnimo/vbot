@@ -485,7 +485,9 @@ async def test_archived_group_leaves_live_reads_but_keeps_its_bindings(
         ).address
 
     child = delegate(root, "child")
-    delegate(child, "grandchild")
+    grandchild = delegate(child, "grandchild")
+    manager.set_pinned(child, True)
+    manager.set_pinned(grandchild, True)
     assert manager.temporary_agent_binding("project", archived[0].address.agent_id) == archived[0]
     assert manager.temporary_agent_binding(None, archived[1].address.agent_id) == archived[1]
     assert manager.list_agent_ids("project") == [root.agent_id]
@@ -530,6 +532,17 @@ async def test_archived_group_leaves_live_reads_but_keeps_its_bindings(
         owner_name="fixture", group_ids=["group-a"]
     ) == {"group-a": "Parser"}
     assert await manager.delete_temporary_group(owner_name="fixture", group_id="group-a") == 2
+    assert manager.list_addresses("project", exclude_owner_managed=True) == [root]
+    assert manager.list_summaries_page(None, limit=10).total_count == 1
+    assert manager.exists(child) and manager.exists(grandchild)
+    assert manager.temporary_binding(child) is None
+    manager.delete(root)
+    manager.delete(child)
+    assert manager.list_agent_ids("project", exclude_owner_managed=True) == []
+    # An intentional move out of the temporary scope makes the survivor listable.
+    target = SessionAddress("project", "ordinary", "grandchild")
+    await manager.move(grandchild, target)
+    assert manager.list_addresses("project", exclude_owner_managed=True) == [target]
     assert all(manager.exists(binding.address) for binding in kept)
     assert manager.temporary_agent_binding(None, kept[0].address.agent_id) == kept[0]
     # Bindings that share an Agent id name no single temporary Agent.
