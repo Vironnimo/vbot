@@ -528,7 +528,7 @@ def _parse_embeddings_response(
     return ProviderEmbeddingResponse(
         vectors=vectors,
         model_id=_parse_response_model_id(payload),
-        usage=_parse_embedding_usage(payload.get("usage")),
+        usage=parse_embedding_usage(payload.get("usage")),
     )
 
 
@@ -546,7 +546,7 @@ def _parse_response_model_id(payload: JsonObject) -> str | None:
     return model_id
 
 
-def _parse_embedding_usage(raw: Any) -> EmbeddingUsage:
+def parse_embedding_usage(raw: Any) -> EmbeddingUsage:
     """Normalize optional token and cost telemetry without failing vectors.
 
     Usage is operational metadata rather than vector content. A compatible
@@ -554,7 +554,7 @@ def _parse_embedding_usage(raw: Any) -> EmbeddingUsage:
     unreported request instead of making an otherwise valid embedding fail.
     """
 
-    if not isinstance(raw, dict):
+    if not isinstance(raw, Mapping):
         return EmbeddingUsage(requests=1)
     input_tokens = request_token_count(raw.get("prompt_tokens"))
     if input_tokens is None:

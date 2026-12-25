@@ -262,13 +262,13 @@ async def test_embedding_retry_and_rejected_vectors_keep_separate_usage_records(
     monkeypatch.setattr(httpx.Response, "json", observe_decode)
     route = respx.post(BASE + "/embeddings").mock(
         side_effect=[
-            httpx.Response(503, json={"usage": {"input_tokens": 2}}),
-            httpx.Response(200, json={"data": [], "usage": {"input_tokens": 4}}),
+            httpx.Response(503, json={"usage": {"input_tokens": 2, "cost": "0.003"}}),
+            httpx.Response(200, json={"data": [], "usage": {"total_tokens": 4}}),
             httpx.Response(
                 200,
                 json={
                     "data": [{"embedding": final_vector}],
-                    "usage": {"input_tokens": 6, "cost": 0.02},
+                    "usage": {"input_tokens": 6, "cost": "0.02"},
                     "metadata": "x" * (64 * 1024),
                 },
             ),
@@ -292,9 +292,11 @@ async def test_embedding_retry_and_rejected_vectors_keep_separate_usage_records(
         for record in records
     ] == [
         ("failed", 2, "server", 503),
-        ("failed", 4, "provider", None),
+        ("failed", None, "provider", None),
         ("failed", 6, "provider", None) if invalid else ("completed", 6, None, None),
     ]
+    assert all(record.usage["output_tokens"] == 0 for record in records)
+    assert records[0].usage["reported_cost_usd"] == 0.003
     assert records[-1].usage["reported_cost_usd"] == 0.02
     assert all(record.duration_ms is not None for record in records)
 
