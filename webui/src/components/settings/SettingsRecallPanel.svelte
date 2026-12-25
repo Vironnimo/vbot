@@ -84,7 +84,7 @@
     isActive: () => active,
     getModelsRefreshToken: () => modelsRefreshToken,
     onCommit: (next) => {
-      onCommit(next);
+      onCommit(next, 'model_tasks.text_embedding');
       void loadIndexStatus();
     },
     onError: (message) => onError(message),
@@ -267,7 +267,7 @@
     }
 
     const saved = await recallDraft.save({
-      onCommit,
+      onCommit: (next) => onCommit(next, 'recall'),
       onError,
       setSaving: (value) => (saving = value),
     });

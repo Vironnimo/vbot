@@ -1493,7 +1493,11 @@ describe('SettingsView', () => {
     it('chooses the search method first, then an embedding model in the Model picker, and follows the index status', async () => {
       const settings = settingsPayload();
       settings.recall.available_backends = ['sqlite_fts', 'vector', 'hybrid'];
-      const props = reactiveProps({ recallIndexStatus: null });
+      const onSettingsCommit = vi.fn();
+      const props = reactiveProps({
+        recallIndexStatus: null,
+        onSettingsCommit,
+      });
       await mountSettings(
         {
           settings,
@@ -1552,13 +1556,23 @@ describe('SettingsView', () => {
         recallElement('#task-model-text_embedding-dimensions'),
       ).toBeTruthy();
 
-      // One save state covers the backend and the embedding binding.
+      // One Save starts both writes. The backend reply predates the Model
+      // selection but arrives after the binding has already been confirmed.
+      const backend = rpcMock.getMockImplementation();
+      const release = Promise.withResolvers();
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await backend(method, params);
+        if (method === 'settings.update') await release.promise;
+        return result;
+      });
       getButton('Save').click();
       await waitForCondition(
         () =>
           getSettingsUpdateCalls().length >= 1 &&
-          rpcMock.mock.calls.some((call) => call[0] === 'task_model.update'),
+          onSettingsCommit.mock.lastCall?.[0].model_tasks?.text_embedding
+            ?.target === embeddingTargets[0].id,
       );
+      release.resolve();
       expect(getSettingsUpdateCalls()[0][1]).toEqual({
         recall: { backend: 'hybrid' },
         base: { recall: { backend: 'sqlite_fts' } },
@@ -1576,6 +1590,10 @@ describe('SettingsView', () => {
       await waitForCondition(
         () => saveStateText('recall') === t('common.saved'),
       );
+      expect(onSettingsCommit.mock.lastCall[0]).toMatchObject({
+        recall: { backend: 'hybrid' },
+        model_tasks: { text_embedding: { target: embeddingTargets[0].id } },
+      });
 
       // Saving reads the status again; nothing indexed offers no rebuild.
       await waitForCondition(() => indexRow.hidden === false);
