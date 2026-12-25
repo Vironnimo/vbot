@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
-from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from weakref import WeakValueDictionary, ref
 
 import pytest
 
@@ -36,6 +37,7 @@ from core.runs import (
 )
 from core.sessions import SessionAddress
 from core.subagents import SUBAGENT_SESSION_STARTED_EVENT, SUBAGENT_STATUS_CHANGED_EVENT
+from server._app_lifecycle import _unregister_session_activity_bridge
 from server.events import (
     ALLOWED_SERVER_EVENT_TYPES,
     SESSION_ACTIVITY_CHANGED_EVENT,
@@ -554,7 +556,7 @@ async def test_run_event_bridge_observes_publish_failures(
     event_bridge._bridge_run_to_event_bus(
         SimpleNamespace(
             event_bus=FailingEventBus(),
-            run_event_bridge_run_ids=OrderedDict(),
+            bridged_runs=WeakValueDictionary(),
             file_delivery=FileDelivery(),
         ),
         run,
@@ -668,32 +670,52 @@ async def test_run_bridge_recovers_lag_during_projection(
     assert run.subscriber_count == 0
 
 
-def test_run_event_bridge_dedupe_cache_is_bounded() -> None:
+@pytest.mark.asyncio
+async def test_run_event_bridge_deduplicates_active_and_retained_runs() -> None:
     state = SimpleNamespace(
-        run_event_bridge_run_ids=OrderedDict(),
-        run_event_bridge_retention_limit=2,
+        event_bus=ServerEventBus(),
+        bridged_runs=WeakValueDictionary(),
+        file_delivery=None,
+        run_event_bridges={},
     )
-    cache = state.run_event_bridge_run_ids
+    run = Run(run_id="long", agent_id="agent", session_id="one")
+    run.emit(RUN_STARTED_EVENT)
+    bridge_run_to_event_bus(state, run)
+    await asyncio.sleep(0)
+    bridge_run_to_event_bus(state, run)
+    await asyncio.sleep(0)
+    assert run.subscriber_count == 1
 
-    assert event_bridge._run_was_already_bridged(state, cache, "run-one") is False
-    assert event_bridge._run_was_already_bridged(state, cache, "run-one") is True
-    assert event_bridge._run_was_already_bridged(state, cache, "run-two") is False
-    assert event_bridge._run_was_already_bridged(state, cache, "run-three") is False
-
-    assert list(cache) == ["run-two", "run-three"]
-    assert event_bridge._run_was_already_bridged(state, cache, "run-one") is False
-    assert list(cache) == ["run-three", "run-one"]
+    run.mark_completed("done")
+    address = SessionAddress(None, "agent", "one")
+    await state.run_event_bridges[address][run.id][1]
+    # A retry can also return a finished Run after its bridge has exited.
+    bridge_run_to_event_bus(state, run)
+    await asyncio.sleep(0)
+    assert [event["type"] for event in state.event_bus.events] == [
+        "run_started",
+        "run_completed",
+        "resource_changed",
+        "resource_changed",
+    ]
+    # The bridge cannot keep a Run alive after its final owner lets it go.
+    released = ref(run)
+    del run
+    gc.collect()
+    assert released() is None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
 async def test_session_activity_changes_follow_the_terminal_events_of_their_session(
     monkeypatch: pytest.MonkeyPatch,
+    shutdown: bool,
 ) -> None:
     """An accessor that sees a Session go idle has already seen its Run end;
     changes of one Session keep their order, other Sessions do not wait."""
     state = SimpleNamespace(
         event_bus=ServerEventBus(),
-        run_event_bridge_run_ids=OrderedDict(),
+        bridged_runs=WeakValueDictionary(),
         file_delivery=FileDelivery(),
         run_event_bridges={},
         session_activity_publications={},
@@ -722,18 +744,29 @@ async def test_session_activity_changes_follow_the_terminal_events_of_their_sess
     publish_session_activity_changed(state, address, IDLE, finished)
     excluded = SessionActivityState("working", started, contributes_to_agent_activity=False)
     publish_session_activity_changed(state, SessionAddress(None, "agent-2", "session-2"), excluded)
+    publications = tuple(state.session_activity_publications[address])
+    bridge = state.run_event_bridges[address][run.id][1]
+    if shutdown:
+        _unregister_session_activity_bridge(state)
     release.set()
-    await asyncio.wait_for(state.session_activity_publications[address], timeout=1)
-
-    assert [event["type"] for event in state.event_bus.events] == [
+    async with asyncio.timeout(1):
+        await bridge
+        await asyncio.gather(*publications, return_exceptions=True)
+    assert not state.session_activity_publications
+    expected = [
         SESSION_ACTIVITY_CHANGED_EVENT,
         "run_started",
         "run_completed",
         "resource_changed",
         "resource_changed",
-        SESSION_ACTIVITY_CHANGED_EVENT,
-        SESSION_ACTIVITY_CHANGED_EVENT,
     ]
+    if not shutdown:
+        expected.extend([SESSION_ACTIVITY_CHANGED_EVENT, SESSION_ACTIVITY_CHANGED_EVENT])
+    assert [event["type"] for event in state.event_bus.events] == expected
+    if shutdown:
+        assert all(task.cancelled() for task in publications)
+        return
+
     activity = [
         event["payload"]
         for event in state.event_bus.events

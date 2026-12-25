@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast, override
+from weakref import WeakValueDictionary
 
 from core.activity import IDLE, FinishedWork, SessionActivityCallback, SessionActivityState
 from core.archive import ArchiveService, ArchiveServices
@@ -1052,7 +1052,7 @@ def make_state(
         chat_loop=runtime.chat_loop,
         command_dispatcher=runtime.command_dispatcher,
         event_bus=ServerEventBus(),
-        run_event_bridge_run_ids=OrderedDict(),
+        bridged_runs=WeakValueDictionary(),
         file_delivery=FileDelivery(),
         agent_delete_lock=asyncio.Lock(),
         server_bind={"listen_host": "127.0.0.1", "listen_port": 8420, "port_source": "default"},

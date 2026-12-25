@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 from core.chat import ChatMessage, CommandDispatcher
 from core.chat.messages import queue_content_is_editable
@@ -289,7 +289,7 @@ def chat_state(loop: _RecordingLoop | None = None, **runtime: Any) -> SimpleName
         chat_runs=ChatRunManager(),
         command_dispatcher=CommandDispatcher(ChatRunManager()),
         event_bus=ServerEventBus(),
-        run_event_bridge_run_ids=OrderedDict(),
+        bridged_runs=WeakValueDictionary(),
         file_delivery=FileDelivery(),
         runtime=SimpleNamespace(chat_sessions=_InlineSessionPool(), **runtime),
     )
