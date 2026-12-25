@@ -187,6 +187,37 @@ def test_reviewed_memory_preserves_lists_within_facts(
     assert rpc.params("memory.import")["entries"] == facts
 
 
+@pytest.mark.parametrize("owner,scope", [("--agent", "user"), ("--project", "project")])
+def test_saved_memory_import_with_failed_refresh_links_the_same_owner(
+    rpc: FakeRpc, run_cli: RunCli, owner: str, scope: str
+) -> None:
+    rpc.reply(
+        "memory.import",
+        {
+            "entries": [{"id": 1, "content": "Keep the map"}],
+            "saved_source_path": "/saved.md",
+            "refresh_required": True,
+        },
+    )
+    code, out, _ = run_cli(
+        "external",
+        "import-memory",
+        "hermes",
+        "--path",
+        "/source.md",
+        owner,
+        "acme",
+        "--scope",
+        scope,
+    )
+    assert code == 0 and rpc.methods == ["memory.import"]
+    assert "Keep the map" in out and "/saved.md" in out
+    follow = shlex.split(out.splitlines()[-1].removeprefix("Next: "))
+    assert follow[:4] == ["vbot", "memory", "list", "acme"]
+    assert ("--project" in follow) == (owner == "--project")
+    assert {"--host", "--port", "--data-dir"} <= set(follow)
+
+
 def test_missing_reviewed_memory_file_has_json_error(run_cli: RunCli, tmp_path: Path):
     code, out, _ = run_cli(
         "external",

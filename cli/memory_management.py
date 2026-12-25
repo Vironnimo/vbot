@@ -223,7 +223,7 @@ def _memory_mutation(
     if recorded:
         lines.append(f"Revision: {revision}")
     if payload.data.get("refresh_required") is True:
-        lines.extend(_reload_memory(instance, agent_id, project))
+        lines.extend(memory_reload_guidance(instance, agent_id, project))
     elif recorded:
         inspect = ("vbot", "memory", "show", agent_id, str(revision), *owner_flags)
         lines.append("Next: " + format_command((*inspect, *target_options(instance))))
@@ -250,9 +250,10 @@ def _memory_mutation(
     )
 
 
-def _reload_memory(instance: ServerInstance, agent_id: str, project: bool) -> list[str]:
+def memory_reload_guidance(instance: ServerInstance, owner_id: str, project: bool) -> list[str]:
+    """Recover a failed list refresh without repeating the successful write."""
     owner_flags = ("--project",) if project else ()
-    command = ("vbot", "memory", "list", agent_id, *owner_flags, *target_options(instance))
+    command = ("vbot", "memory", "list", owner_id, *owner_flags, *target_options(instance))
     return [
         "Memory was saved. Reload the list before making another change.",
         "Next: " + format_command(command),
@@ -505,7 +506,7 @@ def memory_revert(
     if counts is not None:
         lines.append(f"entries now: {counts}")
     if payload.data.get("refresh_required") is True:
-        lines.extend(_reload_memory(instance, agent_id, project))
+        lines.extend(memory_reload_guidance(instance, agent_id, project))
     return CommandResult(
         ok=True,
         message="\n".join(lines),

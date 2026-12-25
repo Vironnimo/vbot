@@ -12,6 +12,7 @@ from cli._input import _read_text_file
 from cli._pagination import list_result, paging_requested
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
+from cli.memory_management import memory_reload_guidance
 from cli.rpc_client import RpcPayload, rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -187,6 +188,11 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
     if action == "import-memory":
         lines.append("Original saved: " + inline_text(data["saved_source_path"]))
     lines.extend("Note: " + inline_text(warning) for warning in data.get("warnings", []))
+    if action == "import-memory" and data.get("refresh_required") is True:
+        project = args.project is not None
+        lines.extend(
+            memory_reload_guidance(instance, args.project if project else args.agent, project)
+        )
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
 
