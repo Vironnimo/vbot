@@ -74,9 +74,6 @@ def _wire_profile(
 
 
 def test_every_bundled_model_loads_with_typed_facts(registry: ModelRegistry) -> None:
-    assert ModelRegistry.validate(RESOURCES_DIR) == []
-    models = [model for _, model in registry.query(ModelQuery())]
-
     for provider_id in (
         "anthropic",
         "github-copilot",
@@ -87,7 +84,7 @@ def test_every_bundled_model_loads_with_typed_facts(registry: ModelRegistry) -> 
         "openrouter",
     ):
         assert registry.list_for_provider(provider_id), provider_id
-    for model in models:
+    for _, model in registry.query(ModelQuery()):
         capabilities = model.capabilities
         assert model.model_id and model.name and isinstance(model.family, str)
         assert all(

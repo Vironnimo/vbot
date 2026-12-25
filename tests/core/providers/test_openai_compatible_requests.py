@@ -26,6 +26,7 @@ from core.providers.providers import (
 )
 from core.providers.reasoning import REASONING_REPLAY_FULL_HISTORY
 from core.tools import tool_failure, tool_success
+from core.utils.tls import shared_ssl_context
 from core.utils.tokens import estimate_structured_tokens
 
 from .openai_compatible_test_support import (
@@ -133,7 +134,11 @@ async def test_adapter_context_exit_closes_only_its_own_client(borrow_client: bo
     transports = ProviderHTTPTransports()
     scope = transports.scope("openai", "api-key")
     await transports.aclose()
-    borrowed = httpx.AsyncClient(base_url=OPENAI_CONFIG.base_url) if borrow_client else None
+    borrowed = (
+        httpx.AsyncClient(base_url=OPENAI_CONFIG.base_url, verify=shared_ssl_context())
+        if borrow_client
+        else None
+    )
     kwargs: dict[str, Any] = {"client": borrowed}
     if borrow_client:
         kwargs["http_transport"] = scope

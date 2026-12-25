@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Callable
 from typing import Any
 
@@ -241,22 +240,22 @@ def test_output_allowance_shrinks_steadily_until_the_window_is_full(
 ) -> None:
     """A growing input never earns a larger allowance, up to the last free token."""
 
-    allowances = [
-        resolve_request_output_limit(
+    # This window crosses the Model ceiling, the 256-token minimum margin,
+    # the 25% estimate margin and the half-room cap even at single-token steps.
+    window = 2_400
+    ceiling = 1_200
+    previous = ceiling
+    for tokens in range(window):
+        allowance = resolve_request_output_limit(
             explicit_limit=None,
-            model_output_limit=64_000,
+            model_output_limit=ceiling,
             provider_default=None,
-            effective_context_window=200_000,
+            effective_context_window=window,
             request_input=request_input(tokens),
         )
-        for tokens in range(120_000, 200_000)
-    ]
-
-    assert all(
-        later is not None and earlier is not None and later <= earlier
-        for earlier, later in itertools.pairwise(allowances)
-    )
-    assert allowances[-1] == 1
+        assert allowance is not None and 1 <= allowance <= previous, tokens
+        previous = allowance
+    assert previous == 1
 
 
 @pytest.mark.parametrize(

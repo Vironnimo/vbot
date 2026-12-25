@@ -18,20 +18,6 @@ _HTTPX_CONSTRUCTORS = frozenset({"AsyncClient", "Client", "AsyncHTTPTransport", 
 _SERVER_SOURCE_ROOTS = ("core", "server", "resources/extensions")
 
 
-def _modules(
-    marker: str, roots: tuple[str, ...] = _SERVER_SOURCE_ROOTS
-) -> list[tuple[str, ast.Module]]:
-    modules: list[tuple[str, ast.Module]] = []
-    for package in roots:
-        for source_path in (_REPO_ROOT / package).rglob("*.py"):
-            source = source_path.read_text(encoding="utf-8")
-            if marker not in source:
-                continue
-            relative = source_path.relative_to(_REPO_ROOT).as_posix()
-            modules.append((relative, ast.parse(source, filename=str(source_path))))
-    return modules
-
-
 def _reset_shared_context(monkeypatch: pytest.MonkeyPatch) -> None:
     # Wait out any prewarm thread a bootstrapped Runtime left building in this process.
     tls.shared_ssl_context()
@@ -136,7 +122,7 @@ def test_prewarm_builds_and_imports_off_the_calling_thread_once(
     assert tls.shared_ssl_context() is context
 
 
-def test_every_server_and_cli_httpx_client_uses_an_explicit_tls_context() -> None:
+def _missing_httpx_context(call: ast.Call, *, cli: bool) -> bool:
     """A bare httpx client re-parses the CA bundle, blocking the Event Loop per client.
 
     ``httpx2`` (the MCP SDK's client) would instead verify through the system trust
@@ -145,49 +131,60 @@ def test_every_server_and_cli_httpx_client_uses_an_explicit_tls_context() -> Non
     ``None`` at runtime, and the client then builds its default transport from
     ``verify``.
     """
+    if not isinstance(call.func, ast.Attribute) or call.func.attr not in _HTTPX_CONSTRUCTORS:
+        return False
+    target = call.func.value
+    if not (isinstance(target, ast.Name) and target.id in {"httpx", "httpx2"}):
+        return False
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+    if "verify" in keywords or isinstance(keywords.get("transport"), ast.Call):
+        return False
+    # The shared CLI target options supply verify.
+    return not (
+        cli
+        and any(
+            keyword.arg is None
+            and isinstance(keyword.value, ast.Call)
+            and isinstance(keyword.value.func, ast.Name)
+            and keyword.value.func.id == "http_options"
+            for keyword in call.keywords
+        )
+    )
+
+
+def _websocket_connect_names(tree: ast.Module) -> set[str]:
+    return {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "websockets.asyncio.client"
+        for alias in node.names
+        if alias.name == "connect"
+    }
+
+
+def test_outbound_clients_pass_explicit_tls_contexts() -> None:
+    """Guard httpx and server WebSocket calls in one pass over application sources."""
     missing: list[str] = []
-    for relative, tree in _modules("httpx", (*_SERVER_SOURCE_ROOTS, "cli")):
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+    for package in (*_SERVER_SOURCE_ROOTS, "cli"):
+        for path in (_REPO_ROOT / package).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            http = "httpx" in source and any(name in source for name in _HTTPX_CONSTRUCTORS)
+            websocket = package != "cli" and "websockets.asyncio.client" in source
+            if not http and not websocket:
                 continue
-            target = node.func.value
-            if not (isinstance(target, ast.Name) and target.id in {"httpx", "httpx2"}):
-                continue
-            if node.func.attr not in _HTTPX_CONSTRUCTORS:
-                continue
-            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-            if "verify" in keywords or isinstance(keywords.get("transport"), ast.Call):
-                continue
-            if relative.startswith("cli/") and any(
-                keyword.arg is None
-                and isinstance(keyword.value, ast.Call)
-                and isinstance(keyword.value.func, ast.Name)
-                and keyword.value.func.id == "http_options"
-                for keyword in node.keywords
-            ):
-                continue  # The shared CLI target options supply verify.
-            missing.append(f"{relative}:{node.lineno}")
-
-    assert missing == []
-
-
-def test_every_server_websocket_connection_passes_a_tls_context() -> None:
-    """websockets builds a fresh default context per ``wss://`` connection without ``ssl``."""
-    missing: list[str] = []
-    for relative, tree in _modules("websockets.asyncio.client"):
-        connect_names = {
-            alias.asname or alias.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module == "websockets.asyncio.client"
-            for alias in node.names
-            if alias.name == "connect"
-        }
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-                continue
-            if node.func.id not in connect_names:
-                continue
-            if "ssl" not in {keyword.arg for keyword in node.keywords}:
-                missing.append(f"{relative}:{node.lineno}")
+            relative = path.relative_to(_REPO_ROOT).as_posix()
+            tree = ast.parse(source, filename=relative)
+            connect_names = _websocket_connect_names(tree) if websocket else set()
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if http and _missing_httpx_context(node, cli=package == "cli"):
+                    missing.append(f"{relative}:{node.lineno} missing verify")
+                if (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in connect_names
+                    and not any(keyword.arg == "ssl" for keyword in node.keywords)
+                ):
+                    missing.append(f"{relative}:{node.lineno} missing ssl")
 
     assert missing == []

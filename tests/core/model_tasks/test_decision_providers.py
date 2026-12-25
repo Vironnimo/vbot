@@ -11,6 +11,7 @@ from core.model_tasks.decision_types import DecisionError
 from core.models.pricing import TokenPricing
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.providers.wire_profile import DecisionWire
+from core.utils.tls import shared_ssl_context
 
 
 def client():
@@ -389,7 +390,7 @@ async def test_a_shared_connection_keeps_timeout_and_auth_for_every_request():
             },
         )
     )
-    async with httpx.AsyncClient(timeout=1) as shared:
+    async with httpx.AsyncClient(timeout=1, verify=shared_ssl_context()) as shared:
         for _ in range(2):
             await client().evaluate(
                 "same",

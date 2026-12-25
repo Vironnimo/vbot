@@ -45,26 +45,11 @@ async def _wait_for(condition, *, timeout: float = 10.0) -> None:
         await asyncio.sleep(0.02)
 
 
-def spin_for_test(seconds: float) -> None:
-    deadline = time.perf_counter() + seconds
-    while time.perf_counter() < deadline:
-        pass
-
-
-def block_event_loop_for_test() -> None:
-    # The loop waits for a thread that computes in Python, as behind a lock.
-    spinner = threading.Thread(target=spin_for_test, args=(0.3,), name=SPINNER_THREAD)
-    spinner.start()
-    spinner.join()
-
-
 async def block_in_task_for_test(block: Callable[[], None]) -> None:
     block()
 
 
-async def await_blocking_task_for_test(
-    block: Callable[[], None] = block_event_loop_for_test,
-) -> None:
+async def await_blocking_task_for_test(block: Callable[[], None]) -> None:
     # As a Run awaits its parallel Tool Tasks: the blocking Task's own stack
     # does not show who started it.
     async with asyncio.TaskGroup() as group:
@@ -83,7 +68,7 @@ def collect_slowly_for_test() -> None:
         gc.callbacks.remove(slow_collection)
 
 
-def _is_test_stall(stall: dict, marker: str = "block_event_loop_for_test") -> bool:
+def _is_test_stall(stall: dict, marker: str) -> bool:
     return any(marker in frame for sample in stall["samples"] for frame in sample["stack"])
 
 
@@ -193,7 +178,6 @@ async def test_collection_pauses_are_timed_and_attributed_to_the_stall(tmp_path:
     service = _fast_service(tmp_path)
     service.start()
     try:
-        await asyncio.sleep(0.05)
         service.start_recording()
         asyncio.get_running_loop().call_soon(collect_slowly_for_test)
 
@@ -228,27 +212,34 @@ async def test_collection_pauses_are_timed_and_attributed_to_the_stall(tmp_path:
 async def test_an_unreadable_call_graph_still_records_the_stall_without_awaiters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    sampled = threading.Event()
+
+    def block_until_sampled() -> None:
+        assert sampled.wait(2), "the watchdog did not read the blocked Task's graph"
+
     def changed_meanwhile(*_args: object, **_kwargs: object) -> None:
+        sampled.set()
         raise RuntimeError("Set changed size during iteration")
+
+    def is_blocking_stall(stall: dict) -> bool:
+        return _is_test_stall(stall, block_until_sampled.__name__)
 
     # The watchdog reads the graph while the loop thread may change it.
     monkeypatch.setattr(asyncio, "capture_call_graph", changed_meanwhile)
     service = _fast_service(tmp_path)
     service.start()
     try:
-        await asyncio.sleep(0.05)
-        awaiting = asyncio.create_task(await_blocking_task_for_test())
+        await await_blocking_task_for_test(block_until_sampled)
 
         async def stalled() -> bool:
-            return any(map(_is_test_stall, (await service.snapshot())["stalls"]))
+            return any(map(is_blocking_stall, (await service.snapshot())["stalls"]))
 
         await _wait_for(stalled)
-        await awaiting
         snapshot = await service.snapshot()
     finally:
         await service.aclose()
 
-    stall = next(filter(_is_test_stall, snapshot["stalls"]))
+    stall = next(filter(is_blocking_stall, snapshot["stalls"]))
     assert stall["awaited_by"] == []
 
 
@@ -473,7 +464,7 @@ def test_watchdog_exits_when_its_event_loop_closes_without_stop(tmp_path: Path) 
     async def run_and_leave() -> None:
         service.start()
         resources.append(_monitor_resources(service))
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0)
 
     loop_thread = threading.Thread(target=asyncio.run, args=(run_and_leave(),))
     loop_thread.start()

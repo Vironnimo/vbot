@@ -34,6 +34,7 @@ from core.providers.http import (
 )
 from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR, RequestInput
 from core.providers.reasoning import REASONING_REPLAY_FULL_HISTORY
+from core.utils.tls import shared_ssl_context
 
 from .anthropic_test_support import (
     ANTHROPIC_CONFIG,
@@ -154,7 +155,9 @@ async def test_selected_connection_auth_replaces_the_api_key_header() -> None:
 async def test_compatible_wire_keeps_native_policy_opt_in_and_borrowed_client_open() -> None:
     """Only the native Adapter sends the version header; only the anthropic wire profile adds
     PDF input and cache markers."""
-    borrowed = httpx.AsyncClient(base_url="https://minimal.anthropic.example/v1")
+    borrowed = httpx.AsyncClient(
+        base_url="https://minimal.anthropic.example/v1", verify=shared_ssl_context()
+    )
     transports = ProviderHTTPTransports()
     scope = transports.scope("anthropic", "api-key")
     await transports.aclose()
