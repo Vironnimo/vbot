@@ -45,7 +45,12 @@ describe('DesktopConnectionSettings', () => {
       api: {
         listServers: vi.fn().mockResolvedValue([
           { host: 'home.lan', port: 8420, label: 'Home', active: true },
-          { host: 'office.lan', port: 9000, active: false },
+          {
+            host: 'office.lan',
+            port: 9000,
+            active: false,
+            removal_key: ['http', 'office.lan', 9000],
+          },
         ]),
         removeServer,
         selectServer,
@@ -77,7 +82,11 @@ describe('DesktopConnectionSettings', () => {
     flushSync();
     await waitForText(t('settings.desktop.connection.removeError'));
     expect(onToast).not.toHaveBeenCalled();
-    expect(removeServer).toHaveBeenCalledWith('office.lan', 9000);
+    expect(removeServer).toHaveBeenCalledWith('office.lan', 9000, [
+      'http',
+      'office.lan',
+      9000,
+    ]);
     buttonsByText(remove)[0].click();
     await waitForCondition(() => onToast.mock.calls.length === 1);
     expect(buttonsByText(remove)).toHaveLength(0);

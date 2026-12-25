@@ -403,8 +403,11 @@ export async function addDesktopServer(host, port, label = '') {
  * Forget an inactive remembered Desktop server. The page of a server other
  * than the installation's own asks the user first (`declined`).
  */
-export async function removeDesktopServer(host, port) {
-  return callBridge('removeServer', host, port);
+export async function removeDesktopServer(host, port, removalKey) {
+  // Older Desktop clients list no key and take only two arguments.
+  return removalKey == null
+    ? callBridge('removeServer', host, port)
+    : callBridge('removeServer', host, port, removalKey);
 }
 
 /**

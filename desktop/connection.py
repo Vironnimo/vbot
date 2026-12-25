@@ -224,6 +224,7 @@ class ConnectionController:
         return [
             {
                 **entry.to_bridge(),
+                "removal_key": list(entry.key),
                 "active": entry.address.origin == active,
                 "signed_in": self._signed_in(entry.address),
             }
@@ -240,12 +241,13 @@ class ConnectionController:
         host: str,
         port: Any,
         *,
+        removal_key: list[Any] | None = None,
         guard: Callable[[servers.ServerEntry], AbstractContextManager[None]] | None = None,
     ) -> bool:
         """Forget a remembered server, its sharing grants and its stored sign-in."""
 
         target = servers.removal_target(host, port, settings_file=self._settings_file)
-        if target is None:
+        if target is None or (removal_key is not None and removal_key != list(target.key)):
             return False
         with guard(target) if guard else nullcontext():
             if not servers.remove_server(

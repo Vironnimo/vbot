@@ -1038,6 +1038,7 @@ def test_forgetting_a_sign_in_signs_out_without_pairing_again(rig: SignInRig) ->
             "host": CLOUD_HOST,
             "port": 443,
             "scheme": "https",
+            "removal_key": ["https", CLOUD.host, 443],
             "label": "Cloud",
             "active": True,
             "signed_in": False,

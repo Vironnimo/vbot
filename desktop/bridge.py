@@ -149,7 +149,12 @@ class ConnectionDelegate(Protocol):
         """Remember a server without connecting."""
 
     def remove_server(
-        self, host: str, port: Any, *, guard: Callable[[ServerEntry], AbstractContextManager[None]]
+        self,
+        host: str,
+        port: Any,
+        *,
+        removal_key: list[Any] | None,
+        guard: Callable[[ServerEntry], AbstractContextManager[None]],
     ) -> bool:
         """Forget a remembered server and its sign-in, reporting whether one was removed."""
 
@@ -635,7 +640,9 @@ class DesktopBridge:
             entry = controller.add_server(host, port, label or None)
         return entry.to_bridge()
 
-    def removeServer(self, host: str, port: Any) -> dict[str, bool]:  # noqa: N802
+    def removeServer(  # noqa: N802
+        self, host: str, port: Any, removal_key: list[Any] | None = None
+    ) -> dict[str, bool]:
         """Forget a remembered server, its sign-in and its computer sharing grants.
 
         Another server's page asks the user first (``declined`` otherwise).
@@ -659,7 +666,7 @@ class DesktopBridge:
             return self._computer_sharing.removing_server(address.origin, self._confirm)
 
         with self._connection_lock:
-            removed = controller.remove_server(host, port, guard=guard)
+            removed = controller.remove_server(host, port, removal_key=removal_key, guard=guard)
         return {"removed": removed}
 
     def selectServer(self, host: str, port: Any) -> dict[str, Any]:  # noqa: N802

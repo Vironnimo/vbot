@@ -56,6 +56,7 @@
   let hostIsAddress = $derived(host.includes(URL_MARKER));
 
   function serverKey(server) {
+    if (server.removal_key) return JSON.stringify(server.removal_key);
     return `${server.scheme === 'https' ? 'https' : 'http'} ${server.host} ${server.port}`;
   }
 
@@ -190,7 +191,11 @@
     operationError = '';
     removingKey = key;
     try {
-      const result = await removeDesktopServer(server.host, server.port);
+      const result = await removeDesktopServer(
+        server.host,
+        server.port,
+        server.removal_key,
+      );
       if (result?.removed !== true) {
         await loadServers();
         if (servers.some((entry) => serverKey(entry) === key))

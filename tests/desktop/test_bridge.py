@@ -1295,7 +1295,14 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
         "scheme": "http",
     }
     assert bridge.listServers() == [
-        {"host": "10.0.0.5", "port": 8500, "scheme": "http", "active": False, "signed_in": False}
+        {
+            "host": "10.0.0.5",
+            "port": 8500,
+            "scheme": "http",
+            "active": False,
+            "signed_in": False,
+            "removal_key": ["http", "10.0.0.5", 8500],
+        }
     ]
 
     bridge.connect("pi.lan", 9000, controller.screen_key)
@@ -1314,12 +1321,20 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
     }
 
     assert bridge.listServers() == [
-        {"host": "10.0.0.5", "port": 8500, "scheme": "http", "active": False, "signed_in": False},
+        {
+            "host": "10.0.0.5",
+            "port": 8500,
+            "scheme": "http",
+            "active": False,
+            "signed_in": False,
+            "removal_key": ["http", "10.0.0.5", 8500],
+        },
         {
             "host": "pi.lan",
             "port": 9000,
             "scheme": "http",
             "label": "Pi",
+            "removal_key": ["http", "pi.lan", 9000],
             "active": True,
             "signed_in": False,
         },
@@ -1328,6 +1343,7 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
             "port": 443,
             "scheme": "https",
             "label": "Cloud",
+            "removal_key": ["https", "vbot.example.com", 443],
             "active": False,
             "signed_in": False,
         },
@@ -1384,7 +1400,7 @@ def test_removing_a_legacy_server_requires_consent_for_the_exact_listed_row(
         bridge.removeServer(host, port)
     assert repr(display) in confirm.questions[1][1]
     assert json.loads(path.read_text()) == saved
-    assert bridge.removeServer(host, port) == {"removed": True}
+    assert bridge.removeServer(host, port, row["removal_key"]) == {"removed": True}
     assert json.loads(path.read_text()) == {"servers": [other], "computer_sharing": sharing}
     # A stale click must not fall back to a different row through normalization.
     assert bridge.removeServer(host, port) == {"removed": False}
@@ -1418,6 +1434,17 @@ def test_removal_refuses_ambiguous_or_replaced_rows_even_after_consent(
     assert bridge.removeServer(host, 9000) == {"removed": False}
     assert len(prompts) == 1
     assert json.loads(path.read_text()) == {"servers": [http]}
+
+    # Same visible address, different stored key between listing and clicking.
+    stale_key = ["http", "https://pi.lan", 443]
+    saved = {
+        "servers": [{"scheme": "https", "host": "pi.lan", "port": 443}],
+        "computer_sharing": {"servers": {"https://pi.lan": {"terminal": True}}},
+    }
+    path.write_text(json.dumps(saved))
+    assert bridge.removeServer("https://pi.lan", 443, stale_key) == {"removed": False}
+    assert len(prompts) == 1
+    assert json.loads(path.read_text()) == saved
 
 
 def test_optional_services_raise_without_their_owner() -> None:
