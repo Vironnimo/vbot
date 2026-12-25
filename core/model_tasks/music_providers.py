@@ -238,12 +238,16 @@ def _music_payload(
         value = options.get(name)
         if not is_omittable_option(value):
             payload[name] = value
+    _merge_music_options(payload, options)
+    return payload
+
+
+def _merge_music_options(payload: JsonObject, options: JsonObject) -> None:
     merge_extra_options(payload, options)
     if "n" in payload and (type(payload["n"]) is not int or payload["n"] != 1):
         from core.model_tasks.music import MusicTrackCountError
 
         raise MusicTrackCountError("Music generation produces one track per call.")
-    return payload
 
 
 def _google_music_payload(
@@ -274,7 +278,10 @@ def _google_music_payload(
             "responseModalities": ["AUDIO", "TEXT"],
             "responseFormat": {"audio": {"mimeType": mime_type}},
         }
-    merge_extra_options(payload, options)
+    _merge_music_options(payload, options)
+    # A saved single-track choice can follow a target change from OpenRouter.
+    # generateContent has no top-level n field.
+    payload.pop("n", None)
     return payload
 
 
