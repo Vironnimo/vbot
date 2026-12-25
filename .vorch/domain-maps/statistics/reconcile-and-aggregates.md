@@ -40,6 +40,8 @@ The usage aggregates and recent calls share `USAGE_ORIGIN_SQL`. An Extension-own
 
 ## Run requests
 
+Run aggregation processes contiguous ranges of the `rollup_runs` primary key within one transaction. The Tool join pins `stat_tools_run` because SQLite can otherwise scan a Session's entire Tool history for each Run. A batch with ledger requests for every Run skips the saved Usage query.
+
 A Run's request totals come from ledger requests for its Session generation and Run id, failed attempts included; a Run without any uses the usage saved in its own records. `primary_model` has the most input tokens (ties by name); `models` is a JSON array ordered by first use. `first_visible_ms` runs from the Run start (record timing, else admission) to its first visible assistant text.
 
 ## Report reads
