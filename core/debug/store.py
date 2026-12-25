@@ -67,6 +67,14 @@ class _LoadedIndex:
 _LOADED_INDEXES: dict[Path, _LoadedIndex] = {}
 
 
+def _metadata_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Ambiguous metadata must never decide which captures get deleted."""
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate field in debug metadata")
+    return data
+
+
 def _capture_time(entry: dict[str, Any]) -> datetime:
     """Order captures by instant across ISO offset and fraction spellings."""
     try:
@@ -115,6 +123,18 @@ class _TraceIndexEntry:
     url: str
     status_code: int | None
     duration_ms: int | None
+
+    def __post_init__(self) -> None:
+        strings = (self.trace_id, self.type, self.provider_id, self.model_id, self.method, self.url)
+        if (
+            not all(isinstance(value, str) for value in strings)
+            or _TRACE_ID_PATTERN.fullmatch(self.trace_id) is None
+            or any(
+                value is not None and (type(value) is not int or value < 0)
+                for value in (self.status_code, self.duration_ms)
+            )
+        ):
+            raise ValueError("Debug trace index has an invalid entry")
 
 
 class DebugTraceStore:
@@ -260,6 +280,10 @@ class DebugTraceStore:
     # ------------------------------------------------------------------
 
     def _save(self, trace_path: Path, trace_id: str, trace_data: dict[str, Any]) -> None:
+        if trace_data.get("trace_id", trace_id) != trace_id:
+            raise ValueError("Debug trace id does not match its filename")
+        if "trace_id" not in trace_data:
+            trace_data = {**trace_data, "trace_id": trace_id}
         _capture_time(trace_data)
         # A Provider's JSON can decode to a lone surrogate, which UTF-8 cannot
         # write; the capture keeps U+FFFD in its place instead of failing.
@@ -342,9 +366,9 @@ class DebugTraceStore:
         if is_link_status(status) or not stat.S_ISREG(status.st_mode):
             raise ValueError("Debug trace must be a regular file")
         with open(trace_path, encoding="utf-8") as file:
-            data = json.load(file)
-        if not isinstance(data, dict):
-            raise ValueError(f"Debug trace {trace_id} is not a JSON object")
+            data = json.load(file, object_pairs_hook=_metadata_object)
+        if not isinstance(data, dict) or data.get("trace_id") != trace_id:
+            raise ValueError("Debug trace does not match its filename")
         return data
 
     def _clear(self) -> None:
@@ -410,7 +434,7 @@ class DebugTraceStore:
         """
         try:
             with self._index_path.open(encoding="utf-8") as file:
-                data = json.load(file)
+                data = json.load(file, object_pairs_hook=_metadata_object)
         except FileNotFoundError:
             return None
         except RecursionError as error:
@@ -419,15 +443,14 @@ class DebugTraceStore:
             raise ValueError("Debug trace index has an invalid format")
         seen: set[str] = set()
         for entry in data:
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(entry.get("trace_id"), str)
-                or _TRACE_ID_PATTERN.fullmatch(entry["trace_id"]) is None
-                or entry["trace_id"] in seen
-            ):
-                raise ValueError("Debug trace index has an invalid format")
-            seen.add(entry["trace_id"])
+            try:
+                item = _TraceIndexEntry(**entry)
+            except TypeError:
+                raise ValueError("Debug trace index has an invalid format") from None
             _capture_time(entry)
+            if item.trace_id in seen or without_lone_surrogates(entry) is not entry:
+                raise ValueError("Debug trace index has an invalid format")
+            seen.add(item.trace_id)
         return data
 
     def _write_index(self, entries: list[dict[str, Any]]) -> None:
