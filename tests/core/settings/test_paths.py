@@ -261,6 +261,15 @@ def test_same_task_target_patch_preserves_options() -> None:
     assert changed == ()
 
 
+@pytest.mark.parametrize("original", [{}, {"model_tasks": {"text_to_speech": {}}}])
+def test_patch_cannot_set_options_on_an_unbound_task(original: dict[str, object]) -> None:
+    operations = parse_patch_operations(
+        [{"op": "set", "path": 'model_tasks["text_to_speech"].options["voice"]', "value": "echo"}]
+    )
+    with pytest.raises(SettingsPathError):
+        apply_settings_patch(original, operations)
+
+
 @pytest.mark.parametrize(
     ("previous_target", "next_target"),
     [

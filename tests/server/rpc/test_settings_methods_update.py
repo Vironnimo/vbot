@@ -1486,22 +1486,30 @@ async def test_unchanged_task_binding_does_not_block_other_settings(
 ) -> None:
     state = _tts_state(tmp_path)
     binding = {"target": "openai/retired-tts::api-key", "options": {"retired_option": True}}
-    state.runtime.storage.update_model_task_settings({TASK_TEXT_TO_SPEECH: binding})
-    previous = state.runtime.storage.load_model_task_settings()
+    storage = state.runtime.storage
+    inactive = {"options": {"saved": True}, "future": 1}
+    storage.save_settings({"model_tasks": {TASK_TEXT_TO_SPEECH: binding, "decision": inactive}})
+    previous = storage.load_model_task_settings()
     params = (
-        {"model_tasks": {TASK_TEXT_TO_SPEECH: binding}, "server": {"keep_awake": True}}
+        {
+            "model_tasks": {TASK_TEXT_TO_SPEECH: binding},
+            "server": {"keep_awake": True},
+            "base": {"server": {"keep_awake": False}},
+        }
         if method == "settings.update"
         else _patch(_set('model_tasks["text_to_speech"]', binding), _set("server.keep_awake", True))
     )
 
     await rpc_result(state, method, **params)
 
-    assert state.runtime.storage.load_model_task_settings() == previous
-    assert state.runtime.storage.load_settings()["keep_awake"] is True
+    assert storage.load_model_task_settings() == previous == {TASK_TEXT_TO_SPEECH: binding}
+    assert storage.load_settings()["keep_awake"] is True
+    stored = json.loads(storage.settings_path.read_text(encoding="utf-8"))
+    assert stored["model_tasks"]["decision"] == inactive
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("repair", ["remove", "set target", "replace"])
+@pytest.mark.parametrize("repair", ["remove", "unset target", "set target", "replace"])
 async def test_settings_patch_can_repair_incomplete_task_binding(
     tmp_path: Path, repair: str
 ) -> None:
@@ -1517,15 +1525,19 @@ async def test_settings_patch_can_repair_incomplete_task_binding(
     options = {"voice": "alloy"}
     operations = {
         "remove": [_unset(path)],
+        "unset target": [_unset(f"{path}.target")],
         "set target": [_set(f"{path}.target", _TTS_TARGET), _set(f"{path}.options", options)],
         "replace": [_set(path, {"target": _TTS_TARGET, "options": options})],
     }[repair]
-    await rpc_result(state, "settings.patch", **_patch(*operations))
+    result = await rpc_result(state, "settings.patch", **_patch(*operations))
+    assert result["changed"] == [op["path"] for op in operations]
 
     bindings = storage.load_model_task_settings()
     assert bindings["decision"]["target"] == sibling["target"]
     assert storage.load_settings()["keep_awake"] is True
-    if repair == "remove":
+    if repair in {"remove", "unset target"}:
         assert TASK_TEXT_TO_SPEECH not in bindings
+        stored = json.loads(storage.settings_path.read_text(encoding="utf-8"))
+        assert TASK_TEXT_TO_SPEECH not in stored["model_tasks"]
     else:
         assert bindings[TASK_TEXT_TO_SPEECH]["target"] == _TTS_TARGET
