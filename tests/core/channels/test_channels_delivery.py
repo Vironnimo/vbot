@@ -48,15 +48,15 @@ from tests.core.channels.engine_test_support import (
     make_trigger_service,
     settle_replies,
 )
-from tests.core.channels.telegram_test_support import make_bot
+from tests.core.channels.telegram_test_support import TelegramBotStub
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _ORIGIN = RouteFacts(agent_id="assistant", session_id="origin-session")
 
 
 def _origin_sessions(tmp_path: Path) -> ChatSessionManager:
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     sessions.create("assistant", session_id="origin-session")
     return sessions
 
@@ -71,7 +71,6 @@ async def _send_run_button(service: ChannelService, origin: RouteFacts = _ORIGIN
     )
 
 
-@pytest.mark.asyncio
 async def test_send_reaches_the_running_adapter_after_validating_buttons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -116,7 +115,6 @@ async def test_send_reaches_the_running_adapter_after_validating_buttons(
         await service.send("tg-assistant", "hello", "12345")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["timeout", "exit", "cancelled"])
 async def test_unconfirmed_extension_send_is_not_repeated_or_propagated_to_another_channel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -161,13 +159,12 @@ async def test_unconfirmed_extension_send_is_not_repeated_or_propagated_to_anoth
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_channel_retry_keeps_the_original_topic_and_member_limits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = make_config(allowed_chat_ids=["12345"])
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     service = make_service(tmp_path, chat_sessions=sessions)
     adapter = BlockingAdapter()
     monkeypatch.setattr(adapter, "bot_id", 42, raising=False)
@@ -267,11 +264,10 @@ async def test_channel_retry_keeps_the_original_topic_and_member_limits(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_completion_run_relays_to_persisted_channel_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     session_id = "ch-tg-assistant-12345"
     sessions.create("assistant", session_id=session_id)
     sessions.set_metadata(
@@ -312,7 +308,6 @@ async def test_completion_run_relays_to_persisted_channel_target(
     assert adapter.replies == [("12345", "77", "Done.")]
 
 
-@pytest.mark.asyncio
 async def test_a_failed_platform_preflight_and_activity_indicator_leave_live_replies_available(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -366,7 +361,6 @@ async def test_a_failed_platform_preflight_and_activity_indicator_leave_live_rep
     ],
     ids=["own-chat", "another-agents-channel", "project-session"],
 )
-@pytest.mark.asyncio
 async def test_a_run_relays_to_a_chat_of_its_agents_channel(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -399,7 +393,6 @@ async def test_a_run_relays_to_a_chat_of_its_agents_channel(
     assert adapter.replies == ([("555", "9", "Report.")] if refusal is None else [])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change",
     ["retained", "revoked", "replaced-bot", "revoked-before-connect", "rebound-before-connect"],
@@ -411,7 +404,7 @@ async def test_shared_telegram_relay_follows_its_origin_and_live_grant_after_res
 ) -> None:
     config = replace(make_config(), allowed_chat_ids=["555"], telegram_grants={"writer": ["555"]})
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     session = sessions.create("writer", session_id="cron")
     service = make_service(
         tmp_path, known_agent_ids={"writer", "assistant"}, chat_sessions=sessions
@@ -468,13 +461,12 @@ async def test_shared_telegram_relay_follows_its_origin_and_live_grant_after_res
         sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_a_shared_run_cannot_claim_an_approval_notice_after_revocation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = replace(make_config(), allowed_chat_ids=["555"], telegram_grants={"writer": ["555"]})
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     sessions.create("writer", session_id="cron")
     service = make_service(
         tmp_path, known_agent_ids={"writer", "assistant"}, chat_sessions=sessions
@@ -508,11 +500,10 @@ async def test_a_shared_run_cannot_claim_an_approval_notice_after_revocation(
         sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_an_outbound_note_lands_in_the_chats_session_unless_it_sent_the_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     threads: list[str] = []
     get_or_create = sessions.get_or_create
 
@@ -552,7 +543,6 @@ async def test_an_outbound_note_lands_in_the_chats_session_unless_it_sent_the_me
     sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_channel_service_persists_and_rewrites_origin_bound_run_buttons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -610,7 +600,6 @@ async def test_channel_service_persists_and_rewrites_origin_bound_run_buttons(
     assert claimed.binding.original_button_data == ("run:done",)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", ["-500", "-100500"], ids=["first-migration", "after-restart"])
 async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboard_is_visible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allowed: str
@@ -619,7 +608,7 @@ async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboar
     monkeypatch.setenv(config.token_env_var, "test-token")
     ChannelStorage(tmp_path).save(config)
     service = make_service(tmp_path, chat_sessions=_origin_sessions(tmp_path))
-    bot = make_bot()
+    bot = TelegramBotStub()
     monkeypatch.setattr(TelegramChannelAdapter, "_require_bot", lambda _self: bot)
 
     adapter = service._create_adapter(config)
@@ -681,7 +670,6 @@ async def test_run_button_delivery_tracks_the_confirmed_group_before_the_keyboar
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_replacing_the_adapter_after_binding_refuses_the_prepared_send(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -715,7 +703,6 @@ async def test_replacing_the_adapter_after_binding_refuses_the_prepared_send(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("origin", "error"),
     [
@@ -751,7 +738,6 @@ async def test_a_refused_or_failed_run_button_send_keeps_no_binding(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [
@@ -785,7 +771,6 @@ async def test_a_possibly_delivered_run_button_send_keeps_its_binding(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_run_button_preparation_runs_each_database_on_its_own_pool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -819,7 +804,6 @@ async def test_run_button_preparation_runs_each_database_on_its_own_pool(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_cancel_during_run_button_preparation_discards_unsent_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -856,7 +840,6 @@ async def test_cancel_during_run_button_preparation_discards_unsent_binding(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_repeated_cancellation_waits_for_unsent_binding_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

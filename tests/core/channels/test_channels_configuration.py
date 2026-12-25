@@ -31,8 +31,6 @@ from core.channels.state import ChannelStateStore
 from core.database import DatabaseFormatError, open_database
 from tests.core.channels.channels_test_support import make_config, make_service
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
-
 _AGENT_ID_SLUG_ERROR = "must be 1-64 characters using only letters, numbers, hyphen, or underscore"
 _EMAIL = {
     "address": "bot@example.com",
@@ -61,6 +59,7 @@ def test_telegram_grants_validate_the_platform_agent_and_chat_scope(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("channel_data_directory")
 async def test_telegram_grants_shrink_with_the_allowlist_and_end_on_reassignment(
     tmp_path: Path,
 ) -> None:
@@ -309,6 +308,7 @@ def test_email_config_fills_its_defaults_and_round_trips(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("channel_data_directory")
 async def test_mailbox_access_follows_the_configured_agent_and_account(tmp_path: Path) -> None:
     service = make_service(tmp_path, known_agent_ids={"assistant", "other"})
     config = ChannelConfig.from_dict(
@@ -339,6 +339,7 @@ async def test_mailbox_access_follows_the_configured_agent_and_account(tmp_path:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
 async def test_upgrade_binds_only_trustworthy_legacy_mailboxes_before_a_port_change(
     tmp_path: Path,
 ) -> None:
@@ -469,6 +470,7 @@ def test_channel_storage_crud_round_trip(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("channel_data_directory")
 async def test_channel_access_mutations_do_not_change_channel_config(tmp_path: Path) -> None:
     ChannelStorage(tmp_path).save(make_config(allowed_chat_ids=["-100"]))
     config_path = tmp_path / "channels" / "tg-assistant" / "channel.json"
@@ -531,6 +533,7 @@ def test_validate_channel_document_requires_the_current_format_version() -> None
     "bad_id",
     ["../agents", "..", "foo/bar", "a\\b", "/etc", ".", "tg/../x", "tg-assistant/"],
 )
+@pytest.mark.usefixtures("channel_data_directory")
 async def test_channel_ids_with_path_components_never_reach_the_filesystem(
     tmp_path: Path, bad_id: str
 ) -> None:
@@ -558,6 +561,7 @@ async def test_channel_ids_with_path_components_never_reach_the_filesystem(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["invalid", "unreadable-file", "unreadable-directory"])
+@pytest.mark.usefixtures("channel_data_directory")
 async def test_an_invalid_config_is_skipped_by_listings_and_refused_when_read_alone(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

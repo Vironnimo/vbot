@@ -56,8 +56,8 @@ def _open(data_dir: Path) -> ChannelStateStore:
 
 
 @pytest.fixture
-def store(tmp_path: Path) -> Iterator[ChannelStateStore]:
-    state = _open(tmp_path)
+def store(channel_data_directory: Path) -> Iterator[ChannelStateStore]:
+    state = ChannelStateStore.open(channel_data_directory)
     state.reset("tg", "telegram")
     try:
         yield state

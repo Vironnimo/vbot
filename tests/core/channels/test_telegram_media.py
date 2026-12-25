@@ -42,7 +42,7 @@ from .telegram_test_support import (
     telegram_file,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _GROUP_SESSION = "ch-tg-assistant--10001"
 _OGG_BYTES = b"OggS\x00\x02opus"
@@ -66,7 +66,6 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
     return [awaited.args[1] for awaited in trigger.await_args_list]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("media", "payload", "file_id", "block_type", "media_type", "filename"),
     [
@@ -218,7 +217,6 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("quoted", [False, True])
 @pytest.mark.parametrize("source", ["command", "addressed-command", "url"])
 async def test_group_caption_checks_both_visible_text_and_link_targets(
@@ -268,7 +266,6 @@ async def test_group_caption_checks_both_visible_text_and_link_targets(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_group_text_upload_with_a_key_is_refused_before_storage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -294,7 +291,6 @@ async def test_a_group_text_upload_with_a_key_is_refused_before_storage(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("row", "media", "get_file_count", "reply"),
     [
@@ -346,7 +342,6 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("caption", "structured", "selection", "expired"),
     [
@@ -452,7 +447,6 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("forward_origin", "contents"),
     [
@@ -501,7 +495,6 @@ async def test_a_forwarding_comment_joins_the_forwarded_media_in_one_run(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_an_album_becomes_one_run_once_its_items_stop_arriving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -553,7 +546,6 @@ async def test_an_album_becomes_one_run_once_its_items_stop_arriving(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("release", ["command", "stop", "timer"])
 async def test_an_album_keeps_its_place_before_later_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: str
@@ -602,7 +594,6 @@ async def test_an_album_keeps_its_place_before_later_text(
         await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_late_album_item_does_not_cancel_the_batch_already_dispatching(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -642,7 +633,6 @@ async def test_a_late_album_item_does_not_cancel_the_batch_already_dispatching(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_stop_completes_a_forwarding_comment_already_dispatching(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -682,7 +672,6 @@ async def test_stop_completes_a_forwarding_comment_already_dispatching(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("update", "window", "log_text"),
     [

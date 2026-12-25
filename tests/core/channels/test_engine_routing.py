@@ -47,10 +47,11 @@ from .engine_test_support import (
     settle_replies,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 _ADDRESS = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("dm_scope", "kind", "chat_id", "expected"),
     [
@@ -91,7 +92,6 @@ async def test_the_dm_scope_derives_the_routed_session(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("replaced", [True, False])
 async def test_member_reply_only_enters_the_active_group_generation(
     tmp_path: Path, replaced: bool
@@ -125,7 +125,6 @@ async def test_member_reply_only_enters_the_active_group_generation(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalidated", ["grant", "generation", "group-role", "agent-identity", "grant-at-ingress"]
 )
@@ -175,7 +174,6 @@ async def test_queued_telegram_reply_rechecks_the_exact_origin(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome",
     ["in_place", "by_replacement_engine", "authorized", "withdrawn", "stopped", "committing"],
@@ -280,7 +278,6 @@ async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queu
         await runs.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("direction", ["inbound", "outbound"])
 async def test_async_routing_runs_each_database_on_its_own_pool(
     tmp_path: Path,
@@ -341,7 +338,6 @@ async def test_async_routing_runs_each_database_on_its_own_pool(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("closed", ["channels", "sessions"])
 async def test_outbound_routing_on_a_closed_database_fails_cleanly(
     tmp_path: Path, closed: str
@@ -363,7 +359,6 @@ async def test_outbound_routing_on_a_closed_database_fails_cleanly(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_routing_writes_channel_metadata_without_notes_or_routine_logs(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -399,7 +394,6 @@ async def test_routing_writes_channel_metadata_without_notes_or_routine_logs(
     assert not [record for record in caplog.records if record.name == "vbot.channels.engine"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("later_input", ["another-dm", "group-topic-command"])
 async def test_admitted_run_keeps_its_destination_when_later_input_updates_the_session(
     tmp_path: Path, later_input: str
@@ -453,7 +447,6 @@ async def test_admitted_run_keeps_its_destination_when_later_input_updates_the_s
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_ensure_channel_session_follows_pointer_after_new(tmp_path: Path) -> None:
     command_dispatcher = make_new_only_dispatcher()
     engine, chat_sessions, _trigger, _transport = make_engine(
@@ -475,7 +468,6 @@ async def test_ensure_channel_session_follows_pointer_after_new(tmp_path: Path) 
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("order", ["waiting-for-session", "queued-command", "destination-new"])
 async def test_group_migration_respects_concurrent_new(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: str
@@ -533,7 +525,6 @@ async def test_group_migration_respects_concurrent_new(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "migration", ["none", "group-first", "direct-first", "account-first", "peer-first"]
 )
@@ -543,7 +534,7 @@ async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(
     peers = migration in {"account-first", "peer-first"}
     other = "tg-100123" if peers else "tg-"
     pointers = channel_state(tmp_path, "tg", other)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     left = ChannelSessionRouting(
         replace(
             make_config(),
@@ -594,14 +585,13 @@ async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(
     sessions.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["main", "per_conversation"])
 async def test_long_channel_ids_can_route_and_keep_existing_continuations(
     tmp_path: Path, scope: str
 ) -> None:
     channel = "a" * 125
     pointers = channel_state(tmp_path, channel)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         router = ChannelSessionRouting(
             replace(make_config(dm_scope=scope), id=channel), sessions, pointers

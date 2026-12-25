@@ -46,8 +46,6 @@ from core.runs import ChatRunManager
 from tests.core.channels.channels_test_support import wait_until
 from tests.core.channels.engine_test_support import channel_state
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
-
 _CHANNEL = "mail"
 _ME = "me@example.com"
 _SETTINGS = EmailSettings.from_dict(
@@ -262,11 +260,11 @@ def make_adapter(
 
 
 @pytest_asyncio.fixture
-async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+async def harness(channel_data_directory: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     clock = Clock()
     monkeypatch.setattr(email_module, "_sleep", clock.sleep)
     monkeypatch.setattr(email_module, "monotonic", lambda: clock.now)
-    adapter, state, mailbox, engine, sink, sent = make_adapter(tmp_path)
+    adapter, state, mailbox, engine, sink, sent = make_adapter(channel_data_directory)
     inbox = mailbox.folders["INBOX"]
     # A mail from before the first connect is not handled.
     inbox.add(make_mail(message_id="<old@example.com>"))

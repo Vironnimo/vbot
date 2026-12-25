@@ -32,7 +32,7 @@ from .discord_test_support import (
     session_address,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 
 class _FakeServerError(Exception):
@@ -67,7 +67,6 @@ def _fake_discord_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("exhaust_retries", [False, True])
 async def test_reply_is_split_and_retries_only_the_failed_chunk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exhaust_retries: bool
@@ -115,7 +114,6 @@ async def test_reply_is_split_and_retries_only_the_failed_chunk(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_send_batches_files_ten_per_message(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
@@ -134,7 +132,6 @@ async def test_send_batches_files_ten_per_message(tmp_path: Path) -> None:
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_file_retry_recreates_consumed_sdk_file_handles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,7 +161,6 @@ async def test_file_retry_recreates_consumed_sdk_file_handles(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_upload_fits_a_copy_only_after_413_and_expires_on_a_guild_limit_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -214,7 +210,6 @@ async def test_upload_fits_a_copy_only_after_413_and_expires_on_a_guild_limit_ch
         await harness.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_rejected_discord_batch_preserves_animation_and_never_replays_a_posted_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -256,7 +251,6 @@ async def test_rejected_discord_batch_preserves_animation_and_never_replays_a_po
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_send_rejects_buttons(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
@@ -274,7 +268,6 @@ async def test_send_rejects_buttons(tmp_path: Path) -> None:
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_typing_indicator_uses_channel_context(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
@@ -286,7 +279,6 @@ async def test_typing_indicator_uses_channel_context(tmp_path: Path) -> None:
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_uncached_target_lookup_can_retry_transient_failure(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=None, recipient_id=50)
     h = make_adapter(tmp_path, target=channel)
@@ -300,7 +292,6 @@ async def test_uncached_target_lookup_can_retry_transient_failure(tmp_path: Path
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "lookup_retryable", "post_retryable", "retry_after", "post_maybe_shown"),
     [
@@ -360,7 +351,6 @@ async def test_sdk_failures_are_classified_for_retry(
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_inbound_attachments_become_canonical_blocks(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=None, recipient_id=50)
     h = make_adapter(
@@ -394,7 +384,6 @@ async def test_inbound_attachments_become_canonical_blocks(tmp_path: Path) -> No
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_oversized_inbound_attachment_rejected_before_download(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=None, recipient_id=50)
     h = make_adapter(
@@ -416,7 +405,6 @@ async def test_oversized_inbound_attachment_rejected_before_download(tmp_path: P
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_ensure_outbound_session_uses_cached_target_kind(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=None, recipient_id=50)
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
@@ -428,7 +416,6 @@ async def test_ensure_outbound_session_uses_cached_target_kind(tmp_path: Path) -
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_inbound_dispatch_failure_logged_in_vbot_logger(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -453,7 +440,6 @@ async def test_inbound_dispatch_failure_logged_in_vbot_logger(
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_inbound_dispatch_propagates_cancellation(tmp_path: Path) -> None:
     # Cooperative cancel must not be swallowed by the dispatch error boundary.
     channel = FakeChannel(100, guild=None, recipient_id=50)

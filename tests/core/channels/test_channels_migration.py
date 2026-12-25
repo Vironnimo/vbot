@@ -24,10 +24,9 @@ from tests.core.channels.channels_test_support import (
     wait_until,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("allowed", "migrated"),
     [(["-500", "777"], ["-100500", "777"]), (["77"], ["77"])],
@@ -80,7 +79,6 @@ async def test_chat_id_migration_swaps_the_allowlist_entry_and_moves_group_acces
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_migration_refuses_overlapping_config_edits_without_blocking_the_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -121,7 +119,6 @@ async def test_migration_refuses_overlapping_config_edits_without_blocking_the_l
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_migration_waits_for_an_in_flight_disable_and_keeps_it_disabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,7 +161,6 @@ async def test_migration_waits_for_an_in_flight_disable_and_keeps_it_disabled(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "replacement",
     [

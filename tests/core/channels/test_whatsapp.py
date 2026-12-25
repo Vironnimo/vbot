@@ -20,7 +20,7 @@ from .channels_test_support import wait_until
 from .engine_test_support import FakeTransport, connect, make_completed_run, settle_replies
 from .network_test_support import FakeBridge, make_adapter
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = pytest.mark.usefixtures("channel_data_directory")
 
 
 async def start_bridge(

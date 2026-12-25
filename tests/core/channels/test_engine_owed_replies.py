@@ -50,7 +50,7 @@ from .engine_test_support import (
 )
 from .telegram_test_support import make_adapter, make_callback_update
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _ADDRESS = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
 
@@ -91,7 +91,6 @@ async def _next_engine(
     return engine, sessions, transport
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("resolved_offline", [False, True])
 async def test_pending_approval_notifies_the_channel_once_without_consuming_the_answer(
     tmp_path: Path,
@@ -144,7 +143,6 @@ async def test_pending_approval_notifies_the_channel_once_without_consuming_the_
     )
 
 
-@pytest.mark.asyncio
 async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_connection(
     tmp_path: Path,
 ) -> None:
@@ -175,7 +173,6 @@ async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_co
     assert channel_state(tmp_path).take_pending_replies("tg-assistant", "next") == ([], 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reconnect", ["replacement", "stop", "other-account"])
 async def test_adapter_lost_during_send_claim_preserves_owed_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reconnect: str
@@ -260,7 +257,6 @@ def _record_history(
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("hold_run_write", [False, True], ids=["admission-write", "run-write"])
 @pytest.mark.parametrize(
     ("output", "ending", "reply"),
@@ -333,7 +329,6 @@ async def test_a_run_answer_an_ended_engine_owed_is_sent_once_from_session_histo
     assert later.sent == []
 
 
-@pytest.mark.asyncio
 async def test_whatsapp_recovers_only_the_paired_accounts_conversation_and_replies(
     tmp_path: Path,
 ) -> None:
@@ -391,7 +386,6 @@ async def test_whatsapp_recovers_only_the_paired_accounts_conversation_and_repli
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ends_before_subscription", [False, True], ids=["running", "ended"])
 async def test_a_run_still_running_when_its_engine_ended_is_relayed_by_the_next(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends_before_subscription: bool
@@ -445,7 +439,6 @@ async def test_a_run_still_running_when_its_engine_ended_is_relayed_by_the_next(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("restoration", ["restored", "missing", "failed", "older_record"])
 async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restoration: str
@@ -577,7 +570,6 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
     await _next.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -613,7 +605,6 @@ async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
     await next_engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -669,7 +660,6 @@ async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
         await next_engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["answer", "[SILENT]"])
 async def test_live_answer_settles_the_admission_when_recording_the_run_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
@@ -697,7 +687,6 @@ async def test_live_answer_settles_the_admission_when_recording_the_run_fails(
     assert state.take_pending_replies("tg-assistant", "next") == ([], 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failures", [1, 3], ids=["transient", "until-restart"])
 async def test_an_answer_waits_for_its_durable_send_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
@@ -745,7 +734,6 @@ async def test_an_answer_waits_for_its_durable_send_claim(
     assert state.take_pending_replies("tg-assistant", "after") == ([], 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("connected_bot", [17, 18])
 async def test_an_interrupted_extension_action_reports_uncertainty_only_to_its_original_bot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connected_bot: int

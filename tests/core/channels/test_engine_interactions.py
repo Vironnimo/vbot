@@ -40,6 +40,8 @@ from .engine_test_support import (
     stored_telegram_update,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 _ANCHOR = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
 
 
@@ -96,7 +98,6 @@ def _claim_status(storage: ChannelStateStore, binding_id: str) -> str:
     ).status
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("identity", ["original", "replacement"])
 async def test_additional_agent_tap_targets_only_its_bound_session(
     tmp_path: Path, identity: str
@@ -141,7 +142,6 @@ async def test_additional_agent_tap_targets_only_its_bound_session(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["role-before-queue", "role-at-start", "navigation", None])
 async def test_main_group_tap_points_only_after_authorized_run_admission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str | None
@@ -197,7 +197,6 @@ async def test_main_group_tap_points_only_after_authorized_run_admission(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "user_id", "outcome", "tapper", "button"),
     [
@@ -277,7 +276,6 @@ async def test_a_tap_enqueues_an_internal_run_describing_the_keyboard(
         assert tapper in note
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("submit_checklist", [True, False], ids=["submit", "extra-button"])
 async def test_a_submitted_checklist_reports_only_the_items_changed_since_sending(
     tmp_path: Path,
@@ -346,7 +344,6 @@ async def test_a_submitted_checklist_reports_only_the_items_changed_since_sendin
     assert not any("chk:" in line or done in line for line in note_lines)
 
 
-@pytest.mark.asyncio
 async def test_bound_tap_repoints_conversation_and_orders_followup_in_origin_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,7 +408,6 @@ async def test_bound_tap_repoints_conversation_and_orders_followup_in_origin_ses
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_bound_tap_does_not_recreate_missing_origin_session(tmp_path: Path) -> None:
     storage = channel_state(tmp_path)
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="unexpected"))
@@ -428,7 +424,6 @@ async def test_bound_tap_does_not_recreate_missing_origin_session(tmp_path: Path
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_new_detaches_the_conversation_after_a_bound_tap(tmp_path: Path) -> None:
     storage = channel_state(tmp_path)
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="synced"))
@@ -459,7 +454,6 @@ async def test_new_detaches_the_conversation_after_a_bound_tap(tmp_path: Path) -
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("delete_origin", [False, True])
 async def test_waiting_bound_tap_keeps_origin_after_anchor_changes(
     tmp_path: Path, delete_origin: bool
@@ -501,7 +495,6 @@ async def test_waiting_bound_tap_keeps_origin_after_anchor_changes(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("prior_pointer", "concurrent"),
     [(None, None), ("prior-session", None), (None, "metadata"), ("prior-session", "navigation")],
@@ -566,7 +559,6 @@ async def test_busy_bound_tap_restores_binding_and_previous_conversation_pointer
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["claim", "pointer", "lookup_failure"])
 async def test_aborted_bound_tap_restores_unadmitted_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
@@ -616,7 +608,6 @@ async def test_aborted_bound_tap_restores_unadmitted_state(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_bound_tap_on_a_closed_session_database_restores_the_binding(
     tmp_path: Path,
 ) -> None:
@@ -638,7 +629,6 @@ async def test_bound_tap_on_a_closed_session_database_restores_the_binding(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_waiter", [False, True])
 async def test_aborted_tap_cannot_undo_later_admission_to_same_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_waiter: bool

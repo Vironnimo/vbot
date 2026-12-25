@@ -6,11 +6,12 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any, override
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, create_autospec
 
 import pytest
+import telegram
 
 import core.channels._telegram_inbound as telegram_inbound
 import core.channels._telegram_transport as telegram_transport
@@ -21,7 +22,6 @@ from core.channels.telegram import TelegramChannelAdapter
 from core.chat import CommandDispatcher, CommandFeedback
 from core.chat.commands import CommandOutcome
 from core.chat.messages import GroupRole
-from core.database import write_bootstrap_marker
 from core.extensions import InteractionEvent, InteractionResponder
 from core.runs import ChatRunManager
 from core.sessions import ChatSessionManager
@@ -295,20 +295,16 @@ def make_callback_update(
     )
 
 
-def make_bot() -> SimpleNamespace:
-    """Return a recording stand-in for the PTB Bot the adapter calls."""
-    return SimpleNamespace(
-        send_message=AsyncMock(),
-        send_photo=AsyncMock(),
-        send_document=AsyncMock(),
-        send_media_group=AsyncMock(),
-        send_chat_action=AsyncMock(),
-        get_file=AsyncMock(),
-        answer_callback_query=AsyncMock(),
-        edit_message_text=AsyncMock(),
-        edit_message_reply_markup=AsyncMock(),
-        shutdown=AsyncMock(),
-    )
+class TelegramBotStub(SimpleNamespace):
+    """Check PTB call signatures without mocking hundreds of unused Bot methods."""
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(telegram.Bot, name)
+        if not callable(method):
+            raise AttributeError(name)
+        mock = create_autospec(MethodType(method, self))
+        setattr(self, name, mock)
+        return mock
 
 
 def make_adapter(
@@ -355,8 +351,6 @@ def make_adapter(
     else:
         monkeypatch.delenv("TELEGRAM_BOT_TOKEN_TG_ASSISTANT", raising=False)
 
-    if not (tmp_path / "data-store.json").exists():
-        write_bootstrap_marker(tmp_path)
     chat_sessions = make_sessions(tmp_path)
     trigger_mock = trigger_run or AsyncMock()
 
@@ -395,7 +389,7 @@ def make_adapter(
             SimpleNamespace(id=bot_id, username=bot_username, full_name=bot_display_name)
         )
 
-    bot = make_bot()
+    bot = TelegramBotStub()
     if running:
         adapter._application = SimpleNamespace(
             bot=bot,

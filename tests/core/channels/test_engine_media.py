@@ -28,6 +28,8 @@ from .engine_test_support import (
     make_engine,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 _BLOCK = MediaBlock(type="media", attachment_id="att-1", filename="a.png", media_type="image/png")
 _BUILD_ERRORS: dict[str, Exception] = {
     "too-large": AttachmentTooLargeError("too big"),
@@ -42,7 +44,6 @@ async def _build_media(raw_message: Any) -> list[ContentBlock]:
     return [_BLOCK]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("messages", "replies", "triggered"),
     [
@@ -85,7 +86,6 @@ async def test_failed_media_items_reply_once_per_reason_and_keep_their_siblings(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_media_companion_text_precedes_built_media_blocks(tmp_path: Path) -> None:
     transport = FakeTransport(media_builder=AsyncMock(return_value=[_BLOCK]))
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="ok"))
@@ -114,7 +114,6 @@ async def test_media_companion_text_precedes_built_media_blocks(tmp_path: Path) 
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_wake_word_caption_triggers_group_media_with_its_sender(tmp_path: Path) -> None:
     transport = FakeTransport(media_builder=AsyncMock(return_value=[_BLOCK]))
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="ok"))
@@ -142,7 +141,6 @@ async def test_a_wake_word_caption_triggers_group_media_with_its_sender(tmp_path
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["album", "quote"])
 async def test_group_refuses_keys_in_uploaded_or_quoted_text_files(
     tmp_path: Path, source: str
@@ -169,7 +167,6 @@ async def test_group_refuses_keys_in_uploaded_or_quoted_text_files(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_addressed_group_reply_ingests_quoted_media_with_original_authority(
     tmp_path: Path,
 ) -> None:
@@ -222,7 +219,6 @@ async def test_addressed_group_reply_ingests_quoted_media_with_original_authorit
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_unaddressed_group_reply_does_not_resolve_quoted_media(tmp_path: Path) -> None:
     quoted_builder = AsyncMock()
     transport = FakeTransport(quoted_builder=quoted_builder)
@@ -240,7 +236,6 @@ async def test_unaddressed_group_reply_does_not_resolve_quoted_media(tmp_path: P
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failed_download", [False, True])
 async def test_unavailable_quoted_message_keeps_triggering_question(
     tmp_path: Path, failed_download: bool
@@ -283,7 +278,6 @@ async def test_unavailable_quoted_message_keeps_triggering_question(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_group_media_without_addressing_is_dropped(tmp_path: Path) -> None:
     transport = FakeTransport()
     trigger_mock = AsyncMock()
@@ -305,7 +299,6 @@ async def test_group_media_without_addressing_is_dropped(tmp_path: Path) -> None
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_group_unaddressed_media_is_observed_without_download(tmp_path: Path) -> None:
     media_builder = AsyncMock(return_value=[])
     transport = FakeTransport(media_builder=media_builder)

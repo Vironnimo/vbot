@@ -39,7 +39,7 @@ from .telegram_test_support import (
     make_update,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = pytest.mark.usefixtures("channel_data_directory")
 
 _GROUP_SESSION = "ch-tg-assistant--10001"
 

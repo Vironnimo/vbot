@@ -37,7 +37,7 @@ from .engine_test_support import (
     make_command_dispatcher,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = pytest.mark.usefixtures("channel_data_directory")
 
 
 def test_constructor_requires_token(tmp_path: Path) -> None:
@@ -45,7 +45,12 @@ def test_constructor_requires_token(tmp_path: Path) -> None:
         config = make_config(allowed_chat_ids=[100])
         DiscordChannelAdapter(
             config,
-            make_channel_engine(tmp_path, config, SimpleNamespace(), ChatSessionManager(tmp_path)),
+            make_channel_engine(
+                tmp_path,
+                config,
+                SimpleNamespace(),
+                ChatSessionManager(tmp_path, maintain_search=False),
+            ),
             lambda _key: "",
         )
 
@@ -94,7 +99,9 @@ async def test_start_enables_message_content_intent(
     config = make_config(allowed_chat_ids=[100])
     adapter = DiscordChannelAdapter(
         config,
-        make_channel_engine(tmp_path, config, SimpleNamespace(), ChatSessionManager(tmp_path)),
+        make_channel_engine(
+            tmp_path, config, SimpleNamespace(), ChatSessionManager(tmp_path, maintain_search=False)
+        ),
         lambda _key: "test-token",
     )
 

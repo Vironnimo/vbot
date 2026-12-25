@@ -22,7 +22,7 @@ from tests.core.channels.channels_test_support import (
     wait_until,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 _AGENTS: list[dict[str, Any]] = [
     {"id": "assistant", "name": "Assistant", "kind": "chat", "created_at": "assistant"},
     {"id": "helper", "name": "Helper", "kind": "helper", "created_at": "helper"},
@@ -57,7 +57,6 @@ async def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
         host.close()
 
 
-@pytest.mark.asyncio
 async def test_connect_matches_one_private_chat_and_greets_only_after_confirmation(
     service: ChannelService,
 ) -> None:
@@ -99,7 +98,6 @@ async def test_connect_matches_one_private_chat_and_greets_only_after_confirmati
     assert not setup.receive_start(channel, "456:secret", payload, _USER)
 
 
-@pytest.mark.asyncio
 async def test_connect_rechecks_the_bot_and_reviewed_agents(
     service: ChannelService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -121,7 +119,6 @@ async def test_connect_rechecks_the_bot_and_reviewed_agents(
     save.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_failed_polling_frees_the_session_for_another_attempt(
     service: ChannelService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -140,7 +137,6 @@ async def test_failed_polling_frees_the_session_for_another_attempt(
     assert setup.pending("generation") == replacement["setup_id"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("group", [False, True])
 async def test_invite_is_single_use_and_updates_only_the_approved_chat(
     service: ChannelService, group: bool, monkeypatch: pytest.MonkeyPatch
@@ -181,7 +177,6 @@ async def test_invite_is_single_use_and_updates_only_the_approved_chat(
     assert saved.telegram_grants == {"helper": ["602"]}
 
 
-@pytest.mark.asyncio
 async def test_stale_pairing_cannot_override_concurrent_edits(service: ChannelService) -> None:
     setup = service.telegram_setup
     key = (await setup.begin(mode="invite", channel_id="first", agents=_AGENTS))["setup_id"]
@@ -196,7 +191,6 @@ async def test_stale_pairing_cannot_override_concurrent_edits(service: ChannelSe
     assert (await service.get_channel("first")).allowed_chat_ids == ["601"]
 
 
-@pytest.mark.asyncio
 async def test_replacing_credentials_requires_the_same_bot_and_an_unchanged_channel(
     service: ChannelService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -217,7 +211,6 @@ async def test_replacing_credentials_requires_the_same_bot_and_an_unchanged_chan
     save.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_managed_creation_binds_verified_manager_creator_and_bot(
     service: ChannelService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -247,7 +240,6 @@ async def test_managed_creation_binds_verified_manager_creator_and_bot(
     assert "secret" not in repr(setup.status(key))
 
 
-@pytest.mark.asyncio
 async def test_expiry_stops_temporary_polling_and_never_opens_a_channel(
     service: ChannelService, monkeypatch: pytest.MonkeyPatch
 ) -> None:

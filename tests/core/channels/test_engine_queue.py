@@ -42,10 +42,11 @@ from .engine_test_support import (
     make_engine,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 _LIMIT = engine_module.CHANNEL_WAITING_WORK_LIMIT
 
 
-@pytest.mark.asyncio
 async def test_messages_keep_arrival_order_and_an_idle_conversation_retires_its_worker(
     tmp_path: Path,
 ) -> None:
@@ -85,7 +86,6 @@ async def test_messages_keep_arrival_order_and_an_idle_conversation_retires_its_
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["direct", "group"])
 async def test_channel_messages_share_the_active_run_and_one_answer(
     tmp_path: Path, kind: str
@@ -186,7 +186,6 @@ async def test_channel_messages_share_the_active_run_and_one_answer(
         await runs.aclose()
 
 
-@pytest.mark.asyncio
 async def test_a_full_chat_queue_rejects_overflow_with_one_busy_reply(tmp_path: Path) -> None:
     waiting_work_manager = ChatRunManager(waiting_work_limit=16)
     runs = HeldRuns()
@@ -222,7 +221,6 @@ async def test_a_full_chat_queue_rejects_overflow_with_one_busy_reply(tmp_path: 
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_the_global_waiting_limit_rejects_followups_from_another_chat(
     tmp_path: Path,
 ) -> None:
@@ -254,7 +252,6 @@ async def test_the_global_waiting_limit_rejects_followups_from_another_chat(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_observed_message_keeps_its_order_without_a_second_run(tmp_path: Path) -> None:
     runs = HeldRuns()
     engine, chat_sessions, _trigger, _transport = make_engine(
@@ -292,7 +289,6 @@ async def test_observed_message_keeps_its_order_without_a_second_run(tmp_path: P
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_removed_run_admission_keeps_channel_followups_and_releases_reservations(
     tmp_path: Path,
 ) -> None:

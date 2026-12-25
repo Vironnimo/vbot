@@ -26,7 +26,7 @@ from .channels_test_support import make_service, wait_until
 from .engine_test_support import make_completed_run, make_sessions, make_trigger_service
 from .network_test_support import FakeBridge
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 
 async def whatsapp_service(
@@ -42,7 +42,6 @@ async def whatsapp_service(
     return service, start_adapter
 
 
-@pytest.mark.asyncio
 async def test_whatsapp_setup_is_idempotent_and_shutdown_cancels_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -75,7 +74,6 @@ async def test_whatsapp_setup_is_idempotent_and_shutdown_cancels_install(
     assert service.setup_activities() == []
 
 
-@pytest.mark.asyncio
 async def test_failed_whatsapp_setup_is_background_activity_until_the_channel_goes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -101,7 +99,6 @@ async def test_failed_whatsapp_setup_is_background_activity_until_the_channel_go
         await service.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["setup", "pair", "account"])
 async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
@@ -177,7 +174,6 @@ async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
         await service.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["replace", "disable", "delete"])
 async def test_whatsapp_status_samples_current_channel_after_reading_installation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -224,7 +220,6 @@ async def test_whatsapp_status_samples_current_channel_after_reading_installatio
         await service.aclose()
 
 
-@pytest.mark.asyncio
 async def test_whatsapp_status_reads_are_isolated_by_channel_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -261,7 +256,6 @@ async def test_whatsapp_status_reads_are_isolated_by_channel_directory(
         await service.aclose()
 
 
-@pytest.mark.asyncio
 async def test_whatsapp_setup_refuses_an_enabled_channel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,7 +274,6 @@ async def test_whatsapp_setup_refuses_an_enabled_channel(
         await service.aclose()
 
 
-@pytest.mark.asyncio
 async def test_whatsapp_pairing_keeps_sessions_and_late_answers_with_their_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
