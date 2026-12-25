@@ -167,7 +167,10 @@ export function createComposerSubmission(context) {
     } finally {
       inFlight = false;
       pendingSnapshot = null;
-      if (destroyed) unsubscribeAgentRenames();
+      if (destroyed) {
+        media.finishDetachedSubmission();
+        unsubscribeAgentRenames();
+      }
     }
   };
 

@@ -275,7 +275,7 @@
 
   onDestroy(() => {
     submission.destroy();
-    media.destroy();
+    media.destroy(submission.inFlight);
     // Leaving the Chat tab tears this component down; make sure the latest
     // debounced draft reaches durable storage before it goes.
     flushComposerMemory();
@@ -1165,7 +1165,7 @@
             {#if attachment.retryAvailable}
               <Button
                 variant="tertiary"
-                title={attachment.error}
+                tooltip={attachment.error}
                 onClick={() => media.uploadFile(attachment.local_id, true)}
               >
                 {t('chat.attachment.retryUpload')}

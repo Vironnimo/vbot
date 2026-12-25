@@ -68,13 +68,13 @@ let mediaGeneration = 0;
 export function currentMediaGeneration() {
   return mediaGeneration;
 }
-export function detachedUploadKeys() {
-  return Array.from(detachedUploads, ({ key }) => key);
+export function detachedUploadScopes() {
+  return Array.from(detachedUploads, ({ getKey }) => getKey);
 }
 
-export function trackDetachedUpload(key, generation) {
-  if (!key || generation !== mediaGeneration) return null;
-  const entry = { key };
+export function trackDetachedUpload(getKey, generation, take) {
+  if (generation !== mediaGeneration) return null;
+  const entry = { getKey, take };
   detachedUploads.add(entry);
   notifyPendingAttachments({ detachedUploadsChanged: true });
   return () => {
@@ -97,6 +97,13 @@ export function takeDraftMedia(key, acceptRecording) {
   const entries = parkedMedia.get(key) ?? [];
   const taken = [];
   const remaining = [];
+  // Reclaim the original file slots before the user can add later files.
+  // Until then the previous owner can still publish a completed upload.
+  for (const entry of detachedUploads) {
+    if (entry.getKey() !== key) continue;
+    const upload = entry.take();
+    if (upload) taken.push(upload);
+  }
   for (const entry of entries) {
     if (entry.kind === 'recording' && !acceptRecording) {
       remaining.push(entry);
@@ -107,7 +114,7 @@ export function takeDraftMedia(key, acceptRecording) {
   }
   if (remaining.length) parkedMedia.set(key, remaining);
   else parkedMedia.delete(key);
-  return taken;
+  return taken.sort((a, b) => (a.index ?? -1) - (b.index ?? -1));
 }
 function forgetDraftMedia() {
   mediaGeneration++;
@@ -706,9 +713,6 @@ export function renameComposerAgent(
       parkedMedia.set(next, [...(parkedMedia.get(next) ?? []), ...entries]);
       parkedMedia.delete(key);
     }
-  }
-  for (const entry of detachedUploads) {
-    entry.key = rename.key(entry.key);
   }
   notifyDrafts();
   attachments = rename.keys(attachments);
