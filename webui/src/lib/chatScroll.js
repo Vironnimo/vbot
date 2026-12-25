@@ -198,19 +198,20 @@ export function createChatScrollController(
     return container.clientHeight > 0;
   }
 
-  function isNearBottom() {
+  function isNearBottom(top = container.scrollTop) {
     return (
-      container.offsetHeight + container.scrollTop >
+      container.offsetHeight + top >
       container.scrollHeight - STICK_TO_BOTTOM_THRESHOLD_PX
     );
   }
 
   // Use the threshold only on the way back down. Even a small upward
   // step on a trackpad must let the reader leave a streaming tail.
-  function followsTail(viewport, top) {
+  function followsTail(viewport, top, inputTop = top) {
     if (top + container.offsetHeight >= container.scrollHeight) return true;
-    if (top === acknowledgedTop) return viewport.pinned && isNearBottom();
-    return top > acknowledgedTop && isNearBottom();
+    if (inputTop === acknowledgedTop)
+      return viewport.pinned && isNearBottom(top);
+    return inputTop > acknowledgedTop && isNearBottom(top);
   }
 
   function finishInput() {
@@ -672,15 +673,16 @@ export function createChatScrollController(
     if (!scrollbarDrag) return;
     const viewport = viewportFor(currentSessionId);
     const { endpoint } = scrollbarDrag;
+    // Direction belongs to the fixed track; distance from the tail belongs
+    // to the mapped reading point on the restored range.
+    const inputTop = container.scrollTop;
     const top = hasLayout() ? scrollbarDrag.align() : null;
-    if (top !== null) {
-      viewport.pinned = endpoint
-        ? endpoint === 'bottom'
-        : followsTail(viewport, container.scrollTop);
-    }
     scrollbarDrag.clear();
     scrollbarDrag = null;
     if (top === null) return;
+    viewport.pinned = endpoint
+      ? endpoint === 'bottom'
+      : followsTail(viewport, top, inputTop);
     // Transfer the last displayed point to the real range before paint.
     // Only now may the next prepend or resize correct through an anchor.
     if (viewport.pinned) {
