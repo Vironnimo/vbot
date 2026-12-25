@@ -214,6 +214,16 @@ class SkillMetadata:
     resource_directory: str | None = None
 
 
+def _same_packages(left: object, right: object) -> bool:
+    """Only reuse a catalog if its package metadata compares successfully."""
+    try:
+        return left == right
+    except RecursionError:
+        # YAML aliases can form cycles in metadata or compatibility. Keep
+        # such Skills loadable and publish the freshly scanned packages.
+        return False
+
+
 @dataclass(frozen=True)
 class SkillDiagnostic:
     """Validation diagnostics for a loadable or rejected skill directory."""
@@ -235,7 +245,7 @@ class SkillScan:
     """
 
     def __init__(self) -> None:
-        self._paths: dict[Path, Path] = {}
+        self._paths: dict[Path, Path | OSError] = {}
         self._directories: dict[str, tuple[Path, ...] | OSError] = {}
         self._metadata: dict[
             str, tuple[SkillMetadata | None, ValidationResult] | OSError | ValueError
@@ -248,10 +258,28 @@ class SkillScan:
         filesystem again for a path it returned.
         """
         if path not in self._paths:
-            resolved = path.resolve()
-            self._paths[path] = resolved
-            self._paths.setdefault(resolved, resolved)
-        return self._paths[path]
+            try:
+                resolved = path.resolve()
+            except OSError as error:
+                self._paths[path] = error
+            else:
+                self._paths[path] = resolved
+                self._paths.setdefault(resolved, resolved)
+        result = self._paths[path]
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    def path_key(self, path: Path) -> Path:
+        """Index even a failed path for exclusions and inventory diagnostics.
+
+        The loader still calls resolve(), so a failed resolution prevents
+        loading that source for the entire scan, including its policy checks.
+        """
+        try:
+            return self.resolve(path)
+        except OSError:
+            return path
 
     def directories(self, root: Path) -> tuple[Path, ...]:
         key = str(root)
@@ -356,7 +384,7 @@ class SkillRegistry:
         pairs for recorded activations; the loaded package directory supplies
         the name. An unspecified source defaults to the resolved folder root.
         ``excluded_packages`` (the packages the Skill Policy turns off) names
-        packages by the resolved Skill home directory that contains them and their
+        packages by the Skill home directory that contains them and their
         Skill name. Such a package is skipped before it claims its name, so a
         same-named package from a later root still loads. Runtime consumers pass
         the policy's turned-off packages; editor-scope loads omit them so those
@@ -369,7 +397,10 @@ class SkillRegistry:
         diagnostics: list[SkillDiagnostic] = []
         scan_roots = [skills_dir, *(extra_dirs or [])]
         origin_tags = list(origins) if origins is not None else []
-        exclusion = _PackageExclusion(frozenset(excluded_packages or ()))
+        scan = scan or SkillScan()
+        exclusion = _PackageExclusion(
+            frozenset((scan.path_key(home), name) for home, name in excluded_packages or ())
+        )
         for index, scan_root in enumerate(scan_roots):
             origin = origin_tags[index] if index < len(origin_tags) else None
             source = (
@@ -452,12 +483,12 @@ class SkillRegistry:
     def same_catalog(self, other: SkillRegistry) -> bool:
         """Whether replacing this registry would leave its complete catalog unchanged."""
         return (
-            self._skills == other._skills
+            _same_packages(self._skills, other._skills)
             and self._ssh_requirements == other._ssh_requirements
             and self._diagnostics == other._diagnostics
             and (self._environment_source or self)._environment
             == (other._environment_source or other)._environment
-            and self._excluded_skills == other._excluded_skills
+            and _same_packages(self._excluded_skills, other._excluded_skills)
             and self._always_allowed == other._always_allowed
             and self._allowlist_exclusions == other._allowlist_exclusions
             and self._selection_ceiling == other._selection_ceiling
@@ -595,7 +626,9 @@ class SkillRegistry:
         if skill.requirements.empty:
             return AVAILABLE
         allowed_names = self._allowed_names(allowed_skills, skills)
-        return self._requirement_evaluator(skills, allowed_names).availability(skill)
+        return self._requirement_evaluator(skills, allowed_names, skill.package_ref).availability(
+            skill
+        )
 
     def availability_for_package(
         self,
@@ -616,17 +649,21 @@ class SkillRegistry:
         return {name: skill for name, skill in self._skills.items() if name not in hidden}
 
     def _requirement_evaluator(
-        self, skills: Mapping[str, SkillMetadata], allowed_names: set[str]
+        self,
+        skills: Mapping[str, SkillMetadata],
+        allowed_names: set[str],
+        package: SkillPackageRef | None = None,
     ) -> RequirementEvaluator:
         environment = (self._environment_source or self)._environment
 
         def environment_value(name: str) -> str | None:
             # The Shell supplies this virtual grant only at command launch.
-            # A visible managed package needs no operator-set environment key.
-            if (
-                name == CONFIG_KEY
-                and (skill := skills.get(MAILBOX_SKILL.name))
-                and skill.package_ref == MAILBOX_SKILL
+            # Inventory also checks this package when a namesake shadows it.
+            if name == CONFIG_KEY and (
+                package == MAILBOX_SKILL
+                or (
+                    (skill := skills.get(MAILBOX_SKILL.name)) and skill.package_ref == MAILBOX_SKILL
+                )
             ):
                 return "managed"
             return environment.get(_environment_key(name))
@@ -674,16 +711,13 @@ def _load_skill_root(
     skills_dir: Path,
     skills: dict[str, SkillMetadata],
     diagnostics: list[SkillDiagnostic],
-    origin: str | None = None,
-    exclusion: _PackageExclusion | None = None,
-    scan: SkillScan | None = None,
-    package_source: tuple[str, str | None] | None = None,
+    origin: str | None,
+    exclusion: _PackageExclusion,
+    scan: SkillScan,
+    package_source: tuple[str, str | None] | None,
 ) -> None:
-    resolve: Callable[[Path], Path] = scan.resolve if scan is not None else Path.resolve
     try:
-        skill_directories = (
-            scan.directories(skills_dir) if scan is not None else _skill_directories(skills_dir)
-        )
+        skill_directories = scan.directories(skills_dir)
         if not skill_directories:
             return
         # A configured folder is its own policy location, even when it points
@@ -693,8 +727,9 @@ def _load_skill_root(
         home = skills_dir
         if skill_directories == (skills_dir,) and not configured_folder:
             home = skills_dir.parent
-        home = resolve(home)
-        package_source = package_source or ("folder", resolve(skills_dir).as_posix())
+        home = scan.resolve(home)
+        if package_source is None or package_source == ("folder", None):
+            package_source = ("folder", scan.resolve(skills_dir).as_posix())
     except OSError as exc:
         warnings = [f"Cannot scan skill directory {skills_dir}: {exc}"]
         diagnostics.append(
@@ -738,10 +773,10 @@ def _load_skill_directory(
     home: Path,
     skills: dict[str, SkillMetadata],
     diagnostics: list[SkillDiagnostic],
-    origin: str | None = None,
-    exclusion: _PackageExclusion | None = None,
-    scan: SkillScan | None = None,
-    package_source: tuple[str, str | None] | None = None,
+    origin: str | None,
+    exclusion: _PackageExclusion,
+    scan: SkillScan,
+    package_source: tuple[str, str | None],
 ) -> None:
     """Read one skill package directory (in the resolved ``home``) into the load state."""
     skill_file = skill_dir / SKILL_FILENAME
@@ -750,12 +785,8 @@ def _load_skill_directory(
     try:
         if not is_dir_strict(skill_dir) or not is_file_strict(skill_file):
             return
-        resolved_skill_file = scan.resolve(skill_file) if scan is not None else skill_file.resolve()
-        skill, result = (
-            scan.metadata(skill_file, resolved_skill_file)
-            if scan is not None
-            else _PARSED_SKILL_FILES.read(skill_file, resolved_skill_file)
-        )
+        resolved_skill_file = scan.resolve(skill_file)
+        skill, result = scan.metadata(skill_file, resolved_skill_file)
     except OSError as exc:
         warnings = [f"Cannot read skill metadata {skill_file}: {exc}"]
         diagnostics.append(
@@ -796,11 +827,11 @@ def _load_skill_directory(
         _log_validation_warnings(skill_dir.name, resolved_skill_file, result.warnings)
         return
 
-    source, location = package_source or ("folder", home.as_posix())
+    source, location = package_source
     skill = replace(
         skill, origin=origin, package_ref=SkillPackageRef(source, skill_dir.name, location)
     )
-    if exclusion is not None and exclusion.skips(skill, home):
+    if exclusion.skips(skill, home):
         return
     if skill.name in skills:
         warnings = [
@@ -1040,11 +1071,8 @@ def load_project_skill_registry(
         environment=environment,
         origins=origins,
         package_sources=[
-            *(("folder", root.resolve().as_posix()) for root in project_roots),
-            *(
-                bundled_package_sources
-                or [("folder", root.resolve().as_posix()) for root in bundled_scan_roots]
-            ),
+            *([("folder", None)] * len(project_roots)),
+            *(bundled_package_sources or [("folder", None)] * len(bundled_scan_roots)),
         ],
         excluded_packages=excluded_packages,
         scan=scan,

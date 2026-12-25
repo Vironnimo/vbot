@@ -218,11 +218,12 @@ class SkillInventory:
                 with ssh_work_scope(project.ssh_directory):
                     projects.append(self._owner._projects.refresh_sources(project.project_id))
         previous_matches: list[tuple[_ManagerSource, Path, str]] = []
-        for source in self._manager_sources(projects):
+        scan = SkillScan()
+        for source in self._manager_sources(projects, resolve=scan.path_key):
             previous_id = (
                 _project_entry_id(entry_id, source.project_id) if source.project_id else None
             )
-            registry = SkillRegistry.load(source.root, environment=environment)
+            registry = SkillRegistry.load(source.root, environment=environment, scan=scan)
             packages = [(skill.path, skill.name) for skill in registry.list_all()]
             if not loadable_only:
                 packages.extend(
@@ -230,7 +231,7 @@ class SkillInventory:
                     for diagnostic in registry.invalid_diagnostics()
                 )
             for path, name in packages:
-                current_id = source.entry_id(path)
+                current_id = source.entry_id(path, scan.path_key)
                 if current_id == entry_id:
                     return source, path, name
                 if current_id == previous_id:
@@ -334,9 +335,17 @@ class SkillInventory:
         raw_entries: list[tuple[SkillMetadata, _ManagerSource, list[str], bool]] = []
         merged_roots: list[Path] = []
         merged_origins: list[str | None] = []
+        merged_sources: list[tuple[str, str | None]] = []
 
         def add_root(source: _ManagerSource) -> None:
-            registry = SkillRegistry.load(source.root, environment=environment, scan=scan)
+            package_source = (
+                ("folder", None)
+                if source.kind == "project"
+                else (source.kind, source.owner_id or source.location)
+            )
+            registry = SkillRegistry.load(
+                source.root, environment=environment, scan=scan, package_sources=[package_source]
+            )
             for skill in registry.list_all():
                 raw_entries.append((skill, source, registry.warnings_for(skill.name), True))
             for diagnostic in registry.invalid_diagnostics():
@@ -346,8 +355,9 @@ class SkillInventory:
                 raw_entries.append((placeholder, source, diagnostic.warnings, False))
             merged_roots.append(source.root)
             merged_origins.append(source.origin)
+            merged_sources.append(package_source)
 
-        for source in self._manager_sources(projects, agents, scan.resolve):
+        for source in self._manager_sources(projects, agents, scan.path_key):
             add_root(source)
 
         merged = SkillRegistry.load(
@@ -355,6 +365,7 @@ class SkillInventory:
             extra_dirs=merged_roots[1:],
             environment=environment,
             origins=merged_origins,
+            package_sources=merged_sources,
             scan=scan,
         )
         bundles = {
@@ -370,7 +381,7 @@ class SkillInventory:
                     project.ssh_directory,
                     bundles[project.project_id].ssh_requirements,
                 )
-        global_root = scan.resolve(self._owner.global_skills_dir)
+        global_root = scan.path_key(self._owner.global_skills_dir)
         records = self._home_records(agents)
         creations: dict[str, dict[str, Any]] = {}
         skills: list[dict[str, Any]] = []
@@ -398,7 +409,7 @@ class SkillInventory:
             owner_shared = policy.shared.get(owner_id, {}) if owner_id else {}
             shared_receivers = owner_shared.get(skill.name, frozenset())
             unconfirmed = policy.unconfirmed.get(owner_id, {}).get(skill.name) if owner_id else None
-            entry_id = source.entry_id(skill.path, scan.resolve)
+            entry_id = source.entry_id(skill.path, scan.path_key)
             if loadable:
                 package_ids.setdefault((skill.path, source.project_id), entry_id)
             editable_scope = (
@@ -421,7 +432,7 @@ class SkillInventory:
             # Policy entries use the visible name; usage must distinguish the
             # concrete loaded directory even when frontmatter names collide.
             package = source.package_ref(skill.path.parent.name) or SkillPackageRef(
-                "folder", skill.path.parent.name, source.location or scan.resolve(root).as_posix()
+                "folder", skill.path.parent.name, source.location or scan.path_key(root).as_posix()
             )
             skills.append(
                 {
@@ -430,7 +441,7 @@ class SkillInventory:
                     "editable_scope": editable_scope,
                     "source_kind": source.kind,
                     "source_label": (root.parent.name if root.name == "skills" else root.name)
-                    if origin == SKILL_ORIGIN_GLOBAL and scan.resolve(root) != global_root
+                    if origin == SKILL_ORIGIN_GLOBAL and scan.path_key(root) != global_root
                     else None,
                     "name": skill.name,
                     "description": skill.description,
@@ -561,7 +572,7 @@ class SkillInventory:
             scan=scan,
             policy=policy,
         )
-        home = self._owner.agent_skills_dir(agent.id).resolve()
+        home = scan.path_key(self._owner.agent_skills_dir(agent.id))
         wildcard = WILDCARD_ALLOWLIST in agent.allowed_skills
         selected = set(agent.allowed_skills)
         excluded = set(agent.excluded_skills)

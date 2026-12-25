@@ -48,7 +48,7 @@ Project entry ids also bind the owning Project. Two Projects can use the same ex
 
 `available` is `registry.availability_for(name, allowed_skills).state == "available"`: the package's own requirements plus its Skill dependencies under this Agent's grants. It does not restate the grant, so a `not_selected` Skill may still report `available: true`, and an allowed Skill depending on an excluded or unselected one reports `false`.
 
-Manager availability (the entry's `status`) evaluates each source package's own requirements, including same-name packages shadowed in the merged dependency pool. Warm SSH Project packages use the presence results from the last matching explicit scan. The inventory never probes all registered hosts and cold rows stay labeled `last_scanned`. Cross-source Skill dependencies use the merged pool and evaluate each package on its own host; required and optional missing diagnostics stay specific to the displayed package (`test_runtime_shared_skills.py`).
+Manager availability (the entry's `status`) evaluates each source package's own requirements, including same-name packages shadowed in the merged dependency pool. The bundled `himalaya` entry recognizes its managed configuration even when shadowed. Agent access still depends on the Email Channel grant (`skills/loading.md`). Warm SSH Project packages use the presence results from the last matching explicit scan. The inventory never probes all registered hosts and cold rows stay labeled `last_scanned`. Cross-source Skill dependencies use the merged pool and evaluate each package on its own host. Required and optional missing diagnostics stay specific to the displayed package (`test_runtime_shared_skills.py`).
 
 ## Project Skill pool
 

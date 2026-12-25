@@ -369,6 +369,9 @@ def test_imperfect_metadata_loads_with_fallbacks_and_warnings(
         ),
         ("{provider: openai}", "metadata.vbot.requirements has unknown key(s): provider"),
         (r'{binary: "bad\0name"}', "metadata.vbot.requirements.binary contains a null character"),
+        (r'{env: "bad\ud800name"}', None),
+        (r'{"bad\ud800key": value}', None),
+        (r'{any: [{"bad\ud800key": value}]}', None),
         (
             "&required {all: [*required]}",
             "metadata.vbot.requirements contains recursive or excessively nested groups",
@@ -376,7 +379,7 @@ def test_imperfect_metadata_loads_with_fallbacks_and_warnings(
     ],
 )
 def test_invalid_requirements_reject_only_their_package(
-    tmp_path: Path, requirements: str, warning: str
+    tmp_path: Path, requirements: str, warning: str | None
 ) -> None:
     write_skill(tmp_path, "broken", requirements_document("broken", requirements))
     write_skill(tmp_path, "healthy")
@@ -385,7 +388,11 @@ def test_invalid_requirements_reject_only_their_package(
 
     assert [skill.name for skill in registry.list_all()] == ["healthy"]
     [invalid] = registry.invalid_diagnostics()
-    assert (invalid.name, invalid.loadable, invalid.warnings) == ("broken", False, [warning])
+    assert (invalid.name, invalid.loadable) == ("broken", False)
+    [diagnostic] = invalid.warnings
+    assert diagnostic.encode("utf-8")
+    if warning is not None:
+        assert diagnostic == warning
 
 
 def test_requirement_metadata_is_kept_and_names_its_environment_variables(
@@ -581,6 +588,14 @@ def test_catalog_reuses_shared_branches_without_expanding_failure_evidence(
     assert registry.filter_allowed(["*"]) == []
     assert probes == ["vbot-fixture"]
 
+    # A caller requesting the diagnostic also needs each cause only once.
+    # Use a short branch so an accidental full expansion fails quickly.
+    probes.clear()
+    reasons = registry.availability_for("left-6").missing
+    assert len(reasons) == 2
+    assert all(reason.count("vbot-fixture") == 1 for reason in reasons)
+    assert all("left-0" in reason and "right-0" in reason for reason in reasons)
+
 
 def test_dependency_cycle_evidence_follows_each_active_path(tmp_path: Path) -> None:
     write_skill(tmp_path, "alpha", requirements_document("alpha", "{skill: beta}"))
@@ -744,9 +759,12 @@ def test_unreadable_skill_root_is_isolated(
     if fault == "metadata":
         deny_access(blocked)
 
-    registry = SkillRegistry.load(
-        skills_dir, extra_dirs=[other], scan=SkillScan() if shared_scan else None
-    )
+    if shared_scan:
+        registry = load_project_skill_registry(
+            [skills_dir], [other], scan=SkillScan(), excluded_packages={(skills_dir, "unused")}
+        )
+    else:
+        registry = SkillRegistry.load(skills_dir, extra_dirs=[other])
 
     expected = {"healthy"}
     if fault in {"file_resolution", "metadata"}:
@@ -843,6 +861,16 @@ def test_unchanged_skill_files_are_parsed_once_per_process(
     now = skill_file.stat().st_mtime_ns + 3_000_000_000
     assert SkillRegistry.load(tmp_path).get("deploy").description == "Second."
     assert parses == {"deploy": 3, "broken": 5}
+
+    # Recursive YAML values still load but cannot prove the catalog unchanged.
+    write_skill(
+        tmp_path,
+        "recursive",
+        "---\nname: recursive\ndescription: Playbook.\nmetadata: &meta {self: *meta}\n---\n",
+    )
+    fresh = SkillRegistry.load(tmp_path)
+    assert fresh.get("recursive").description == "Playbook."
+    assert not fresh.same_catalog(SkillRegistry.load(tmp_path))
 
 
 def test_metadata_diagnostic_is_logged_once_per_process_with_its_path(

@@ -53,6 +53,7 @@ from core.skills.skills import (
     SkillMetadata,
     SkillRegistry,
     SkillScan,
+    _same_packages,
     find_skill_package_dir,
     load_project_skill_registry,
     project_skill_origin,
@@ -64,12 +65,10 @@ from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 _SSH_REQUIREMENTS_RETRY_SECONDS = 15.0
 
 
-def _disabled_project_packages(project: Project, scan: SkillScan) -> frozenset[tuple[Path, str]]:
+def _disabled_project_packages(project: Project) -> frozenset[tuple[Path, str]]:
     """Apply a Project disable to its own sources before resolving name collisions."""
     return frozenset(
-        (scan.resolve(root), name)
-        for root in project.skill_roots
-        for name in project.skills_project_disabled
+        (root, name) for root in project.skill_roots for name in project.skills_project_disabled
     )
 
 
@@ -110,7 +109,7 @@ class _ProjectSkillBundle:
         """Whether ``other`` leaves this bundle and its dependent registries current."""
         return (
             self.project == other.project
-            and self.own_skills == other.own_skills
+            and _same_packages(self.own_skills, other.own_skills)
             and self.retry_ssh_after == other.retry_ssh_after
             and self.registry.same_catalog(other.registry)
         )
@@ -923,9 +922,7 @@ class SkillRuntime:
             if project.ssh_directory is not None:
                 project = replace(project, source_snapshot=project.repository_root())
             roots.extend(project.skill_roots)
-            package_sources.extend(
-                ("folder", root.resolve().as_posix()) for root in project.skill_roots
-            )
+            package_sources.extend([("folder", None)] * len(project.skill_roots))
             origins.extend([project_skill_origin(project.display_name)] * len(project.skill_roots))
             project_bundle = project_bundle or self._project_skill_bundle(project_id)
             project_allowed_names.update(
@@ -975,7 +972,7 @@ class SkillRuntime:
             - removed_own_names
         )
         if project is not None:
-            excluded_packages |= _disabled_project_packages(project, scan)
+            excluded_packages |= _disabled_project_packages(project)
         registry = SkillRegistry.load(
             roots[0],
             extra_dirs=roots[1:],
@@ -1277,7 +1274,7 @@ class SkillRuntime:
             project_origin=origin,
             bundled_origins=_origin_layers(global_roots),
             bundled_package_sources=[(root.kind, root.location) for root in global_roots],
-            excluded_packages=policy_exclusions | _disabled_project_packages(project, scan),
+            excluded_packages=policy_exclusions | _disabled_project_packages(project),
             scan=scan,
         )
         facts = UNCHECKED

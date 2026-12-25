@@ -10,7 +10,7 @@ How Skill packages are scanned, parsed and checked: `SkillRegistry.load` and its
 
 Non-obvious `SkillRegistry.load` behaviors: a scan root whose own path contains `SKILL.md` is a **package root** contributing exactly that package (how shared layers insert without scanning an owner's home); missing roots contribute nothing and one root's enumeration failure degrades to diagnostics without blocking startup; `environment` snapshots requirement-check inputs (defaults `os.environ`); `excluded_packages` (resolved Skill home, name) pairs skip exactly those packages before they claim their name, so a later root's same-named package loads, and keep them readable via `excluded_skills()` - runtime passes the Skill Policy's turned-off packages, editor loads omit them; `allowlist_exclusions` (Agent Skill Exclusions) instead keeps packages loaded and only narrows the allowlist grant.
 
-Status and path-resolution failures follow the same diagnostic boundary as reads: an unavailable root does not abort later roots, and an unavailable package does not discard readable siblings. Only confirmed missing directories or documents disappear without a diagnostic; candidate checks run inside each package's load boundary (`test_unreadable_skill_root_is_isolated`).
+Status and path-resolution failures follow the same diagnostic boundary as reads. An unavailable root does not abort later roots, and an unavailable package does not discard readable siblings. Only confirmed missing directories or documents disappear without a diagnostic. The same scan resolves source locations and policy exclusions. A failed resolution keeps its original path for inventory diagnostics only and prevents loading that source throughout the scan (`test_unreadable_skill_root_is_isolated`).
 
 A `skill_directories` entry that points directly to a package uses that configured directory as its disable location. Shared and individually scanned bundled packages retain their containing home.
 
@@ -63,7 +63,7 @@ Bundled skills:
 
 ## SKILL.md metadata
 
-The catalog replaces lone UTF-16 surrogates introduced by YAML escapes in names and descriptions with U+FFFD, so its text can be persisted and sent as UTF-8.
+The catalog replaces lone UTF-16 surrogates introduced by YAML escapes in names and descriptions with U+FFFD, so its text can be persisted and sent as UTF-8. Recursive YAML values in ordinary metadata or compatibility remain loadable. If a catalog comparison reaches the recursion limit, the fresh scan replaces the cached catalog.
 
 An indented `---` line inside a quoted, literal or folded YAML field stays in the field value. Outside those fields the document reader still accepts indented closing markers.
 
@@ -72,7 +72,7 @@ An indented `---` line inside a quoted, literal or folded YAML field stays in th
 
 ## vBot requirements metadata
 
-Requirement names containing a null character invalidate only the containing package before any platform binary lookup.
+Requirement names containing a null character or a lone UTF-16 surrogate invalidate only the containing package before any platform binary lookup. Unknown keys use U+FFFD for lone surrogates in diagnostics.
 
 For a package owned by an SSH Project, `binary` and `env` conditions describe that host (`core/skills/_ssh_requirements.py`). An explicit Project Skill scan checks executable resolution and nonempty exported variables in batches on one Bash or PowerShell connection with a shared 15-second timeout. Each response contains presence bits only. Missing requirements and unverified checks (connection failure, malformed reply, unsupported name) remain distinct. Required checks gate activation, optional ones report diagnostics, and every `skill` dependency uses its own package's host. Server credentials and PATH do not participate in SSH Project checks. No-argument catalog reads and the global Skill manager reuse observations for the matching source snapshot without contacting other hosts.
 
@@ -99,7 +99,7 @@ metadata:
 
 - `all` requires every child; `any` at least one; `optional` failures report without changing `available`. Cycle detection follows required dependency edges and compares package paths, so an inventoried shadowed package does not get confused with its active namesake.
 - `env` checks a non-empty value in the snapshot environment (process env wins over the data-directory credential in the Secret Store). Names match case-insensitively on Windows (`os.name == "nt"`, where `os.environ` reports upper-cased names) and case-sensitively on POSIX (`core/skills/skills.py::_environment_key`, `test_skills.py`). Every declared `env` leaf doubles as an activation-time Bash grant surfaced via `environment_access` (Tool activations as sibling field, internal contexts wrapped before instructions), listing names and per-call `bash.env_keys` - permanent Agent grants are the separate `tools.bash.allowed_env` source (see `tools/shell.md`).
-- `binary` resolves via `shutil.which` against the snapshot PATH (the platform default when absent) - lookup, never shell execution. `skill` checks dependency loadable+available+allowed. An iterative depth-first walk reuses acyclic dependency results within each availability check or catalog filter. Cycles report their active path when they cause an unmet requirement. Malformed requirements, including recursive YAML requirement groups, make only that Skill invalid/non-loadable.
+- `binary` resolves via `shutil.which` against the snapshot PATH (the platform default when absent) - lookup, never shell execution. `skill` checks dependency loadable+available+allowed. An iterative depth-first walk reuses acyclic dependency results within each availability check or catalog filter. Each missing-requirement diagnostic expands a shared result once and still names every affected dependency. Cycles report their active path when they cause an unmet requirement. Malformed requirements, including recursive YAML requirement groups, make only that Skill invalid/non-loadable.
 
 Server-owned requirements use an environment snapshot. SSH Project packages use bounded host presence checks (`skills/loading.md` -> vBot requirements metadata). Credential reload updates it in every cached registry at once, keeping held Run references and pinned catalogs; explicit Skill reload also refreshes environment and binary availability.
 

@@ -122,7 +122,7 @@ def _package_exclusions(
     agent_home: Callable[[str], Path],
     refs: Iterable[SkillPackageRef],
 ) -> frozenset[tuple[Path, str]]:
-    """Map turned-off packages to the (resolved Skill home, name) pairs a load skips.
+    """Map turned-off packages to the (Skill home, name) pairs a load skips.
 
     A package whose source is not scanned (an unloaded Extension, a folder no
     longer configured) maps to nothing; its policy entry waits until it returns.
@@ -130,11 +130,11 @@ def _package_exclusions(
     excluded: set[tuple[Path, str]] = set()
     for ref in refs:
         if ref.source == "agent" and ref.location is not None:
-            excluded.add((agent_home(ref.location).resolve(), ref.name))
+            excluded.add((agent_home(ref.location), ref.name))
             continue
         for root in roots:
             if root.kind == ref.source and root.location == ref.location:
-                excluded.add(((root.home or root.root).resolve(), ref.name))
+                excluded.add((root.home or root.root, ref.name))
     return frozenset(excluded)
 
 
