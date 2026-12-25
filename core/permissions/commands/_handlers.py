@@ -737,7 +737,7 @@ _ICACLS_VALUES = frozenset(
 # Subcommands that change the repository they work in (its worktree or .git).
 _GIT_WRITES = frozenset(
     {
-        "add", "am", "apply", "bisect", "checkout", "checkout-index", "cherry-pick", "clean",
+        "add", "am", "bisect", "checkout", "checkout-index", "cherry-pick", "clean",
         "clone", "commit", "fetch", "filter-branch", "format-patch", "gc", "init", "maintenance",
         "merge", "mv", "notes", "prune", "pull", "read-tree", "rebase", "repack", "replace",
         "reset", "restore", "revert", "rm", "sparse-checkout", "stash", "submodule", "switch",
@@ -811,7 +811,8 @@ def handle_git(call: ProgramInvocation) -> None:
         if writing:
             consumed |= _git_files.changed_files(analysis, context, raw, subcommand, rest)
         consumed |= _git_files.read_files(analysis, context, raw, subcommand, rest)
-    consumed |= _output_values(analysis, context, raw, rest, _GIT_OUTPUTS)
+    outputs = _GIT_OUTPUTS | {"--build-fake-ancestor"} if subcommand == "apply" else _GIT_OUTPUTS
+    consumed |= _output_values(analysis, context, raw, rest, outputs)
     analysis.tier_b(context, raw, [word for word in arguments[1:] if id(word) not in consumed])
 
 
@@ -820,6 +821,8 @@ def git_writes(arguments: Sequence[str | None]) -> bool:
     if not arguments:
         return False
     subcommand = arguments[0] or ""
+    if subcommand == "apply":
+        return _git_files.apply_writes(arguments[1:])
     return _git_metadata.writes(subcommand, arguments[1:], default=subcommand in _GIT_WRITES)
 
 

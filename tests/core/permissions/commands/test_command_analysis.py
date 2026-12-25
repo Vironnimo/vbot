@@ -347,6 +347,36 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             ),
         ),
         case(
+            "git diff | git apply --check --reverse; git -C sub apply --stat p.diff; "
+            "git apply --numstat --include '*.py' ../x.diff; git apply --summary -- -",
+            id="git patch inspections read patches without writing the repository",
+            paths=("start_dir w/p/sub", "read w/p/sub/p.diff", "read w/x.diff"),
+        ),
+        case(
+            "git apply --stat --apply a.diff; git -C sub apply --check --no-check; "
+            "git -C other apply --include --check; git -C last apply -- --check; "
+            "git -C indexed apply --check --index",
+            id="git patch inspection flags cannot hide work tree writes",
+            paths=(
+                "write w/p/** (git)",
+                "read w/p/a.diff",
+                "start_dir w/p/sub",
+                "write w/p/sub/** (git)",
+                "start_dir w/p/other",
+                "write w/p/other/** (git)",
+                "start_dir w/p/last",
+                "write w/p/last/** (git)",
+                "read w/p/last/--check",
+                "start_dir w/p/indexed",
+                "write w/p/indexed/** (git)",
+            ),
+        ),
+        case(
+            "git apply --check --build-fake-ancestor=../index p.diff",
+            id="a temporary Git index is a write even during a patch check",
+            paths=("write w/p/** (git)", "read w/p/p.diff", "write w/index/**"),
+        ),
+        case(
             "git reset --hard; git stash pop; git -C sub pull; git switch main; git checkout main",
             id="git commands that replace the work tree",
             commands=None,
@@ -1004,6 +1034,7 @@ async def test_cmd_argv_preserves_condition_and_body_operands(tail: list[str]) -
         ("GIT_DIR", "git reset --hard", "write outside/target/**"),
         ("GIT_WORK_TREE", "git checkout -f", "write outside/target/**"),
         ("GIT_INDEX_FILE", "git add .", "write outside/target"),
+        ("GIT_INDEX_FILE", "git apply --check --reverse", "read outside/target"),
         ("GIT_CONFIG", "git config a.b c", "write outside/target"),
         ("GIT_CONFIG_GLOBAL", "git config --global a.b c", "write outside/target"),
         ("GIT_CONFIG_SYSTEM", "git config --system a.b c", "write outside/target"),
