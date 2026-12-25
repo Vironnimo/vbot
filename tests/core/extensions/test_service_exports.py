@@ -384,18 +384,20 @@ async def test_shutdown_refuses_new_exports_but_keeps_owner_cleanup_capabilities
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retired_owner", ["provider", "consumer"])
+@pytest.mark.parametrize(
+    ("retired_owner", "with_caller"), [("provider", True), ("consumer", True), ("consumer", False)]
+)
 async def test_waiting_export_rechecks_retirement_after_worker_admission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retired_owner: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retired_owner: str, with_caller: bool
 ) -> None:
     write_extension(
         tmp_path,
         "provider",
         "write = None\n"
-        "def invoke(params, caller): return write(params)\n"
+        "def invoke(params, caller=None): return write(params)\n"
         "def register(api):\n"
         "    api.register_service('write', 'execute', {'type': 'object'},\n"
-        "                         invoke, with_caller=True)\n",
+        f"                         invoke, with_caller={with_caller!r})\n",
     )
     write_extension(tmp_path, "consumer", "def register(api): pass\n")
     registry = await ExtensionRegistry.aload(tmp_path)
