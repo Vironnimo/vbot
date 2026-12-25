@@ -15,9 +15,9 @@ from core.agents import _workspace as workspace_module
 from core.agents import agents as agents_module
 from core.chat import ChatMessage
 from core.runs import RunKind
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress, SessionTakeover
 from core.tools.availability import ToolAccess
-from tests.core.agents.agents_test_support import create_with_session, persisted
+from tests.core.agents.agents_test_support import create_with_session, persisted, rewrite
 from tests.core.agents.agents_test_support import store as store
 from tests.core.agents.agents_test_support import template_dir as template_dir
 from tests.core.database.database_test_support import frozen_members
@@ -471,6 +471,42 @@ def test_update_points_current_session_id_at_an_existing_session_or_clears_it(
     assert store.update("coder", current_session_id="").current_session_id == ""
     assert persisted(store, "coder")["current_session_id"] == ""
     assert store._session_manager().exists(SessionAddress(None, "coder", "session-two"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["original", "replaced-agent", "reused-address"])
+async def test_read_during_takeover_repairs_only_the_original_source(
+    store: AgentStore, source: str
+) -> None:
+    agent = create_with_session(store, "alpha")
+    store.create("beta")
+    sessions = store._session_manager()
+    sessions.create("alpha", session_id="remaining")
+    takeover = SessionTakeover(
+        "move",
+        SessionAddress(None, "alpha", "first"),
+        SessionAddress(None, "beta", "first"),
+        agent.incarnation,
+        store.current_session_selection("beta"),
+        None,
+        "webui",
+    )
+    await sessions.move_for_takeover(takeover, ())
+    if source == "replaced-agent":
+        rewrite(store, "alpha", created_at="2020-01-01T00:00:00Z")
+    elif source == "reused-address":
+        # Even an ineligible replacement must not inherit the pending repair.
+        sessions.create("alpha", session_id="first", run_kind=RunKind.CRON)
+
+    # Startup reads the roster before retrying the pending ownership changes.
+    expected = "remaining" if source == "original" else ""
+    by_id = {item.id: item for item in store.list()}
+    assert by_id["alpha"].current_session_id == expected
+    assert persisted(store, "alpha")["current_session_id"] == expected
+    repaired = store.reset_current_after_session_removed(
+        "alpha", "first", expected_incarnation=agent.incarnation
+    )
+    assert repaired.current_session_id == expected
 
 
 def test_reset_current_after_session_removed_lands_on_newest_or_clears(

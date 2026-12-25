@@ -1244,11 +1244,15 @@ class AgentStore:
         return {pointers[address] for address in live}
 
     def _repair_current_session(self, agent: Agent, *, removed: bool = False) -> Agent:
-        """A read racing archive cleanup makes the same selection as the archive."""
+        """Reads racing archive or Agent Takeover follow-up make the same selection."""
         sessions = self._session_manager()
         if not removed:
             removed = sessions.archive_ledger.pending_current_repair(
                 agent.id, agent.current_session_id
+            ) or sessions.pending_takeover_current_repair(
+                agent.id,
+                agent.current_session_id,
+                agent.created_at if agent.creation_time_persisted else None,
             )
         if not removed:
             # A failed startup recovery can leave Sessions and the Agent tree

@@ -499,6 +499,15 @@ class SessionStore:
             )
         )
 
+    def pending_takeover_current_repair(
+        self, agent_id: str, session_id: str, incarnation: str | None
+    ) -> bool:
+        return self._read(
+            lambda connection: _takeovers.pending_current_repair(
+                connection, agent_id, session_id, incarnation
+            )
+        )
+
     def pending_takeovers(self) -> tuple[_takeovers.PendingSessionTakeover, ...]:
         return self._read(_takeovers.pending)
 

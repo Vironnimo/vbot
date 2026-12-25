@@ -281,6 +281,12 @@ class ChatSessionManager:
             expected_generation_id=expected_generation_id,
         )
 
+    def pending_takeover_current_repair(
+        self, agent_id: str, session_id: str, incarnation: str | None
+    ) -> bool:
+        """Whether this Agent lost its selected chat to a still-pending Agent Takeover."""
+        return self._store.pending_takeover_current_repair(agent_id, session_id, incarnation)
+
     async def pending_takeovers(self) -> tuple[PendingSessionTakeover, ...]:
         return await self._store.run_async(self._store.pending_takeovers)
 
