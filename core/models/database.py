@@ -153,6 +153,8 @@ class ModelDatabaseRefresh:
         from the system root.
         """
 
+        from core.models.models import ModelRegistry
+
         working_models_dir = self.resources_dir / MODEL_DATABASE_DIRECTORY_NAME
         refreshed_at = datetime.now(UTC)
         fetched = {provider_catalog_filename(provider_id) for provider_id in providers}
@@ -185,6 +187,9 @@ class ModelDatabaseRefresh:
             self.target_models_dir,
             temporary_dir=self.publish_temporary_dir,
         )
+        # The projection writers invalidated the staging root. Only publication
+        # changes the catalogs read from the system or runtime root.
+        ModelRegistry.invalidate(self.target_models_dir.parent)
         self.discard()
         return manifest
 
