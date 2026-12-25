@@ -128,10 +128,15 @@ def test_private_owner_must_be_another_chat_identity(store: AgentStore, owner_id
     assert not store.exists("self")
 
 
-def test_private_owner_proof_is_not_inherited_by_a_replacement(store: AgentStore):
-    store.create("owner")
+@pytest.mark.parametrize("stamp", ["2020-01-01T00:00:00Z", None])
+def test_private_owner_proof_is_not_inherited_by_a_replacement(
+    store: AgentStore, monkeypatch: pytest.MonkeyPatch, stamp: str | None
+):
+    owner = store.create("owner")
     private = store.create("private", placement=AgentPlacement("private", "owner"))
-    rewrite(store, "owner", created_at="2020-01-01T00:00:00Z")
+    # A legacy display timestamp can equal the proof without being persisted.
+    monkeypatch.setattr("core.agents._config.utc_now_timestamp", lambda: owner.created_at)
+    rewrite(store, "owner", created_at=stamp)
     assert store.resolved_placement(private)["orphaned"]
     assert not store.placement_target_allowed("owner", "private", listed=True, wildcard=True)
     assert store.automatic_targets("owner") == []

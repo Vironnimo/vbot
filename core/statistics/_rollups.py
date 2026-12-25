@@ -73,9 +73,6 @@ _CHAT_ORIGINS = (
 )
 ORIGINS = (*_CHAT_ORIGINS, "background")
 
-# One Session address as the index stores it: project id ("" for none), Agent, Session.
-SessionKey = tuple[str, str, str]
-
 
 @dataclass
 class RollupChanges:
@@ -142,9 +139,7 @@ class RollupChanges:
         self,
         connection: sqlite3.Connection,
         session_key: int,
-        address: SessionKey,
         run_ids: Iterable[str],
-        first_seq: int,
     ) -> None:
         """Retain old origins before Run identities change.
 

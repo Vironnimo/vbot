@@ -581,6 +581,12 @@ class ImageConverter:
             raise ImageConversionError("unsupported_target")
         if info.frames != 1:
             raise ImageConversionError("multiple_frames")
+        if target._policy == "exact" and media_type == "image/png" and data[24] == 16 and data[25]:
+            # Pillow decodes 16-bit RGB, RGBA and grayscale with alpha to 8-bit
+            # channels. Only native delivery or IDAT repacking above is exact.
+            if target.accepts(media_type, 0, info.size):
+                raise ImageConversionError("output_too_large", max_bytes=target.max_output_bytes)
+            raise ImageConversionError("unsupported_target")
         key = target.cache_key(digest, media_type)
         if (cached := self._cached_result(key, PreparedImage)) is not None:
             return cached

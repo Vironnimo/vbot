@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -217,7 +218,11 @@ def test_skipped_extension_tools_are_diagnosed_without_failing_the_extension(
         "    api.register_tool('broken', 'Broken.', "
         "{'type': 'object', 'properties': {'value': {'type': 'string'}}}, _handler)\n"
         "    api.register_tool('healthy', 'Healthy.', "
-        "{'type': 'object', 'additionalProperties': False}, _handler)\n",
+        "{'type': 'object', 'additionalProperties': False}, _handler)\n"
+        "    api.register_session_tool('private_dup', 'Private.', {'type': 'object'}, "
+        "_handler, explicit_grant=True)\n"
+        "    api.register_session_tool('private_dup', 'Duplicate.', {'type': 'object'}, "
+        "_handler)\n",
     )
     write_extension(root, "zeta", tool_source("dup", "from-zeta"))
     registry, tools = _loaded_tools(root, "read")
@@ -227,7 +232,10 @@ def test_skipped_extension_tools_are_diagnosed_without_failing_the_extension(
     # The built-in keeps its name and the first-declaring Extension wins the rest.
     assert tools.get("read").description == "builtin read"
     assert result["data"]["marker"] == "from-alpha"
-    assert {tool.name for tool in tools.list_tools()} == {"read", "dup", "healthy"}
+    assert {tool.name for tool in tools.list_tools()} == {"read", "dup", "healthy", "private_dup"}
+    # A duplicate reusing the handler cannot grant the winner's private Tool.
+    binding = SimpleNamespace(owner_name="alpha", config={"tool_access": {"mode": "all"}})
+    assert registry.session_capability(binding, tools) is None
     alpha, zeta = record(registry, "alpha"), record(registry, "zeta")
     assert any("zeta" in message for message in alpha.capability_errors)
     assert any("read" in message and "built-in" in message for message in alpha.capability_errors)

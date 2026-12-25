@@ -596,6 +596,7 @@ def test_an_older_vbot_restores_from_a_manifest_with_fields_a_newer_one_added(
     "change",
     [
         lambda payload: payload.update(manifest_version=2),
+        lambda payload: payload.update(manifest_version=1.0),
         lambda payload: payload.pop("reason"),
         lambda payload: payload["members"]["notes"].pop("facts"),
         # Valid ISO 8601, but a manifest is written canonical: anything else is damage.
@@ -604,6 +605,7 @@ def test_an_older_vbot_restores_from_a_manifest_with_fields_a_newer_one_added(
     ],
     ids=[
         "newer-version",
+        "non-integer-version",
         "missing-field",
         "missing-member-field",
         "non-canonical-created-at",
@@ -883,7 +885,9 @@ def test_named_retention_survives_count_and_disk_pressure_until_released(
 
 
 @pytest.mark.parametrize(
-    "payload", ["{broken", "[" * 20000 + "0" + "]" * 20000], ids=["syntax", "depth"]
+    "payload",
+    ["{broken", "[" * 20000 + "0" + "]" * 20000, '{"format_version":true,"owners":{}}'],
+    ids=["syntax", "depth", "boolean-version"],
 )
 def test_unreadable_retention_refuses_snapshot_cleanup(data_dir: Path, payload: str) -> None:
     retained = snapshot_with_notes(data_dir, "kept")
@@ -891,6 +895,22 @@ def test_unreadable_retention_refuses_snapshot_cleanup(data_dir: Path, payload: 
     assert create_data_snapshot(data_dir, reason="cannot prove retention") is None
     assert retained.is_dir()
     assert read_snapshot_health(data_dir)["state"] == "degraded"
+
+
+def test_new_retention_claims_cannot_make_existing_claims_unreadable(data_dir: Path) -> None:
+    retained = snapshot_with_notes(data_dir, "kept")
+    path = snapshot_root(data_dir) / "retention.json"
+    # A newer version's unknown field leaves room for the old claim only.
+    record = {"format_version": 1, "owners": {"previous": retained.name}, "future": ""}
+    capacity = 64 * 1024 - len(json.dumps(record, indent=2)) - 1
+    record["future"] = "\u00e9" * (capacity // 2)
+    original = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode()
+    path.write_bytes(original)
+
+    assert create_data_snapshot(data_dir, reason="update", retain_as="another") is None
+    assert path.read_bytes() == original
+    assert create_data_snapshot(data_dir, reason="operator") is not None
+    assert retained.is_dir()
 
 
 def test_publishing_never_reads_the_retained_snapshots_again(
@@ -1066,7 +1086,9 @@ def test_retention_leaves_malformed_directories_untouched(
     assert (malformed / "notes.db").read_bytes() == b"evidence"
 
 
-def test_a_restore_takes_the_newest_snapshot_whose_own_member_verifies(data_dir: Path) -> None:
+def test_a_restore_takes_the_newest_snapshot_whose_own_member_verifies(
+    data_dir: Path, deny_access: Callable[[Path], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     older = snapshot_with_notes(data_dir, "one")
     open_database(notes_spec(data_dir, name="tasks")).close()
     newer = snapshot_with_notes(data_dir, "two")
@@ -1090,6 +1112,14 @@ def test_a_restore_takes_the_newest_snapshot_whose_own_member_verifies(data_dir:
 
     notes_spec(data_dir).path.write_bytes(b"damaged")
 
+    # An inaccessible newer copy does not authorize falling back to older data.
+    deny_access(newer / "notes.db")
+    with pytest.raises(DatabaseUnavailableError):
+        open_database(notes_spec(data_dir))
+    assert notes_spec(data_dir).path.read_bytes() == b"damaged"
+    monkeypatch.undo()
+    # Once the newest copy verifies, an inaccessible older one is irrelevant.
+    deny_access(older / "notes.db")
     assert stored_bodies(notes_spec(data_dir)) == ["one", "two"]
     incident = read_incident(data_dir, "notes")
     assert incident is not None

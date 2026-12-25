@@ -318,6 +318,11 @@ def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_
     encoded = base64.b64encode(png).decode("ascii")
     converter = ImageConverter()
     assert converter.compact_png_for_webp(encoded) is None
+    if feature in {"rgb16", "gray16"}:
+        exact = ImageTarget.for_chat(frozenset({"image/webp"}), preserve_pixels=True)
+        with pytest.raises(ImageConversionError) as failure:
+            converter.prepare(png, "image/png", exact)
+        assert failure.value.reason == "unsupported_target"
     monkeypatch.setattr(image_module, "_READ_WEBP_THRESHOLD", 4096)
     tagged = image_module.ReadImageData.tag(
         encoded, image_module.image_payload_digest("image/png", encoded)

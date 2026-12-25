@@ -39,6 +39,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import Any, Literal
 
+from core.config_validation import FORMAT_VERSION_FIELD as FORMAT_VERSION_FIELD
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -51,10 +52,8 @@ from core.config_validation import (
     warn_unknown_keys,
 )
 from core.database.snapshot_barrier import member_change
-from core.utils.atomic import atomic_write_text
+from core.utils.atomic import atomic_write_bytes, atomic_write_text
 from core.utils.file_status import is_link_status
-
-FORMAT_VERSION_FIELD = "format_version"
 
 #: Every durable JSON document under this contract: a stable kind name and the
 #: document's data-dir relative location, where ``*`` matches within one path
@@ -487,6 +486,7 @@ def write_json_document(
     *,
     data_dir: Path | None = None,
     reset: bool = False,
+    replace_existing: bool = True,
     mode: int | None = None,
     owner_only: bool = False,
 ) -> str:
@@ -495,7 +495,9 @@ def write_json_document(
     ``body`` holds the owner's modeled fields; ``format_version`` is set here.
     Entries of ``drop_empty`` maps that are still empty objects after the merge
     are left out. ``reset=True`` replaces the file without the load guard or preservation, for
-    an explicit user reset. ``owner_only=True`` restricts the file to the current OS user
+    an explicit user reset. ``replace_existing=False`` skips reading and merging and
+    publishes exclusively, raising ``FileExistsError`` if another entry owns the name.
+    ``owner_only=True`` restricts the file to the current OS user
     (``core.utils.atomic``). The write is one :func:`document_change`. Raises
     :class:`JsonDocumentWriteError` when the file on disk failed to load,
     ``TypeError``/``ValueError`` for an unserializable body, and ``OSError`` for
@@ -504,7 +506,7 @@ def write_json_document(
 
     with document_change(path):
         payload = {key: value for key, value in body.items() if key != FORMAT_VERSION_FIELD}
-        if not reset:
+        if replace_existing and not reset:
             previous = check_json_document_writable(path, fmt)
             if previous is not None:
                 payload = preserve_unknown_fields(previous, payload, fmt.shape)
@@ -523,7 +525,17 @@ def write_json_document(
                 diagnostics=(diagnostic,),
             ) from exc
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, text, data_dir=data_dir, mode=mode, owner_only=owner_only)
+        if replace_existing:
+            atomic_write_text(path, text, data_dir=data_dir, mode=mode, owner_only=owner_only)
+        else:
+            atomic_write_bytes(
+                path,
+                text.encode("utf-8"),
+                data_dir=data_dir,
+                mode=mode,
+                owner_only=owner_only,
+                replace_existing=False,
+            )
         return text
 
 

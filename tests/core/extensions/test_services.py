@@ -312,6 +312,12 @@ async def test_observers_coalesce_scope_and_release_before_late_delivery(tmp_pat
         {"kind": "sessions", "revision": 199},
         {"kind": "runs", "revision": 200, "scope": {"run_id": "same"}},
     ]
+    # JSON scopes distinguish booleans and numbers even in nested fields.
+    delivered.clear()
+    catalog.publish("runs", {"filters": [True]})
+    catalog.publish("runs", {"filters": [1]})
+    await delivered.wait()
+    assert received[-1] == {"kind": "runs", "revision": 202}
     delivered.clear()
     await asyncio.to_thread(catalog.publish, "sessions", {"session_id": "worker"})
     await delivered.wait()
@@ -320,7 +326,7 @@ async def test_observers_coalesce_scope_and_release_before_late_delivery(tmp_pat
     await asyncio.to_thread(close)
     assert close.status["state"] == "closed"
     catalog.publish("sessions")
-    assert len(received) == 3
+    assert len(received) == 4
     catalog.close()
 
 

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from core.config_validation import decode_json_document
 from core.json_documents import document_change
 from core.utils.atomic import atomic_write_text, sync_directory
 from core.utils.file_status import exists_strict, is_link_status, stat_or_none
@@ -122,7 +123,7 @@ def _bind_scheduled_targets(
 
 
 def _read(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = decode_json_document(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict) or type(value.get("format_version")) is not int:
         raise ValueError(f"{path}: invalid configuration document")
     return value

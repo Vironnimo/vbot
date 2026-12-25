@@ -73,8 +73,7 @@ def group_usage(
     An activity is ``{runs: {total, <status>...}, model_steps, tool_calls,
     tool_rejected, tool_ms, compactions, errors, totals, models}``; ``totals``
     has the report Totals shape and ``models`` lists ``{model, runs,
-    ...Totals}`` by cost. An owned Run not yet in the aggregates (admitted, no
-    record saved) contributes nothing.
+    ...Totals}`` by cost. An admitted Run counts even before its first message.
     """
     connection.execute("DROP TABLE IF EXISTS temp.group_runs")
     connection.execute(

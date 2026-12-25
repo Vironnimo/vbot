@@ -513,6 +513,11 @@ class SessionActivity:
             # period. Check this Session's durable subtree before ending its span.
             try:
                 pending = await self.pending_wakes(address)
+                if pending:
+                    # A descendant can redirect its answer before the live
+                    # tree catches up. An idle intermediate Session would
+                    # then have no state change to propagate to us.
+                    self._retry_read(address)
             except OSError, DatabaseUnavailableError:
                 self._retry_read(address)
                 if self._idle_read_errors.started(address):
@@ -808,7 +813,7 @@ class SessionActivity:
             self._parents.pop(address, None)
 
     def _retry_read(self, address: SessionAddress) -> None:
-        """Recheck publication even if no source changes after a storage outage."""
+        """Recheck publication when a missing link or storage outage may hide events."""
         entry = self._entries[address]
         if self._closed or entry.read_retry is not None:
             return

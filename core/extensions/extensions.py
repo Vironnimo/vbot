@@ -540,7 +540,7 @@ class ExtensionRegistry:
     ) -> SessionCapability | None:
         """Return an all-or-nothing private capability set for *binding*.
 
-        A declaration only becomes a grant after its exact Tool handler survived
+        A declaration only becomes a grant after its exact Tool registration survived
         collision handling in the live registry.  Bindings identify their owner by
         name, so a Session can never borrow similarly named declarations from a
         different Extension or a retired registry epoch.
@@ -596,8 +596,8 @@ class ExtensionRegistry:
             identity=ExtensionRegistrationIdentity(owner_name, self._epoch),
         )
 
-    @staticmethod
     def _session_tools(
+        self,
         record: ExtensionRecord,
         tools: ToolRegistry,
         access: ToolAccess,
@@ -621,7 +621,7 @@ class ExtensionRegistry:
             except ToolNotFoundError as error:
                 raise ValueError(f"Private Tool {name!r} is unavailable") from error
             if (
-                registered.handler is not declaration.handler
+                registered is not self._capabilities.registered_tool(declaration)
                 or not registered.session_scoped
                 or registered.catalog_visible
                 or registered.extension != record.name
@@ -965,7 +965,7 @@ class ExtensionRegistry:
         1. removes its hook handlers from the dispatch table (all five events stop
            firing),
         2. unregisters its applied tools from *tool_registry* — only the tools this
-           extension actually registered (matched by handler identity, so a
+           extension actually registered (matched by Tool identity, so a
            collision-skipped name owned by a built-in / another extension is left
            alone),
         3. unregisters its applied Commands from the canonical dispatcher,
@@ -1090,7 +1090,7 @@ class ExtensionRegistry:
         The teardown counterpart to :meth:`apply_tools`, used by
         ``Runtime.reload_extensions`` to detach the old layer's tools before the
         fresh registry re-applies. For each ``loaded`` record it runs the same
-        handler-identity match as live disable (:meth:`_unregister_extension_tools`),
+        Tool identity check as live disable (:meth:`_unregister_extension_tools`),
         so a name skipped on a collision — owned by a built-in or another
         extension — is never yanked from its real owner. Record statuses are left
         untouched: the whole registry object is discarded right after the swap.

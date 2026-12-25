@@ -10,7 +10,7 @@ The WebUI keeps a bounded window. `logsView.js` holds at most `LOGS_WINDOW_MAX_E
 
 The level selector retains the active filter through appends, reads and stream resets of the same file, even without a match in the window. The first read of a different file clears a level its entries lack. Search covers both the displayed summary with collapsed whitespace and the original message. A full window with no filter matches still shows the limit when older entries exist.
 
-An empty page of suppressed entries keeps its paging offset so the first older matches still mount one render step at a time. When live arrivals fill the window, any pending older-page load and its Retry action expire together.
+An empty page of suppressed entries keeps its paging offset so the first older matches still mount one render step at a time. Retry repeats the failed page read even if a filter change reveals more loaded rows. When live arrivals fill the window, any pending older-page load and its Retry action expire together.
 
 ## Reconnect
 

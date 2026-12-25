@@ -97,9 +97,8 @@ def test_deactivate_stops_every_live_effect_exactly_once(tmp_path: Path) -> None
     registry = ExtensionRegistry.load(root, disabled={"dormant"})
     tools = ToolRegistry()
 
-    def builtin_read(context, arguments):
-        return {"ok": True, "error": None, "data": {}, "artifacts": []}
-
+    # Sharing the callable does not give the skipped declaration ownership.
+    builtin_read = sys.modules["vbot_ext.live"]._tool
     tools.register("read", "builtin read", {"type": "object"}, builtin_read)
     registry.apply_tools(tools)
     dispatcher = CommandDispatcher(ChatRunManager())

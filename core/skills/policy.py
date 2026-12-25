@@ -16,7 +16,6 @@ out, and mutations write every stored entry back except the one they change.
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from collections.abc import Iterator, Mapping
@@ -30,6 +29,7 @@ from core.config_validation import (
     JsonValidationReport,
     add_error,
     child_path,
+    decode_json_document,
     validate_json_file,
     validate_string_list,
     warn_unknown_keys,
@@ -661,7 +661,7 @@ class SkillPolicyService:
             if cached is not None and cached[0] == text:
                 self._log_policy_usable(path)
                 return _copy_effective_policy(cached[1]), list(cached[2])
-            data = json.loads(text)
+            data = decode_json_document(text)
         except FileNotFoundError:
             self._log_policy_usable(path)
             return SkillPolicy(), []
@@ -709,7 +709,7 @@ class SkillPolicyService:
         """Return the stored policy for a mutation; refuse a file that fails to load."""
         path = self.policy_path
         try:
-            data = json.loads(read_replaced_text(path))
+            data = decode_json_document(read_replaced_text(path))
         except FileNotFoundError:
             return _StoredPolicy()
         except (OSError, ValueError, RecursionError) as error:

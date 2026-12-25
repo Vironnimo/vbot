@@ -112,6 +112,10 @@ def _foreign_identity(path: Path) -> None:
     raw_execute(path, f"UPDATE kernel_meta SET value = '{'b' * 32}' WHERE key = 'database_id'")
 
 
+def _missing_generation(path: Path) -> None:
+    raw_execute(path, "DELETE FROM kernel_meta WHERE key = 'format_generation'")
+
+
 def _corrupt_pages(path: Path) -> None:
     """Overwrite the table and index root pages inside an otherwise valid file."""
     connection = sqlite3.connect(path)
@@ -138,10 +142,11 @@ def _corrupt_pages(path: Path) -> None:
         (_garbage, "malformed canonical notes database"),
         (_missing, "missing canonical notes database"),
         (_foreign_identity, "notes database identity mismatch"),
+        (_missing_generation, "notes database identity mismatch"),
         # Which damaged page the probe reads first decides the cause.
         (_corrupt_pages, None),
     ],
-    ids=["garbage", "missing", "identity", "page-corruption"],
+    ids=["garbage", "missing", "identity", "missing-generation", "page-corruption"],
 )
 def test_a_damaged_database_is_restored_on_open_with_an_incident(
     data_dir: Path,
@@ -255,7 +260,16 @@ def test_restore_rejects_an_incompatible_member_before_touching_data(
     assert read_incident(data_dir, "notes") is None
 
 
-@pytest.mark.parametrize("condition", ["newer-vbot", "older-generation", "unreadable"])
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "newer-vbot",
+        "newer-migration-damaged-id",
+        "newer-metadata",
+        "older-generation",
+        "unreadable",
+    ],
+)
 def test_an_incompatible_or_unreadable_database_is_never_replaced(
     data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -264,12 +278,18 @@ def test_an_incompatible_or_unreadable_database_is_never_replaced(
 ) -> None:
     snapshot_with_notes(data_dir, "saved")
     path = notes_spec(data_dir).path
-    if condition == "newer-vbot":
+    if condition in {"newer-migration-damaged-id", "newer-metadata"}:
+        # A missing identity alone would allow recovery. Evidence of a newer
+        # format must still protect the file from an older snapshot.
+        raw_execute(path, "DELETE FROM kernel_meta WHERE key = 'database_id'")
+    if condition in {"newer-vbot", "newer-migration-damaged-id"}:
         raw_execute(
             path,
             "INSERT INTO kernel_migrations (name, applied_at, applied_by_version, breaks_older) "
             "VALUES ('notes.future', '2027-01-01T00:00:00Z', '9.0.0', 1)",
         )
+    elif condition == "newer-metadata":
+        raw_execute(path, "UPDATE kernel_meta SET value = '2' WHERE key = 'format_generation'")
     elif condition == "older-generation":
         raw_execute(path, "PRAGMA user_version=0")
         with pytest.raises(DatabaseFormatError):
@@ -289,7 +309,10 @@ def test_an_incompatible_or_unreadable_database_is_never_replaced(
 
 @pytest.mark.parametrize("read_only_snapshot", [False, True])
 def test_a_failed_restore_keeps_the_original_the_guard_and_its_pending_evidence(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, read_only_snapshot: bool
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read_only_snapshot: bool,
+    request: pytest.FixtureRequest,
 ) -> None:
     snapshot = snapshot_with_notes(data_dir, "saved")
     another_snapshot = create_data_snapshot(data_dir, reason="another snapshot")
@@ -300,21 +323,19 @@ def test_a_failed_restore_keeps_the_original_the_guard_and_its_pending_evidence(
     path = notes_spec(data_dir).path
     original = path.read_bytes()
     source = snapshot / path.name
-    source_mode = source.stat().st_mode
     if read_only_snapshot:
+        source_mode = source.stat().st_mode
         source.chmod(stat.S_IREAD)
+        request.addfinalizer(lambda: source.chmod(source_mode))
 
-    try:
-        with monkeypatch.context() as patched:
-            patched.setattr(
-                os,
-                "replace",
-                _failing_replace(lambda _source, target: _into_quarantine(target), PermissionError),
-            )
-            with pytest.raises(DatabaseUnavailableError):
-                restore_data_snapshot(data_dir, snapshot)
-    finally:
-        source.chmod(source_mode)
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            os,
+            "replace",
+            _failing_replace(lambda _source, target: _into_quarantine(target), PermissionError),
+        )
+        with pytest.raises(DatabaseUnavailableError):
+            restore_data_snapshot(data_dir, snapshot)
     assert path.read_bytes() == original
     assert not list(path.parent.glob(f".{path.name}.restore.*.tmp"))
     pending = read_incident(data_dir, "notes")
@@ -350,7 +371,12 @@ def test_a_failed_restore_keeps_the_original_the_guard_and_its_pending_evidence(
     monkeypatch.setattr(recovery_module, "utc_now_timestamp", lambda: later_failure)
     assert restore_data_snapshot(data_dir, snapshot).databases == ("notes",)
     assert read_maintenance(data_dir) is None
-    assert stored_bodies(notes_spec(data_dir)) == ["saved"]
+    if read_only_snapshot:
+        assert not source.stat().st_mode & stat.S_IWUSR
+    assert path.stat().st_mode & stat.S_IWUSR
+    with closing(open_database(notes_spec(data_dir))) as database:
+        assert note_bodies(database) == ["saved"]
+        add_note(database, "after restoration")
     completed = read_incident(data_dir, "notes")
     assert completed is not None
     assert completed["incident_id"] == pending["incident_id"]

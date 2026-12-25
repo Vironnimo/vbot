@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import errno
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_stream
-from core.utils.file_status import is_link_status, stat_or_none
+from core.utils.file_status import file_revision, is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 from core.utils.logging import get_logger
 
@@ -41,10 +42,41 @@ def _check_directory(path: Path) -> None:
         raise OSError("Session attachment storage requires real directories")
 
 
+def _blob_chunks(source: Path, size: int) -> Iterator[bytes]:
+    with source.open("rb") as blob:
+        while size:
+            chunk = blob.read(min(size, 1024 * 1024))
+            if not chunk:
+                raise OSError("Attachment blob changed size during Session delivery")
+            yield chunk
+            size -= len(chunk)
+        if blob.read(1):
+            raise OSError("Attachment blob changed size during Session delivery")
+
+
+@lru_cache(maxsize=2048)
+def _same_contents(
+    source: Path,
+    target: Path,
+    size: int,
+    _source_revision: tuple[int, ...],
+    _target_revision: tuple[int, ...],
+) -> bool:
+    """Compare once per pair of file revisions without retaining any attachment bytes."""
+    with target.open("rb") as copy:
+        for chunk in _blob_chunks(source, size):
+            if copy.read(len(chunk)) != chunk:
+                return False
+        return not copy.read(1)
+
+
 def publish(data_dir: Path, generation_id: str, record: AttachmentRecord) -> Path:
     """Copy a validated blob once. Concurrent readers never see a partial file."""
     folder = session_attachment_dir(data_dir, generation_id)
     source = Path(record.file_path)
+    original = source.lstat()
+    if is_link_status(original) or not stat.S_ISREG(original.st_mode):
+        raise OSError("Attachment blob is not a regular file")
     target = folder / source.name
     for directory in (folder.parent.parent, folder.parent, folder):
         try:
@@ -56,20 +88,14 @@ def publish(data_dir: Path, generation_id: str, record: AttachmentRecord) -> Pat
     if status is not None:
         if is_link_status(status) or not stat.S_ISREG(status.st_mode):
             raise OSError("Session attachment path is not a regular file")
-        if status.st_size == record.size_bytes:
+        if status.st_size == record.size_bytes and _same_contents(
+            source, target, record.size_bytes, file_revision(original), file_revision(status)
+        ):
             return target
 
     def copy_exact_bytes(output: BinaryIO) -> None:
-        with source.open("rb") as blob:
-            remaining = record.size_bytes
-            while remaining:
-                chunk = blob.read(min(remaining, 1024 * 1024))
-                if not chunk:
-                    raise OSError("Attachment blob changed size during Session delivery")
-                output.write(chunk)
-                remaining -= len(chunk)
-            if blob.read(1):
-                raise OSError("Attachment blob changed size during Session delivery")
+        for chunk in _blob_chunks(source, record.size_bytes):
+            output.write(chunk)
 
     atomic_write_stream(target, copy_exact_bytes, mode=0o600)
     return target

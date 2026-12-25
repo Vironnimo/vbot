@@ -44,7 +44,7 @@ Before each read, the recorder's resumable Session-history import catches up ret
 - **Invariant:** incremental maintenance equals a full rebuild after appends, corrections, edits, deletions, ledger updates and repricing (`test_statistics_rollups.py`). Every new fact or mutation feeding an aggregate must identify its old/new contribution or affected unit and extend that equality contract.
 - **Money is integer nano-USD:** `CAST(ROUND(cost_usd * 1e9) AS INTEGER)` per call (half away from zero), so aggregate sums are exact and order-independent.
 - **Projection version:** the kernel's additive schema reconcile creates a new table empty and never fills it, so adding an aggregate or changing what its rows mean must bump `_PROJECTION_VERSION` in `index.py`, which discards and rebuilds every index. Additive indexes alone do not change the projection version.
-- **Run visibility:** Run admission alone creates no report row; its first Message, Tool start or other Session revision change makes it visible.
+- **Run visibility:** Runs count from admission. Their in-progress file changes can appear without a new Message (`statistics/reconcile-and-aggregates.md` -> Source cursors and restores).
 
 ## Conventions
 

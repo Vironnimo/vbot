@@ -358,16 +358,14 @@ def _probe(spec: DatabaseSpec, expected_database_id: str) -> _Probe:
                 # The ordinary open requires conversion for an older generation.
                 # A pending incident must not turn it into a corruption restore.
                 return untouchable(f"{name} database format generation differs")
-            identity = dict(connection.execute("SELECT key, value FROM kernel_meta").fetchall())
-            database_id = identity.get("database_id")
-            if (
-                identity.get("database_name") != name
-                or not valid_database_id(database_id)
-                or database_id != expected_database_id
-            ):
-                return damaged(f"{name} database identity mismatch")
+            # A damaged identity must not override evidence of an incompatible
+            # format. Check the ledger even if kernel_meta itself is missing.
             if _ledger_breaks(connection, spec):
                 return untouchable(f"{name} database was changed by a newer vBot")
+            identity = dict(connection.execute("SELECT key, value FROM kernel_meta").fetchall())
+            recorded_generation = identity.get("format_generation")
+            if recorded_generation is not None and recorded_generation != str(generation):
+                return untouchable(f"{name} database format generation differs")
             if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 return damaged(f"{name} database integrity failure")
             if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
@@ -376,6 +374,14 @@ def _probe(spec: DatabaseSpec, expected_database_id: str) -> _Probe:
                 # An intact file this vBot cannot reconcile is a compatibility
                 # problem; an older snapshot would silently lose its newer data.
                 return untouchable(f"{name} database schema differs from the declaration")
+            database_id = identity.get("database_id")
+            if (
+                recorded_generation is None
+                or identity.get("database_name") != name
+                or not valid_database_id(database_id)
+                or database_id != expected_database_id
+            ):
+                return damaged(f"{name} database identity mismatch")
         return _Probe(True, False, "", detected_at)
     except sqlite3.Error as exc:
         translated = classified_error(exc, "")
@@ -414,6 +420,12 @@ def _install_member(
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, temporary)
+        # The snapshot may be read-only. The restored database must support
+        # the owner's writer connection, without changing the snapshot itself.
+        mode = stat.S_IMODE(temporary.stat().st_mode)
+        writable = mode | stat.S_IRUSR | stat.S_IWUSR
+        if writable != mode:
+            temporary.chmod(writable)
         verify_member(snapshot_dir, member, spec=spec, path=temporary)
         fsync_file(temporary)
         for directory in directory_sync_order(data_dir, (temporary.parent,)):

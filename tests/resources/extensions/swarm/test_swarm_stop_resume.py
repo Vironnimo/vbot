@@ -7,10 +7,13 @@ from typing import Any
 
 import pytest
 
+from resources.extensions.swarm.store import SwarmStoreError
 from tests.core.chat.chat_loop_support import StubAdapter
 from tests.resources.extensions.swarm.swarm_test_support import (
     SWARM_COORDINATION_TIMEOUT_SECONDS,
     PausedSwarmAdapter,
+    delivery_request,
+    settled,
     single_participant_profile,
     wait_idle,
 )
@@ -54,6 +57,31 @@ async def test_pending_start_does_not_block_stopping_another_swarm(
     finally:
         release.set()
         await starting
+
+
+@pytest.mark.asyncio
+async def test_stop_waiting_on_a_wake_scan_precedes_the_next_scan(board, monkeypatch):
+    sid = board.swarm["id"]
+    await board.store.set_swarm_state(sid, "idle")
+    scanning, release = asyncio.Event(), asyncio.Event()
+    open_group = board.groups.open_group
+    scans = 0
+
+    async def held(group_id):
+        nonlocal scans
+        scans += 1
+        scanning.set()
+        await release.wait()
+        return await open_group(group_id)
+
+    monkeypatch.setattr(board.groups, "open_group", held)
+    board.service._enqueue_wakes(sid)
+    await scanning.wait()
+    # A busy Board keeps requesting scans while the current one is admitting Runs.
+    board.service._enqueue_wakes(sid)
+    asyncio.get_running_loop().call_soon(release.set)
+    await board.service.management.operation("swarms.stop", {"swarm_id": sid, "request_id": "stop"})
+    assert scans == 1
 
 
 @pytest.mark.asyncio
@@ -305,6 +333,34 @@ async def test_old_stop_retry_preserves_a_new_resume(lifecycle, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_selective_resume_rejects_callbacks_from_the_stopped_epoch(board):
+    sid = board.swarm["id"]
+    first, second = (delivery_request(board, peer) for peer in (0, 1))
+    await board.runtime.before_request(first)
+    await board.runtime.before_request(second)
+    await board.service.management.operation("swarms.stop", {"swarm_id": sid, "request_id": "stop"})
+    peer = second.binding.participant_id
+    resumed = await board.store.begin_resume(
+        sid, request_id="resume", actor="user", participant_id=peer
+    )
+    handle = await board.groups.open_group(sid)
+    await board.store.bind_execution_epoch(
+        sid, expected_epoch=resumed["epoch"], execution_epoch=handle.epoch
+    )
+    await board.store.set_swarm_state(sid, "running")
+    await board.store.record_run_started(
+        sid, peer, run_id="current", expected_epoch=resumed["epoch"]
+    )
+
+    await board.runtime.run_finished(first, outcome="success")
+    with pytest.raises(SwarmStoreError, match="stale_epoch"):
+        await board.runtime.before_request(second)
+    participants = (await board.store.get_swarm(sid))["participants"]
+    assert participants[0]["state"] == "cancelled"
+    assert participants[1]["lifecycle_run_id"] == "current"
+
+
+@pytest.mark.asyncio
 async def test_stop_does_not_report_expected_late_completion_as_failure(
     lifecycle, tmp_path, caplog
 ):
@@ -422,6 +478,60 @@ async def test_human_post_after_stop_continues_same_session_once(
     snapshot = await lifecycle.service.store.get_swarm(sid)
     assert snapshot["state"] == "cancelled"
     assert len(lifecycle.runtime.chat_sessions.owned_runs(owner_name="swarm", group_id=sid)) == 2
+
+
+@pytest.mark.asyncio
+async def test_post_after_partial_start_reaches_unstarted_peer_with_the_goal(
+    lifecycle, tmp_path, monkeypatch
+):
+    service = lifecycle.service
+    profile = await service.store.save_profile(
+        {
+            "schema_version": 1,
+            "name": "Partial start",
+            "participants": [{"model": "fixture/model", "count": 2}],
+            "working_directory": {"kind": "directory", "path": str(tmp_path)},
+            "tool_access": {"mode": "selected", "allowed": [], "denied": ["swarm_board"]},
+        },
+        expected_revision=None,
+    )
+    create = lifecycle.groups.create
+    created = []
+
+    async def fail_second(*args, **kwargs):
+        if created:
+            raise OSError("second Session unavailable")
+        binding = await create(*args, **kwargs)
+        created.append(binding)
+        return binding
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle.groups, "create", fail_second)
+        with pytest.raises(OSError):
+            await service.management.operation(
+                "swarms.start",
+                {"profile_id": profile["id"], "prompt": "goal-sentinel", "request_id": "start"},
+            )
+    sid = created[0].group_id
+    await service.management.operation(
+        "board.post", {"swarm_id": sid, "text": "post-sentinel", "request_id": "post"}
+    )
+    await settled(lifecycle)
+    # The wake scan must leave the partial group closed so Resume can complete it.
+    await service.management.operation(
+        "swarms.resume",
+        {"swarm_id": sid, "participant_id": created[0].participant_id, "request_id": "resume"},
+    )
+    await settled(lifecycle)
+
+    # The second peer starts by automatic wake after the first finishes.
+    bindings = await lifecycle.groups.list(sid)
+    assert len(bindings) == 2
+    for binding in bindings:
+        history = lifecycle.runtime.chat_sessions.get(binding.address).load()
+        assert [message.role for message in history].count("user") == 1
+        assert "goal-sentinel" in history[0].content
+        assert any("post-sentinel" in (message.content or "") for message in history)
 
 
 @pytest.mark.asyncio

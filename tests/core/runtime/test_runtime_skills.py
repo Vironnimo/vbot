@@ -330,6 +330,18 @@ def test_bundled_mailbox_skill_follows_the_enabled_channel_in_held_registries(
     assert project_registry.get(name).package_ref != bundled
     assert project_registry.is_allowed(name, ["*"])
 
+    # A managed mailbox config never needs an operator-set variable, even
+    # when an unrelated global package shadows the bundled Skill by name.
+    for shadowed in (False, True):
+        if shadowed:
+            write_skill(runtime.global_skills_dir, name, "Global mailbox playbook.")
+        [entry] = [
+            row
+            for row in runtime.skill_inventory()["skills"]
+            if row["package"] == bundled.to_dict()
+        ]
+        assert entry["optional_missing"] == []
+
 
 @pytest.mark.parametrize("discovery", ["context", "inventory"])
 def test_scoped_skill_registries_stay_cached_until_their_sources_are_invalidated(

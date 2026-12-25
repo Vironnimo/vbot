@@ -193,9 +193,18 @@ async def test_byte_budget_evicts_old_replay_and_oversized_events() -> None:
     assert [event["sequence"] async for event in stream.subscribe(live=False)] == [6]
 
 
-async def test_events_lost_from_retention_during_historical_replay_evict_subscriber() -> None:
+@pytest.mark.parametrize("oversized", [False, True], ids=["count", "empty-byte-window"])
+async def test_events_lost_from_retention_during_historical_replay_evict_subscriber(
+    oversized: bool,
+) -> None:
     lagged: list[bool] = []
-    stream = _stream(retention=10, queue=10, on_lagged=lambda: lagged.append(True))
+    stream = _stream(
+        retention=10,
+        queue=10,
+        byte_limit=100,
+        size_of=lambda event: event.get("size", 1),
+        on_lagged=lambda: lagged.append(True),
+    )
     _publish(stream, range(1, 11))
     received: list[int] = []
 
@@ -203,7 +212,10 @@ async def test_events_lost_from_retention_during_historical_replay_evict_subscri
         async for event in stream.subscribe(after_sequence=0):
             received.append(event["sequence"])
             if event["sequence"] == 1:
-                _publish(stream, range(11, 41))
+                if oversized:
+                    stream.publish({"sequence": 11, "size": 101})
+                else:
+                    _publish(stream, range(11, 41))
 
     assert received == list(range(1, 11))
     assert lagged == [True]

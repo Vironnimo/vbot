@@ -566,38 +566,77 @@ def _subagent_parent_from_state(state: sqlite3.Row) -> JsonObject | None:
     return values
 
 
-# An actual Identity binding hides only the bound Session. A live temporary
-# Agent owns the whole scope. After archival, only exact Parent generations
-# prove self-delegation: another Agent can reuse the same id. Walk from the
-# bindings once per statement, not from every Session in the outer query. Only
-# read the potentially large config if another live Session shares the scope.
 _TEMPORARY_AGENT_SQL = "json_extract(b.config_json, '$.identity_agent') IS NULL"
+
+
+def capture_temporary_origins(
+    connection: sqlite3.Connection, *, child_key: int | None = None
+) -> None:
+    """Remember proven self-delegation independently of the group's lifetime.
+
+    A new Parent link can attach an existing subtree. The migration starts
+    from all surviving bindings instead. Never infer origin from an Agent id.
+    """
+    if child_key is None:
+        seeds = f"""
+            SELECT c.session_key, c.generation_id, p.generation_id, p.project_id, p.agent_id
+            FROM temporary_session_bindings AS b
+            JOIN sessions AS p ON p.session_key = b.session_key
+            JOIN sessions AS c ON c.subagent_parent_generation_id = p.generation_id
+                AND c.project_id = p.project_id AND c.agent_id = p.agent_id
+            WHERE {_TEMPORARY_AGENT_SQL}
+        """
+    else:
+        seeds = f"""
+            SELECT c.session_key, c.generation_id, COALESCE(o.root_generation_id, p.generation_id),
+                   p.project_id, p.agent_id
+            FROM sessions AS c
+            JOIN sessions AS p ON p.generation_id = c.subagent_parent_generation_id
+                AND c.project_id = p.project_id AND c.agent_id = p.agent_id
+            LEFT JOIN temporary_session_bindings AS b ON b.session_key = p.session_key
+            LEFT JOIN temporary_session_origins AS o ON o.session_key = p.session_key
+                AND o.project_id = p.project_id AND o.agent_id = p.agent_id
+            WHERE c.session_key = ? AND (o.session_key IS NOT NULL
+                OR (b.session_key IS NOT NULL AND {_TEMPORARY_AGENT_SQL}))
+        """
+    connection.execute(
+        f"""WITH RECURSIVE delegated(session_key, generation_id, root_id, project_id, agent_id) AS (
+            {seeds}
+            UNION
+            SELECT c.session_key, c.generation_id, p.root_id, p.project_id, p.agent_id
+            FROM delegated AS p
+            JOIN sessions AS c ON c.subagent_parent_generation_id = p.generation_id
+                AND c.project_id = p.project_id AND c.agent_id = p.agent_id
+        )
+        INSERT OR IGNORE INTO temporary_session_origins
+            (session_key, root_generation_id, project_id, agent_id)
+        SELECT session_key, root_id, project_id, agent_id FROM delegated""",
+        () if child_key is None else (child_key,),
+    )
+
+
+# Live temporary Agents own a whole scope. Once archived or purged, only
+# the exact generations proven to have originated there stay hidden in it.
 _EXCLUDE_OWNER_MANAGED_SQL = f"""(
     s.session_key NOT IN (SELECT session_key FROM temporary_session_bindings)
+    AND NOT EXISTS (
+        SELECT 1 FROM temporary_session_origins AS o WHERE o.session_key = s.session_key
+            AND o.project_id = s.project_id AND o.agent_id = s.agent_id
+    )
     AND s.session_key NOT IN (
-        WITH RECURSIVE participants AS MATERIALIZED (
-            SELECT p.session_key, p.generation_id, p.project_id, p.agent_id, p.state
+        WITH participants AS MATERIALIZED (
+            SELECT p.project_id, p.agent_id
             FROM temporary_session_bindings AS b
             CROSS JOIN sessions AS p ON p.session_key = b.session_key
-            WHERE CASE WHEN EXISTS (
+            WHERE p.state = 'live' AND CASE WHEN EXISTS (
                 SELECT 1 FROM sessions AS other
                 WHERE other.state = 'live' AND other.project_id = p.project_id
                     AND other.agent_id = p.agent_id AND other.session_key != p.session_key
             ) THEN {_TEMPORARY_AGENT_SQL} END
-        ), archived_tree AS (
-            SELECT session_key, generation_id, project_id, agent_id
-            FROM participants WHERE state = 'archived'
-            UNION
-            SELECT c.session_key, c.generation_id, c.project_id, c.agent_id
-            FROM archived_tree AS parent
-            CROSS JOIN sessions AS c ON c.subagent_parent_generation_id = parent.generation_id
-                AND c.project_id = parent.project_id AND c.agent_id = parent.agent_id
         )
         SELECT peer.session_key FROM participants AS p
         CROSS JOIN sessions AS peer ON peer.project_id = p.project_id AND peer.agent_id = p.agent_id
-        WHERE p.state = 'live' AND peer.state = 'live'
-        UNION ALL
-        SELECT session_key FROM archived_tree
+        WHERE peer.state = 'live'
     )
 )"""
 
@@ -977,6 +1016,8 @@ def _write_metadata_storage(
         + ", subagent_parent_generation_id = ?, state_revision = state_revision + 1 WHERE session_key = ?",
         (*storage.columns, generation, session_key),
     )
+    if generation and parent != old_parent:
+        capture_temporary_origins(connection, child_key=session_key)
 
 
 def _refresh_visibility(connection: sqlite3.Connection, session_key: int) -> None:

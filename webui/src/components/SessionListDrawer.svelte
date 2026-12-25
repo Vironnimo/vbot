@@ -939,7 +939,7 @@
               <button
                 type="button"
                 class="session-group__more"
-                disabled={list.loadingMoreGroupKey !== null}
+                disabled={list.groupPagingDisabled}
                 onclick={() => list.loadMoreInGroup(group)}
               >
                 {t('sessions.projects.showMore')}
@@ -949,7 +949,7 @@
               <button
                 type="button"
                 class="session-group__less"
-                disabled={list.loadingMoreGroupKey !== null}
+                disabled={list.groupPagingDisabled}
                 onclick={() => list.showLessInGroup(group)}
               >
                 {t('sessions.projects.less')}
@@ -1050,7 +1050,7 @@
                   aria-hidden="true"
                 ></span>
               </span>
-            {:else if session.local_unread_count > 0 && session.id !== currentSessionId}
+            {:else if session.local_unread_count > 0 && !list.rowSelected(session)}
               <span
                 class="session-row__status session-row__unread"
                 aria-label={t('sessions.unreadCompletion')}

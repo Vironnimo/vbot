@@ -247,6 +247,10 @@ class TestMutations:
         [
             pytest.param(b"{broken", id="malformed-json"),
             pytest.param(b'{"format_version": 999}', id="unsupported-version"),
+            pytest.param(
+                b'{"format_version":999,"disabled_packages":{"home":["deploy"]},"format_version":1}',
+                id="duplicate-version",
+            ),
             pytest.param(b'{"format_version":"\xff"}', id="invalid-encoding"),
             pytest.param(b"[" * 20000 + b"0" + b"]" * 20000, id="decoder-depth"),
         ],

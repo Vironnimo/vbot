@@ -22,7 +22,13 @@ Source-format evidence: [Claude Sessions](https://code.claude.com/docs/en/sessio
 
 Readers convert numeric epoch values and offset-aware ISO timestamps to UTC. Missing or invalid timestamps, including booleans and overflowing offset fields, use the source fallback time. Raw records keep the original values.
 
-An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. Conflicting Session ids in these logs require a complete export of the selected conversation. Both OpenCode database layouts require their corresponding message and part tables. Hermes SQLite text that parses as a JSON array is treated as content blocks only for a nonempty array of recognized blocks. Ordinary JSON lists, including `[]`, stay literal conversation text.
+An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. JSON and JSONL exports require a consistent Session id across the header, messages and OpenCode parts. A file without a declared Session id uses its stem. OpenClaw's public `session_id` takes precedence over an internal row id.
+
+Both OpenCode database layouts require their corresponding message and part tables. Parts match the exact Message and Session ids. When a part has no Session key, its Message id must be unique across the database. Conflicting part references require a complete export of the selected conversation.
+
+OpenClaw SQLite requires a unique event sequence within the selected path. Each active position must resolve to exactly one event.
+
+Hermes SQLite text that parses as a JSON array is treated as content blocks only for a nonempty array of recognized blocks. Ordinary JSON lists, including `[]`, stay literal conversation text.
 
 SQLite projections name the columns discovered in the source snapshot, including unknown and generated visible columns, so raw provenance keeps source fields without depending on column positions. Listings skip Session rows with unreadable SQLite text, unusable ids or duplicate ids within one database and report a warning. Lookups require an exact, unique Session id and match ids case-sensitively even on case-insensitive columns. An invalid optional message count is unknown.
 

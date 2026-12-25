@@ -10,7 +10,7 @@ How the recorder learns the per-Model ratio between Provider-measured input and 
   Providers tokenize privately, so local estimates miss by a stable per-Model
   ratio. Chat's Context accounting records each image-free step whose Provider measured its
   input together with the uncorrected local estimate of exactly that request
-  (`chat/usage.md` -> One Context rule), through that step's `update`;
+  (`chat/usage.md` -> One Context rule), through that step's `finish`;
   `record_input_estimate` writes
   synchronously, so its callers run it on their workers (Chat on its transform
   workers, Compaction on the Compaction workers); the

@@ -906,6 +906,27 @@ def run_result(
     )
 
 
+_RUN_RECORD_FIELDS = (
+    "r.run_id, r.run_kind, r.status, r.started_at, r.completed_at, r.duration_ms, "
+    "r.timing_started_at, r.completion_reason, r.iteration_count, r.changed_files, "
+    "r.lines_added, r.lines_removed"
+)
+
+
+def running_run_records(
+    connection: sqlite3.Connection,
+) -> dict[tuple[str, int], list[SessionRunRecord]]:
+    """Read only live own Runs from the partial running index, keyed by Session version."""
+    result: dict[tuple[str, int], list[SessionRunRecord]] = {}
+    for row in connection.execute(
+        f"SELECT s.generation_id, s.history_revision, {_RUN_RECORD_FIELDS} "
+        "FROM runs r CROSS JOIN sessions s ON s.session_key = r.session_key "
+        "WHERE r.status = 'running' AND r.inherited = 0 AND s.state = 'live'"
+    ):
+        result.setdefault((row[0], row[1]), []).append(SessionRunRecord(*row[2:]))
+    return result
+
+
 def run_records(
     connection: sqlite3.Connection, address: SessionAddress, expected_generation_id: str | None
 ) -> tuple[SessionRunRecord, ...]:
@@ -918,10 +939,8 @@ def run_records(
     if expected_generation_id is not None and str(state["generation_id"]) != expected_generation_id:
         raise SessionNotFoundError(f"session generation changed: {address.session_id}")
     rows = connection.execute(
-        "SELECT run_id, run_kind, status, started_at, completed_at, duration_ms, "
-        "timing_started_at, completion_reason, iteration_count, changed_files, lines_added, "
-        "lines_removed FROM runs WHERE session_key = ? AND inherited = 0 "
-        "ORDER BY start_seq, run_key",
+        f"SELECT {_RUN_RECORD_FIELDS} FROM runs r WHERE r.session_key = ? AND r.inherited = 0 "
+        "ORDER BY r.start_seq, r.run_key",
         (state["session_key"],),
     ).fetchall()
     return tuple(SessionRunRecord(*row) for row in rows)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import threading
 import zipfile
 from collections.abc import Callable
@@ -745,6 +746,28 @@ def test_delete_removes_blob_and_sidecar_and_missing_is_noop(
     assert not session_file.exists()
     assert adjacent_file.read_bytes() == b"keep me"
     assert adjacent_blob.read_bytes() == b"other original"
+
+
+@pytest.mark.parametrize("changed", ["original", "copy"])
+def test_session_attachment_delivery_refreshes_same_size_changes(
+    tmp_path: Path, changed: str
+) -> None:
+    store = AttachmentStore(tmp_path)
+    record = store.store("notes.txt", b"original")
+    blob = Path(record.file_path)
+
+    def deliver() -> Path:
+        return Path(store.get_for_session(record.id, "test-generation").file_path)
+
+    copy = deliver()
+    assert deliver().read_bytes() == b"original"
+    edited = blob if changed == "original" else copy
+    edited.write_bytes(b"modified")
+    os.utime(edited, (1_700_000_000, 1_700_000_000))
+
+    assert deliver() == copy
+    expected = b"modified" if changed == "original" else b"original"
+    assert copy.read_bytes() == blob.read_bytes() == expected
 
 
 @pytest.mark.parametrize("replacement", [b"", b"longer than the original file"])

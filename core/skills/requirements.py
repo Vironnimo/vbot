@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from core.utils.surrogates import replace_lone_surrogates
+
 type RequirementCheckKind = Literal["binary", "env", "skill"]
 type RequirementGroupKind = Literal["all", "any"]
 type SkillAvailabilityState = Literal["available", "unavailable", "invalid"]
@@ -106,7 +108,7 @@ def parse_vbot_requirements(metadata: dict[str, Any]) -> SkillRequirements:
 
     unknown_keys = set(raw_requirements) - {"all", "any", "binary", "env", "skill", "optional"}
     if unknown_keys:
-        names = ", ".join(sorted(str(key) for key in unknown_keys))
+        names = ", ".join(sorted(replace_lone_surrogates(str(key)) for key in unknown_keys))
         raise RequirementParseError(f"metadata.vbot.requirements has unknown key(s): {names}")
 
     required_keys = [
@@ -153,7 +155,7 @@ def _parse_requirement_node(raw_node: Any, *, path: str) -> RequirementNode:
 
     unknown_keys = set(raw_node) - {"all", "any", "binary", "env", "skill"}
     if unknown_keys:
-        names = ", ".join(sorted(str(key) for key in unknown_keys))
+        names = ", ".join(sorted(replace_lone_surrogates(str(key)) for key in unknown_keys))
         raise RequirementParseError(f"{path} has unknown key(s): {names}")
 
     present_keys = [key for key in ("all", "any", "binary", "env", "skill") if key in raw_node]
@@ -196,5 +198,9 @@ def _parse_requirement_check(key: str, raw_name: Any, *, path: str) -> Requireme
         raise RequirementParseError(f"{path} must be a non-empty string")
     if "\x00" in raw_name:
         raise RequirementParseError(f"{path} contains a null character")
+    # A malformed YAML escape cannot name a binary, credential or Skill.
+    # Substituting characters could grant a different requirement.
+    if replace_lone_surrogates(raw_name) != raw_name:
+        raise RequirementParseError(f"{path} must be a valid UTF-8 string")
     kind = cast("RequirementCheckKind", key)
     return RequirementCheck(kind=kind, name=raw_name.strip())

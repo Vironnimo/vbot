@@ -4,20 +4,16 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from core.sessions import (
-    ChatSession,
     OwnedRunRecord,
     OwnedSessionSummary,
     SessionAddress,
     TemporarySessionBinding,
 )
 from core.statistics._extensions import extension_actor_key
-from core.statistics.index import (
-    StatisticsScope,
-)
+from core.statistics.index import StatisticsScope, StatisticsSessionSource
 from core.statistics.report import JsonObject
 
 if TYPE_CHECKING:
@@ -53,7 +49,7 @@ class ProjectDirectory(Protocol):
     def list(self) -> builtins.list[_ProjectLike]: ...
 
 
-class SessionSource(Protocol):
+class SessionSource(StatisticsSessionSource, Protocol):
     """Path-free session access (satisfied by ``ChatSessionManager``).
 
     ``project_id`` is the Session scope: ``None`` addresses an Identity Agent;
@@ -62,13 +58,8 @@ class SessionSource(Protocol):
     Agent and Session ids match.
     """
 
-    data_dir: Path
-
     @property
     def database(self) -> Database: ...
-
-    @property
-    def history_id(self) -> str: ...
 
     def usage_history(
         self, after_entry_key: int = 0, *, limit: int = 1000
@@ -82,15 +73,9 @@ class SessionSource(Protocol):
         self, *, include_skills: bool = False
     ) -> tuple[list[JsonObject], list[OwnedSessionSummary]]: ...
 
-    def get(self, address: SessionAddress) -> ChatSession: ...
-
     def summary(
         self, address: SessionAddress, *, metadata_keys: Sequence[str] = ()
     ) -> JsonObject | None: ...
-
-    def list_history_versions(
-        self, addresses: Sequence[SessionAddress]
-    ) -> dict[SessionAddress, tuple[str, int]]: ...
 
     def owned_runs(
         self,

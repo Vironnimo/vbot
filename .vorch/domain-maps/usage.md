@@ -2,9 +2,9 @@
 
 `core/usage/` owns durable per-request accounting in `<data-dir>/model-usage.db`.
 Statistics consumes it as a source; the Statistics index remains disposable.
-The same owner keeps the input estimate calibration, which Chat, Compaction
-(`compaction/strategies-and-checkpoints.md` -> Model call) and the Decision
-Model (`model_tasks/decisions.md`) learn from measured requests (Interfaces).
+The same owner keeps the input estimate calibration learned from measured
+Chat and Compaction requests (Interfaces). Decision Usage can count shared
+evidence once per question and does not calibrate Context (`model_tasks/decisions.md`).
 
 ## Ownership and lifetime
 
@@ -30,7 +30,7 @@ Without a proven generation the saved attribution stands; address or Run-id reus
 
 ## Interfaces
 
-- `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay, Compaction and Decision calibration use this shared Usage boundary.
+- `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay and Compaction use this shared Usage boundary.
 - A failed buffered Provider request can supply normalized counters and charges through `failure_usage` on `ProviderError` or `NetworkError`. Chat records them on the failed attempt. Streamed failures continue to report Usage deltas.
 
 - `start(model, kind, ...scope)` durably allocates a `use_` id before dispatch. Chat overlaps it with message and Tool projection. Both must finish before Adapter dispatch. A failed or cancelled projection settles the intent. When Chat locally shrinks an unsent image upload, the rebuilt request reuses the intent. Abandoning it before the next admission settles it as cancelled.

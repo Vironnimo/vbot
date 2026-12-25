@@ -26,6 +26,8 @@ A live subscription also closes without replay when the terminal event is at or 
 
 `core/event_stream.py` owns the shared replay/live handoff, sequence de-duplication, bounded subscriber queues, and lag eviction used by Run timelines, the server event bus and Terminal streams. Its producers publish contiguous sequences. A subscription's first event may start beyond the requested cursor (replay head); after that, a sequence gap - events that left retention while a slow subscriber replayed or caught up - evicts the subscriber exactly like a live-queue overflow, so SSE/WebSocket clients reconnect instead of silently skipping events (`tests/core/test_event_stream.py`). Run remains the owner of event creation, Run-local sequencing, cancellation suppression, and terminal-event semantics; do not move those domain rules into the generic stream.
 
+An oversized event can empty a byte-limited replay window. A subscriber already replaying its previous contents finishes that slice and is evicted before the live wait, even if no further event arrives to reveal the gap.
+
 The Run-event bridge excludes deltas and complete Assistant and Reasoning events from its live queue (`server/events-and-reconnect.md` -> Run bridge). Historical replay and catch-up check all sequence numbers. Once caught up, the queue receives each included event or closes on overflow. Terminal events always pass the filter.
 
 `Run.subscribe_with_heartbeats` adds idle notifications and a transport stop event to the same subscription. It times out only an empty live queue read, so a heartbeat does not close the subscription or advance the replay cursor. Buffered events need no per-event Task.

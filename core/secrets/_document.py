@@ -9,6 +9,7 @@ from typing import Any, Final, Literal
 from core.config_validation import (
     JsonDiagnostic,
     add_error,
+    decode_json_document,
     error_diagnostic,
 )
 from core.json_documents import (
@@ -179,7 +180,7 @@ SECRET_STORE_FORMAT = JsonDocumentFormat(
 def _decode_document(raw: bytes) -> tuple[Any, str | None]:
     """The decoded document and, when it does not load, why (``read_json_file`` wording)."""
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = decode_json_document(raw.decode("utf-8"))
     except UnicodeError as exc:
         return None, f"$: File is not valid UTF-8: {exc}"
     except json.JSONDecodeError as exc:

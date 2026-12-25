@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { parseAgentAddress } from './agentAddress.js';
 import {
   SESSION_IDLE,
   SESSION_WAITING,
@@ -372,11 +373,7 @@ export function visibleSessionsForSelection(
 export function recentSessions(sessions, limit) {
   return normalizeSessions(sessions)
     .filter((session) => !isSessionHiddenByDefault(session))
-    .sort(
-      (left, right) =>
-        resolveTimestamp(right) - resolveTimestamp(left) ||
-        left.id.localeCompare(right.id),
-    )
+    .sort(compareActivity)
     .slice(0, Math.max(0, limit));
 }
 
@@ -551,20 +548,35 @@ function normalizeForkSource(source) {
 function compareSessions(left, right) {
   const leftPin = parseTimestamp(left.pinned_at);
   const rightPin = parseTimestamp(right.pinned_at);
-  if (leftPin !== rightPin) {
+  if (leftPin !== null || rightPin !== null) {
     if (leftPin === null) return 1;
     if (rightPin === null) return -1;
-    return rightPin - leftPin;
+    return rightPin - leftPin || compareAddress(left, right);
   }
 
-  const leftTimestamp = resolveTimestamp(left);
-  const rightTimestamp = resolveTimestamp(right);
+  return compareActivity(left, right);
+}
 
-  if (leftTimestamp !== rightTimestamp) {
-    return rightTimestamp - leftTimestamp;
-  }
+function compareActivity(left, right) {
+  return (
+    resolveTimestamp(right) - resolveTimestamp(left) ||
+    compareAddress(left, right)
+  );
+}
 
-  return left.id.localeCompare(right.id);
+// Both server cursors break ties by addressing Project, Agent and Session.
+function compareAddress(left, right) {
+  const a = parseAgentAddress(left.agent_address);
+  const b = parseAgentAddress(right.agent_address);
+  return (
+    compareId(a.projectId ?? '', b.projectId ?? '') ||
+    compareId(a.agentId, b.agentId) ||
+    compareId(left.id, right.id)
+  );
+}
+
+function compareId(left, right) {
+  return left === right ? 0 : left < right ? -1 : 1;
 }
 
 function resolveTimestamp(session) {
@@ -581,5 +593,8 @@ function parseTimestamp(value) {
   }
 
   const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? null : parsed;
+  if (Number.isNaN(parsed)) return null;
+  // SQLite keeps six fractional digits. Date.parse truncates to milliseconds.
+  const micros = value.match(/\.\d{3}(\d{1,3})/)?.[1] ?? '';
+  return parsed * 1000 + Number(micros.padEnd(3, '0'));
 }

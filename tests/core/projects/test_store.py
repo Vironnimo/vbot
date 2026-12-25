@@ -31,6 +31,7 @@ from core.sessions import ChatSessionManager, SessionAddress
 from core.utils import tree_move
 from core.utils.ssh_authority import ssh_work_scope
 from tests.core.database.database_test_support import frozen_members
+from tests.directory_links import link_directory
 
 _SEEDED_FIELDS = (
     "cwd",
@@ -386,7 +387,14 @@ def test_archive_files_moves_only_the_anchor_and_restore_files_brings_it_back(
     document["future_field"] = {"kept": True}
     if older:
         document.update(format_version=2, allowed_tools=["read"])
-    (payload / "project.json").write_text(json.dumps(document), encoding="utf-8")
+    config = payload / "project.json"
+    ambiguous = '{"format_version":99,' + json.dumps(document)[1:]
+    config.write_text(ambiguous, encoding="utf-8")
+    assert store.inspect_archived(payload).problem == "payload_invalid"
+    with pytest.raises(ProjectError), store.restore_files(payload, "vbot-old"):
+        pytest.fail("an ambiguous version must block restore")
+    assert config.read_text(encoding="utf-8") == ambiguous
+    config.write_text(json.dumps(document), encoding="utf-8")
 
     assert not (data_dir / "projects" / "vbot").exists()
     # Archiving never touches the repository.
@@ -926,6 +934,17 @@ def test_create_allows_missing_cwd_folder(data_dir: Path, tmp_path: Path) -> Non
 
     assert store.exists("future")
     assert cwd_exists(project.cwd) is False
+
+    # A temporary link appearing at that path must not retarget the Anchor
+    # permanently when editing the label or a Team member's configuration.
+    target = tmp_path / "checkout"
+    target.mkdir()
+    missing.parent.mkdir()
+    link_directory(missing, target)
+    assert store.update("future", display_name="Work").cwd == project.cwd
+    assert store.set_override("future", "builder", "temperature", 0.5).cwd == project.cwd
+    assert store.get("future").cwd == project.cwd
+    assert store.update("future", cwd=missing).cwd == str(target.resolve())
 
 
 def test_get_defaults_optional_metadata_in_minimal_config(data_dir: Path, repo: Path) -> None:

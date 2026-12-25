@@ -81,7 +81,9 @@ class DesktopTarget:
     def display(self) -> str:
         """How the user sees the target: ``host:port`` or the HTTPS address."""
         address = self.address
-        return address.display if address is not None else f"{self.host}:{self.port}"
+        # The connection form has the raw input for correction. It may contain
+        # credentials or a ticket and must never be copied to the log.
+        return address.display if address is not None else "<invalid>"
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,10 @@ def _probe_target(target: DesktopTarget, get: Callable[[str], HttpResponse]) -> 
     base_url = target.url.rstrip("/")
     try:
         health_response = get(f"{base_url}/health")
+    except httpx.InvalidURL, UnicodeError:
+        # HTTPX and the platform resolver can reject an unencodable host
+        # before a request is sent.
+        return DesktopProbeResult(status=PROBE_INVALID_TARGET, target=target)
     except httpx.RequestError:
         return DesktopProbeResult(status=PROBE_SERVER_UNREACHABLE, target=target)
 

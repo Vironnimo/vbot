@@ -817,6 +817,12 @@ describe('ChatComposer', () => {
       composer.mount({ draftKey: 'a::s', onSendMessage });
       await selectFilesFromPicker(failed, successful);
       expect(attachments()).toHaveLength(2);
+      const retry = attachments()[0].querySelector('.attachment-meta button');
+      retry.focus();
+      expect(
+        document.getElementById(retry.getAttribute('aria-describedby'))
+          ?.textContent,
+      ).toBe('offline');
       submitComposer();
       expect(onSendMessage).not.toHaveBeenCalled();
       await composer.unmount();
@@ -941,11 +947,13 @@ describe('ChatComposer', () => {
     });
 
     it.each([
-      ['finished', false],
-      ['still running', true],
+      ['finished', false, false],
+      ['still running', true, false],
+      ['still running after unmount', true, true],
+      ['refused after unmount', true, true, true],
     ])(
       'continues what a draft gained during its first send in the created Session (upload %s)',
-      async (_upload, uploadOutlastsSend) => {
+      async (_upload, uploadOutlastsSend, unmountBeforeAdmission, refused) => {
         const send = deferred();
         const upload = deferred();
         const onSendMessage = vi.fn(() => send.promise);
@@ -967,9 +975,23 @@ describe('ChatComposer', () => {
         await selectFilesFromPicker(
           new File(['pdf-content'], 'later.pdf', { type: 'application/pdf' }),
         );
+        if (unmountBeforeAdmission) await composer.unmount();
+        if (refused) {
+          upload.resolve(Promise.reject(new Error('refused')));
+          await settle(2);
+        }
         send.resolve({ draftKey: 'agent::created' });
         await settle();
-        upload.resolve(later);
+        if (unmountBeforeAdmission) {
+          composer.mount({ ...draft, onSendMessage });
+          expect(attachments()).toHaveLength(0);
+          await composer.unmount();
+          composer.mount({ draftKey: 'agent::created', onSendMessage });
+          expect(attachments()).toHaveLength(1);
+          submitComposer();
+          expect(onSendMessage).toHaveBeenCalledTimes(1);
+        }
+        if (!refused) upload.resolve(later);
         await settle();
 
         expect(onSendMessage).toHaveBeenCalledWith('first message');
@@ -1021,47 +1043,65 @@ describe('ChatComposer', () => {
       expect(getHistory('gamma')).toEqual(['send this once']);
     });
 
-    it('waits for uploads from the previous composer and submits in selection order', async () => {
-      const upload = deferred();
-      const onSendMessage = vi.fn().mockResolvedValue(true);
-      uploadAttachment
-        .mockReturnValueOnce(upload.promise)
-        .mockResolvedValueOnce(uploaded('second', 'notes.txt', 'text/plain'));
-      const props = { draftKey: 'alpha::session', onSendMessage };
-      composer.mount(props);
-      typeInComposer('Send with the file');
-      await selectFilesFromPicker(
-        new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
-        new File(['notes'], 'notes.txt', { type: 'text/plain' }),
-      );
-      await composer.unmount();
-      composer.mount(props);
+    it.each(['before', 'after'])(
+      'waits for uploads and submits in selection order when adding a file %s remount',
+      async (when) => {
+        const upload = deferred();
+        const second = deferred();
+        const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' });
+        const finishNotes = () =>
+          second.resolve(uploaded('second', 'notes.txt', 'text/plain'));
+        const onSendMessage = vi.fn().mockResolvedValue(true);
+        uploadAttachment
+          .mockReturnValueOnce(upload.promise)
+          .mockReturnValueOnce(second.promise);
+        const props = { draftKey: 'alpha::session', onSendMessage };
+        composer.mount(props);
+        typeInComposer('Send with the file');
+        await selectFilesFromPicker(
+          new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
+          ...(when === 'before' ? [notes] : []),
+        );
+        if (when === 'before') {
+          finishNotes();
+          await settle();
+        }
+        await composer.unmount();
+        composer.mount(props);
+        if (when === 'after') await selectFilesFromPicker(notes);
+        expect(
+          [...attachments()].map(
+            (item) => item.querySelector('.attachment-name').textContent,
+          ),
+        ).toEqual(['brief.pdf', 'notes.txt']);
 
-      submitComposer();
-      await settle();
-      expect(onSendMessage).not.toHaveBeenCalled();
+        submitComposer();
+        await settle();
+        expect(onSendMessage).not.toHaveBeenCalled();
 
-      upload.resolve(uploaded('uploaded', 'brief.pdf', 'application/pdf'));
-      await settle(2);
-      submitComposer();
-      await settle();
-      expect(uploadAttachment).toHaveBeenCalledTimes(2);
-      expect(onSendMessage).toHaveBeenCalledWith([
-        { type: 'text', text: 'Send with the file' },
-        {
-          type: 'file',
-          attachment_id: 'uploaded',
-          filename: 'brief.pdf',
-          media_type: 'application/pdf',
-        },
-        {
-          type: 'file',
-          attachment_id: 'second',
-          filename: 'notes.txt',
-          media_type: 'text/plain',
-        },
-      ]);
-    });
+        upload.resolve(uploaded('uploaded', 'brief.pdf', 'application/pdf'));
+        if (when === 'after') finishNotes();
+        await settle(2);
+        submitComposer();
+        await settle();
+        expect(uploadAttachment).toHaveBeenCalledTimes(2);
+        expect(onSendMessage).toHaveBeenCalledWith([
+          { type: 'text', text: 'Send with the file' },
+          {
+            type: 'file',
+            attachment_id: 'uploaded',
+            filename: 'brief.pdf',
+            media_type: 'application/pdf',
+          },
+          {
+            type: 'file',
+            attachment_id: 'second',
+            filename: 'notes.txt',
+            media_type: 'text/plain',
+          },
+        ]);
+      },
+    );
 
     it('settles an upload on the renamed draft after its composer unmounted', async () => {
       const upload = deferred();

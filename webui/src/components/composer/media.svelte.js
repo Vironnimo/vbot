@@ -2,7 +2,7 @@ import { t, tOr } from '$lib/i18n.js';
 import {
   getPendingAttachments,
   currentMediaGeneration,
-  detachedUploadKeys,
+  detachedUploadScopes,
   parkDraftMedia,
   trackDetachedUpload,
   takeDraftMedia,
@@ -33,7 +33,7 @@ export function createComposerMedia(context) {
   let fileInputElement = $state(null);
 
   let pendingAttachmentsByScope = $state({});
-  let detachedAttachmentScopes = $state.raw(detachedUploadKeys());
+  let detachedAttachmentScopes = $state.raw(detachedUploadScopes());
 
   let nextPendingAttachmentId = 0;
 
@@ -81,12 +81,13 @@ export function createComposerMedia(context) {
   let recorderRequestGeneration = 0;
 
   let destroyed = false;
+  let awaitingAdmission = false;
 
   let attachmentToastTimeoutId = null;
 
   let hasUploadingAttachments = $derived(
     pendingAttachments.some((attachment) => !attachment.attachment_id) ||
-      detachedAttachmentScopes.includes(context.draftKey),
+      detachedAttachmentScopes.some((getKey) => getKey() === context.draftKey),
   );
 
   let voiceBusy = $derived(
@@ -193,9 +194,10 @@ export function createComposerMedia(context) {
   };
 
   const unsubscribeAttachments = subscribePendingAttachments((change) => {
-    if (change?.detachedUploadsChanged || change?.fromAgent)
-      detachedAttachmentScopes = detachedUploadKeys();
-    if (change?.detachedUploadsChanged) return;
+    if (change?.detachedUploadsChanged) {
+      detachedAttachmentScopes = detachedUploadScopes();
+      return;
+    }
     if (change?.mediaKey) {
       if (!destroyed && change.mediaKey === context.draftKey)
         restoreMedia(change.mediaKey);
@@ -358,16 +360,15 @@ export function createComposerMedia(context) {
     await Promise.all(uploadTasks);
   };
 
-  async function uploadFile(localId, manual = false) {
+  async function uploadFile(localId, manual = false, running = null) {
     const upload = uploads.get(localId);
-    if (!upload || upload.busy) return;
+    if (!upload || upload.request) return;
     if (manual && upload.renew) {
       upload.transfer.cancel();
       upload.transfer = createMediaTransfer('attachment');
       upload.renew = false;
     }
     clearTimeout(upload.timer);
-    upload.busy = true;
     upload.retryAvailable = false;
     const update = (changes) => {
       const key = draftKeyHoldingAttachment(localId, upload.key);
@@ -381,10 +382,13 @@ export function createComposerMedia(context) {
     };
     update({ uploading: true, retryAvailable: false });
     try {
-      const result = await uploadAttachment(upload.file, {
-        transfer: upload.transfer,
-        signal: upload.abort.signal,
-      });
+      upload.request =
+        running ??
+        uploadAttachment(upload.file, {
+          transfer: upload.transfer,
+          signal: upload.abort.signal,
+        });
+      const result = await upload.request;
       if (
         !uploads.delete(localId) ||
         ownerGeneration !== currentMediaGeneration()
@@ -409,27 +413,34 @@ export function createComposerMedia(context) {
         }
         return;
       }
-      parkUpload(localId, upload);
     } finally {
-      upload.busy = false;
-      upload.releaseDetached?.();
-      upload.releaseDetached = null;
+      upload.request = null;
+      if (destroyed && uploads.has(localId)) {
+        if (!awaitingAdmission) parkUpload(localId, upload);
+      } else {
+        upload.releaseDetached?.();
+        upload.releaseDetached = null;
+      }
       releaseAttachmentSubscriptionIfIdle();
     }
   }
 
-  function parkUpload(id, upload) {
+  function takeUpload(id, upload) {
     clearTimeout(upload.timer);
     uploads.delete(id);
+    upload.releaseDetached?.();
+    upload.releaseDetached = null;
+    releaseAttachmentSubscriptionIfIdle();
     const key = draftKeyHoldingAttachment(id, upload.key);
     const index = cachedAttachmentsForScope(
       attachmentScopeForDraftKey(key),
     ).findIndex((card) => card.local_id === id);
-    parkDraftMedia(
-      key,
-      { kind: 'file', upload, index, transfer: upload.transfer },
-      ownerGeneration,
-    );
+    return { kind: 'file', key, upload, index, transfer: upload.transfer };
+  }
+
+  function parkUpload(id, upload) {
+    const entry = takeUpload(id, upload);
+    parkDraftMedia(entry.key, entry, ownerGeneration);
   }
 
   function restoreMedia(key) {
@@ -446,7 +457,9 @@ export function createComposerMedia(context) {
           queueMicrotask(() => void transcribeRecording());
         continue;
       }
-      const upload = entry.upload;
+      // The old waiter may still run its finally block. Keep the request
+      // and cancellation handles but give this owner its own retry state.
+      const { request, ...upload } = entry.upload;
       const id = nextAttachmentLocalId();
       upload.key = key;
       uploads.set(id, upload);
@@ -457,8 +470,8 @@ export function createComposerMedia(context) {
         filename: file.name || 'upload.bin',
         media_type: file.type || 'application/octet-stream',
         preview_url: globalThis.URL?.createObjectURL?.(file) ?? '',
-        uploading: false,
-        retryAvailable: true,
+        uploading: !!request,
+        retryAvailable: !request,
         error: upload.error,
       };
       updateAttachmentsForDraftKey(key, (cards) => {
@@ -466,7 +479,8 @@ export function createComposerMedia(context) {
         next.splice(entry.index < 0 ? next.length : entry.index, 0, card);
         return next;
       });
-      if (upload.retryAvailable) queueMicrotask(() => void uploadFile(id));
+      if (request) void uploadFile(id, false, request);
+      else if (upload.retryAvailable) queueMicrotask(() => void uploadFile(id));
     }
   }
 
@@ -704,17 +718,30 @@ export function createComposerMedia(context) {
     event.preventDefault();
     await _handleFiles(files);
   };
-  function destroy() {
+  function finishDetachedSubmission() {
+    awaitingAdmission = false;
+    for (const [id, upload] of uploads) {
+      if (!upload.request) parkUpload(id, upload);
+    }
+  }
+
+  function destroy(submitting = false) {
     destroyed = true;
+    awaitingAdmission = submitting;
     unsubscribeReady();
     for (const [id, upload] of uploads) {
       clearTimeout(upload.timer);
-      // A still-sending upload can publish its id into its keyed draft after
-      // a component remount. An abandoned retry has no mounted owner.
-      const key = draftKeyHoldingAttachment(id, upload.key);
-      if (!upload.busy) parkUpload(id, upload);
-      else if (!key) removePendingAttachmentByLocalId('', id);
-      else upload.releaseDetached = trackDetachedUpload(key, ownerGeneration);
+      // A first send can still move a follow-up file to the created Session.
+      // Keep its original owner until the destination is known.
+      const getKey = () => draftKeyHoldingAttachment(id, upload.key);
+      if (!getKey()) removePendingAttachmentByLocalId('', id);
+      else if (!upload.request && !awaitingAdmission) parkUpload(id, upload);
+      else
+        upload.releaseDetached = trackDetachedUpload(
+          getKey,
+          ownerGeneration,
+          () => (awaitingAdmission ? null : takeUpload(id, upload)),
+        );
     }
     releaseAttachmentSubscriptionIfIdle();
     if (attachmentToastTimeoutId !== null) {
@@ -726,6 +753,7 @@ export function createComposerMedia(context) {
   }
   return {
     destroy,
+    finishDetachedSubmission,
     addFiles: _handleFiles,
     leaveDraft,
     restoreMedia,

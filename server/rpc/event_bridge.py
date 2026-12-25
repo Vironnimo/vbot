@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import aclosing
 from datetime import datetime
@@ -77,7 +76,6 @@ from server.rpc.payloads import (
 
 JsonObject = dict[str, Any]
 _LOGGER = logging.getLogger("vbot.server.rpc.event_bridge")
-DEFAULT_BRIDGED_RUN_RETENTION_LIMIT = 1024
 # Bounds how long a Session activity change waits for the bridged Run events
 # that precede it; a stalled bridge never holds activity back for longer.
 SESSION_ACTIVITY_ORDER_TIMEOUT_SECONDS = 5.0
@@ -87,8 +85,11 @@ RUN_SOURCE_SESSION_FIELD = "source_session_id"
 
 
 def _bridge_run_to_event_bus(state: Any, run: Run) -> None:
-    if _run_was_already_bridged(state, state.run_event_bridge_run_ids, run.id):
+    # A retried input can resolve the same Run even after many other Runs
+    # started. Deduplicate as long as that Run exists, without retaining it.
+    if run.id in state.bridged_runs:
         return
+    state.bridged_runs[run.id] = run
     task = asyncio.create_task(
         _publish_run_events(
             state.event_bus,
@@ -131,26 +132,6 @@ def _on_run_event_bridge_done(task: asyncio.Task[None]) -> None:
         task.result()
     except Exception:
         _LOGGER.warning("Run event bridge failed", exc_info=True)
-
-
-def _run_was_already_bridged(
-    state: Any, bridged_run_ids: OrderedDict[str, None], run_id: str
-) -> bool:
-    retention_limit = getattr(
-        state,
-        "run_event_bridge_retention_limit",
-        DEFAULT_BRIDGED_RUN_RETENTION_LIMIT,
-    )
-    if not isinstance(retention_limit, int) or retention_limit < 1:
-        retention_limit = DEFAULT_BRIDGED_RUN_RETENTION_LIMIT
-
-    if run_id in bridged_run_ids:
-        bridged_run_ids.move_to_end(run_id)
-        return True
-    bridged_run_ids[run_id] = None
-    while len(bridged_run_ids) > retention_limit:
-        bridged_run_ids.popitem(last=False)
-    return False
 
 
 def _bridge_queued_item_to_event_bus(state: Any, item: QueuedRunItem) -> None:
@@ -287,7 +268,7 @@ def publish_session_activity_changed(
     their order. Without anything to wait for it is published at once.
     """
     payload = session_activity_payload(address, activity, finished)
-    publications: dict[SessionAddress, asyncio.Task[None]] | None = getattr(
+    publications: dict[SessionAddress, dict[asyncio.Task[None], None]] | None = getattr(
         state, "session_activity_publications", None
     )
     bridges = getattr(state, "run_event_bridges", None) or {}
@@ -296,7 +277,8 @@ def publish_session_activity_changed(
         for run, task in bridges.get(address, {}).values()
         if run.status != RunStatus.RUNNING and not task.done()
     ]
-    previous = publications.get(address) if publications is not None else None
+    pending = publications.get(address) if publications is not None else None
+    previous = next(reversed(pending)) if pending else None
     if previous is not None and previous.done():
         previous = None
     if publications is None or (previous is None and not finishing):
@@ -304,20 +286,24 @@ def publish_session_activity_changed(
         return
 
     async def publish_in_order() -> None:
-        if previous is not None:
-            await asyncio.wait({previous})
+        # Start each timeout immediately so a stalled bridge cannot cost
+        # another full timeout for every change waiting behind it.
         if finishing:
             await asyncio.wait(finishing, timeout=SESSION_ACTIVITY_ORDER_TIMEOUT_SECONDS)
+        if previous is not None:
+            await asyncio.wait({previous})
         state.event_bus.publish(SESSION_ACTIVITY_CHANGED_EVENT, payload)
 
     task = asyncio.create_task(
         publish_in_order(), name=f"session-activity-event:{address.agent_id}"
     )
-    publications[address] = task
+    # Keep the whole chain cancellable, even before a task takes its first step.
+    publications.setdefault(address, {})[task] = None
 
     def forget(done: asyncio.Task[None]) -> None:
-        if publications.get(address) is done:
-            publications.pop(address, None)
+        publications[address].pop(done)
+        if not publications[address]:
+            publications.pop(address)
         if not done.cancelled() and done.exception() is not None:
             _LOGGER.warning("Session activity event failed", exc_info=done.exception())
 

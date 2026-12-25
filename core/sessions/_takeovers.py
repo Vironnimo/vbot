@@ -140,6 +140,26 @@ def pending(connection: sqlite3.Connection) -> tuple[PendingSessionTakeover, ...
     return tuple(result)
 
 
+def pending_current_repair(
+    connection: sqlite3.Connection, agent_id: str, session_id: str, incarnation: str | None
+) -> bool:
+    """Match the original source only while its moved generation is live at the destination."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM session_takeovers AS t JOIN sessions AS s USING (session_key) "
+            "WHERE t.source_project_id = '' AND t.source_agent_id = ? AND t.source_session_id = ? "
+            "AND t.source_incarnation IS ? AND s.state = 'live' "
+            "AND s.project_id = t.target_project_id AND s.agent_id = t.target_agent_id "
+            "AND s.session_id = t.target_session_id "
+            "AND NOT EXISTS (SELECT 1 FROM sessions AS live WHERE live.state = 'live' "
+            "AND live.project_id = '' AND live.agent_id = t.source_agent_id "
+            "AND live.session_id = t.source_session_id) LIMIT 1",
+            (agent_id, session_id, incarnation),
+        ).fetchone()
+        is not None
+    )
+
+
 def complete(connection: sqlite3.Connection, operation_id: str) -> None:
     connection.execute("DELETE FROM session_takeovers WHERE operation_id = ?", (operation_id,))
 

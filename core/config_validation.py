@@ -24,6 +24,33 @@ from core.utils.file_status import exists_strict, is_link_status, stat_or_none
 DiagnosticSeverity = Literal["error", "warning"]
 JsonObject = dict[str, Any]
 JsonValidator = Callable[[Any], list["JsonDiagnostic"]]
+FORMAT_VERSION_FIELD = "format_version"
+
+
+def decode_json_document(text: str) -> Any:
+    """Decode JSON without letting a second root version hide the first.
+
+    Only the document root owns the version. Object hooks see nested objects
+    too, so check the identity of the decoded root before rejecting a duplicate.
+    """
+    # Keep the fast decoder for ordinary documents, especially large catalogs.
+    # Unicode escapes are the only other spelling of this ASCII key in JSON.
+    if text.count(FORMAT_VERSION_FIELD) < 2 and "\\u" not in text:
+        return json.loads(text)
+
+    ambiguous: JsonObject | None = None
+
+    def as_object(pairs: list[tuple[str, Any]]) -> JsonObject:
+        nonlocal ambiguous
+        fields = dict(pairs)
+        if len(fields) != len(pairs) and sum(key == FORMAT_VERSION_FIELD for key, _ in pairs) > 1:
+            ambiguous = fields
+        return fields
+
+    document = json.loads(text, object_pairs_hook=as_object)
+    if ambiguous is not None and ambiguous is document:
+        raise json.JSONDecodeError("Multiple top-level format_version fields", text, 0)
+    return document
 
 
 class ValidatedConfigFiles:
@@ -394,7 +421,7 @@ def _load_and_validate_json_file(
         )
 
     try:
-        data = json.loads(read_replaced_text(file_path, owner_only=owner_only))
+        data = decode_json_document(read_replaced_text(file_path, owner_only=owner_only))
     except UnicodeError:
         return _ValidatedDocument(
             report=JsonValidationReport(

@@ -464,7 +464,7 @@ def build_connection_html(
       }}
       function prefillConnectionTarget(host, port) {{
         document.getElementById("host").value = host;
-        document.getElementById("port").value = Number.isInteger(port) ? port : "";
+        document.getElementById("port").value = port ?? "";
       }}
       async function requestConnection(host, port) {{
         if (!bridgeReady("connect")) {{
@@ -555,7 +555,7 @@ def build_connection_html(
       }}
       function connectFromForm() {{
         var host = document.getElementById("host").value;
-        var port = parseInt(document.getElementById("port").value, 10);
+        var port = document.getElementById("port").value;
         requestConnection(host, port);
       }}
       function connectSaved(host, port) {{

@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -19,6 +20,7 @@ from core.settings import validate_settings_file
 from core.settings.paths import SettingsPathError, parse_patch_operations
 from core.storage import StorageError, StorageManager
 from core.storage import storage as storage_module
+from core.utils import atomic
 from tests.core.database.database_test_support import frozen_members
 
 
@@ -407,6 +409,11 @@ def test_settings_written_by_a_newer_vbot_are_not_used_or_overwritten(tmp_path: 
         pytest.param("[]", {}, id="non-object"),
         pytest.param("{", {}, id="invalid-json"),
         pytest.param(
+            '{"format_version":2,"format_version":1,"keep_awake":true}',
+            {},
+            id="ambiguous-version",
+        ),
+        pytest.param(
             '{"defaults": {"agent": {"permission_rules": {"read": "work_area"}}}',
             {"defaults": {"agent": {"permission_rules": "invalid"}}},
             id="invalid-json-with-permission-rules",
@@ -698,6 +705,33 @@ def test_a_settings_file_that_cannot_be_read_keeps_the_last_loaded_settings(
     storage.save_settings({"port": 8423})
     monkeypatch.setattr(io, "open", unreadable)
     assert storage.load_settings() == {"port": 8423}
+
+
+@pytest.mark.parametrize("after_publish", [False, True], ids=["replace", "directory-sync"])
+def test_failed_settings_save_retains_the_version_visible_on_disk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    after_publish: bool,
+) -> None:
+    storage = StorageManager(tmp_path)
+    storage.save_settings({"port": 8421, "future": True})
+
+    def fail(_source: Path, _target: Path) -> None:
+        deny_access(storage.settings_path)
+        raise OSError(errno.EIO, "controlled I/O error")
+
+    monkeypatch.setattr(
+        atomic, "_fsync_replace_directories" if after_publish else "replace_path", fail
+    )
+    with pytest.raises(StorageError) as failure:
+        storage.update_settings(lambda settings: settings.update({"port": 8422}))
+
+    assert isinstance(failure.value.__cause__, atomic.AtomicWriteSyncError) == after_publish
+    expected = {"port": 8422 if after_publish else 8421}
+    assert storage.load_settings() == expected
+    monkeypatch.undo()
+    assert _on_disk(storage) == {"format_version": 1, "future": True, **expected}
 
 
 def test_recently_written_settings_are_reread_even_with_an_identical_stamp(

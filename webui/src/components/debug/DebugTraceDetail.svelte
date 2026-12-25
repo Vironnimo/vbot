@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { isAndroidAccessor } from '$lib/clientIdentity.js';
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
@@ -24,6 +24,13 @@
     onRetry = () => {},
     onBack = () => {},
   } = $props();
+  // DebugView mounts a new panel for each selection. Focus it once, before
+  // the payload arrives, so the hidden list on narrow screens loses focus.
+  let panel;
+  onMount(() => {
+    if (trace) panel.focus({ preventScroll: true });
+  });
+
   let detailTab = $state('request');
   let tabs = $derived([
     { id: 'request', label: t('debug.request') },
@@ -105,7 +112,12 @@
   >
 {/snippet}
 
-<section class="debug-view__detail-panel" aria-label={t('debug.traceDetail')}>
+<section
+  class="debug-view__detail-panel"
+  aria-label={t('debug.traceDetail')}
+  tabindex="-1"
+  bind:this={panel}
+>
   <div class="detail-back" hidden={!trace && !loading && !error}>
     <Button variant="tertiary" onClick={onBack}
       >← {t('debug.backToTraces')}</Button

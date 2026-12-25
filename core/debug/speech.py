@@ -19,7 +19,7 @@ from typing import Any
 
 from core.debug._privacy import PRIVATE_FILE_MODE, debug_directory_exists, ensure_debug_directory
 from core.debug.redaction import redact_error
-from core.debug.store import _TRACE_THREAD, _capture_time, _temporary_json_stem
+from core.debug.store import _TRACE_THREAD, _capture_time, _metadata_object, _temporary_json_stem
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
 from core.utils.file_status import is_link_status, stat_or_none
@@ -156,19 +156,37 @@ class SpeechDebugStore:
         self._validate_id(recording_id)
         path = self._directory / f"{recording_id}.json"
         self._regular_file(path)
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_metadata_object)
+        return self._validate_metadata(data, recording_id)
+
+    @staticmethod
+    def _validate_metadata(data: object, recording_id: str) -> dict[str, Any]:
         if (
             not isinstance(data, dict)
-            or data.get("format_version") != 1
+            or type(data.get("format_version")) is not int
+            or data["format_version"] != 1
             or data.get("recording_id") != recording_id
             or not isinstance(data.get("media_type"), str)
             or _MEDIA_TYPE.fullmatch(data["media_type"]) is None
             or type(data.get("size_bytes")) is not int
             or data["size_bytes"] < 1
-            or not (data.get("text") is None or isinstance(data["text"], str))
-            or not (data.get("error") is None or isinstance(data["error"], dict))
+            or type(data.get("duration_ms")) is not int
+            or data["duration_ms"] < 0
+            or "text" not in data
+            or "error" not in data
         ):
             raise ValueError("Invalid speech debug metadata")
+        error = data["error"]
+        if error is None:
+            if not isinstance(data["text"], str):
+                raise ValueError("Missing speech debug transcript")
+        elif (
+            data["text"] is not None
+            or not isinstance(error, dict)
+            or not isinstance(error.get("type"), str)
+            or not isinstance(error.get("message"), str)
+        ):
+            raise ValueError("Invalid speech debug error")
         _capture_time(data)
         return data
 
@@ -222,7 +240,6 @@ class SpeechDebugStore:
         try:
             if not self._settings().get("enabled", False):
                 return
-            _capture_time(metadata)
             ensure_debug_directory(self._directory)
             self._check_directory()
             # Validate existing records before publishing or pruning anything.
@@ -238,16 +255,11 @@ class SpeechDebugStore:
                     continue
                 audio_created = True
                 break
-            atomic_write_text(
-                path,
-                json.dumps(
-                    without_lone_surrogates(
-                        {"format_version": 1, "recording_id": path.stem, **metadata}
-                    ),
-                    ensure_ascii=False,
-                ),
-                mode=PRIVATE_FILE_MODE,
+            data = without_lone_surrogates(
+                {"format_version": 1, "recording_id": path.stem, **metadata}
             )
+            self._validate_metadata(data, path.stem)
+            atomic_write_text(path, json.dumps(data, ensure_ascii=False), mode=PRIVATE_FILE_MODE)
             published = True
             self._prune()
         except Exception:

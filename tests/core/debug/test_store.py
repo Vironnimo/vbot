@@ -140,6 +140,11 @@ class TestSaveTrace:
             "invalid_entry",
             "invalid_timestamp",
             "impossible_date",
+            "missing_field",
+            "invalid_field",
+            "nonfinite_duration",
+            "duplicate_field",
+            "lone_surrogate",
             "duplicate_trace",
             "invalid_utf8",
         ],
@@ -152,13 +157,19 @@ class TestSaveTrace:
         store.save_trace(TRACE_ID_1, previous)
         index = store.get_data_dir() / "index.json"
         intact = index.read_bytes()
+        entry = json.loads(intact)[0]
         damaged = {
             "invalid_json": b"[",
             "decoder_limit": b"decoder-limit",
             "invalid_root": b"{}",
-            "invalid_entry": json.dumps([{"trace_id": "invalid"}]).encode(),
-            "invalid_timestamp": json.dumps([{"trace_id": TRACE_ID_1, "timestamp": None}]).encode(),
+            "invalid_entry": json.dumps([{**entry, "trace_id": "invalid"}]).encode(),
+            "invalid_timestamp": json.dumps([{**entry, "timestamp": None}]).encode(),
             "impossible_date": intact.replace(b"2025-01-01", b"2025-02-31"),
+            "missing_field": json.dumps([{k: v for k, v in entry.items() if k != "url"}]).encode(),
+            "invalid_field": json.dumps([{**entry, "model_id": {}}]).encode(),
+            "nonfinite_duration": json.dumps([{**entry, "duration_ms": float("nan")}]).encode(),
+            "duplicate_field": intact.replace(b"{", f'{{"trace_id":"{TRACE_ID_2}",'.encode(), 1),
+            "lone_surrogate": json.dumps([{**entry, "provider_id": "\udddd"}]).encode(),
             "duplicate_trace": json.dumps(json.loads(intact) * 2).encode(),
             "invalid_utf8": b"\xff",
         }.get(index_problem, intact)
@@ -168,7 +179,7 @@ class TestSaveTrace:
             deny_access(index)
         elif index_problem == "decoder_limit":
 
-            def exhausted(_file):
+            def exhausted(_file, **kwargs):
                 raise RecursionError()
 
             monkeypatch.setattr(store_module.json, "load", exhausted)
@@ -356,6 +367,19 @@ class TestGetTraces:
 
 
 class TestGetTrace:
+    def test_trace_id_must_match_its_file_on_write_and_read(self, tmp_path: Path) -> None:
+        store = DebugTraceStore(tmp_path, trace_limit=1)
+        trace = _make_trace_data(TRACE_ID_1, "2025-01-01T00:00:00Z")
+        store.save_trace(TRACE_ID_1, trace)
+        with pytest.raises(ValueError):
+            store.save_trace(TRACE_ID_2, trace)
+        assert store.get_trace(TRACE_ID_1) == trace
+
+        file = store.get_data_dir() / "traces" / f"{TRACE_ID_1}.json"
+        file.write_text(json.dumps({**trace, "trace_id": TRACE_ID_2}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            store.get_trace(TRACE_ID_1)
+
     def test_raises_file_not_found_for_unknown_id(self, tmp_path: Path) -> None:
         """Requesting a non-existent trace raises FileNotFoundError."""
         store = DebugTraceStore(tmp_path, trace_limit=10)

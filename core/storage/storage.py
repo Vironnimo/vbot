@@ -28,6 +28,7 @@ from core.json_documents import (
     JsonDocumentWriteError,
     check_json_document_writable,
     document_change,
+    render_json_document,
     strip_unknown_fields,
     write_json_document,
 )
@@ -86,6 +87,7 @@ from core.storage.layout import DataDirectoryLayout, initialize_data_directory
 from core.storage.prompt_blocks import PromptBlockStore
 from core.storage.prompt_fragments import PromptFragmentStore
 from core.storage.temp_files import TemporaryFileManager
+from core.utils.atomic import AtomicWriteSyncError
 from core.utils.config import build_environment_snapshot
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -910,21 +912,32 @@ class StorageManager:
                 raise StorageError(
                     f"Settings contain a value that cannot be serialized: {exc}"
                 ) from exc
+            except AtomicWriteSyncError as exc:
+                # The new entry is visible even if it is temporarily unreadable.
+                # Unknown fields merged by the writer do not enter the runtime view.
+                self._remember_saved_settings(
+                    render_json_document(settings, version=SETTINGS_FORMAT.version, sort_keys=True)
+                )
+                raise StorageError(
+                    f"Settings were saved to {self.settings_path}, but vBot could not confirm "
+                    f"that the change will survive a system crash: {exc}"
+                ) from exc
             except OSError as exc:
                 raise StorageError(f"Cannot write {self.settings_path}: {exc}") from exc
             else:
-                # Keep the bytes the writer actually committed, including its
-                # pruning and unknown-field merge, while other processes can
-                # temporarily deny access to the file just replaced.
-                try:
-                    usable, _ignored = decode_runtime_settings_json(committed, self.settings_path)
-                except SettingsValidationError:
-                    # A subsequent readable load can report any degraded file.
-                    pass
-                else:
-                    self._settings_last_loaded = _SettingsVersion(json.dumps(usable))
+                self._remember_saved_settings(committed)
             finally:
                 self._settings_revision += 1
+
+    def _remember_saved_settings(self, committed: str) -> None:
+        """Keep the published Settings available while the new file cannot be read."""
+        try:
+            usable, _ignored = decode_runtime_settings_json(committed, self.settings_path)
+        except SettingsValidationError:
+            # A subsequent readable load can report any degraded file.
+            self._settings_last_loaded = None
+        else:
+            self._settings_last_loaded = _SettingsVersion(json.dumps(usable))
 
     def copy_agent_prompt_fragments(self, agent_id: str, *, overwrite: bool = False) -> list[Path]:
         """Seed an Agent prompt scope from the currently effective default fragments."""

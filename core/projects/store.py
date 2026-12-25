@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import json
 import os
 import shutil
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -43,6 +42,7 @@ from core.config_validation import (
     JsonObject,
     JsonValidationReport,
     ValidatedConfigFiles,
+    decode_json_document,
     format_report_diagnostics,
 )
 from core.database import SnapshotBarrier
@@ -737,6 +737,7 @@ class ProjectStore:
                 project.project_id,
                 changes.get("display_name", project.display_name),
                 changes.get("cwd", project.cwd),
+                _stored_cwd="cwd" not in changes and "ssh_directory" not in changes,
                 ssh_directory=changes.get(
                     "ssh_directory", None if "cwd" in changes else project.ssh_directory
                 ),
@@ -898,12 +899,13 @@ class ProjectStore:
         """Validate the current Project and its edited overrides together.
 
         Carries every other field unchanged through ``build_project`` (the single
-        validation path), including cwd normalization as in :meth:`update`.
+        validation path), keeping the stored repository location verbatim.
         """
         rebuilt = build_project(
             project.project_id,
             project.display_name,
             project.cwd,
+            _stored_cwd=True,
             ssh_directory=project.ssh_directory,
             source_cache=self.ssh_sources,
             default_agent=project.default_agent,
@@ -968,7 +970,7 @@ class ProjectStore:
         """Read an archived Anchor directory without changing it; report why it cannot return."""
         path = source / _PROJECT_CONFIG_FILENAME
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = decode_json_document(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return ArchivedProjectPayload(None, "payload_missing")
         except OSError, ValueError, RecursionError:
@@ -1013,7 +1015,7 @@ class ProjectStore:
             source_config = source / _PROJECT_CONFIG_FILENAME
             try:
                 archived_document = source_config.read_bytes()
-                raw = json.loads(archived_document.decode("utf-8"))
+                raw = decode_json_document(archived_document.decode("utf-8"))
             except (OSError, ValueError, RecursionError) as error:
                 raise ProjectError(f"Project restore failed: {error}") from error
             project, converted = _read_restore_config(source_config, raw)
@@ -1060,7 +1062,7 @@ class ProjectStore:
             _validate_project_id(target_id)
             config = self._project_dir(target_id) / _PROJECT_CONFIG_FILENAME
             try:
-                raw = json.loads(config.read_text(encoding="utf-8"))
+                raw = decode_json_document(config.read_text(encoding="utf-8"))
             except (OSError, ValueError, RecursionError) as error:
                 raise ProjectError(f"Project restore failed: {error}") from error
             project, converted = _read_restore_config(config, raw)

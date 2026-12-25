@@ -1152,10 +1152,8 @@ class AgentStore:
         Call at explicit admission, never to infer the owner of existing work.
         """
         with self._change():
-            self._require_agent_path(agent_id)
-            identity = _delegation._stamp(self, agent_id)
-            assert identity is not None
-            return identity
+            agent = self._read_agent_config(self._require_agent_path(agent_id))
+            return _delegation.ensure_incarnation(self, agent).created_at
 
     def capture_delegation_bindings(self, tools: Mapping[str, Any]) -> dict[str, str | int]:
         """Bind a new temporary Agent's explicit Identity targets to their incarnations."""
@@ -1246,11 +1244,15 @@ class AgentStore:
         return {pointers[address] for address in live}
 
     def _repair_current_session(self, agent: Agent, *, removed: bool = False) -> Agent:
-        """A read racing archive cleanup makes the same selection as the archive."""
+        """Reads racing archive or Agent Takeover follow-up make the same selection."""
         sessions = self._session_manager()
         if not removed:
             removed = sessions.archive_ledger.pending_current_repair(
                 agent.id, agent.current_session_id
+            ) or sessions.pending_takeover_current_repair(
+                agent.id,
+                agent.current_session_id,
+                agent.created_at if agent.creation_time_persisted else None,
             )
         if not removed:
             # A failed startup recovery can leave Sessions and the Agent tree

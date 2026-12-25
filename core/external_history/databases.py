@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from core.external_history.errors import ExternalHistoryError
-from core.external_history.files import _lines, _opencode, _require_linear_openclaw
+from core.external_history.files import (
+    _lines,
+    _opencode,
+    _opencode_message_error,
+    _require_linear_openclaw,
+)
 from core.external_history.records import ExternalSession, conversation_entry, timestamp
 from core.utils.surrogates import replace_lone_surrogates
 
@@ -116,12 +121,12 @@ def list_database(source: str, path: Path, problems: list[str]) -> list[dict[str
         return [item for item in result.values() if item is not None]
 
 
-def _id_match(column: str) -> str:
+def _id_match(column: str, parameter: str = "id") -> str:
     # Look up text and integer keys using the source index, then check the
     # spelling from the listing so "01" cannot select a numeric 1.
     return (
-        f"{column} COLLATE BINARY IN (:id, CAST(:id AS INTEGER)) "
-        f"AND CAST({column} AS TEXT) COLLATE BINARY = :id"
+        f"{column} COLLATE BINARY IN (:{parameter}, CAST(:{parameter} AS INTEGER)) "
+        f"AND CAST({column} AS TEXT) COLLATE BINARY = :{parameter}"
     )
 
 
@@ -186,39 +191,12 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                 result.entries.append(conversation_entry(raw, fallback))
         elif source == "opencode":
             modern = table == "session_v2"
-            if info.get("fork_session_id"):
+            if info.get("fork_session_id") not in (None, ""):
                 raise ExternalHistoryError(
                     "This OpenCode Session inherits history from a fork. "
                     "Export it with OpenCode and import the complete JSON export."
                 )
-            message_table = "session_message" if modern else "message"
-            part_table = "session_part" if modern else "part"
-            order = "seq" if modern else "time_created, id"
-            messages = []
-            for row in db.execute(
-                f'SELECT {_columns(db, message_table)} FROM "{message_table}" '
-                f"WHERE {_id_match('session_id')} ORDER BY {order}",
-                {"id": session_id},
-            ):
-                data = json.loads(row["data"])
-                part_order = "ordinal" if modern else "id"
-                parts = [
-                    json.loads(part["data"])
-                    for part in db.execute(
-                        f'SELECT data FROM "{part_table}" '
-                        f"WHERE {_id_match('message_id')} ORDER BY {part_order}",
-                        {"id": row["id"]},
-                    )
-                ]
-                data.setdefault("id", row["id"])
-                data.setdefault("time", {"created": row["time_created"]})
-                if modern:
-                    data.setdefault("type", row["type"])
-                    if parts:
-                        data["content"] = parts
-                    messages.append(data)
-                else:
-                    messages.append({"info": data, "parts": parts})
+            messages = _opencode_messages(db, session_id, modern=modern)
             _opencode(result, {"info": info, "messages": messages})
         elif source == "openclaw":
             if "transcript_events" not in names:
@@ -229,20 +207,23 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
             records = []
             # The active path keeps original pre-Compaction entries, but excludes
             # abandoned branches. Never replace missing cold payloads with a summary.
-            query = f"SELECT {_columns(db, 'transcript_events', alias='event')} "
+            columns = _columns(db, "transcript_events", alias="event")
             has_active_path = "session_transcript_active_events" in names
             if has_active_path:
-                query += (
+                query = (
+                    f"SELECT active.active_position, {columns} "
                     "FROM session_transcript_active_events AS active "
                     "LEFT JOIN transcript_events AS event ON "
                     f"{_id_match('event.session_id')} AND active.event_seq = event.seq "
                     f"WHERE {_id_match('active.session_id')} ORDER BY active.active_position"
                 )
             else:
-                query += (
-                    "FROM transcript_events AS event "
+                query = (
+                    f"SELECT {columns} FROM transcript_events AS event "
                     f"WHERE {_id_match('event.session_id')} ORDER BY event.seq"
                 )
+            sequences: set[Any] = set()
+            last_position = None
             for row in db.execute(query, {"id": session_id}):
                 raw = dict(row)
                 payload = raw.get("event_json")
@@ -252,16 +233,20 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                     try:
                         payload = zstd.decompress(raw["event_zstd"]).decode("utf-8")
                     except zstd.ZstdError as exc:
-                        raise ExternalHistoryError(
-                            "Part of this OpenClaw transcript is damaged. "
-                            "Export the complete transcript with OpenClaw."
-                        ) from exc
+                        raise _damaged_openclaw() from exc
                 if payload is None:
                     raise ExternalHistoryError(
                         "Part of this OpenClaw transcript is unavailable. Export "
                         "the complete transcript with OpenClaw, then import that file. "
                         "Nothing was imported."
                     )
+                # The ordered path must identify exactly one event per position.
+                seq = raw["seq"]
+                position = row["active_position"] if has_active_path else seq
+                if seq is None or seq in sequences or position is None or position == last_position:
+                    raise _damaged_openclaw()
+                sequences.add(seq)
+                last_position = position
                 records.append(json.loads(payload))
             if not has_active_path:
                 _require_linear_openclaw(records)
@@ -272,6 +257,74 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
             )
         result.updated_at = result.entries[-1].timestamp
         return result
+
+
+def _damaged_openclaw() -> ExternalHistoryError:
+    return ExternalHistoryError(
+        "Part of this OpenClaw transcript is damaged. Export the complete transcript with OpenClaw."
+    )
+
+
+def _opencode_messages(
+    db: sqlite3.Connection, session_id: str, *, modern: bool
+) -> list[dict[str, Any]]:
+    message_table = "session_message" if modern else "message"
+    part_table = "session_part" if modern else "part"
+    order = "seq" if modern else "time_created, id"
+    part_order = "ordinal" if modern else "id"
+    scoped = db.execute(
+        "SELECT 1 FROM pragma_table_xinfo(?) WHERE name = 'session_id' COLLATE NOCASE",
+        (part_table,),
+    ).fetchone()
+    scope = f" AND (session_id IS NULL OR {_id_match('session_id', 'session')})" if scoped else ""
+    part_query = (
+        f'SELECT data, {"session_id" if scoped else "NULL"} AS owner FROM "{part_table}" '
+        f"WHERE {_id_match('message_id')}{scope} ORDER BY {part_order}"
+    )
+
+    messages: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in db.execute(
+        f'SELECT {_columns(db, message_table)} FROM "{message_table}" '
+        f"WHERE {_id_match('session_id')} ORDER BY {order}",
+        {"id": session_id},
+    ):
+        data = json.loads(row["data"])
+        message_id = row["id"]
+        if (
+            not isinstance(message_id, (str, int))
+            or message_id == ""
+            or str(message_id) in seen
+            or str(data.get("id", message_id)) != str(message_id)
+        ):
+            raise _opencode_message_error()
+        seen.add(str(message_id))
+        keys = {"id": str(message_id), "session": session_id}
+        parts = []
+        unscoped = False
+        for part in db.execute(part_query, keys):
+            if part["owner"] is None:
+                unscoped = True
+            parts.append(json.loads(part["data"]))
+        # A part without a Session key requires a globally unique Message id.
+        if (
+            unscoped
+            and db.execute(
+                f'SELECT 1 FROM "{message_table}" WHERE {_id_match("id")} LIMIT 1 OFFSET 1',
+                keys,
+            ).fetchone()
+        ):
+            raise _opencode_message_error()
+        data.setdefault("id", message_id)
+        data.setdefault("time", {"created": row["time_created"]})
+        if modern:
+            data.setdefault("type", row["type"])
+            if parts:
+                data["content"] = parts
+            messages.append(data)
+        else:
+            messages.append({"info": data, "parts": parts})
+    return messages
 
 
 def _hermes_block(value: Any) -> bool:
@@ -315,12 +368,11 @@ def _hermes_display_rows(db: sqlite3.Connection, info: dict[str, Any]) -> list[d
     if isinstance(config, str):
         config = json.loads(config)
     explicit_child = info.get("source") == "tool" or (
-        parent_id
-        and isinstance(config, dict)
+        isinstance(config, dict)
         and parent_id
         in [config.get(key) for key in ("_branched_from", "_delegate_from", "_reset_from")]
     )
-    if parent_id and not explicit_child:
+    if parent_id not in (None, "") and not explicit_child:
         parent = _session_row(db, "hermes", "sessions", str(parent_id))
         # Cross-segment compression also has copied tails, summary carriers and
         # withdrawal identities. A raw parent walk cannot reconstruct that display.

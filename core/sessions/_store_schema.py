@@ -142,6 +142,12 @@ def session_database_spec(
             Migration("sessions.0029_zstd_payloads", breaks_older=True),
             Migration("sessions.0030_external_search_index", breaks_older=True),
             Migration("sessions.0031_search_pending_keys", apply=reconcile_pending),
+            # Older readers expose self-delegated Sessions once the group is purged.
+            Migration(
+                "sessions.0032_temporary_session_origins",
+                breaks_older=True,
+                apply=_store_values.capture_temporary_origins,
+            ),
         ),
         connection_setup=register_session_text,
         snapshot_facts=_SNAPSHOT_FACTS,

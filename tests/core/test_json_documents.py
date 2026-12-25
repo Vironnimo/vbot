@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from core.config_validation import JsonDiagnostic, add_error
+from core.config_validation import JsonDiagnostic, add_error, decode_json_document
 from core.database import older_format_hint
 from core.database.config_backups import configuration_paths
 from core.json_documents import (
@@ -196,6 +196,13 @@ def test_validate_format_version_accepts_only_the_supported_version(
         assert all(fragment in diagnostics[0].message for fragment in fragments)
 
 
+def test_only_the_document_root_owns_the_format_version() -> None:
+    data = decode_json_document(
+        '{"format_version":1,"future":{"format_version":2,"format_version":3},"name":1,"name":2}'
+    )
+    assert data == {"format_version": 1, "future": {"format_version": 3}, "name": 2}
+
+
 @pytest.mark.parametrize(
     ("data", "path", "message"),
     [
@@ -323,6 +330,7 @@ def test_write_json_document_keeps_unmodeled_map_entries_of_drop_empty_maps(
     ("content", "unreadable"),
     [
         ("{not json", False),
+        (r'{"format_version":2,"format\u005fversion":1}', False),
         pytest.param("[" * 100_000 + "0" + "]" * 100_000, False, id="decoder-nesting-limit"),
         (json.dumps({"title": "missing version"}), False),
         (json.dumps({"format_version": 2, "title": "newer"}), False),

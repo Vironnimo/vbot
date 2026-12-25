@@ -18,7 +18,7 @@ from pathlib import Path
 from core.settings import is_valid_agent_id
 from core.storage.errors import StorageError
 from core.storage.prompt_reads import missing_prompt_file, read_prompt_text
-from core.utils.atomic import atomic_write_text
+from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import exists_strict
 
 PROMPT_FRAGMENT_NAMES = frozenset(
@@ -121,7 +121,7 @@ class PromptFragmentStore:
         for fragment_name in sorted(AGENT_PROMPT_FRAGMENT_NAMES):
             target_path = target_dir / fragment_name
             try:
-                preserve = not overwrite and exists_strict(target_path)
+                preserve = not overwrite and exists_strict(target_path, follow_symlinks=False)
             except OSError as exc:
                 raise StorageError(
                     f"Cannot inspect Agent prompt fragment {fragment_name}: {exc}"
@@ -131,8 +131,20 @@ class PromptFragmentStore:
 
             content = self.read_prompt_fragment(fragment_name)
             try:
-                atomic_write_text(target_path, content, data_dir=self._data_dir)
+                atomic_write_bytes(
+                    target_path,
+                    content.encode("utf-8"),
+                    data_dir=self._data_dir,
+                    replace_existing=overwrite,
+                )
             except OSError as exc:
+                if (
+                    not overwrite
+                    and isinstance(exc, FileExistsError)
+                    and exc.filename2 == str(target_path)
+                ):
+                    # Another writer published this Agent's copy during staging.
+                    continue
                 raise StorageError(
                     f"Cannot copy Agent prompt fragment {fragment_name}: {exc}"
                 ) from exc
@@ -153,9 +165,7 @@ class PromptFragmentStore:
         try:
             if missing_prompt_file(prompt_path):
                 return ""
-            return read_prompt_text(prompt_path)
-        except FileNotFoundError, NotADirectoryError:
-            return ""
+            return read_prompt_text(prompt_path) or ""
         except (OSError, UnicodeError) as exc:
             raise StorageError(f"Cannot read Agent prompt fragment {safe_name}: {exc}") from exc
 
@@ -170,12 +180,11 @@ class PromptFragmentStore:
         data_path = self.prompts_dir / safe_name
         resource_path = self.resource_prompts_dir / safe_name
         try:
-            try:
-                if missing_prompt_file(data_path):
-                    return _bundled_fragment(resource_path)
-                return read_prompt_text(data_path)
-            except FileNotFoundError, NotADirectoryError:
-                return _bundled_fragment(resource_path)
+            if not missing_prompt_file(data_path):
+                text = read_prompt_text(data_path)
+                if text is not None:
+                    return text
+            return _bundled_fragment(resource_path)
         except (OSError, UnicodeError) as exc:
             raise StorageError(f"Cannot read prompt fragment {safe_name}: {exc}") from exc
 

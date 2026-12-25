@@ -84,7 +84,7 @@ API 24's `set_page_badge` keeps attention counts in the current registry and emi
 
 ## Capability teardown
 
-Live disable removes the Extension's hook and interaction entries, unregisters its applied Commands and only Tools whose live handler identity matches the declaration, removes its now-unused namespaced Tool Family metadata, fires shutdown, and clears declarations. Full reload removes old Command registrations and uses identity-safe Tool and Tool Family removal before discarding the entire old registry. Collision-skipped capabilities must never be removed from their real owner.
+Live disable removes the Extension's hook and interaction entries, unregisters its applied Commands and Tools, removes its now-unused namespaced Tool Family metadata, fires shutdown, and clears declarations. Full reload also removes old registrations before discarding the registry. Both teardown and private Session grants match the exact Tool returned for each successful declaration. A skipped declaration can share a handler with the winning Tool without owning or granting it.
 
 ## Callback execution
 

@@ -226,6 +226,30 @@ def test_runtime_refresh_publishes_only_the_catalogs_this_installation_fetched(
     }
 
 
+@pytest.mark.parametrize("runtime", [False, True], ids=["system", "runtime"])
+def test_published_catalog_replaces_the_cached_view(tmp_path: Path, runtime: bool) -> None:
+    resources = tmp_path / "resources"
+    data = tmp_path / "data"
+    models = resources / "models"
+    models.mkdir(parents=True)
+    runtime_models = DataDirectoryLayout(data).models
+    (models / "p.json").write_text(_provider_payload("p", "m", "Old"), encoding="utf-8")
+    cached = ModelRegistry.load(resources, runtime_models_dir=runtime_models)
+    refresh = (
+        begin_runtime_model_database_refresh(resources, data)
+        if runtime
+        else begin_system_model_database_refresh(resources, provider_ids={"p"})
+    )
+    staged = refresh.resources_dir / "models" / "p.json"
+    staged.write_text(_provider_payload("p", "m", "Updated"), encoding="utf-8")
+    assert ModelRegistry.load(resources, runtime_models_dir=runtime_models) is cached
+
+    refresh.commit(providers=["p"])
+
+    loaded = ModelRegistry.load(resources, runtime_models_dir=runtime_models)
+    assert loaded.get("p", "m").name == "Updated"
+
+
 def test_runtime_refresh_stages_the_current_bundled_overrides(tmp_path: Path) -> None:
     resources_dir = tmp_path / "resources"
     system_models_dir = resources_dir / "models"

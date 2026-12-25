@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 
+from core.utils.file_status import exists_strict
+
 # Each synchronous assembly observes membership afresh. Combined with content
 # checks this also catches a new override, a rename, or deletion between builds.
 _directories: ContextVar[dict[Path, frozenset[str] | None] | None] = ContextVar(
@@ -47,11 +49,18 @@ _text_versions: OrderedDict[tuple[str, int, int, int, int, int], str] = OrderedD
 _text_lock = Lock()
 
 
-def read_prompt_text(path: Path) -> str:
-    """Cache the contents of an unchanged user copy that is still readable."""
+def read_prompt_text(path: Path) -> str | None:
+    """Read a user copy, returning None only when its directory entry is absent."""
     # The open handle enforces current read access and identifies the actual
     # file even if an editor replaces its path concurrently.
-    with path.open("r", encoding="utf-8") as handle:
+    try:
+        handle = path.open("r", encoding="utf-8")
+    except FileNotFoundError, NotADirectoryError:
+        if exists_strict(path, follow_symlinks=False):
+            # A dangling link still owns this name. Do not switch to defaults.
+            raise
+        return None
+    with handle:
         status = os.fstat(handle.fileno())
         if time.time_ns() - status.st_mtime_ns < 2_000_000_000:
             # A coarse timestamp can cover several recent same-size writes.

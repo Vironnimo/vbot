@@ -31,6 +31,7 @@ from core.extensions._service_exports import (
     local_name,
     qualified_name,
 )
+from core.settings import settings_values_equal
 from core.utils.json_schema import check_schema, validator_for_schema
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -165,7 +166,9 @@ class ExtensionServices:
 
     async def query(self, name: str, params: JsonObject | None = None) -> JsonObject:
         self._require_current()
-        result = await self._catalog.invoke("query", name, params, caller=self._owner)
+        result = await self._catalog.invoke(
+            "query", name, params, caller=self._owner, require_caller=self._require_current
+        )
         self._require_current()
         return result
 
@@ -173,7 +176,9 @@ class ExtensionServices:
         self._require_current()
         # An admitted mutation may disable its own Extension. Preserve its
         # definitive outcome instead of reporting failure after it committed.
-        return await self._catalog.invoke("execute", name, params, caller=self._owner)
+        return await self._catalog.invoke(
+            "execute", name, params, caller=self._owner, require_caller=self._require_current
+        )
 
     def subscribe(
         self,
@@ -326,9 +331,10 @@ class ExtensionServiceCatalog:
         params: JsonObject | None,
         *,
         caller: ExtensionRegistrationIdentity | None = None,
+        require_caller: Callable[[], None] | None = None,
     ) -> JsonObject:
         if isinstance(name, str) and name in self._exported_services:
-            return await self._invoke_export(kind, name, params, caller)
+            return await self._invoke_export(kind, name, params, caller, require_caller)
         if self._binding is None:
             raise ExtensionServiceError(
                 "service_unavailable", "Application services are unavailable"
@@ -416,6 +422,7 @@ class ExtensionServiceCatalog:
         name: str,
         params: JsonObject | None,
         caller: ExtensionRegistrationIdentity | None,
+        require_caller: Callable[[], None] | None,
     ) -> JsonObject:
         exported = self._exported_services[name]
         declaration = exported.declaration
@@ -425,6 +432,10 @@ class ExtensionServiceCatalog:
             if self._exported_services.get(name) is not exported:
                 raise ExtensionServiceError("service_unavailable", "Extension service replaced")
             if not declaration.with_caller:
+                # The caller may have retired while waiting for a worker even
+                # when this Service does not request its identity as an argument.
+                if require_caller is not None:
+                    require_caller()
                 return None
             if caller is None:
                 raise ExtensionServiceError(
@@ -634,7 +645,9 @@ class _Subscription:
             return
         previous = self.pending.get(resource)
         event = copy.deepcopy(event)
-        if previous is not None and previous.get("scope") != event.get("scope"):
+        if previous is not None and not settings_values_equal(
+            previous.get("scope"), event.get("scope")
+        ):
             event.pop("scope", None)
         self.pending[resource] = event
         if not self.scheduled:

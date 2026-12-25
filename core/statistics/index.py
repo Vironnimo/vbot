@@ -314,6 +314,8 @@ class StatisticsSessionSource(Protocol):
         self, addresses: Sequence[SessionAddress]
     ) -> dict[SessionAddress, tuple[str, int]]: ...
 
+    def running_run_records(self) -> dict[tuple[str, int], list[SessionRunRecord]]: ...
+
 
 @dataclass(frozen=True)
 class StatisticsScope:
@@ -705,6 +707,18 @@ def _reconcile(
                 changes.session(row.session_key, row.generation_id)
         else:
             changed.append((key, entry, version, row))
+    # Admission and in-progress file changes don't append history. A Run that
+    # settles between the listing and this read advances the history revision:
+    # retain its prior state until the next history delta includes its summary.
+    if current:
+        for (generation, revision), runs in _source(sessions.running_run_records).items():
+            address_key = generation_addresses.get(generation)
+            if (
+                address_key is not None
+                and address_key in current
+                and stored[address_key].history_revision == revision
+            ):
+                _refresh_running(connection, stored[address_key].session_key, runs, changes)
     stale = [row.session_key for key, row in stored.items() if key not in current] if prune else []
     if not changed and not stale:
         return current
@@ -830,7 +844,7 @@ def _refresh(
                 expected_generation_id=batch.cursor.generation_id,
             )
             runs = _source(session.run_records, batch.cursor.generation_id)
-            _append(connection, key, entry, row, batch, runs, tools, changes)
+            _append(connection, entry, row, batch, runs, tools, changes)
             return IndexedSession(row.session_key, batch.cursor.generation_id, entry.summary)
     batch = _source(session.load_since)
     if batch is None or batch.cursor.generation_id != version[0]:
@@ -888,7 +902,6 @@ def _replace(
 
 def _append(
     connection: sqlite3.Connection,
-    key: tuple[str, str, str],
     entry: _Listed,
     row: _StoredSession,
     batch: SessionReadBatch,
@@ -906,20 +919,7 @@ def _append(
             (session_key,),
         )
     }
-    current_kinds = {record.run_id: record.run_kind for record in runs}
-    stored_kinds = {run_id: str(values[2]) for run_id, values in stored.items()}
-    changes.run_origins(
-        connection,
-        session_key,
-        key,
-        (
-            run_id
-            for run_id in current_kinds.keys() | stored_kinds.keys()
-            if current_kinds.get(run_id) != stored_kinds.get(run_id)
-        ),
-        row.next_seq,
-    )
-    changed_runs = _write_run_records(connection, session_key, runs, stored)
+    _write_run_records(connection, session_key, runs, stored, changes)
     tool_runs, tool_min, tool_max = project_tool_invocations(
         connection, session_key, tools, changes
     )
@@ -937,11 +937,30 @@ def _append(
         return
     changes.session_runs(
         session_key,
-        {str(record[5]) for record in rows.records if record[5]} | changed_runs | tool_runs,
+        {str(record[5]) for record in rows.records if record[5]} | tool_runs,
     )
     if rows.records:
         # A validated own-audit tail cannot change an earlier contribution.
         changes.appends[session_key] = int(rows.records[0][1])
+
+
+def _refresh_running(
+    connection: sqlite3.Connection,
+    session_key: int,
+    runs: Sequence[SessionRunRecord],
+    changes: RollupChanges,
+) -> None:
+    """Compare only the still-running Runs, leaving all other records untouched."""
+    stored = {}
+    for run in runs:
+        row = connection.execute(
+            f"SELECT {_RUN_RECORD_COLUMNS} FROM stat_run_records "
+            "WHERE session_key = ? AND run_id = ?",
+            (session_key, run.run_id),
+        ).fetchone()
+        if row is not None:
+            stored[run.run_id] = tuple(row)
+    _write_run_records(connection, session_key, runs, stored, changes)
 
 
 def _write_run_records(
@@ -949,8 +968,9 @@ def _write_run_records(
     session_key: int,
     runs: Sequence[SessionRunRecord],
     stored: Mapping[str, tuple[Any, ...]],
-) -> set[str]:
-    """Store the Session's Run records over ``stored``; return the changed Run ids."""
+    changes: RollupChanges | None = None,
+) -> None:
+    """Replace the selected Run records, tracking deltas outside whole Session rebuilds."""
     current = {
         record.run_id: (
             session_key,
@@ -970,6 +990,20 @@ def _write_run_records(
     }
     removed = [run_id for run_id in stored if run_id not in current]
     written = [values for run_id, values in current.items() if stored.get(run_id) != values]
+    if changes is not None and (removed or written):
+        changed = {*removed, *(str(values[1]) for values in written)}
+        changes.session_runs(session_key, changed)
+        changes.run_origins(
+            connection,
+            session_key,
+            (
+                run_id
+                for run_id in changed
+                if run_id not in stored
+                or run_id not in current
+                or stored[run_id][2] != current[run_id][2]
+            ),
+        )
     if removed:
         connection.executemany(
             "DELETE FROM stat_run_records WHERE session_key = ? AND run_id = ?",
@@ -981,7 +1015,6 @@ def _write_run_records(
             f"VALUES ({', '.join('?' for _column in _RUN_RECORD_COLUMNS.split(','))})",
             written,
         )
-    return {*removed, *(str(values[1]) for values in written)}
 
 
 def _bound(pick: Callable[[int, int], int], stored: int | None, added: int | None) -> int | None:

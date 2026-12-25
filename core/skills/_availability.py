@@ -189,15 +189,23 @@ def _evaluate_group(group: RequirementGroup, children: Sequence[_Evaluation]) ->
 
 
 def _render(reason: _Reason) -> str:
-    """Expand shared dependency evidence only for a caller requesting diagnostics."""
+    """Explain each shared dependency once per diagnostic, retaining every edge."""
     output = StringIO()
     pending = [reason]
+    expanded: set[int] = set()
     while pending:
         part = pending.pop()
         if isinstance(part, str):
             output.write(part)
         else:
-            output.write(f"skill '{part.name}' is unavailable: ")
+            output.write(f"skill '{part.name}' is unavailable")
+            # Reused results share the exact evidence tuple. Cycle evidence
+            # varies by active path and is never reused. The root retains all
+            # tuples through this walk, so their identities remain distinct.
+            if id(part.reasons) in expanded:
+                continue
+            expanded.add(id(part.reasons))
+            output.write(": ")
             for index, child in enumerate(reversed(part.reasons)):
                 if index:
                     pending.append("; ")

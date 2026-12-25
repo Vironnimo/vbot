@@ -1007,16 +1007,22 @@ def test_connecting_returns_the_prepared_result_for_javascript_navigation(
 
 @pytest.mark.parametrize(
     ("port", "probed_port"),
-    [("9000", 9000), (" 9000 ", 9000), (True, 1), (9000, 9000), ("not-a-port", None)],
+    [
+        ("9000", 9000),
+        (" 9000 ", 9000),
+        (9000, 9000),
+        (True, None),
+        ("443.9", None),
+        ("not-a-port", None),
+    ],
 )
-def test_ports_are_coerced_where_possible(
+def test_only_integers_and_integer_text_reach_the_server_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: Any, probed_port: int | None
 ) -> None:
     bridge, probed, _ = _server_bridge(tmp_path, monkeypatch)
 
     result = bridge.selectServer("pi.lan", port)
 
-    # Non-numeric input reaches the controller, which rejects it with a clear message.
     if probed_port is None:
         assert probed == []
         assert result["status"] == "invalid_target"
@@ -1086,7 +1092,7 @@ def test_only_the_connection_screen_connects_pairs_and_forgets_a_sign_in() -> No
             refused()
     assert connection.calls == [
         ("prepare_connect", server, None, True),
-        ("start_pairing", server, 443, "Work laptop"),
+        ("start_pairing", server, "443", "Work laptop"),
         ("prepare_connect", server, None, False),
         ("cancel_pairing",),
         ("forget_sign_in", server, None),

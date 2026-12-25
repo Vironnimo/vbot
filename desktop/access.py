@@ -488,7 +488,7 @@ class ServerAccess:
         status = payload.get("status")
         if status == "pending":
             return None
-        if status in {"denied", "expired"}:
+        if status in ("denied", "expired"):
             return PairingOutcome(status)
         if status != "approved":
             return PairingOutcome("failed", ERROR_SIGN_IN_FAILED)
@@ -724,7 +724,7 @@ def _seconds(value: Any) -> float | None:
         return None
     try:
         seconds = float(value)
-    except TypeError, ValueError:
+    except TypeError, ValueError, OverflowError:
         return None
     return seconds if 0 < seconds < float("inf") else None
 

@@ -548,22 +548,26 @@ async def test_move_during_first_child_lookup_discards_the_old_parent(
     assert world.activity.state(moved).waiting_for == WaitingFor(subagents=1)
 
 
+@pytest.mark.parametrize("redirect_grandchild", [False, True])
 async def test_slow_child_discovery_does_not_end_the_parents_span(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, redirect_grandchild: bool
 ) -> None:
     parent_run = await world.start(PARENT)
     world.subagents.link(CHILD, PARENT, "parent")
+    if redirect_grandchild:
+        world.subagents.link(GRANDCHILD, CHILD, "parent")
+    worker = GRANDCHILD if redirect_grandchild else CHILD
     entered, release = asyncio.Event(), asyncio.Event()
     parent_link = world.subagents.parent_link
 
     async def slow_first_read(address: SessionAddress) -> SubAgentLink | None:
-        if address == CHILD and not entered.is_set():
+        if address == worker and not entered.is_set():
             entered.set()
             await release.wait()
         return await parent_link(address)
 
     monkeypatch.setattr(world.subagents, "parent_link", slow_first_read)
-    child_run = await world.start(CHILD)
+    child_run = await world.start(worker)
     await entered.wait()
     await world.finish(parent_run)
     await world.clock.settle()
@@ -571,8 +575,16 @@ async def test_slow_child_discovery_does_not_end_the_parents_span(
         "waiting", START, WaitingFor(subagents=1)
     )
 
+    if redirect_grandchild:
+        # The intermediate child stays idle, so it never publishes a transition.
+        world.subagents.link(GRANDCHILD, CHILD, "user")
+        world.subagents.forwarding_changed(GRANDCHILD)
     release.set()
-    await world.finish(child_run)
+    if redirect_grandchild:
+        await _turns()
+        assert world.states(CHILD) == []
+    else:
+        await world.finish(child_run)
     await world.clock.settle()
     await world.clock.settle()
     assert world.states(PARENT) == ["working", "waiting", "idle"]

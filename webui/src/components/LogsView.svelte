@@ -428,11 +428,11 @@
   }
 
   // Mounts more of the loaded entries, or reads the page before them.
-  async function showOlderEntries() {
-    if (revealOlderLogEntries(viewState)) {
-      return;
-    }
+  function showOlderEntries() {
+    if (!revealOlderLogEntries(viewState)) void loadOlderEntries();
+  }
 
+  async function loadOlderEntries() {
     const request = startOlderLogEntriesLoad(viewState);
     if (!request) {
       return;
@@ -541,7 +541,7 @@
   {#if viewState.olderError}
     <Banner variant="error" aria-live="polite">
       <span>{viewState.olderError}</span>
-      <Button variant="secondary" onClick={showOlderEntries}>
+      <Button variant="secondary" onClick={loadOlderEntries}>
         {t('common.retry')}
       </Button>
     </Banner>

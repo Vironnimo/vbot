@@ -118,7 +118,8 @@ describe('DebugView', () => {
   it('loads traces only while active and enabled and can clear stored traces while disabled', async () => {
     debugStatusMock.mockResolvedValue({
       enabled: false,
-      trace_count: 2,
+      // An unreadable index leaves no listed traces but may still own files.
+      trace_count: 0,
       trace_limit: 50,
     });
     const props = reactiveProps({
@@ -133,7 +134,10 @@ describe('DebugView', () => {
     await waitForCondition(() => debugStatusMock.mock.calls.length === 1);
     expect(debugTraceListMock).not.toHaveBeenCalled();
     expect(document.querySelector('.debug-probe-disclosure').hidden).toBe(true);
-    await waitForCondition(() => !storageButton(t('debug.clearAll')).disabled);
+    await waitForCondition(() =>
+      document.querySelector('.count-anchor').textContent.includes('0 / 50'),
+    );
+    expect(storageButton(t('debug.clearAll')).disabled).toBe(false);
     clearAllTraces();
     await waitForCondition(() => debugTraceClearMock.mock.calls.length === 1);
     await waitForCondition(() => debugStatusMock.mock.calls.length === 2);
@@ -604,14 +608,20 @@ describe('DebugView', () => {
           document.querySelector('.detail-header h3')?.textContent ===
           'gpt-5.2',
       );
+      const row = document.querySelector('[data-trace-id="trace-b"] button');
+      row.focus();
       clickTraceRow('trace-b');
       expect(navigation.place).toEqual(['trace-b']);
       await waitForCondition(() => getSelectedTraceId() === 'trace-b');
+      expect(document.activeElement).toBe(
+        document.querySelector('.debug-view__detail-panel'),
+      );
 
       document.querySelector('.detail-back button').click();
       flushSync();
       expect(navigation.place).toEqual([]);
       expect(getSelectedTraceId()).toBeNull();
+      await waitForCondition(() => document.activeElement === row);
     },
   );
 

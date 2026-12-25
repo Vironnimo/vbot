@@ -35,16 +35,16 @@
     void debugTracesRefreshToken;
     void limit;
     void retry;
-    const capture = enabled;
-    if (!active || clearing) return;
-    const token = ++request;
-    if (!capture) {
+    if (!enabled) {
       recordings = [];
+      opened = [];
       unreadable = 0;
       error = '';
       loading = false;
       return;
     }
+    if (!active || clearing) return;
+    const token = ++request;
     const controller = new AbortController();
     untrack(() => {
       loading = true;

@@ -201,6 +201,7 @@ def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
         ("wrong key", "a different key was found"),
         ("foreign protection", "is not available on this system"),
         ("damaged document", "secrets.json failed to load"),
+        ("duplicate version", "secrets.json failed to load"),
         ("invalid entry name", "oauth--private_account?"),
         ("invalid key id", "secrets.json failed to load"),
         ("missing encryption backend", "cryptography library"),
@@ -242,6 +243,8 @@ def test_a_store_that_cannot_be_opened_is_never_written(
             raise ImportError
 
         monkeypatch.setattr("core.secrets.store.encryption_backend", unavailable_backend)
+    elif problem == "duplicate version":
+        store.path.write_text('{"format_version":99,' + json.dumps(document)[1:], encoding="utf-8")
     elif problem == "invalid key id":
         document["key"]["id"] = "\ud800"
         store.path.write_text(json.dumps(document), encoding="utf-8")

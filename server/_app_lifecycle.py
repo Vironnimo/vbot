@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
+from weakref import WeakValueDictionary
 
 from core.runs import ChatRunManager
 from core.sessions import SessionAddress
@@ -109,7 +109,7 @@ def _initialize_app_state(
     )
     app.state.client_registry = ClientRegistry()
     app.state.file_delivery = file_delivery
-    app.state.run_event_bridge_run_ids = OrderedDict()
+    app.state.bridged_runs = WeakValueDictionary()
     # Bridges still publishing, per Session: activity changes wait for them.
     app.state.run_event_bridges = {}
     app.state.session_activity_publications = {}
@@ -273,8 +273,9 @@ def _unregister_session_activity_bridge(state: Any) -> None:
     if unsubscribe is not None:
         unsubscribe()
     state.session_activity_bridge_unsubscribe = None
-    for task in getattr(state, "session_activity_publications", {}).values():
-        task.cancel()
+    for pending in getattr(state, "session_activity_publications", {}).values():
+        for task in pending:
+            task.cancel()
 
 
 def _register_session_title_bridge(state: Any) -> Any:

@@ -292,13 +292,15 @@ class _RepositoryReader:
         # an offline or missing repository cannot become a clean, empty Project.
         if not stat.S_ISDIR(self.files.stat(self.directory.path).mode):
             raise NotADirectoryError(self.directory.path)
+        # The first request for a path decides whether to walk it. A file
+        # selection that names a Skill folder must not suppress that tree.
+        for folder in folders:
+            self._copy(folder, tree=True)
         for source in SOURCE_DEFINITIONS:
             for name in source.paths:
                 self._copy(name, tree="." not in PurePosixPath(name).name)
         for name in (*MAIN_INSTRUCTION_FILES, *CLAUDE_SETTINGS_FILES, *names):
             self._copy(name, tree=False)
-        for folder in folders:
-            self._copy(folder, tree=True)
         assert self.stage is not None
         references = tuple(
             _referenced_files(self.stage, windows_target=self.directory.platform == "windows")
@@ -419,7 +421,7 @@ def _rule_sources_changed(
 
 def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[tuple[str, str]]:
     """Copy repository-relative definitions the two configuration formats reference."""
-    from core.projects.sources._reading import json_object
+    from core.projects.sources._reading import json_object, read_text
     from core.projects.sources.opencode import CONFIG_FILES
 
     for name in (".codex/config.toml", *CONFIG_FILES):
@@ -428,12 +430,13 @@ def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[tuple[st
             continue
         try:
             if name.endswith(".toml"):
-                with path.open("rb") as stream:
-                    roles = tomllib.load(stream).get("agents")
+                roles = tomllib.loads(read_text(path)).get("agents")
                 if not isinstance(roles, dict):
                     continue
                 references = [
-                    role.get("config_file") for role in roles.values() if isinstance(role, dict)
+                    value.strip()
+                    for role in roles.values()
+                    if isinstance(role, dict) and isinstance(value := role.get("config_file"), str)
                 ]
             else:
                 agents = json_object(path).get("agent")
@@ -443,15 +446,15 @@ def _referenced_files(stage: Path, *, windows_target: bool) -> Iterator[tuple[st
                     prompt[6:-1]
                     for agent in agents.values()
                     if isinstance(agent, dict)
-                    and isinstance(prompt := agent.get("prompt"), str)
-                    and prompt.startswith("{file:")
+                    and isinstance(value := agent.get("prompt"), str)
+                    and (prompt := value.strip()).startswith("{file:")
                     and prompt.endswith("}")
                 ]
         except ValueError, RecursionError:
             # The format's adapter owns invalid-definition findings.
             continue
         for reference in references:
-            if isinstance(reference, str) and reference:
+            if reference:
                 try:
                     # References have their own adapters and findings. A malformed
                     # optional definition cannot veto the rest of the Project.

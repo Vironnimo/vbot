@@ -80,7 +80,22 @@ it('gates reads on Debug and lazily releases playback on hiding, pruning and dis
   props.active = false;
   await settle();
   expect(document.querySelector('audio')).toBeNull();
+  // The hidden panel remains mounted and searchable. Disabling Debug must
+  // remove its transcript and retire the old disclosure's audio selection.
+  props.settings.debug.enabled = false;
+  await settle();
+  expect(document.body.textContent).not.toContain('Licht an.');
   props.active = true;
+  props.settings.debug.enabled = true;
+  await settle();
+  expect(document.querySelector('details').open).toBe(false);
+  expect(document.querySelector('audio')).toBeNull();
+
+  document.querySelector('summary').click();
+  document.querySelector('details').dispatchEvent(new Event('toggle'));
+  await settle();
+  expect(document.querySelector('audio')).not.toBeNull();
+  props.debugTracesRefreshToken = 1;
   api.debugSpeechList.mockResolvedValue({ recordings: [] });
   await settle();
   expect(document.querySelector('details')).toBeNull();

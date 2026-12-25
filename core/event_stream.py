@@ -197,6 +197,12 @@ class ReplayEventStream[EventT]:
 
             if not live:
                 return
+            # Only an oversized publish can empty a previously nonempty window.
+            # It arrived during replay, before live registration, and left no
+            # next sequence for the catch-up gap check to inspect.
+            if head_yielded and not self._events:
+                self._report_lagged()
+                return
 
             subscriber = _Subscriber(
                 queue=asyncio.Queue(maxsize=self._subscriber_queue_limit), include=include

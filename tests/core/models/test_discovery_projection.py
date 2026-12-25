@@ -374,7 +374,8 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
     result = await refresh_models(config, API_KEY, resources_dir, models_dev_catalog=catalog)
 
     assert result["model_count"] == 2
-    assert set(read_models_file(resources_dir, "opencode-go.json")["models"]) == {
+    previous = read_models_file(resources_dir, "opencode-go.json")
+    assert set(previous["models"]) == {
         "deepseek/deepseek-r1",
         "future-chat",
     }
@@ -386,9 +387,21 @@ async def test_opencode_go_projects_its_catalog_without_excluded_models(tmp_path
 
     # When the gateway's upstream catalog is down, identity still confirms
     # availability. A stale mirror cannot replace the Model's native wire.
-    route.mock(return_value=httpx.Response(200, json={"data": [{"id": "future-chat"}]}))
+    # The prior record may omit the default modalities implied by vision.
+    sparse = previous["models"][model.model_id]["capabilities"]
+    sparse.pop("input_modalities")
+    sparse.pop("output_modalities")
+    (resources_dir / "models" / "opencode-go.json").write_text(
+        json.dumps(previous), encoding="utf-8"
+    )
+    route.mock(
+        return_value=httpx.Response(
+            200, json={"data": [{"id": "future-chat"}, {"id": model.model_id}]}
+        )
+    )
     await refresh_models(config, API_KEY, resources_dir, models_dev_catalog=catalog)
     registry = ModelRegistry.load(resources_dir)
+    assert registry.get("opencode-go", model.model_id) == model
     future = registry.get("opencode-go", "future-chat")
     assert future.name == "Future Chat"
     assert "zdr" not in future.metadata["opencode_go"]

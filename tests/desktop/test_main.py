@@ -768,6 +768,17 @@ def test_launch_restores_and_persists_the_window_size(tmp_path: Path, state: str
     assert (kwargs["width"], kwargs["height"]) == (1500, 920)
 
 
+def test_a_rejected_launch_address_keeps_credentials_out_of_desktop_logs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    address = "https://name:private-password@vbot.example.com"
+    with caplog.at_level("INFO", logger="vbot.desktop"):
+        webview = _launch(tmp_path, ["--host", address], probe=desktop_probe.probe_target)
+
+    assert 'role="alert"' in webview.window.loaded_html[-1]
+    assert "private-password" not in caplog.text
+
+
 def test_launch_connects_the_created_window_to_the_saved_server_once_shown(
     tmp_path: Path,
 ) -> None:

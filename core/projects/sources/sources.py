@@ -223,6 +223,7 @@ def read_profile(
                 and definition is not None
                 and definition.kind == "agents"
                 and definition.ecosystem == selected.source
+                and not definition.has_linked_parent(root)
                 and selection.includes(root, selected.source_path)
             ):
                 agent = adapters[selected.source].read(root, selected)
@@ -240,6 +241,8 @@ def read_profile(
         if not selection.enabled or definition is None or definition.kind != "agents":
             continue
         try:
+            if definition.has_linked_parent(root):
+                continue
             agents = adapters[definition.ecosystem].scan(root)
         except OSError, SourceError:
             # As in Team discovery, one unavailable Source cannot hide an

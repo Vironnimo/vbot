@@ -18,6 +18,7 @@ from core.sessions import (
     SessionAddress,
 )
 from core.settings.agent_defaults import INVALID_PERMISSION_RULES
+from tests.directory_links import link_directory
 
 from .resolver_test_support import (
     AgentResolutionError,
@@ -326,7 +327,9 @@ def test_single_agent_config_is_read_fresh_per_resolve(
     assert reads and set(reads) == {path}
 
 
-@pytest.mark.parametrize("change", ["delete", "rename", "linked-file", "linked-directory"])
+@pytest.mark.parametrize(
+    "change", ["delete", "rename", "linked-file", "linked-directory", "linked-parent"]
+)
 def test_cached_member_whose_source_vanished_is_not_found(
     agents: AgentStore, projects: ProjectStore, repo: Path, change: str
 ) -> None:
@@ -339,19 +342,21 @@ def test_cached_member_whose_source_vanished_is_not_found(
         path.unlink()
     elif change == "rename":
         path.rename(path.with_name("renamed.md"))
-    else:
-        target = repo / "linked-definition"
-        original = path if change == "linked-file" else path.parent
-        original.rename(target)
+    elif change == "linked-file":
+        target = path.rename(repo / "linked-definition")
         try:
-            original.symlink_to(target, target_is_directory=change == "linked-directory")
+            path.symlink_to(target)
         except OSError, NotImplementedError:
             pytest.skip("symlink creation not permitted on this host")
+    else:
+        original = path.parent if change == "linked-directory" else path.parent.parent
+        target = original.rename(repo.parent / "linked-directory")
+        link_directory(original, target)
 
-    # A linked source root reports a source error; a linked file is excluded.
-    error = AgentResolutionError if change == "linked-directory" else ResolutionAgentNotFoundError
-    with pytest.raises(error):
+    with pytest.raises(ResolutionAgentNotFoundError):
         resolver.resolve_agent(project.project_id, "builder")
+    team = resolver.scan_project_report(project).team
+    assert [member.agent_id for member in team] == (["renamed"] if change == "rename" else [])
 
 
 def test_selected_definition_priority_changes_on_rescan_or_source_mutation(

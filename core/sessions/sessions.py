@@ -48,6 +48,7 @@ from core.sessions._types import (
     SessionProjectGrouping,
     SessionReadBatch,
     SessionReadCursor,
+    SessionRunRecord,
     SessionSearchOrder,
     SessionSearchResult,
     SessionWorkingProject,
@@ -279,6 +280,12 @@ class ChatSessionManager:
             finalize_metadata=finalize_metadata,
             expected_generation_id=expected_generation_id,
         )
+
+    def pending_takeover_current_repair(
+        self, agent_id: str, session_id: str, incarnation: str | None
+    ) -> bool:
+        """Whether this Agent lost its selected chat to a still-pending Agent Takeover."""
+        return self._store.pending_takeover_current_repair(agent_id, session_id, incarnation)
 
     async def pending_takeovers(self) -> tuple[PendingSessionTakeover, ...]:
         return await self._store.run_async(self._store.pending_takeovers)
@@ -1290,6 +1297,10 @@ class ChatSessionManager:
         return await self._store.run_async(
             lambda: self.temporary_group_titles(owner_name=owner_name, group_ids=group_ids)
         )
+
+    def running_run_records(self) -> dict[tuple[str, int], builtins.list[SessionRunRecord]]:
+        """Return each live Session's own running Runs by generation and history revision."""
+        return self._store.running_run_records()
 
     def list_statistics_sessions(
         self, *, include_skills: bool = False

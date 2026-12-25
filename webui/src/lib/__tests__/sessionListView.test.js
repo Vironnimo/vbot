@@ -94,12 +94,13 @@ describe('sessionListView helpers', () => {
       { id: 'active', last_active_at: '2026-05-15T11:00:00+00:00' },
       {
         id: 'older-pin',
-        pinned_at: '2026-05-01T00:00:00+00:00',
+        pinned_at: '2026-05-01T00:00:00.123001Z',
         last_active_at: '2026-05-16T00:00:00+00:00',
       },
       {
         id: 'newer-pin',
-        pinned_at: '2026-05-02T00:00:00+00:00',
+        agent_address: 'beta@demo',
+        pinned_at: '2026-05-01T00:00:00.123002Z',
         last_active_at: '2026-01-01T00:00:00+00:00',
       },
     ]);
@@ -108,10 +109,16 @@ describe('sessionListView helpers', () => {
     expect(
       rows(
         appendSessionList(first, [
+          {
+            id: 'another-pin',
+            agent_address: 'alpha@work',
+            pinned_at: '2026-05-01T00:00:00.123002Z',
+            last_active_at: '2026-05-16T00:00:00+00:00',
+          },
           { id: 'old', last_active_at: '2026-05-14T00:00:00+00:00' },
         ]),
       ),
-    ).toEqual(['newer-pin', 'older-pin', 'active', 'old']);
+    ).toEqual(['newer-pin', 'another-pin', 'older-pin', 'active', 'old']);
   });
 
   it('normalizes session lists, sorts by last activity, and preserves selected session', () => {

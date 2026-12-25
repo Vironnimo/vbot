@@ -190,8 +190,9 @@ def _parse_manifest(
 ) -> SnapshotManifest:
     if not isinstance(payload, dict) or not set(payload) >= _MANIFEST_KEYS:
         raise DatabaseCorruptError("snapshot manifest has an unexpected shape")
-    if payload["manifest_version"] != MANIFEST_VERSION or isinstance(
-        payload["manifest_version"], bool
+    if (
+        not _is_count(payload["manifest_version"])
+        or payload["manifest_version"] != MANIFEST_VERSION
     ):
         raise DatabaseCorruptError("snapshot manifest version is unsupported")
     snapshot_id = payload["snapshot_id"]

@@ -45,13 +45,13 @@ start and through ``vbot data-store convert``, never in normal startup
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from core.config_validation import decode_json_document
 from core.json_documents import (
     DURABLE_DOCUMENTS,
     FORMAT_VERSION_FIELD,
@@ -157,7 +157,12 @@ def _bounded_override(override: Any, ceiling: list[str]) -> Any:
     if mode == "all":
         # A selection may not name a Tool it also denies.
         denied = policy.get("denied")
-        denied_names = set(denied) if isinstance(denied, list) else set()
+        # Leave malformed entries in the stored policy for doctor config.
+        denied_names = (
+            {name for name in denied if isinstance(name, str)}
+            if isinstance(denied, list)
+            else set()
+        )
         allowed = [name for name in ceiling if name not in denied_names]
         bounded = {**policy, "mode": "selected", "allowed": allowed}
     elif mode == "selected" and isinstance(policy.get("allowed"), list):
@@ -168,6 +173,11 @@ def _bounded_override(override: Any, ceiling: list[str]) -> Any:
     else:
         return override
     return {**override, "tool_access": bounded}
+
+
+def _instruction_source(entry: Any) -> bool:
+    source_id = entry.get("id") if isinstance(entry, dict) else None
+    return isinstance(source_id, str) and source_id in _INSTRUCTION_SOURCES
 
 
 def _version_2(data: dict[str, Any]) -> dict[str, Any]:
@@ -182,14 +192,10 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
     entries = [
         entry
         for entry in (sources if isinstance(sources, list) else [])
-        if isinstance(entry, dict) and entry.get("id") in _INSTRUCTION_SOURCES
+        if _instruction_source(entry)
     ]
     if entries and isinstance(sources, list):
-        result["sources"] = [
-            entry
-            for entry in sources
-            if not (isinstance(entry, dict) and entry.get("id") in _INSTRUCTION_SOURCES)
-        ]
+        result["sources"] = [entry for entry in sources if not _instruction_source(entry)]
     cwd = data.get("cwd")
     if (
         "auto_instructions" in data
@@ -235,12 +241,10 @@ def _convert_file(path: Path, *, snapshot_document: bool = True) -> ConversionRe
     payload, which no data snapshot holds.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        data = decode_json_document(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return "current"
-    try:
-        data = json.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         return "invalid"
     if not isinstance(data, dict):
         return "invalid"
@@ -298,8 +302,8 @@ def pending_project_documents(data_dir: Path) -> tuple[str, ...]:
 def project_file_needs_conversion(path: Path) -> bool:
     """Whether ``path`` holds a ``project.json`` of an older version. Raises ``OSError``."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError, ValueError:
+        data = decode_json_document(path.read_text(encoding="utf-8"))
+    except FileNotFoundError, ValueError, RecursionError:
         return False
     if not isinstance(data, dict):
         return False

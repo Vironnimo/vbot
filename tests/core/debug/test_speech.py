@@ -142,7 +142,10 @@ async def test_retention_removes_oldest_audio_and_results_and_applies_a_smaller_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("problem", ["unreadable", "invalid_timestamp"])
+@pytest.mark.parametrize(
+    "problem",
+    ["unreadable", "invalid_timestamp", "invalid_duration", "invalid_version", "invalid_error"],
+)
 async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
     tmp_path: Path, deny_access: Any, problem: str
 ) -> None:
@@ -162,7 +165,14 @@ async def test_unreadable_metadata_cannot_authorize_retention_cleanup(
         deny_access(metadata)
     else:
         data = json.loads(metadata.read_text(encoding="utf-8"))
-        metadata.write_text(json.dumps({**data, "timestamp": "invalid"}), encoding="utf-8")
+        damage: dict[str, dict[str, Any]] = {
+            "invalid_timestamp": {"timestamp": "invalid"},
+            "invalid_duration": {"duration_ms": float("nan")},
+            "invalid_version": {"format_version": True},
+            "invalid_error": {"text": None, "error": {"type": "RuntimeError"}},
+        }
+        data.update(damage[problem])
+        metadata.write_text(json.dumps(data), encoding="utf-8")
     capture = store.begin(b"new audio", "audio/wav")
     assert capture is not None
     capture.finish("second", None)

@@ -313,6 +313,7 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
     # without recovery concealing a failed incremental projection.
     _admit(manager, alpha.address, "tool-lifecycle", at=_at(7198))
     writer = alpha.for_run("tool-lifecycle")
+    assert _runs(check())[("alpha", "tool-lifecycle")]["status"] == "running"
     completed = ToolCall(id="completed", name="lifecycle", arguments={})
     cancelled = ToolCall(id="cancelled", name="lifecycle", arguments={})
     unstarted = ToolCall(id="unstarted", name="lifecycle", arguments={})
@@ -357,6 +358,11 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
     [tool] = [row for row in check()["agg_tools"] if row["name"] == "lifecycle"]
     assert (tool["calls"], tool["accepted"], tool["rejected"], tool["unknown"]) == (2, 0, 1, 1)
     assert (tool["duration_calls"], tool["duration_ms"], tool["max_ms"]) == (1, 2000, 2000)
+    # File changes can arrive after Statistics has already seen the Tool Result.
+    await writer.record_change_stats_async(
+        {"files": 1, "added": 4, "removed": 0, "paths": ["changed.py"]}
+    )
+    assert _runs(check())[("alpha", "tool-lifecycle")]["lines_added"] == 4
     complete_run(
         writer,
         _run_summary(status="cancelled", at=_at(7202), duration_ms=4000, run_id="tool-lifecycle"),
@@ -494,10 +500,9 @@ async def test_paged_revisions_and_new_run_origins_equal_a_full_rebuild(
     revision, (old,) = read_ledger(ledger)
     _rollups(index, manager, ledger, prices)
 
-    # This already indexed request acquires its newly visible Run's origin.
+    # Admission alone gives this already indexed request its Run's origin.
     # Its ledger revision changes again in the same reconcile.
     _admit(manager, alpha.address, "future", "cron")
-    alpha.for_run("future").append(ChatMessage.note("admitted", timestamp=_at(1)))
     manager.set_metadata(beta.address, {"is_subagent_session": True})
     fresh = replace(old, id="fresh", run_id=None, revision=revision + 1)
     middle = replace(

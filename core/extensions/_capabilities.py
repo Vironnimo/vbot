@@ -15,7 +15,7 @@ from core.extensions.interactions import (
 if TYPE_CHECKING:
     from core.chat.commands import CommandDispatcher
     from core.recall.recall import RecallBackendRegistry
-    from core.tools.tools import ToolRegistry
+    from core.tools.tools import Tool, ToolRegistry
 
 from core.extensions._declarations import (
     CommandDeclaration,
@@ -48,6 +48,13 @@ class ExtensionCapabilityInstaller:
 
     def __init__(self, records: list[ExtensionRecord]) -> None:
         self._records = records
+        # Multiple declarations can use the same handler, even across owners.
+        self._applied_tools: dict[str, tuple[ToolDeclaration, Tool]] = {}
+
+    def registered_tool(self, declaration: ToolDeclaration) -> Tool | None:
+        """Return the Tool installed by this exact declaration, if it won the name."""
+        applied = self._applied_tools.get(declaration.name)
+        return applied[1] if applied is not None and applied[0] is declaration else None
 
     def apply_tools(self, tool_registry: ToolRegistry) -> None:
         """Register every loaded extension's declared tools into *tool_registry*.
@@ -71,7 +78,6 @@ class ExtensionCapabilityInstaller:
 
         applied_families = self._apply_tool_families(tool_registry, loaded)
         builtin_names = {tool.name for tool in tool_registry.list_tools(include_internal=True)}
-        applied: set[str] = set()
         for record in loaded:
             for declaration in record.declarations.tools:
                 self._apply_one_tool(
@@ -80,7 +86,6 @@ class ExtensionCapabilityInstaller:
                     declaration,
                     declarers,
                     builtin_names,
-                    applied,
                     applied_families.get(record.name, {}),
                 )
 
@@ -197,7 +202,6 @@ class ExtensionCapabilityInstaller:
         declaration: ToolDeclaration,
         declarers: dict[str, list[str]],
         builtin_names: set[str],
-        applied: set[str],
         applied_families: dict[str, str],
     ) -> None:
         name = declaration.name
@@ -207,10 +211,10 @@ class ExtensionCapabilityInstaller:
                 record, f"tool {name!r} skipped: a built-in tool already uses this name"
             )
             return
-        if name in applied:
-            winner = repr(other_declarers[0]) if other_declarers else "another extension"
+        if name in self._applied_tools:
+            winner = self._applied_tools[name][1].extension
             _diagnose_capability(
-                record, f"tool {name!r} skipped: name already declared by extension {winner}"
+                record, f"tool {name!r} skipped: name already declared by extension {winner!r}"
             )
             return
         family = None
@@ -224,7 +228,7 @@ class ExtensionCapabilityInstaller:
                     "registered without a family",
                 )
         try:
-            tool_registry.register(
+            registered = tool_registry.register(
                 name,
                 declaration.description,
                 declaration.parameters,
@@ -253,7 +257,7 @@ class ExtensionCapabilityInstaller:
         except Exception as exc:
             _diagnose_capability(record, f"tool {name!r} registration failed: {exc}")
             return
-        applied.add(name)
+        self._applied_tools[name] = (declaration, registered)
         if other_declarers:
             joined = ", ".join(repr(other) for other in other_declarers)
             _diagnose_capability(
@@ -389,19 +393,14 @@ class ExtensionCapabilityInstaller:
     def _unregister_extension_tools(
         self, tool_registry: ToolRegistry, tools: list[ToolDeclaration]
     ) -> None:
-        """Unregister only the tools this extension actually applied.
-
-        A declared name is unregistered only when the live registry entry's handler
-        is this declaration's handler — so a name skipped on a collision (owned by a
-        built-in or another extension) is never yanked out from under its real owner.
-        """
+        """Remove only this owner's registrations that are still live."""
+        owned = []
         for declaration in tools:
-            try:
-                registered = tool_registry.get(declaration.name)
-            except Exception:
-                continue
-            if registered.handler is declaration.handler:
-                tool_registry.unregister(declaration.name)
+            if (registered := self.registered_tool(declaration)) is not None:
+                owned.append(registered)
+                del self._applied_tools[declaration.name]
+        if owned:
+            tool_registry.replace_owned_tools(owned, ())
 
     def _unregister_extension_tool_families(
         self,

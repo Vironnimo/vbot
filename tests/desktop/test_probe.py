@@ -73,6 +73,13 @@ NOT_VBOT = desktop_probe.PROBE_NOT_VBOT_SERVER
         pytest.param(
             httpx.ConnectError("refused"), None, None, desktop_probe.PROBE_SERVER_UNREACHABLE, None
         ),
+        pytest.param(
+            httpx.InvalidURL("Invalid IDNA hostname"),
+            None,
+            None,
+            desktop_probe.PROBE_INVALID_TARGET,
+            None,
+        ),
         pytest.param(ACCESS_DENIED, None, None, desktop_probe.PROBE_ACCESS_DENIED, None),
         pytest.param(FakeResponse(403, {"status": "ok"}), None, None, NOT_VBOT, None),
         pytest.param(FakeResponse(503, {"status": "ok"}), None, None, NOT_VBOT, None),
@@ -92,6 +99,7 @@ NOT_VBOT = desktop_probe.PROBE_NOT_VBOT_SERVER
         "webui-500",
         "webui-request-error",
         "health-request-error",
+        "invalid-host-encoding",
         "health-access-denied",
         "health-403",
         "health-503",
@@ -102,7 +110,7 @@ NOT_VBOT = desktop_probe.PROBE_NOT_VBOT_SERVER
     ],
 )
 def test_probe_target_classifies_the_server_with_one_request_per_step(
-    health: FakeResponse | httpx.RequestError,
+    health: FakeResponse | httpx.RequestError | httpx.InvalidURL,
     root: FakeResponse | httpx.RequestError | None,
     auth_status: FakeResponse | None,
     status: str,

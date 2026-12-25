@@ -29,7 +29,13 @@ from core.database import (
 )
 from core.database.snapshots import SNAPSHOT_MANIFEST_NAME
 from core.runs import RunKind
-from core.sessions import ChatSessionManager, SessionAddress, _store_fts, _store_schema
+from core.sessions import (
+    ArchiveEntryFilter,
+    ChatSessionManager,
+    SessionAddress,
+    _store_fts,
+    _store_schema,
+)
 from core.sessions._store_schema import session_database_spec
 from core.sessions._types import SessionRunAdmission, SessionRunCompletion
 from core.sessions.errors import SessionStoreCorruptError
@@ -231,6 +237,7 @@ def test_session_ownership_migrations_refuse_older_writers_without_changing_data
         "sessions.0018_session_secret_generations",
         "sessions.0019_ssh_working_directory",
         "sessions.0020_takeover_ssh_authority",
+        "sessions.0032_temporary_session_origins",
     )
     database = tmp_path / "sessions.db"
     manager.create("coder", session_id="retained").append(ChatMessage.user("Keep this history"))
@@ -598,6 +605,47 @@ async def test_restore_provenance_adopts_only_unambiguous_legacy_parent_generati
         assert manager.subagent_children(reused) == [children[1]]
     finally:
         manager.close()
+
+
+@pytest.mark.asyncio
+async def test_temporary_origins_upgrade_retains_only_proven_self_delegations(
+    tmp_path: Path,
+    manager: ChatSessionManager,
+) -> None:
+    scope = {"owner_name": "fixture", "group_id": "group"}
+    with closing(manager):
+        for agent, config in (("tmp", {}), ("real", {"identity_agent": "real"})):
+            manager.create_bound_temporary_session(
+                SessionAddress(None, agent, "root"), **scope, participant_id=agent, config=config
+            )
+            for parent, child in (("root", "child"), ("child", "grandchild")):
+                manager.create(
+                    agent,
+                    child,
+                    metadata={"subagent_parent": {"agent_id": agent, "session_id": parent}},
+                )
+        await manager.archive_temporary_group(**scope, reason="extension")
+        manager.create("tmp", "root")
+    with closing(sqlite3.connect(tmp_path / "sessions.db")) as connection:
+        connection.execute("DROP TABLE temporary_session_origins")
+        connection.execute(
+            "DELETE FROM kernel_migrations WHERE name = 'sessions.0032_temporary_session_origins'"
+        )
+        connection.commit()
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager:
+        ledger = manager.archive_ledger
+        (entry,) = ledger.page(ArchiveEntryFilter()).entries
+        ledger.begin_purge(entry.entry_id)
+        while ledger.purge_next_session(entry.entry_key):
+            pass
+        ledger.finish_purge(entry.entry_key)
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager:
+        assert manager.exists(SessionAddress(None, "tmp", "grandchild"))
+        assert set(manager.list_addresses(exclude_owner_managed=True)) == {
+            SessionAddress(None, "tmp", "root"),
+            SessionAddress(None, "real", "child"),
+            SessionAddress(None, "real", "grandchild"),
+        }
 
 
 @pytest.mark.asyncio

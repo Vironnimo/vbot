@@ -4,6 +4,13 @@ Why each sentence of the Agent-facing text the Skills domain owns exists: the Sk
 
 Repository Profile Skill preloads reuse the existing `skill_content` wrapper and expand `{baseDir}` to the absolute Skill directory. The injected `Skill directory: {absolute_path}` line gives relative script and resource references their package base before any Skill Tool call; it is included only with a selected, available preload. The Profile body remains repository-authored text. Projects owns the preload selection and reports an absent or unavailable Skill instead of pretending it loaded.
 
+## Skill requirements
+
+| Text | Reason |
+|---|---|
+| `skill '{name}' is unavailable: {reasons}` / `skill '{name}' is unavailable` | The first occurrence explains the cause. A repeated dependency with the same evidence in that diagnostic still names the affected Skill. Repeating its full chain at every branch can make the result grow exponentially. |
+| `{path} must be a valid UTF-8 string` | Identifies the requirement whose YAML escape produced an unpaired surrogate. Replacing characters could select a different binary, environment variable or Skill. |
+
 ## Generated Extension documentation index
 
 `core/skills/_documentation.py` builds only the separate `vbot-docs` reference index. The Skill's main instructions retain a fixed reference; its routing and source fallback reasons are in `cli/agent-facing-text.md`. Extensions own their guide prose and the titles/descriptions they declare in their manifests (`extensions/agent-facing-text.md`).

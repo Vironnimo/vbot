@@ -888,11 +888,16 @@ Run whose first request beats its admission record
 (`test_run_callbacks_publish_the_swarm_list_only_when_the_swarm_state_changes`).
 
 The Store's integer lifecycle epoch and the temporary facade's opaque admission
-epoch are different identities and are linked explicitly. Stop closes execution
+epoch are different identities and are linked explicitly. Before a request or
+completion changes a participant, its Run's admission epoch must match that link.
+After a selective Resume an unselected participant still has its old Run id.
+Stop closes execution
 admission; the Board still accepts user posts. A new human Board post after Stop or
 startup interruption persists first, then resumes the same participant Sessions.
 Start admission, automatic wakes, posting, Stop, Resume and delete share one
-control lock per Swarm. All initial inputs are admitted before automatic
+control lock per Swarm. Wake scans coalesce posts outside the lock and hold it
+for one round of admissions, so a waiting Stop or post can proceed even when
+every round schedules another scan. All initial inputs are admitted before automatic
 continuations; Resume cannot race an automatic admission. A pending admission
 does not block operations on another Swarm. Once a lifecycle or human-post
 operation acquires its control lock, cancellation waits for its durable receipt,
@@ -913,7 +918,11 @@ Explicit Resume may continue inactive peers in an open epoch while
 other peers run. A closed attempt opens a fresh epoch. Preparation failure closes
 that newly opened epoch and saves an admission outcome with `needs_attention`
 even when temporary-group cleanup fails. A later Resume can retry cleanup and
-admission. Existing Sessions and the initial-input receipt remain authoritative.
+admission. Wake scans leave a failed preparation's group closed so Resume can
+create any missing participant Sessions. Existing Sessions and the initial-input
+receipt remain authoritative. After a selective Resume a participant whose
+Start was interrupted can first run on an automatic wake. Like Resume, that
+wake supplies the initial message if the Session lacks its receipt.
 Resume records every participant's
 Session binding again (idempotent), so a Session a failed or interrupted Start
 created without recording it still receives Board delivery afterwards

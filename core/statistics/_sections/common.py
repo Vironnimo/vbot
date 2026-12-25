@@ -353,10 +353,14 @@ class ReportContext:
     def units_table(self) -> str:
         self.sessions_table  # noqa: B018 - Session address ids come first.
         rows = []
+        # Several execution groups can share an ordinary Session. Prefer a
+        # saved title from its own requests, then a stable group order. Unit
+        # keys instead follow ledger revisions and can change on rebuild.
         for key, project, agent, session_id, owner, title, generation in self.connection.execute(
             "SELECT session_key, project_id, agent_id, session_id, "
             "actor_owner_name, session_title, session_generation_id "
-            "FROM stat_usage_units"
+            "FROM stat_usage_units ORDER BY project_id, agent_id, session_id, owner_name, "
+            "group_id, session_generation_id, actor_owner_name"
         ):
             address: int | None = None
             live = self._live_generations.get(generation)
@@ -386,6 +390,8 @@ class ReportContext:
         if address is None:
             address = self._address_ids[identity] = len(self._address_ids)
             self.addresses[address] = UsageAddress(actor, key[2], title, identity)
+        elif generation and title and not self.addresses[address].title:
+            self.addresses[address] = self.addresses[address]._replace(title=title)
         return address
 
     # -- window conditions ---------------------------------------------------

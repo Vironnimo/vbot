@@ -180,15 +180,19 @@ async def test_refresh_writes_only_a_pure_projection(tmp_path: Path, catalog_sou
 
 
 @pytest.mark.asyncio
-async def test_partial_compatible_refresh_updates_only_reported_facts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("catalog_available", [False, True])
+async def test_partial_compatible_refresh_updates_only_reported_facts(
+    tmp_path: Path, catalog_available: bool
+) -> None:
     config = simple_compatible_config()
 
-    async def refresh(**fields: Any) -> Model:
+    async def refresh(catalog: ModelsDevCatalog | None = None, **fields: Any) -> Model:
         await refresh_models(
             config,
             API_KEY,
             tmp_path,
             credential_connection=config.connections[0],
+            models_dev_catalog=catalog if catalog_available else None,
             raw_models=[{"id": "m", **fields}],
         )
         return ModelRegistry.load(tmp_path).get(config.id, "m")
@@ -206,13 +210,26 @@ async def test_partial_compatible_refresh_updates_only_reported_facts(tmp_path: 
     assert model.capabilities.tools is False
     assert model.capabilities.vision is True
 
+    public = {
+        "reasoning": False,
+        "modalities": {"input": ["text", "image"], "output": ["text", "audio"]},
+    }
     model = await refresh(
-        name="Renamed", architecture={"json_mode": False, "input_modalities": ["text"]}
+        catalog=ModelsDevCatalog(
+            {
+                "models": {"lab/unrelated": public},
+                "providers": {config.id: {"models": {"m": public}}},
+            }
+        ),
+        name="Renamed",
+        architecture={"json_mode": False, "input_modalities": ["text"]},
+        output_modalities=["text"],
     )
     assert model.name == "Renamed"
     assert model.capabilities.json_mode is False
     assert model.capabilities.tools is False
     assert model.capabilities.input_modalities == ("text",)
+    assert model.capabilities.output_modalities == ("text",)
     assert model.capabilities.vision is False
 
 
@@ -343,6 +360,12 @@ async def test_normalized_models_round_trip_through_the_written_catalog(
     [
         pytest.param(
             "openai_compatible", httpx.Response(200, text="not-json"), 1, id="invalid-json"
+        ),
+        pytest.param(
+            "openai_compatible",
+            httpx.Response(200, content=b"[" * 25000 + b"]" * 25000),
+            1,
+            id="json-depth",
         ),
         pytest.param("openai_compatible", httpx.Response(200, json={"items": []}), 1, id="no-list"),
         pytest.param("openai_compatible", httpx.Response(404), 1, id="fatal-status"),

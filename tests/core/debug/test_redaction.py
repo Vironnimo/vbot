@@ -73,13 +73,13 @@ def test_names_without_a_sensitive_whole_word_are_kept(name: str):
 def test_redact_url_redacts_every_sensitive_query_value_and_keeps_the_rest(userinfo: str):
     url = (
         f"https://{userinfo}api.example.com:8080/v1/chat"
-        "?token=a&token=b&API.Key=secret&account_id=acct-123&user=john#section"
+        "?token=a&flag&token=b&API%2EKey=secret&account_id=acct-123&user=john%20doe#section"
     )
 
     assert redact_url(url) == (
         f"https://{'%5BREDACTED%5D@' if userinfo else ''}api.example.com:8080/v1/chat"
-        "?token=%5BREDACTED%5D&token=%5BREDACTED%5D&API.Key=%5BREDACTED%5D"
-        "&account_id=%5BREDACTED%5D&user=john#section"
+        "?token=%5BREDACTED%5D&flag&token=%5BREDACTED%5D&API%2EKey=%5BREDACTED%5D"
+        "&account_id=%5BREDACTED%5D&user=john%20doe#section"
     )
 
     without_query = url.split("?", 1)[0]
@@ -92,6 +92,7 @@ def test_redact_url_redacts_every_sensitive_query_value_and_keeps_the_rest(useri
     "url",
     [
         "http://example.com/api?user=john&page=2&limit=10",
+        "http://example.com/api?sort=date&flag&sort=name&value=%ff",
         "http://example.com/api",
     ],
 )

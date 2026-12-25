@@ -171,7 +171,10 @@ async def _request_json_payload(
                     idempotent=idempotent,
                     response_headers=response.headers,
                 )
-            return response.json()
+            try:
+                return response.json()
+            except RecursionError as exc:
+                raise ValueError("Catalog response JSON is nested too deeply") from exc
 
     if auth_recovery is not None:
         return await auth_recovery.run(lambda: retry_async(_request))

@@ -36,9 +36,12 @@ What `UsageRecorder.finish` and `update` store and which value wins when a call 
   Provider-reported charge. A newer actual charge replaces it across scalar
   and structured reports, including an estimate with the same amount.
   When one report includes a scalar charge and a structured Provider estimate,
-  the estimate flag applies to the scalar only if the amounts match.
+  the estimate flag applies to the scalar only if the amounts match. A later
+  catalog estimate cannot turn that Provider estimate into an actual charge.
   Catalog-valued enrichment uses the first rates observed for that call, even
-  when its initial or intermediate counters leave the amount temporarily unknown.
+  when a producer supplies an unknown amount because the counters are incomplete.
+  Enrichment and history import preserve additional stored cost fields and
+  keep the full rate snapshot when reusing it.
   Completion without new Usage retains earlier measurements.
   A Decision request uses its endpoint price or a Provider charge; Chat catalog
   prices never fill an unknown Decision price during enrichment.
