@@ -220,8 +220,8 @@ def launch_desktop(
         elif override is not None:
             logger.info(
                 "vBot Desktop is already running; focused the open window and ignored "
-                "the requested target %s:%s",
-                *override,
+                "the requested target %s",
+                _logged_target(*override),
             )
         else:
             logger.info("vBot Desktop is already running; focused the open window")
@@ -658,6 +658,14 @@ def _launch_targets(
     return targets
 
 
+def _logged_target(host: str, port: int) -> str:
+    """An unvalidated launch target can contain credentials or a ticket path."""
+    try:
+        return parse_server_address(host, port).display
+    except ValueError:
+        return "<invalid>"
+
+
 def _select_launch_entry(
     controller: ConnectionController,
     override: tuple[str, int] | None,
@@ -679,7 +687,7 @@ def _select_launch_entry(
 
     if override is not None:
         host, port = override
-        logger.info("Desktop starting; connecting to CLI override %s:%s", host, port)
+        logger.info("Desktop starting; connecting to CLI override %s", _logged_target(host, port))
 
         def connect_override() -> Any:
             return controller.launch_connect(
@@ -692,7 +700,10 @@ def _select_launch_entry(
     if launch_target is None:
         logger.info("Desktop starting with no saved server; showing connection screen")
     else:
-        logger.info("Desktop starting; auto-connecting to %s", launch_target.address.display)
+        logger.info(
+            "Desktop starting; auto-connecting to %s",
+            _logged_target(launch_target.address.bridge_host, launch_target.port),
+        )
 
     def auto_connect() -> Any:
         return controller.auto_connect(open_session=session_link)

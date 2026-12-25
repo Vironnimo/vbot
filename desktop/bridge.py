@@ -28,7 +28,7 @@ import sys
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Any, Protocol, cast, override
+from typing import TYPE_CHECKING, Any, Protocol, override
 
 from desktop.page_permissions import CONNECTION_SCREEN_ONLY, PageActionDeclined, PagePermissions
 from desktop.restart import RestartError
@@ -598,7 +598,7 @@ class DesktopBridge:
         with self._connection_lock:
             prepared = controller.prepare_connect(
                 host,
-                _coerce_port(port),
+                port,
                 on_screen=True,
                 document_is_current=self._permissions.document_is_current,
             )
@@ -614,7 +614,7 @@ class DesktopBridge:
         """
         controller = self._require_screen(screen)
         with self._connection_lock:
-            prepared = controller.start_pairing(host, _coerce_port(port), name)
+            prepared = controller.start_pairing(host, port, name)
         return prepared.to_bridge_payload()
 
     def listServers(self) -> list[dict[str, Any]]:  # noqa: N802
@@ -632,7 +632,6 @@ class DesktopBridge:
         Another server's page asks the user first (``declined`` otherwise).
         """
         controller = self._require_connection()
-        port = _coerce_port(port)
         display = _display(host, port)
         with self._connection_lock:
             if display is not None:
@@ -678,7 +677,6 @@ class DesktopBridge:
         the user before switching.
         """
         controller = self._require_connection()
-        port = _coerce_port(port)
         display = _display(host, port)
         with self._connection_lock:
             if display is not None:
@@ -698,7 +696,7 @@ class DesktopBridge:
         """Forget a server's stored sign-in; only the connection screen calls it."""
         controller = self._require_screen(screen)
         with self._connection_lock:
-            return {"forgotten": controller.forget_sign_in(host, _coerce_port(port))}
+            return {"forgotten": controller.forget_sign_in(host, port)}
 
     # -- Internals -------------------------------------------------------------
 
@@ -738,21 +736,3 @@ def _display(host: Any, port: Any) -> str | None:
         return parse_server_address(host, port).display
     except ValueError:
         return None
-
-
-def _coerce_port(value: Any) -> int | str:
-    """Coerce a JavaScript port to an int where possible for the controller.
-
-    A numeric string becomes an int; anything else passes through unchanged
-    so the controller's port validation rejects it with a clear message.
-    """
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            return value
-    return cast("int | str", value)

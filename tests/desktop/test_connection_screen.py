@@ -67,6 +67,8 @@ def test_connection_html_awaits_bridge_result_before_navigation() -> None:
     assert ".textContent = body" in page
     assert ".textContent = pairing.code" in page
     assert "prefillConnectionTarget(host, port)" in page
+    # Keep the form input intact for validation, including fractions and exponents.
+    assert 'var port = document.getElementById("port").value;' in page
     assert "innerHTML" not in page
 
 
