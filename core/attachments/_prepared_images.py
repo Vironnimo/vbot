@@ -15,12 +15,14 @@ from typing import TYPE_CHECKING
 
 from core.attachments.images import ImageConverter, ImageTarget, PreparedImage
 from core.storage.layout import DataDirectoryLayout
-from core.utils.atomic import atomic_write_bytes
+from core.utils.atomic import atomic_write_stream
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from typing import BinaryIO
+
     from core.attachments.attachments import AttachmentRecord
 
 _LOGGER = get_logger("attachments")
@@ -85,22 +87,27 @@ def _read(path: Path, signature: bytes, data: bytes, target: ImageTarget) -> Pre
     limit = min(target.max_output_bytes or _MAX_COPY_BYTES, _MAX_COPY_BYTES)
     if not _regular(status) or not _HEADER_BYTES <= status.st_size <= _HEADER_BYTES + limit:
         return None
+    # Read the payload directly into its final bytes object. Slicing a full
+    # entry would temporarily retain a second copy of the converted image.
+    payload_size = status.st_size - _HEADER_BYTES
     with path.open("rb") as stream:
-        encoded = stream.read(status.st_size + 1)
-    if len(encoded) != status.st_size:
+        header = stream.read(_HEADER_BYTES)
+        payload = stream.read(payload_size + 1)
+    if len(header) != _HEADER_BYTES or len(payload) != payload_size:
         return None
     expected = hashlib.sha256(signature)
-    expected.update(memoryview(encoded)[_CHECKSUM_BYTES:])
-    if encoded[:_CHECKSUM_BYTES] != expected.digest():
+    expected.update(header[_CHECKSUM_BYTES:])
+    expected.update(payload)
+    if header[:_CHECKSUM_BYTES] != expected.digest():
         return None
     mime, w, h, width, height, reencoded, lossy, reduced = _METADATA.unpack_from(
-        encoded, _CHECKSUM_BYTES
+        header, _CHECKSUM_BYTES
     )
     if min(w, h, width, height) == 0:
         return None
     media_type = mime.rstrip(b"\0").decode("ascii")
     # Empty payload means validated original bytes, never a second copy.
-    payload = encoded[_HEADER_BYTES:] or data
+    payload = payload or data
     if not target.accepts(media_type, len(payload), (width, height)):
         return None
     return PreparedImage(payload, media_type, (w, h), (width, height), reencoded, lossy, reduced)
@@ -193,6 +200,12 @@ class PreparedImages:
         checksum = hashlib.sha256(signature)
         checksum.update(metadata)
         checksum.update(payload)
+
+        def write_entry(stream: BinaryIO) -> None:
+            stream.write(checksum.digest())
+            stream.write(metadata)
+            stream.write(payload)
+
         with _WRITE_LOCK:
             # Deletion unlinks the blob before taking this same lock to discard
             # its variants. A conversion that finishes later cannot revive one.
@@ -223,7 +236,7 @@ class PreparedImages:
                 if not _remove(self._directory / name):
                     return
                 size -= removed_size
-            atomic_write_bytes(path, checksum.digest() + metadata + payload, mode=0o600)
+            atomic_write_stream(path, write_entry, mode=0o600)
 
     def discard(self, attachment_id: str) -> None:
         """Forget every destination policy for a deleted attachment."""
