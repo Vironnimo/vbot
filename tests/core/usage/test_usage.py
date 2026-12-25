@@ -20,7 +20,7 @@ from core.database import (
     write_bootstrap_marker,
 )
 from core.model_tasks.image import ImageExecutionError
-from core.models.pricing import TokenPricing, TokenRates
+from core.models.pricing import TokenPricing, TokenRates, price_usage
 from core.providers.errors import NetworkError, ProviderRateLimitError, ProviderUsageLimitError
 from core.sessions import ChatSessionManager
 from core.usage import (
@@ -170,6 +170,8 @@ async def test_cumulative_updates_retain_one_call_and_field_provenance(
 
     estimated_first = await recorder.start(model="p/model", kind="live_voice")
     assert (await recorder.update(estimated_first, estimate))["cost"] == estimate["cost"]
+    local = {"cost": {"amount_usd": 0.0001, "source": "catalog"}}
+    assert (await recorder.update(estimated_first, local))["cost"] == estimate["cost"]
     # An actual charge for the same amount supersedes an explicitly marked estimate.
     amount = estimate["reported_cost_usd"]
     actual = {"amount_usd": amount, "source": "provider"}
@@ -273,12 +275,20 @@ async def test_unknown_attempts_and_estimate_enrichment_are_not_zero_usage(recor
     assert unknown["cost"]["amount_usd"] is None
     chat = await recorder.start(model="p/m", kind="chat")
     await recorder.finish(chat, {"input_tokens": 5})
+    recorder.database.write(
+        lambda connection: connection.execute(
+            "UPDATE usage_calls SET usage_json=json_set(usage_json, "
+            "'$.cost.pricing.rates.future', 8) WHERE id=?",
+            (chat,),
+        )
+    )
     enriched = await recorder.update(
         chat, {"input_tokens": 5, "output_tokens": 4, "output_tokens_estimated": True}
     )
     assert enriched["estimated"] is True
     assert enriched["cost"]["estimated_tokens"] is True
     assert enriched["cost"]["amount_usd"] == pytest.approx(0.000026)
+    assert enriched["cost"]["pricing"]["rates"]["future"] == 8
     assert (
         await recorder.update(
             chat,
@@ -295,8 +305,8 @@ async def test_unknown_attempts_and_estimate_enrichment_are_not_zero_usage(recor
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "unpriced",
-    [None, "after-reasoning", "before-output"],
-    ids=["priced", "temporarily-unpriced", "first-report-partial"],
+    [None, "after-reasoning", "before-output", "prevalued-partial"],
+    ids=["priced", "temporarily-unpriced", "first-report-partial", "prevalued-partial"],
 )
 async def test_token_enrichment_keeps_snapshot_pricing_after_catalog_refresh(tmp_path, unpriced):
     write_bootstrap_marker(tmp_path)
@@ -305,7 +315,9 @@ async def test_token_enrichment_keeps_snapshot_pricing_after_catalog_refresh(tmp
     try:
         identifier = await owner.start(model="p/m", kind="chat")
         usage = {"input_tokens": 12}
-        if unpriced != "before-output":
+        if unpriced == "prevalued-partial":
+            usage["cost"] = price_usage(usage, pricing)
+        elif unpriced != "before-output":
             usage["output_tokens"] = 3
         original = await owner.finish(identifier, usage)
         assert original["cost"]["pricing"] == pricing.to_dict()
@@ -924,6 +936,13 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
             },
             status=status,
         )
+        recorder.database.write(
+            lambda connection: connection.execute(
+                "UPDATE usage_calls SET usage_json=json_set(usage_json, "
+                "'$.cost.future', 9) WHERE id=?",
+                (identifier,),
+            )
+        )
         seed_history(
             sessions.create("agent"),
             [
@@ -953,7 +972,7 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
         assert record.usage["output_tokens_estimated"] is True
         assert record.usage["cache_read_tokens"] == 1
         assert record.usage["speed"] == SPEED
-        assert record.usage["cost"] == expected_cost
+        assert record.usage["cost"] == {**expected_cost, "future": 9}
         if provider_field == "reported_cost_usd":
             assert record.usage["reported_cost_usd"] == 0.7
         assert record.model == "p/original"

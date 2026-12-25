@@ -213,6 +213,21 @@ def _keep_billing_evidence(usage: dict[str, Any], previous_cost: Any) -> None:
             cost.setdefault(key, value)
 
 
+def _keep_stored_cost_fields(
+    usage: dict[str, Any], stored: Any, projected: dict[str, Any] | None
+) -> None:
+    """Enrich the known cost fields without erasing a newer writer's additions."""
+    cost = usage.get("cost")
+    if not isinstance(cost, dict) or not isinstance(stored, dict) or projected is None:
+        return
+    for key, value in stored.items():
+        if key not in projected:
+            cost.setdefault(key, value)
+    # The original rate snapshot may carry additional fields inside rates or tiers.
+    if "pricing" in projected and cost.get("pricing") == projected["pricing"]:
+        cost["pricing"] = stored["pricing"]
+
+
 def _has_provider_charge(usage: Mapping[str, Any], cost: Mapping[str, Any] | None) -> bool:
     """Identify a reported charge rather than a Provider's estimated cost."""
     scalar = usage.get("reported_cost_usd")
@@ -464,6 +479,7 @@ def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[st
             merged["cost"] = price_usage(merged, None)
     _keep_billing_evidence(merged, old_cost)
     _keep_billing_evidence(merged, new_cost)
+    _keep_stored_cost_fields(merged, previous.get("cost"), old_cost)
     return merged
 
 
@@ -794,7 +810,8 @@ class UsageRecorder:
             if row is None:
                 raise ValueError(f"Unknown Usage call: {call_id}")
             merged = _stored_usage(row["usage_json"])
-            previous_cost = _cost_snapshot(merged.get("cost"))
+            stored_cost = merged.get("cost")
+            previous_cost = _cost_snapshot(stored_cost)
             observed = incoming
             if _has_provider_charge(merged, previous_cost) and not _has_provider_charge(
                 incoming, incoming.get("cost")
@@ -819,35 +836,48 @@ class UsageRecorder:
             else:
                 merged.pop("estimated", None)
             provider_cost = provider_cost_evidence(observed.get("cost"))
-            if "reported_cost_usd" in observed and "cost" not in observed:
-                # The charge is fresh evidence. Old billing details may still
-                # apply, but an old estimate cannot qualify this amount.
-                merged.pop("cost", None)
-            if provider_cost and "reported_cost_usd" not in observed:
+            if "reported_cost_usd" in observed:
+                # Only the same report can qualify a scalar as an estimate.
+                merged["cost"] = price_usage(observed, None)
+            elif provider_cost:
                 # A fresh provider cost supersedes the previous scalar report.
                 merged.pop("reported_cost_usd", None)
-            if "reported_cost_usd" in merged:
-                merged["cost"] = price_usage(merged, None)
-            elif not provider_cost:
-                if provider_cost_evidence(previous_cost):
-                    merged["cost"] = previous_cost
-                elif observed and (
-                    pricing := TokenPricing.from_dict((previous_cost or {}).get("pricing"))
+            elif "reported_cost_usd" in merged:
+                # A local valuation must not turn an earlier estimate into a charge.
+                merged["cost"] = price_usage(
+                    {"reported_cost_usd": merged["reported_cost_usd"], "cost": previous_cost}, None
+                )
+            elif provider_cost_evidence(previous_cost):
+                merged["cost"] = previous_cost
+            elif observed and (
+                pricing := TokenPricing.from_dict((previous_cost or {}).get("pricing"))
+            ):
+                merged["cost"] = _price_with_snapshot(merged, pricing)
+            elif observed or "cost" not in merged:
+                supplied = observed.get("cost")
+                # A producer can have priced a partial report before settlement.
+                # Preserve its unknown amount and keep the rates for later counters.
+                if supplied is None or (
+                    supplied["source"] == "unknown"
+                    and supplied["reason"] not in {"missing_billing", "missing_price"}
+                    and "pricing" not in supplied
                 ):
-                    merged["cost"] = _price_with_snapshot(merged, pricing)
-                elif "cost" not in observed and (observed or "cost" not in merged):
                     # A Decisions endpoint has its own prices, supplied by its producer.
                     pricing = (
                         self._pricing_lookup(row["model"])
                         if self._pricing_lookup and row["kind"] != "decision"
                         else None
                     )
-                    merged["cost"] = (
-                        _price_with_snapshot(merged, pricing)
-                        if pricing is not None
-                        else price_usage(merged, None)
-                    )
+                    if supplied is None:
+                        merged["cost"] = (
+                            _price_with_snapshot(merged, pricing)
+                            if pricing is not None
+                            else price_usage(merged, None)
+                        )
+                    elif pricing is not None:
+                        merged["cost"] = {**supplied, "pricing": pricing.to_dict()}
             _keep_billing_evidence(merged, previous_cost)
+            _keep_stored_cost_fields(merged, stored_cost, previous_cost)
             encoded = _encoded_usage(merged)
             new_status = status or row["status"]
             stored = (row["duration_ms"], row["failure_class"], row["http_status"])
