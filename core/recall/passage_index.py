@@ -120,10 +120,6 @@ CREATE TABLE store_header (
   generation TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
-CREATE TABLE pending_vectors (
-  passage_ref INTEGER PRIMARY KEY
-) STRICT;
-
 CREATE TABLE skipped_texts (
   text_hash TEXT PRIMARY KEY,
   reason TEXT NOT NULL,
@@ -149,15 +145,27 @@ CREATE TABLE indexer_state (
   unpriced_characters INTEGER NOT NULL DEFAULT 0,
   invalid_token_sums INTEGER NOT NULL DEFAULT 0
 ) STRICT;
-
-CREATE TRIGGER passages_queue_vector AFTER INSERT ON passages BEGIN
-  INSERT INTO pending_vectors (passage_ref) VALUES (new.passage_ref);
-END;
-
-CREATE TRIGGER passages_unqueue_vector AFTER DELETE ON passages BEGIN
-  DELETE FROM pending_vectors WHERE passage_ref = old.passage_ref;
-END;
 """
+
+# Check these before recreating them. Schema reconciliation alone would
+# restore the queue objects without repairing lost rows or missed writes.
+_QUEUE_SCHEMA = {
+    "pending_vectors": """
+        CREATE TABLE pending_vectors (
+          passage_ref INTEGER PRIMARY KEY
+        ) STRICT
+    """,
+    "passages_queue_vector": """
+        CREATE TRIGGER passages_queue_vector AFTER INSERT ON passages BEGIN
+          INSERT INTO pending_vectors (passage_ref) VALUES (new.passage_ref);
+        END
+    """,
+    "passages_unqueue_vector": """
+        CREATE TRIGGER passages_unqueue_vector AFTER DELETE ON passages BEGIN
+          DELETE FROM pending_vectors WHERE passage_ref = old.passage_ref;
+        END
+    """,
+}
 
 # FTS5 tables are virtual, which the kernel's declared schema cannot hold, so
 # they are created on open together with the triggers that keep them in step
@@ -341,7 +349,7 @@ def _prepare_indexes(connection: sqlite3.Connection) -> None:
     """Repair missing FTS and vector objects without discarding valid embeddings."""
     source = "passages_fts_source"
     fts_names = [source, *_FTS_TABLES, *_FTS_TRIGGERS]
-    names = [*fts_names, _VECTOR_TABLE, _VECTOR_TRIGGER]
+    names = [*fts_names, _VECTOR_TABLE, _VECTOR_TRIGGER, *_QUEUE_SCHEMA]
     present = {
         str(row[0])
         for row in connection.execute(
@@ -357,24 +365,44 @@ def _prepare_indexes(connection: sqlite3.Connection) -> None:
     ).fetchone()
     fts_ready = present.issuperset(fts_names) and not pending and has_revision is not None
     repair_vectors = _VECTOR_TABLE in present and _VECTOR_TRIGGER not in present
-    if fts_ready and not repair_vectors:
+    repair_queue = not present.issuperset(_QUEUE_SCHEMA)
+    if fts_ready and not repair_vectors and not repair_queue:
         return
     connection.execute("BEGIN IMMEDIATE")
     try:
+        for name, sql in _QUEUE_SCHEMA.items():
+            if name not in present:
+                connection.execute(sql)
         if repair_vectors:
-            # A deleted Passage's rowid can already belong to a new one
-            # waiting for its own embedding. Discard both kinds of stale row.
-            removed = connection.execute(
-                f"DELETE FROM {_VECTOR_TABLE} "
-                "WHERE rowid NOT IN (SELECT passage_ref FROM passages) "
+            # A deleted Passage's rowid can already belong to a new one.
+            # Only a working insert trigger makes reused rows distinguishable.
+            stale = (
+                " WHERE rowid NOT IN (SELECT passage_ref FROM passages) "
                 "OR rowid IN (SELECT passage_ref FROM pending_vectors)"
-            ).rowcount
+                if {"passages_queue_vector", "pending_vectors"} <= present
+                else ""
+            )
+            removed = connection.execute(f"DELETE FROM {_VECTOR_TABLE}{stale}").rowcount
             if removed:
                 # The ranking changed even though the pending count did not.
                 connection.execute(
                     "UPDATE store_header SET generation = lower(hex(randomblob(16)))"
                 )
             _create_vector_trigger(connection)
+        if repair_queue:
+            connection.execute(
+                "DELETE FROM pending_vectors WHERE passage_ref NOT IN "
+                "(SELECT passage_ref FROM passages)"
+            )
+            missing = (
+                f" WHERE passage_ref NOT IN (SELECT rowid FROM {_VECTOR_TABLE})"
+                if _VECTOR_TABLE in present
+                else ""
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO pending_vectors (passage_ref) "
+                f"SELECT passage_ref FROM passages{missing}"
+            )
         # A missing trigger leaves both tables with unknown gaps or stale
         # postings. Recreating the trigger alone would only fix future writes.
         if source not in present or pending or not _FTS_TRIGGERS.keys() <= present:
