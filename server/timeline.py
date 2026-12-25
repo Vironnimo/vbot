@@ -83,24 +83,21 @@ def window_timeline_update(
     changed.update(child["id"] for child in updates if child["id"] not in known_children)
     if delivered_updates := [child for child in updates if child["id"] in known_children]:
         patch["child_updates"] = delivered_updates
-    run = next(item for item in current["items"] if item["type"] == "assistant_run")
-    old_run = next(item for item in previous["items"] if item["type"] == "assistant_run")
-    old_positions = {child["id"]: index for index, child in enumerate(old_run["items"])}
-    positions = {
-        child["id"]: index
-        for index, child in enumerate(run["items"])
-        if child["id"] not in changed and old_positions.get(child["id"]) != index
-    }
-    if positions:
-        patch["positions"] = positions
-    children = [
-        {**child, "position": index}
-        for index, child in enumerate(run["items"])
-        if child["id"] in changed
-    ]
-    if children:
-        patch["children"] = children
-    patch.pop("order", None)
+    if patch.pop("order", None) is not None or changed:
+        run = next(item for item in current["items"] if item["type"] == "assistant_run")
+        old_run = next(item for item in previous["items"] if item["type"] == "assistant_run")
+        old = old_run["items"]
+        positions = {}
+        children = []
+        for index, child in enumerate(run["items"]):
+            if child["id"] in changed:
+                children.append({**child, "position": index})
+            elif index >= len(old) or old[index]["id"] != child["id"]:
+                positions[child["id"]] = index
+        if positions:
+            patch["positions"] = positions
+        if children:
+            patch["children"] = children
     patch["windowed"] = True
     known_children.difference_update(patch.get("remove_children", []))
     known_children.update(changed)
@@ -480,6 +477,19 @@ async def timeline_tool_call(
     )
 
 
+def _unchanged_prefix(previous: list[JsonObject], current: list[JsonObject]) -> int:
+    """Snapshots share settled rows. Index only the tail on edits and appends."""
+    if len(previous) > len(current):
+        return 0
+    start = len(previous)
+    for index, child in enumerate(previous):
+        if child is not current[index]:
+            if child["id"] != current[index]["id"]:
+                return 0  # Structural changes need the full keyed diff.
+            start = min(start, index)
+    return start
+
+
 def timeline_update(previous: JsonObject, current: JsonObject) -> JsonObject:
     """Return only changed elements/fields; growing text travels as a suffix."""
     old_items = {item["id"]: item for item in previous["items"]}
@@ -488,8 +498,11 @@ def timeline_update(previous: JsonObject, current: JsonObject) -> JsonObject:
         (item for item in old_items.values() if item["type"] == "assistant_run"), {}
     )
     run = next(item for item in new_items.values() if item["type"] == "assistant_run")
-    old_children = {item["id"]: item for item in old_run.get("items", [])}
-    new_children = {item["id"]: item for item in run["items"]}
+    old_rows = old_run.get("items", [])
+    rows = run["items"]
+    start = _unchanged_prefix(old_rows, rows)
+    old_children = {item["id"]: item for item in old_rows[start:]}
+    new_children = {item["id"]: item for item in rows[start:]}
     patch: JsonObject = {
         "run_id": current["run_id"],
         "sequence": current["sequence"],
@@ -552,7 +565,7 @@ def timeline_update(previous: JsonObject, current: JsonObject) -> JsonObject:
     if child_updates:
         patch["child_updates"] = child_updates
     if list(old_children) != list(new_children):
-        patch["order"] = list(new_children)
+        patch["order"] = [child["id"] for child in rows]
     if list(old_items) != list(new_items):
         patch["item_order"] = list(new_items)
     return patch
@@ -806,7 +819,7 @@ class _StreamSnapshot:
         # Only a structural change needs the complete text the client holds.
         updated = {**child, **self.set_fields}
         if self.append_field is not None:
-            updated[self.append_field] = child[self.append_field] + "".join(self.sent)
+            updated[self.append_field] = "".join([child[self.append_field], *self.sent])
         row = {
             **self.run,
             "items": [updated if item is child else item for item in self.run["items"]],
@@ -866,14 +879,16 @@ async def sse_timeline(
     del frame
     if initial["terminal"] or projection is None or previous is None:
         return
-    known_children = {
-        child["id"]
-        for item in initial["items"]
-        if item["type"] == "assistant_run"
-        for child in item["items"]
-        if child["type"] != "history_gap"
-    }
-    cursor = _StreamSnapshot(previous, known_children if child_limit else None)
+    known_children = None
+    if child_limit:
+        known_children = {
+            child["id"]
+            for item in initial["items"]
+            if item["type"] == "assistant_run"
+            for child in item["items"]
+            if child["type"] != "history_gap"
+        }
+    cursor = _StreamSnapshot(previous, known_children)
     del previous, initial
     changed_task: asyncio.Task[None] | None = None
     shutdown_task = (
@@ -907,13 +922,14 @@ async def sse_timeline(
             if narrow_update is None:
                 current = capture_run_timeline(run, projection)
                 assert current is not None
-                base = cursor.diff_base()
+                # The base may contain a complete reconstructed answer. Release
+                # it once the patch is built, before waiting for further events.
                 patch = (
-                    window_timeline_update(base, current, known_children)
-                    if child_limit
-                    else timeline_update(base, current)
+                    window_timeline_update(cursor.diff_base(), current, known_children)
+                    if known_children is not None
+                    else timeline_update(cursor.diff_base(), current)
                 )
-                cursor = _StreamSnapshot(current, known_children if child_limit else None)
+                cursor = _StreamSnapshot(current, known_children)
                 text_only = False
             else:
                 patch, text_only = narrow_update
@@ -928,10 +944,12 @@ async def sse_timeline(
             if shutdown_event is not None and shutdown_event.is_set():
                 return
             frame = _frame("timeline_update", public)
+            terminal = patch.get("terminal")
+            del patch, public, narrow_update
             next_frame_at = monotonic() + batch_interval_seconds
             yield frame
             del frame
-            if patch.get("terminal"):
+            if terminal:
                 return
     finally:
         tasks = [task for task in (changed_task, shutdown_task) if task is not None]

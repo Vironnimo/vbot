@@ -86,13 +86,14 @@ export function timelineRowsForViewport(items, workingMode = 'normal') {
 
 function longRunViewportParts(item, mode) {
   const spanStarts = workingSpanStarts(item, mode);
-  const positions = new Map(
-    item.items.map((child, index) => [child.id, child.position ?? index]),
-  );
   const groups = new Map();
-  for (const child of item.items) {
-    const anchor = spanStarts.get(child.id) ?? child;
-    const part = Math.floor(positions.get(anchor.id) / CHILDREN_PER_PART);
+  // Programs and Working spans are contiguous. A joined child stays in
+  // the preceding part even when its own position crosses a boundary.
+  let part;
+  for (let index = 0; index < item.items.length; index++) {
+    const child = item.items[index];
+    if (!spanStarts.has(child.id))
+      part = Math.floor((child.position ?? index) / CHILDREN_PER_PART);
     if (!groups.has(part)) groups.set(part, []);
     groups.get(part).push(child);
   }
@@ -563,7 +564,29 @@ function inOrder(byId, order) {
   return rows;
 }
 
+function updatedChild(prior, update) {
+  const child = { ...prior };
+  for (const [key, suffix] of Object.entries(update.append ?? {}))
+    child[key] = (child[key] ?? '') + suffix;
+  return Object.assign(child, update.set);
+}
+
 function patchChildren(items, patch) {
+  // Streaming deltas usually touch one child near the end. Its position
+  // is stable, so we can replace it without indexing the whole Run.
+  if (
+    !patch.order &&
+    !patch.positions &&
+    !patch.remove_children?.length &&
+    !patch.children?.length &&
+    patch.child_updates?.length === 1
+  ) {
+    const [update] = patch.child_updates;
+    const index = items.findLastIndex((child) => child.id === update.id);
+    return index < 0
+      ? null
+      : items.with(index, updatedChild(items[index], update));
+  }
   const children = new Map(items.map((row) => [row.id, row]));
   for (const id of patch.remove_children ?? []) children.delete(id);
   for (const child of patch.children ?? []) children.set(child.id, child);
@@ -573,11 +596,7 @@ function patchChildren(items, patch) {
   for (const update of patch.child_updates ?? []) {
     const prior = children.get(update.id);
     if (!prior) return null;
-    const child = { ...prior };
-    for (const [key, suffix] of Object.entries(update.append ?? {}))
-      child[key] = (child[key] ?? '') + suffix;
-    Object.assign(child, update.set);
-    children.set(update.id, child);
+    children.set(update.id, updatedChild(prior, update));
   }
   if (patch.order) return inOrder(children, patch.order);
   const next = [...children.values()];

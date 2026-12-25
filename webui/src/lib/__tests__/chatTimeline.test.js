@@ -420,6 +420,7 @@ describe('server Timeline projection', () => {
         run: { id: prior.id, status: 'completed' },
         remove_children: ['reasoning-one'],
         children: [outputItem('Final', { id: 'final' })],
+        child_updates: [{ id: 'output-one', append: { content: ' part' } }],
         order: ['call-one', 'output-one', 'final'],
       }),
     );
@@ -430,7 +431,11 @@ describe('server Timeline projection', () => {
       'final',
     ]);
     expect(run.reasoning).toEqual([]);
-    expect(run.outputs.map((item) => item.content)).toEqual(['First', 'Final']);
+    expect(run.outputs.map((item) => item.content)).toEqual([
+      'First part',
+      'Final',
+    ]);
+    expect(prior.outputs[0].content).toBe('First');
     expect(run.tools[0]).toBe(prior.tools[0]);
   });
 
