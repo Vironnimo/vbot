@@ -220,6 +220,10 @@ def test_edits_outside_the_service_are_recorded_when_next_noticed(
 
     service.add_entry(workspace, "agent", "Added by the Tool.", writer=_TOOL)
     memory_file.write_text("- Existing fact, edited by hand.\n- Added by the Tool.\n", "utf-8")
+    # A guessed or stale revision number cannot target the as-yet unseen edit.
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(MemoryError):
+            attempt(workspace, [3], writer=_RPC)
     revisions = service.history(workspace, "coder")
 
     assert [(r.kind, r.actor) for r in revisions] == [
@@ -599,6 +603,23 @@ def test_revert_does_not_confuse_a_changed_occurrence_with_an_identical_survivor
     ] == [(2, "C", (3,))]
     assert memory_file.read_bytes() == before
     assert service.recorded_revisions("coder") == revisions
+
+
+def test_revert_refuses_two_changes_resolving_to_the_same_occurrence(
+    service: MemoryService, workspace: Path
+) -> None:
+    for text in ("first", "second", "unrelated"):
+        service.add_entry(workspace, "agent", text, writer=_RPC)
+    path = workspace.parent / "memory-history.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    rows[1]["changes"] *= 2
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    before = (workspace / "MEMORY.md").read_bytes()
+
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(MemoryRevertError):
+            attempt(workspace, [2], writer=_RPC)
+    assert (workspace / "MEMORY.md").read_bytes() == before
 
 
 @pytest.mark.parametrize("failure_stage", ["before_write", "after_replace"])

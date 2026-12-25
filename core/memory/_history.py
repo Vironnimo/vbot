@@ -748,7 +748,7 @@ def _revert_entries(
     before_text = [entry.text for entry in snapshot.before]
     after_text = [entry.text for entry in snapshot.after]
     positions = {entry.identity: index for index, entry in enumerate(entries)}
-    undo: list[tuple[int, _TrackedEntry | None]] = []
+    undo: dict[int, _TrackedEntry | None] = {}
     for change in changes:
         if change.op == "removed":
             continue
@@ -775,10 +775,15 @@ def _revert_entries(
             if change.op == "replaced" or later.replaced:
                 conflicts.append(MemoryRevertConflict(target.id, change, change.text, later.ids))
             continue
-        undo.append((position, previous))
+        if position in undo:
+            # An incomplete or damaged revision can resolve two changes to
+            # one occurrence. Popping it twice would remove its neighbor.
+            conflicts.append(MemoryRevertConflict(target.id, change, change.text, ()))
+            continue
+        undo[position] = previous
     # Resolve occurrences before changing the list. A move removes its added
     # occurrence before restoring the original one, even when texts are equal.
-    for position, previous in sorted(undo, key=lambda item: item[0], reverse=True):
+    for position, previous in sorted(undo.items(), reverse=True):
         if previous is None:
             entries.pop(position)
         else:

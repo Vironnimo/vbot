@@ -646,6 +646,9 @@ class FilePinnedMemoryBackend:
                 raise MemoryError("A Memory undo is pending. Retry the same revisions first.")
             return self._require_pending_revert(history, agent_id, workspace, pending)
 
+        # Sync can assign the next revision number to an unobserved outside
+        # edit. A missing target must never select that edit by accident.
+        _require_revisions(history.revisions(agent_id), revision_ids)
         workspace_id = _workspace_identity(workspace)
         paths = {scope: self._path(workspace, scope) for scope in self._scopes}
         originals = {scope: _revert_file(path) for scope, path in paths.items()}
