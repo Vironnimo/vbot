@@ -106,9 +106,9 @@ def normalize_rrule(
         return None
     if not isinstance(value, str):
         raise CalendarValidationError(f"rrule must be a text {_RULE_EXAMPLE}")
-    text = value.strip().upper()
-    if not text:
+    if value == "":
         return None
+    text = value.strip().upper()
     # Permit spacing around separators without joining distinct numbers or words.
     if new_rule and re.search(r"[^:;=,\s]\s+[^:;=,\s]", text):
         raise CalendarValidationError("rrule allows spaces only around separators (: ; = ,)")
