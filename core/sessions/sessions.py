@@ -48,6 +48,7 @@ from core.sessions._types import (
     SessionProjectGrouping,
     SessionReadBatch,
     SessionReadCursor,
+    SessionRunRecord,
     SessionSearchOrder,
     SessionSearchResult,
     SessionWorkingProject,
@@ -1290,6 +1291,10 @@ class ChatSessionManager:
         return await self._store.run_async(
             lambda: self.temporary_group_titles(owner_name=owner_name, group_ids=group_ids)
         )
+
+    def running_run_records(self) -> dict[tuple[str, int], builtins.list[SessionRunRecord]]:
+        """Return each live Session's own running Runs by generation and history revision."""
+        return self._store.running_run_records()
 
     def list_statistics_sessions(
         self, *, include_skills: bool = False

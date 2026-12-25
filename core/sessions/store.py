@@ -1161,6 +1161,9 @@ class SessionStore:
             lambda connection: _store_history.status_snapshot(connection, address)
         )
 
+    def running_run_records(self) -> dict[tuple[str, int], list[SessionRunRecord]]:
+        return self._read(_store_history.running_run_records)
+
     def run_records(
         self, address: SessionAddress, expected_generation_id: str | None = None
     ) -> tuple[SessionRunRecord, ...]:

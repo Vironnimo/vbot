@@ -275,7 +275,8 @@ def test_unchanged_index_read_performs_no_write(
     tmp_path: Path, session: ChatSession, statistics: StatisticsFactory
 ) -> None:
     service = statistics()
-    service.report()
+    session.start_run("active")
+    assert _run_states(service.report()) == (1, 1)
     with closing(sqlite3.connect(_index_path(tmp_path))) as observer:
         before = observer.execute("PRAGMA data_version").fetchone()[0]
         service.report()
