@@ -157,7 +157,12 @@ def _bounded_override(override: Any, ceiling: list[str]) -> Any:
     if mode == "all":
         # A selection may not name a Tool it also denies.
         denied = policy.get("denied")
-        denied_names = set(denied) if isinstance(denied, list) else set()
+        # Leave malformed entries in the stored policy for doctor config.
+        denied_names = (
+            {name for name in denied if isinstance(name, str)}
+            if isinstance(denied, list)
+            else set()
+        )
         allowed = [name for name in ceiling if name not in denied_names]
         bounded = {**policy, "mode": "selected", "allowed": allowed}
     elif mode == "selected" and isinstance(policy.get("allowed"), list):
@@ -168,6 +173,11 @@ def _bounded_override(override: Any, ceiling: list[str]) -> Any:
     else:
         return override
     return {**override, "tool_access": bounded}
+
+
+def _instruction_source(entry: Any) -> bool:
+    source_id = entry.get("id") if isinstance(entry, dict) else None
+    return isinstance(source_id, str) and source_id in _INSTRUCTION_SOURCES
 
 
 def _version_2(data: dict[str, Any]) -> dict[str, Any]:
@@ -182,14 +192,10 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
     entries = [
         entry
         for entry in (sources if isinstance(sources, list) else [])
-        if isinstance(entry, dict) and entry.get("id") in _INSTRUCTION_SOURCES
+        if _instruction_source(entry)
     ]
     if entries and isinstance(sources, list):
-        result["sources"] = [
-            entry
-            for entry in sources
-            if not (isinstance(entry, dict) and entry.get("id") in _INSTRUCTION_SOURCES)
-        ]
+        result["sources"] = [entry for entry in sources if not _instruction_source(entry)]
     cwd = data.get("cwd")
     if (
         "auto_instructions" in data

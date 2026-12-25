@@ -207,6 +207,28 @@ def test_conversion_changes_only_documents_of_older_versions(
     }
 
 
+def test_conversion_leaves_malformed_fields_visible_to_validation(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    path = _write_v1(
+        data_dir,
+        tmp_path,
+        sources=[{"id": []}, {"id": "claude.instructions"}],
+        overrides={"builder": {"tool_access": {"mode": "all", "denied": [{}]}}},
+    )
+
+    assert ProjectStore.inspect_archived(path.parent).problem == "payload_invalid"
+    assert convert_project_documents(data_dir).converted == ("projects/repo/project.json",)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["sources"] == [{"id": []}]
+    assert stored["overrides"]["builder"]["tool_access"] == {
+        "mode": "selected",
+        "allowed": ["read"],
+        "denied": [{}],
+    }
+    assert ProjectStore.inspect_archived(path.parent).problem == "payload_invalid"
+
+
 def test_conversion_writes_the_tool_whitelist_into_tool_overrides(
     data_dir: Path, tmp_path: Path
 ) -> None:
