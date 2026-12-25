@@ -52,7 +52,9 @@ async def test_marked_terminal_event_carries_only_provided_extras(
     assert event.payload == {"status": mark, **payload}
 
 
-@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled", "timeline-error"])
+@pytest.mark.parametrize(
+    "outcome", ["completed", "failed", "cancelled", "timeline-error", "timeline-cancel"]
+)
 async def test_executor_terminal_payload_extras_ride_the_terminal_event(
     outcome: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -70,10 +72,15 @@ async def test_executor_terminal_payload_extras_ride_the_terminal_event(
 
     run = await manager.start(SESSION, execute)
     await started.wait()
-    if outcome == "timeline-error":
+    if outcome in {"timeline-error", "timeline-cancel"}:
+        failure = (
+            asyncio.CancelledError()
+            if outcome == "timeline-cancel"
+            else ValueError("invalid timeline")
+        )
 
         def failed_projection(_event: Any) -> None:
-            raise ValueError("invalid timeline")
+            raise failure
 
         assert run.timeline is not None
         monkeypatch.setattr(run.timeline, "apply", failed_projection)

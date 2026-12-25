@@ -1366,6 +1366,17 @@ class ChatRunManager:
         timing_started_at = datetime.now(UTC)
         timing_started_perf = time.perf_counter()
 
+        abort: BaseException | None = None
+        notification_errors: list[str] = []
+
+        def defer_abort(exc: BaseException) -> None:
+            # A process-level abort from an optional completion step must
+            # propagate only after terminal publication and Queue release.
+            nonlocal abort
+            if abort is None:
+                abort = exc
+            notification_errors.append(error_message(exc) or type(exc).__name__)
+
         def terminal_timing() -> JsonObject:
             completed_at = datetime.now(UTC)
             duration_ms = max(0, round((time.perf_counter() - timing_started_perf) * 1000))
@@ -1382,6 +1393,8 @@ class ChatRunManager:
                         timing["work_started_at"] = format_canonical_timestamp(work_started_at)
                 except Exception, asyncio.CancelledError:
                     _LOGGER.warning("Work span unavailable for Run %s", run.id, exc_info=True)
+                except BaseException as exc:
+                    defer_abort(exc)
             return timing
 
         def terminal_extras() -> JsonObject:
@@ -1393,7 +1406,6 @@ class ChatRunManager:
         result = None
         error: BaseException | None = None
         status = RunStatus.COMPLETED
-        abort: BaseException | None = None
 
         async def admit() -> None:
             try:
@@ -1443,12 +1455,14 @@ class ChatRunManager:
             except BaseException as exc:
                 status, abort = RunStatus.CANCELLED, exc
             run._completion_started = True  # noqa: SLF001 - freeze outcome before the commit.
-            _decide_completion_activity(run, status, result)
             try:
-                notification_errors = await run.finalize_completion(status)
+                _decide_completion_activity(run, status, result)
             except BaseException as exc:
-                abort = exc
-                notification_errors = [error_message(exc) or type(exc).__name__]
+                defer_abort(exc)
+            try:
+                notification_errors.extend(await run.finalize_completion(status))
+            except BaseException as exc:
+                defer_abort(exc)
             payload = terminal_extras()
             try:
                 usage = getattr(result, "usage", None)
@@ -1456,6 +1470,8 @@ class ChatRunManager:
                     payload["usage"] = usage
             except Exception, asyncio.CancelledError:
                 _LOGGER.warning("Result usage unavailable for Run %s", run.id, exc_info=True)
+            except BaseException as exc:
+                defer_abort(exc)
             try:
                 if self._persistence is not None and run._admitted.is_set():  # noqa: SLF001
                     if status == RunStatus.CANCELLED:
@@ -1486,10 +1502,7 @@ class ChatRunManager:
             try:
                 notification_errors.extend(await run.notify_completion(status))
             except BaseException as exc:
-                # Even process-level observer aborts must release the Session.
-                # Preserve the already committed outcome before propagating.
-                abort = exc
-                notification_errors.append(error_message(exc) or type(exc).__name__)
+                defer_abort(exc)
             if notification_errors:
                 payload["completion_notification_errors"] = notification_errors
             if run._cancel_cleanup_futures:  # noqa: SLF001

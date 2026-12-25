@@ -984,7 +984,7 @@ class Run:
                     event_type, event.payload, event.sequence, event.timestamp
                 ):
                     self.timeline.apply(event.to_dict())
-            except Exception:
+            except Exception, asyncio.CancelledError:
                 if event_type not in TERMINAL_EVENT_TYPES:
                     raise
                 # The outcome is already committed. A broken live projection
