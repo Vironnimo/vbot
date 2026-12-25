@@ -95,7 +95,8 @@ Session preferences and message search:
 | `The server returned incomplete or invalid Session usage.` | A missing Session or absent token counters cannot establish zero consumption. |
 | `Repeat the read and check that the CLI and server versions match.` | A mismatched response format needs another read with compatible versions. |
 | `The server did not report whether performance history is complete.` | A remote server can omit the completeness flag, leaving an empty response inconclusive. |
-| `Incomplete performance history`, UTC days and retry guidance | A failed read must not imply that no measurements exist. The affected files can contain missing windows. |
+| `Incomplete performance history` and affected UTC days | A failed read must not imply that no measurements exist. |
+| `The server could not read all files or skipped damaged records.` | The server reports both causes as gaps. A permissions check cannot recover a torn record. |
 | `clock moved back from` | A point window after a clock correction still holds measurements collected since the indicated opening. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |
 | `--at ... does not occur locally` and the unsupported local range refusal | An absent clock time during the spring change silently resolved to a different hour. An old local date could instead surface an operating-system error. Offering an explicit offset lets the caller supply the intended instant. |
