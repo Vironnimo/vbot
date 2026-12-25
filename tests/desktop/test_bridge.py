@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import json
 import logging
 import re
 import threading
@@ -1343,6 +1344,27 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
     assert bridge.removeServer("pi.lan", 9000) == {"removed": True}
     assert sharing.status()["capabilities"]["terminal"] is False
     assert probed == [("pi.lan", 9000)]
+
+
+def test_removing_an_unparseable_remembered_server_still_requires_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy = {"host": "bad host", "port": 9000}
+    other = {"host": "pi.lan", "port": 9000}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"servers": [legacy, other], "last_used": legacy}))
+    confirm = ScriptedConfirm(False, True)
+    bridge, _, controller = _server_bridge(
+        tmp_path,
+        monkeypatch,
+        permissions=_page_permissions(lambda: "https://other.example", confirm),
+    )
+    assert bridge.removeServer("bad host", 9001) == {"removed": False}
+    with pytest.raises(BridgeError, match="^declined$"):
+        bridge.removeServer("bad host", 9000)
+    assert [entry.host for entry in controller.list_servers()] == ["bad host", "pi.lan"]
+    assert bridge.removeServer("bad host", 9000) == {"removed": True}
+    assert json.loads(path.read_text()) == {"servers": [other]}
 
 
 def test_optional_services_raise_without_their_owner() -> None:

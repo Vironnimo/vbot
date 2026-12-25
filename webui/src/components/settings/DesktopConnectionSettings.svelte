@@ -190,7 +190,13 @@
     operationError = '';
     removingKey = key;
     try {
-      await removeDesktopServer(server.host, server.port);
+      const result = await removeDesktopServer(server.host, server.port);
+      if (result?.removed !== true) {
+        await loadServers();
+        if (servers.some((entry) => serverKey(entry) === key))
+          operationError = t('settings.desktop.connection.removeError');
+        return;
+      }
       servers = servers.filter((entry) => serverKey(entry) !== key);
       // Supersede any list snapshot taken during an overlapping add.
       if (adding) await loadServers();

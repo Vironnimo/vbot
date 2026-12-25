@@ -257,7 +257,7 @@ class PagePermissions:
             "Remove a server",
             "{page} asks to remove {server} from vBot Desktop's servers, together with "
             "this Desktop's sign-in and computer sharing permissions for that server. Remove it?",
-            server=server,
+            server=_shown(server),
         )
 
     def read_clipboard(self) -> None:

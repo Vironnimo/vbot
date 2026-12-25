@@ -31,7 +31,11 @@ describe('DesktopConnectionSettings', () => {
   });
 
   it('marks the active server and manages inactive remembered servers', async () => {
-    const removeServer = vi.fn().mockResolvedValue({ removed: true });
+    const removeServer = vi
+      .fn()
+      .mockResolvedValueOnce({ removed: false })
+      .mockResolvedValue({ removed: true });
+    const onToast = vi.fn();
     const selectServer = vi.fn().mockResolvedValue({
       status: 'server_unreachable',
       error_title: 'Server unreachable',
@@ -50,6 +54,7 @@ describe('DesktopConnectionSettings', () => {
 
     mountedComponent = mount(DesktopConnectionSettings, {
       target: document.body,
+      props: { onToast },
     });
     flushSync();
     await waitForText('office.lan:9000');
@@ -70,8 +75,12 @@ describe('DesktopConnectionSettings', () => {
 
     buttonsByText(remove)[0].click();
     flushSync();
-    await waitForCondition(() => removeServer.mock.calls.length === 1);
+    await waitForText(t('settings.desktop.connection.removeError'));
+    expect(onToast).not.toHaveBeenCalled();
     expect(removeServer).toHaveBeenCalledWith('office.lan', 9000);
+    buttonsByText(remove)[0].click();
+    await waitForCondition(() => onToast.mock.calls.length === 1);
+    expect(buttonsByText(remove)).toHaveLength(0);
   });
 
   it('adds a validated server without changing the active connection', async () => {

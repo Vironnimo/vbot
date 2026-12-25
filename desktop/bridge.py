@@ -639,14 +639,15 @@ class DesktopBridge:
         try:
             address = parse_server_address(host, port)
         except ValueError:
-            return {"removed": False}
+            # A legacy entry can still be listed but has no valid origin.
+            address = None
         with self._connection_lock:
             if not controller.is_remembered(host, port):
                 return {"removed": False}
-            self._permissions.remove_server(address.display)
+            self._permissions.remove_server(address.display if address else f"{host}:{port}")
             guard = (
                 self._computer_sharing.removing_server(address.origin, self._confirm)
-                if self._computer_sharing is not None
+                if address is not None and self._computer_sharing is not None
                 else nullcontext()
             )
             with guard:
