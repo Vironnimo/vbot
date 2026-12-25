@@ -9,6 +9,7 @@ import pytest
 from core.tools.availability import ToolAccess, resolve_tool_access
 from core.tools.tools import ToolNotAllowedError, ToolNotFoundError
 from resources.extensions.mcp import client as mcp_client
+from resources.extensions.mcp._transport import ConnectionTransport
 from resources.extensions.mcp.client import InvocationNotSentError
 from resources.extensions.mcp.extension import remote_tool_name
 from tests.resources.extensions.mcp.mcp_test_support import (
@@ -17,6 +18,7 @@ from tests.resources.extensions.mcp.mcp_test_support import (
     dispatch,
     model_text,
     runner_for,
+    start_service,
     targets,
 )
 
@@ -296,11 +298,17 @@ async def test_same_name_in_other_project_does_not_inherit_access(context_servic
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("policy_failure", [False, True])
+@pytest.mark.parametrize(
+    ("change", "failure"),
+    [
+        ("deny", "mcp_access_denied"),
+        ("remove", "mcp_tool_changed"),
+        ("error", "mcp_request_failed"),
+    ],
+)
 async def test_queued_call_rechecks_access_before_remote_effect(
-    context_service, host, server, monkeypatch, policy_failure
+    host, server, monkeypatch, change, failure
 ):
-    service, registry, _, _ = context_service
     # One call at a time, so the second waits in the queue while access changes.
     monkeypatch.setattr(mcp_client, "CONNECTION_CONCURRENCY", 1)
     started = asyncio.Event()
@@ -314,43 +322,50 @@ async def test_queued_call_rechecks_access_before_remote_effect(
         await release.wait()
         return value
 
-    runner = runner_for(host, server, monkeypatch)
+    async def in_memory(runner, stack):
+        return server
 
-    def authorize(call_context):
-        if policy_failure and calls:
-            raise OSError("test-owned-policy-store-unavailable")
-        return service._authorize(call_context)
-
-    runner._authorize = authorize
+    def unavailable(call_context):
+        raise OSError("test-owned-policy-store-unavailable")
 
     def call(value):
+        ctx = replace(context(host), tool_name=remote_tool_name("example", "hold"))
         return asyncio.create_task(
-            runner.invoke(
-                "tools/call", {"name": "hold", "arguments": {"value": value}}, context(host)
-            )
+            registry.dispatch(ctx, {"value": value}, allowed_tools(registry, host))
         )
 
-    first = call("first")
-    second = None
+    monkeypatch.setattr(ConnectionTransport, "open", in_memory)
+    service, registry = await start_service(host)
+    first = second = None
     try:
+        await service.management.manage(
+            "save", {"connection": {"id": "example", "transport": "stdio", "command": "unused"}}
+        )
+        runner = service.runners["example"]
+        await runner.ensure_catalog()
         async with asyncio.timeout(5):
+            first = call("first")
             await started.wait()
             second = call("second")
             while runner._queue.empty():
                 await asyncio.sleep(0)
-            host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
+            if change == "remove":
+                runner.catalog["tools"] = []
+                service._publish(runner, runner.catalog)
+            elif change == "error":
+                runner._authorize = unavailable
+            else:
+                host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
             release.set()
-            assert (await first)["content"][0]["text"] == "first"
-            with pytest.raises(InvocationNotSentError) as denied:
-                await second
-        assert denied.value.denied is not policy_failure
+            assert (await first)["data"]["content"] == "first"
+            assert (await second)["error"]["code"] == failure
         assert calls == ["first"]
     finally:
         for task in (first, second):
             if task is not None:
                 task.cancel()
-        await asyncio.gather(first, *([second] if second else []), return_exceptions=True)
-        await runner.close()
+        await asyncio.gather(*(task for task in (first, second) if task), return_exceptions=True)
+        await service.close()
 
 
 @pytest.mark.asyncio

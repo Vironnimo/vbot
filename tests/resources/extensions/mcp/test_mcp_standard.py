@@ -227,7 +227,9 @@ async def test_catalog_filters_denied_definitions_and_refuses_stale_pages(contex
         ({"uri": "test://records/{id}"}, "resources/read"),
     ],
 )
-async def test_completion_requires_the_referenced_item(context_service, host, reference, blocked):
+async def test_completion_requires_the_referenced_item(
+    context_service, host, monkeypatch, reference, blocked
+):
     service, registry, runner, calls = context_service
     runner.catalog.update(
         capabilities={"resources": {"subscribe": True}, "completions": {}, "prompts": {}},
@@ -247,4 +249,21 @@ async def test_completion_requires_the_referenced_item(context_service, host, re
     if blocked == "resources/read":
         denied = await _invoke(registry, host, tools["resources/subscribe"], uri="test://records/a")
         assert denied["error"]["code"] == "mcp_access_denied"
+    else:
+        missing = await _invoke(
+            registry, host, completion, ref={"name": "missing"}, argument=args["argument"]
+        )
+        assert missing["error"]["code"] == "mcp_unknown_target"
+        assert "review" not in missing["error"]["message"]
+
+        async def reconnect():
+            runner.catalog["prompts"] = []
+            service._publish(runner, runner.catalog)
+            runner.state = "connected"
+
+        host.resolve_agent(None, "alice").tool_access = ToolAccess()
+        runner.state = "failed"
+        monkeypatch.setattr(runner, "_connected", reconnect)
+        changed = await _invoke(registry, host, completion, **args)
+        assert changed["error"]["code"] == "mcp_tool_changed"
     assert calls == []

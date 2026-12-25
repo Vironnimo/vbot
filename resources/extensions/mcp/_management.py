@@ -386,11 +386,17 @@ async def invoke_for_agent(
     allowed = _allowed_tools(agent, operations)
     if f"mcp_{runner.id}" not in allowed:
         raise ValueError("Agent Tool policy does not permit this MCP operation")
+    inputs = arguments.get("arguments", {})
+    if operation == "tools/call":
+        remote = inputs.get("name")
+        if not isinstance(remote, str) or not remote.strip():
+            raise ValueError(
+                "Nothing was run. For tools/call, set arguments.name to the remote Tool name."
+            )
     if operation is not None:
         await runner.invoke("catalog", {})
         # The refresh may have published new remote Tools.
         allowed = _allowed_tools(agent, operations)
-    inputs = arguments.get("arguments", {})
     name = (
         standard_tool_name(runner.id, operation, inputs)
         if operation == "tools/call"

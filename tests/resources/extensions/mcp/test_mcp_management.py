@@ -1103,9 +1103,10 @@ async def test_inspect_shows_the_selected_agents_policy_and_only_explicit_reads_
     assert not catalog["prompts"][0]["allowed"]
     calls.clear()
     assert (await run("resources/read", {"uri": "test://scene"}))["state"] == "failed"
-    assert (await run("prompts/get", {"name": "workflow", "arguments": {"subject": "test"}}))[
-        "state"
-    ] == "failed"
+    for name, code in (("workflow", "mcp_access_denied"), ("missing", "mcp_unknown_target")):
+        job = await run("prompts/get", {"name": name, "arguments": {"subject": "test"}})
+        assert job["state"] == "failed"
+        assert job["result"]["error"]["code"] == code
     assert all(operation == "catalog" for operation, _ in calls)
 
     calls.clear()

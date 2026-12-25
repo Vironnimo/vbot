@@ -88,7 +88,7 @@ from ._management import (
     register_management,
 )
 from ._recovery import TaskRecovery
-from ._standard import referenced_tool, standard_tools
+from ._standard import referenced_tool, standard_tools, unknown_prompt
 from .config import ConnectionStore, validate_connection
 from .content import ContentStore
 from .interactions import InputRequests
@@ -496,6 +496,8 @@ class MCPService:
         self, context: ToolContext, connection: str | None = None
     ) -> tuple[str, ...]:
         """Recheck the ordinary Tool policy when a queued invocation begins."""
+        from .client import ToolChangedError
+
         reference = (
             referenced_tool(connection, context.tool_name, context.public_arguments)
             if connection is not None
@@ -509,7 +511,7 @@ class MCPService:
         for name in filter(None, (context.tool_name, reference)):
             if name not in allowed:
                 if self._registered(name) is None:
-                    raise ValueError(MCP_MESSAGES["tool_changed"].format(tool=name))
+                    raise ToolChangedError(name)
                 raise ValueError(MCP_MESSAGES["access_denied"])
         if reference == "":
             raise ValueError(MCP_MESSAGES["access_denied"])
@@ -967,6 +969,12 @@ class MCPService:
             runner.id, operation, inputs if entry["kind"] == "operation" else entry["definition"]
         )
         if name not in allowed:
+            if (
+                entry["kind"] == "operation"
+                and operation == "prompts/get"
+                and self._registered(name) is None
+            ):
+                return unknown_prompt(runner, inputs["name"])
             return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
         if entry["kind"] == "resource":
             inputs = {"uri": entry["definition"]["uri"]}
@@ -998,7 +1006,6 @@ class MCPService:
             runner,
             context,
             operation,
-            arguments,
             runner.invoke(operation, arguments, context),
             source=source,
         )
@@ -1018,7 +1025,7 @@ class MCPService:
             except ValueError as error:
                 return self._result_unavailable(runner, error)
         return await self._complete_call(
-            runner, context, "tools/call", arguments, invocation, source=arguments.get("name")
+            runner, context, "tools/call", invocation, source=arguments.get("name")
         )
 
     async def _complete_call(
@@ -1026,7 +1033,6 @@ class MCPService:
         runner: ConnectionRunner,
         context: ToolContext,
         operation: str,
-        arguments: dict[str, Any],
         invocation: Awaitable[dict[str, Any]],
         *,
         source: str | None = None,
@@ -1058,10 +1064,10 @@ class MCPService:
                 "The task request was sent, but access changed while waiting for the reply.",
                 retryable=False,
             )
-        except ToolChangedError:
+        except ToolChangedError as error:
             return tool_failure(
                 "mcp_tool_changed",
-                MCP_MESSAGES["tool_changed"].format(tool=arguments["name"]),
+                MCP_MESSAGES["tool_changed"].format(tool=error),
             )
         except InvocationNotSentError as error:
             if error.denied:

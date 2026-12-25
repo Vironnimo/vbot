@@ -204,13 +204,24 @@ def standard_tools(
     return declarations
 
 
+def unknown_prompt(runner: ConnectionRunner, name: str) -> dict[str, Any]:
+    return tool_failure(
+        "mcp_unknown_target",
+        MCP_MESSAGES["unknown_prompt"].format(name=compact(runner.redact(name)[:80])),
+    )
+
+
+def _is_prompt_ref(ref: dict[str, Any]) -> bool:
+    return ref.get("type") == "ref/prompt" or ("type" not in ref and "name" in ref)
+
+
 def referenced_tool(connection: str, name: str, arguments: dict[str, Any]) -> str | None:
     """A subscription or completion also needs access to the referenced item."""
     if name == standard_tool_name(connection, "completion/complete", {}):
         ref = arguments.get("ref", {})
         if not isinstance(ref, dict):
             return ""
-        if ref.get("type") == "ref/prompt" or ("type" not in ref and "name" in ref):
+        if _is_prompt_ref(ref):
             return standard_tool_name(connection, "prompts/get", ref)
     elif name not in {
         standard_tool_name(connection, "resources/subscribe", {}),
@@ -224,13 +235,23 @@ def _handler(
     service: MCPService, owner: ConnectionRunner, kind: str, name: str, parameters: dict[str, Any]
 ) -> Callable[..., Any]:
     async def invoke(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
+        reference = referenced_tool(owner.id, context.tool_name, arguments)
+        # A known prompt that disappears during admission is a changed Tool,
+        # not a misspelling. A reconnect can also introduce a new prompt.
+        missing_prompt = (
+            name == "completion/complete"
+            and reference
+            and _is_prompt_ref(arguments["ref"])
+            and service._registered(reference) is None
+        )
         runner = await service._admit(owner.id, context)
         if isinstance(runner, dict):
             return runner
-        reference = referenced_tool(owner.id, context.tool_name, arguments)
         if reference is not None and reference not in await service._catalog_access(context):
             if not reference:
                 return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
+            if missing_prompt and service._registered(reference) is None:
+                return unknown_prompt(runner, arguments["ref"]["name"])
             return service._refused(reference)
         tool = service._registered(context.tool_name)
         if (
