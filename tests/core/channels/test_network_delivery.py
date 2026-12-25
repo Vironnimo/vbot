@@ -203,9 +203,24 @@ async def test_mattermost_resolves_references_in_each_post(
 
 
 @pytest.mark.asyncio
+async def test_mattermost_keeps_later_links_after_an_oversized_reference(tmp_path: Path) -> None:
+    h = make_adapter(tmp_path, "mattermost")
+    message = "[![pic][small]][big] and [B][small].\n\n[big]: /" + "x" * 3500 + "\n[small]: /short"
+    try:
+        await h.adapter.send_text("C1", message)
+        posts = h.posted_texts()
+        assert all(len(post) <= 3500 for post in posts)
+        assert '<a href="/short">B</a>' in MarkdownIt("commonmark").render(posts[0])
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("message", "starts", "keep_second_section"),
     [
+        ("2024. " + "x" * 3480 + "\n\n[t]: /example\n\n2030. " + "b" * 3480, [2024, 2030], False),
+        ("2024. a\n\n[t]: /" + "x" * 3500 + "\n\n2030. b", [2024, 2030], False),
         (
             "2024. " + "x" * 3480 + "\n\n[t]: https://example.com\n\n2030. Target [t]\n",
             [2024, 2030],
@@ -240,6 +255,8 @@ async def test_mattermost_resolves_references_in_each_post(
         ),
     ],
     ids=[
+        "unused-separator",
+        "oversize-separator",
         "definition-at-cut",
         "definition-forces-cut",
         "definition-inside-post",
@@ -256,19 +273,21 @@ async def test_mattermost_link_definitions_preserve_list_boundaries(
         await h.adapter.send_text("C1", message)
         posts = h.posted_texts()
         assert all(len(post) <= 3500 for post in posts)
-        assert all(renderer.render(post).strip() for post in posts)
+        for post in posts:
+            rendered = renderer.render(post)
+            assert rendered.strip() and "[t]:" not in rendered
         if keep_second_section:
             assert posts == message.split("\n\n", 1)
         blocks = [block for post in posts for block in renderer.parse(post)]
         assert [
             block.attrs.get("start", 1) for block in blocks if block.type == "ordered_list_open"
         ] == starts
-        assert [
+        assert re.findall(r'<a href="(.*?)"', renderer.render(message)) == [
             token.attrGet("href")
             for block in blocks
             for token in block.children or []
             if token.type == "link_open"
-        ] == ["https://example.com"]
+        ]
     finally:
         await h.adapter.stop()
 

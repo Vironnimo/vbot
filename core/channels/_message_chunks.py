@@ -133,7 +133,10 @@ def split_message(
         budget = limit - measure(prefix)
         selected: list[InlineSpan] = []
         if refs:
-            budget, selected = fit_references(refs, rest, budget, measure)
+            budget, selected, skip = fit_references(refs, rest, budget, measure)
+            if skip:
+                rest = rest[skip:].lstrip("\r\n")
+                continue
         # A longer suffix cannot fit in UTF-16. Avoid encoding it on every cut.
         if (measure is not utf16_length or len(rest) <= budget) and measure(rest) <= budget:
             chunk, tail, fence = prefix + rest, "", None
