@@ -378,10 +378,17 @@ async def test_long_markdown_is_split_without_breaking_code_fences(tmp_path: Pat
         ("upload", 429, 2, 1, True),
         ("upload", 500, 1, 0, False),
         ("files.completeUploadExternal", 500, 1, 1, False),
+        ("files.getUploadURLExternal", 200, 0, 0, False),
         # The chat lookup before anything is sent only reads, so it is retried.
         ("conversations.info", 500, 1, 1, True),
     ],
-    ids=["upload-rate-limited", "upload-server-error", "complete-server-error", "lookup-error"],
+    ids=[
+        "upload-rate-limited",
+        "upload-server-error",
+        "complete-server-error",
+        "missing-upload-id",
+        "lookup-error",
+    ],
 )
 async def test_slack_file_failure_preserves_prior_delivery_and_upload(
     tmp_path: Path,
@@ -401,6 +408,10 @@ async def test_slack_file_failure_preserves_prior_delivery_and_upload(
         )
         calls.append(step)
         if step == failing_step and calls.count(step) == 1:
+            if status == 200:
+                return httpx.Response(
+                    status, json={"ok": True, "upload_url": "https://files.slack.com/upload/test"}
+                )
             return httpx.Response(status)
         return None
 
@@ -410,10 +421,10 @@ async def test_slack_file_failure_preserves_prior_delivery_and_upload(
         if delivered:
             await delivery
         else:
-            # A server error after a write may hide a delivered part: never retried.
+            # The caption was already confirmed before the upload failed.
             with pytest.raises(ChannelError) as error:
                 await delivery
-            assert not error.value.retryable
+            assert error.value.possibly_delivered and not error.value.retryable
         assert calls.count("chat.postMessage") == 1
         assert calls.count("files.getUploadURLExternal") == 1
         assert calls.count("upload") == uploads

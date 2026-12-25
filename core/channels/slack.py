@@ -6,6 +6,8 @@ import json
 from typing import Any, override
 from urllib.parse import urlsplit
 
+import httpx
+
 from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._websocket import ChannelConnection
 from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData, retry_send_part
@@ -218,12 +220,24 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                     "files.getUploadURLExternal",
                     {"filename": file.filename, "length": len(file.data)},
                 )
-                url = urlsplit(upload["upload_url"])
-                if url.scheme != "https" or url.hostname != "files.slack.com":
+                # Until we have both fields, no file can have reached the chat.
+                file_id = upload.get("file_id")
+                upload_url = upload.get("upload_url")
+                if (
+                    not isinstance(file_id, str)
+                    or not file_id.strip()
+                    or not isinstance(upload_url, str)
+                ):
+                    raise self.invalid_response(write=False)
+                try:
+                    url = httpx.URL(upload_url)
+                except httpx.InvalidURL:
+                    raise ChannelError("Slack returned an invalid upload address") from None
+                if url.scheme != "https" or url.host != "files.slack.com":
                     raise ChannelError("Slack returned an invalid upload address")
-                await retry_send_part(self._upload_bytes, upload["upload_url"], file.data)
+                await retry_send_part(self._upload_bytes, upload_url, file.data)
                 complete: dict[str, Any] = {
-                    "files": [{"id": upload["file_id"], "title": file.filename}],
+                    "files": [{"id": file_id, "title": file.filename}],
                     "channel_id": platform_target,
                 }
                 if thread_id:
