@@ -43,7 +43,7 @@ Whatever argument repair (`argument_normalizer`, shared normalization) and valid
 
 ## ToolContext
 
-`ToolExecutionConfig` passes `temporary_agent` to `ToolContext` so Skill selection can distinguish a temporary Agent from a Team member in a Project Session. Both constructors take it by keyword only, preserving the positional fields of existing callers and class patterns.
+`ToolExecutionConfig` passes `temporary_agent` to `ToolContext` so Skill selection can distinguish a temporary Agent from a Team member in a Project Session. Both constructors take it and the hooks for earlier calls and received results by keyword only, preserving the positional fields of existing callers and class patterns. Those hooks are private to the host, not part of the Extension SDK.
 
 Use `after_result_persisted(callback, requires_output=True)` for observations such as a terminal screen, background command or file read. When Chat replaces a Python call's output with an error, including one raised by the final size check, it skips those acknowledgements. A Tool's own delivered error can carry observations such as a file's current content. Ordinary callbacks still run for persisted failures.
 

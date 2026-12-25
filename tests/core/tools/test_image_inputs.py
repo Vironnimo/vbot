@@ -295,7 +295,7 @@ def _provider_failure(
             failure(
                 "provider_error",
                 "The image-understanding provider rejected its credentials (HTTP 401: Provided "
-                "authentication token is expired.). Tell the user to check that provider's API "
+                "authentication token is expired). Tell the user to check that provider's API "
                 "key or sign-in in Settings.",
             ),
             id="credentials",

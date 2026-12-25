@@ -466,7 +466,7 @@ async def test_ssh_read_looks_again_once_an_earlier_command_created_the_file(tmp
     async def command_ends():
         host.files["/repo/chart.txt"] = b"rendered\n"
 
-    ctx = context(tmp_path, ssh_directory=directory, earlier_calls_hook=lambda _tool: command_ends)
+    ctx = context(tmp_path, ssh_directory=directory, _earlier_calls_hook=lambda _tool: command_ends)
     result = await registry(read=True).dispatch(
         replace(ctx, tool_name="read"), {"path": "chart.txt"}
     )

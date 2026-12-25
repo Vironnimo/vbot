@@ -145,6 +145,8 @@ async def test_handler_context_carries_the_run_configuration(tmp_path: Path) -> 
     # Keep positional constructors and class patterns from before API 48 intact.
     for contract in (ToolExecutionConfig, ToolContext):
         assert "temporary_agent" not in contract.__match_args__
+        assert "received_results_hook" not in contract.__match_args__
+        assert "_received_results_hook" not in contract.__match_args__
     registry = ToolRegistry()
     events: list[tuple[str, JsonObject]] = []
     notes: list[str] = []

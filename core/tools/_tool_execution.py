@@ -192,7 +192,7 @@ class ToolExecutor:
                 cancellation_hook=config.cancellation_hook,
                 cancel_registration_hook=cancel_registration_hook,
                 cancel_check_hook=cancel_check_hook,
-                earlier_calls_hook=earlier_calls_hook,
+                _earlier_calls_hook=earlier_calls_hook,
                 note_hook=config.note_hook,
                 skill_activation_hook=(
                     partial(config.skill_activation_hook, tool_call.id)
@@ -223,7 +223,7 @@ class ToolExecutor:
                 tool_load_hook=config.tool_load_registrar,
                 worked_paths_hook=config.worked_paths_registrar,
                 change_tracker=config.change_tracker,
-                received_results_hook=config.received_results_hook,
+                _received_results_hook=config.received_results_hook,
             )
             return await self._dispatch_with_envelope(context, tool_call, config.allowed_tools)
 

@@ -135,7 +135,9 @@ class CommandLog:
 
     def close(self) -> None:
         """Schedule release after the last write; block only without an Event Loop."""
-        if self._closing is not None:
+        # Loop shutdown can cancel _finish before its first step. A later
+        # synchronous close must still release the file and lease in that case.
+        if self._closing is not None and (not self._closing.done() or self._run_blocking is None):
             return
         try:
             loop = asyncio.get_running_loop()

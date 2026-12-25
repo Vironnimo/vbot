@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from core.storage.temp_files import artifact_owner
+from core.storage.temp_files import TemporaryFileManager, artifact_owner
 from core.tools import _command_decoding as command_decoding_module
 from core.tools import _command_output as command_output_module
 from core.tools._command_cleaning import OutputCleaner, OutputUpdate
@@ -235,6 +235,24 @@ async def test_cancelling_log_recovery_closes_a_just_opened_file(
             with contextlib.suppress(OSError):
                 os.close(descriptor)
         host.close()
+
+
+def test_sync_close_reclaims_log_when_loop_stops_before_release(tmp_path: Path) -> None:
+    files = TemporaryFileManager(tmp_path)
+    lease, fd = command_output_module.open_log(files, OWNER)
+    log = command_output_module.CommandLog(lease, fd, run_inline)
+
+    async def stop() -> None:
+        # Schedule close on the final loop turn, leaving its task unstarted.
+        asyncio.get_running_loop().call_soon(log.close)
+
+    asyncio.run(stop())
+    log.close()
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    os.utime(lease.path, (0, 0))
+    files.sweep()
+    assert not lease.path.exists()
 
 
 @pytest.mark.asyncio
