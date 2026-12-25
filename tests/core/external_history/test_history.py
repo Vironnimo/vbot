@@ -346,7 +346,7 @@ def test_sqlite_sessions_require_exact_unique_ids(tmp_path: Path) -> None:
         )
     reader = ExternalHistory()
     page = reader.list("hermes", path=str(path))
-    assert page["warnings"]
+    assert len(set(page["warnings"])) == 2  # Empty and duplicate ids are distinct problems.
     assert {item["id"] for item in page["items"]} == {"S", "s", "1"}
     for item in page["items"]:
         session = reader.read("hermes", item["id"], path=str(path))
