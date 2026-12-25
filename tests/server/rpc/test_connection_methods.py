@@ -411,12 +411,12 @@ async def test_connection_set_enabled_persists_and_reports_local_reachability(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remove", [False, True], ids=["save-after-failure", "remove"])
 async def test_account_mutation_waits_for_a_superseding_extension_credential_reload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool
+    initialized_runtime_config: Config, monkeypatch: pytest.MonkeyPatch, remove: bool
 ) -> None:
     key = "OPENROUTER_API_KEY__WORK"
     token = "VBOT_MCP_SAMPLE_OAUTH_TOKENS"
     monkeypatch.delenv(key, raising=False)
-    runtime = Runtime(Config(data_dir=tmp_path / "data"), safe_startup_mode="test")
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
     runtime.start()
     state = SimpleNamespace(runtime=runtime, event_bus=ServerEventBus())
     host = runtime._extension_host()
@@ -896,11 +896,11 @@ def _custom_provider_payload(name: str = "Local AI", provider_id: str = "local-a
 
 @pytest.mark.asyncio
 async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
-    tmp_path: Path,
+    initialized_runtime_config: Config,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("VBOT_CUSTOM_LOCAL_AI_API_KEY", raising=False)
-    runtime = Runtime(Config(data_dir=tmp_path / "data"), safe_startup_mode="test")
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
     runtime.start()
     try:
         state = SimpleNamespace(
@@ -1032,7 +1032,7 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
 
 @pytest.mark.asyncio
 async def test_custom_provider_wire_block_shapes_requests_live(
-    tmp_path: Path,
+    initialized_runtime_config: Config,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The ``wire`` block is the Provider's wire profile data: requests, ``model.get``
@@ -1040,7 +1040,7 @@ async def test_custom_provider_wire_block_shapes_requests_live(
     block with entries vBot would ignore is refused without saving anything."""
 
     monkeypatch.delenv("VBOT_CUSTOM_LOCAL_AI_API_KEY", raising=False)
-    runtime = Runtime(Config(data_dir=tmp_path / "data"), safe_startup_mode="test")
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
     runtime.start()
     try:
         state = SimpleNamespace(

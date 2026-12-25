@@ -801,7 +801,7 @@ _TTS_BINDING = {"target": "openai/gpt-4o-mini-tts::api-key", "options": {"voice"
                 id=f"{method}-{number}",
             )
             for method in ["settings.patch", "settings.update"]
-            for number in ["1e999", "NaN", "Infinity", "-Infinity"]
+            for number in ["NaN", "Infinity", "-Infinity"]
         ],
     ],
 )

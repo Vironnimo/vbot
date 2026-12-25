@@ -377,52 +377,62 @@ async def test_add_detects_mixed_sources(tmp_path: Path, monkeypatch: pytest.Mon
         }
 
 
-@pytest.mark.parametrize(
-    ("method", "params", "code", "named"),
-    [
+@pytest.mark.asyncio
+async def test_a_refused_project_request_leaves_the_projects_unchanged(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    state, repo = await _vbot_state(tmp_path, "builder.md")
+    fresh = str(_make_repo(tmp_path, "fresh"))
+    missing = str(tmp_path / "nope")
+    projects = state.runtime.projects
+    before = projects.list()
+    anchors = projects.data_dir / "projects"
+    anchors_before = sorted(anchors.iterdir())
+    changes_before = resource_changes(state)
+    cases: list[tuple[str, JsonObject, str, str]] = [
         (
             "project.add",
-            {"cwd": "{repo}", "display_name": "vBot Two"},
+            {"cwd": str(repo), "display_name": "vBot Two"},
             "project_already_exists",
             "",
         ),
-        ("project.add", {"cwd": "{missing}"}, "invalid_request", "{missing}"),
-        ("project.add", {"cwd": "{fresh}", "display_name": "!!!"}, "invalid_request", ""),
+        ("project.add", {"cwd": missing}, "invalid_request", missing),
+        ("project.add", {"cwd": fresh, "display_name": "!!!"}, "invalid_request", ""),
         # The derived id would name a Windows device; another display_name helps.
-        ("project.add", {"cwd": "{fresh}", "display_name": "Aux"}, "invalid_request", "'Aux'"),
-        ("project.add", {"cwd": "{fresh}", "bogus": 1}, "invalid_request", "bogus"),
+        ("project.add", {"cwd": fresh, "display_name": "Aux"}, "invalid_request", "'Aux'"),
+        ("project.add", {"cwd": fresh, "bogus": 1}, "invalid_request", "bogus"),
         (
             "project.add",
-            {"cwd": "{fresh}", "sources": "cursor"},
+            {"cwd": fresh, "sources": "cursor"},
             "invalid_request",
             "sources",
         ),
-        ("project.add", {"cwd": "{fresh}", "default_temperature": 3.0}, "invalid_request", ""),
+        ("project.add", {"cwd": fresh, "default_temperature": 3.0}, "invalid_request", ""),
         # Bundled and global vBot Skills are not Project fields.
         (
             "project.add",
-            {"cwd": "{fresh}", "skills_bundled_enabled": ["pdf"]},
+            {"cwd": fresh, "skills_bundled_enabled": ["pdf"]},
             "invalid_request",
             "skills_bundled_enabled",
         ),
         (
             "project.add",
-            {"cwd": "{fresh}", "skills_global_enabled": ["deploy"]},
+            {"cwd": fresh, "skills_global_enabled": ["deploy"]},
             "invalid_request",
             "skills_global_enabled",
         ),
         (
             "project.add",
-            {"cwd": "{fresh}", "skills_project_disabled": [" "]},
+            {"cwd": fresh, "skills_project_disabled": [" "]},
             "invalid_request",
             "skills_project_disabled",
         ),
-        ("project.detect", {"cwd": "{fresh}", "bogus": 1}, "invalid_request", "bogus"),
+        ("project.detect", {"cwd": fresh, "bogus": 1}, "invalid_request", "bogus"),
         ("project.show", {"project_id": "ghost"}, "project_not_found", ""),
         # Ids are exact even where the filesystem would open ``vbot`` for ``VBOT``.
         ("project.show", {"project_id": "VBOT"}, "project_not_found", ""),
         ("project.set", {"project_id": "vbot"}, "invalid_request", ""),
-        ("project.set", {"project_id": "vbot", "cwd": "{missing}"}, "invalid_request", ""),
+        ("project.set", {"project_id": "vbot", "cwd": missing}, "invalid_request", ""),
         # The Project Tool Whitelist is gone; Team members' Tools are per Agent.
         (
             "project.set",
@@ -444,33 +454,16 @@ async def test_add_detects_mixed_sources(tmp_path: Path, monkeypatch: pytest.Mon
             "method_not_found",
             "",
         ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_a_refused_project_request_leaves_the_projects_unchanged(
-    tmp_path: Path, method: str, params: JsonObject, code: str, named: str
-) -> None:
-    state, repo = await _vbot_state(tmp_path, "builder.md")
-    paths = {
-        "repo": str(repo),
-        "fresh": str(_make_repo(tmp_path, "fresh")),
-        "missing": str(tmp_path / "nope"),
-    }
-    params = {
-        key: value.format(**paths) if isinstance(value, str) else value
-        for key, value in params.items()
-    }
-    before = state.runtime.projects.list()
-    anchors_before = sorted((state.runtime.projects.data_dir / "projects").iterdir())
-    changes_before = resource_changes(state)
-
-    error = await rpc_error(state, method, **params)
-
-    assert error["code"] == code
-    assert named.format(**paths) in error["message"]
-    assert state.runtime.projects.list() == before
-    assert sorted((state.runtime.projects.data_dir / "projects").iterdir()) == anchors_before
-    assert resource_changes(state) == changes_before
+    ]
+    for method, params, code, named in cases:
+        with subtests.test(method=method, params=params):
+            error = await rpc_error(state, method, **params)
+            assert error["code"] == code
+            if named:
+                assert named in error["message"]
+            assert projects.list() == before
+            assert sorted(anchors.iterdir()) == anchors_before
+            assert resource_changes(state) == changes_before
 
 
 # ---------------------------------------------------------------------------
@@ -1002,12 +995,14 @@ async def test_list_with_scan_reports_cached_teams_without_rescanning(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_project_skill_cache_follows_settings_and_repo_changes(tmp_path: Path) -> None:
+async def test_project_skill_cache_follows_settings_and_repo_changes(
+    tmp_path: Path, initialized_runtime_config: Config
+) -> None:
     # The minimal ``_make_state`` runtime has no skill seam, so this one test starts
     # a real test-mode Runtime to exercise the per-Project skill cache behind
     # ``skills_for`` and ``project_skill_names`` end to end.
     logging.getLogger("vbot").handlers = []
-    runtime = Runtime(Config(data_dir=tmp_path / "data"), safe_startup_mode="test")
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
     runtime.start()
     try:
         state = SimpleNamespace(

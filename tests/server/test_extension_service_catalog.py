@@ -458,9 +458,9 @@ async def test_calendar_and_cron_services_share_real_scheduling_and_event_owners
 
 @pytest.mark.asyncio
 async def test_service_settings_provider_and_channel_changes_keep_live_conflict_and_secret_rules(
-    tmp_path: Path,
+    initialized_runtime_config: Config,
 ) -> None:
-    runtime = Runtime(Config(data_dir=tmp_path / "data"), safe_startup_mode="test")
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
     runtime.start()
     state = SimpleNamespace(
         runtime=runtime,

@@ -147,7 +147,7 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.usefixtures("current_format_data_directory", "bundled_runtime_models")
 async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_its_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,6 +208,7 @@ async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_i
         sessions.close()
 
 
+@pytest.mark.usefixtures("bundled_runtime_models")
 def test_unavailable_channel_database_leaves_other_server_accessors_operational(
     tmp_path: Path,
 ) -> None:

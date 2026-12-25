@@ -21,6 +21,7 @@ from core.access.config import access_config
 from core.sessions import SessionAddress
 from core.tools.portal import register_portal_tool
 from core.tools.portal_registry import PortalRegistry
+from core.utils.tls import ssl_context_for
 from server.access._principal import HOST, HOST_PRINCIPAL
 from server.access._service import AccessService
 from server.access.tls import ABORT_HTTP_CONNECTION
@@ -55,13 +56,16 @@ class _App(BaseHTTPRequestHandler):
 @pytest.fixture
 def app_port() -> Iterator[int]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _App)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     _App.seen = []
     try:
         yield server.server_address[1]
     finally:
         server.shutdown()
+        thread.join()
         server.server_close()
 
 
@@ -109,7 +113,7 @@ def test_an_agent_portal_reaches_the_app_only_with_the_cards_credential(
         listed = _rpc(client, "portal.list", **session)["result"]
         [portal] = listed["portals"]
         base = f"http://127.0.0.1:{portal['listen_port']}"
-        with httpx.Client() as browser:
+        with httpx.Client(verify=ssl_context_for(base), trust_env=False) as browser:
             private = browser.get(f"{base}/cart", headers={"accept": "text/html"})
             entered = browser.get(f"{base}/cart?step=2&vbot_portal={portal['token']}")
             cookie = f"vbot_portal_{portal['listen_port']}={portal['token']}"
@@ -199,9 +203,9 @@ async def test_a_portal_bridges_websockets_and_waits_for_an_app_that_is_not_up()
         ) as socket:
             await socket.send("ping")
             echoed = await socket.recv()
-        async with httpx.AsyncClient() as browser:
+        async with httpx.AsyncClient(verify=ssl_context_for(base), trust_env=False) as browser:
             waiting = await browser.get(
-                f"http://127.0.0.1:{portal.listen_port}/",
+                f"{base}/",
                 headers={"cookie": cookie, "sec-fetch-dest": "iframe"},
             )
     listening = registry.get(portal.id)
@@ -229,7 +233,10 @@ async def test_an_app_that_breaks_off_requests_is_logged_once_until_it_answers_a
     portal, _opened = await registry.open(_OWNER, target_port=5999, title="t", path="/")
     cookie = f"vbot_portal_{portal.listen_port}={delivery.portal_token(portal.id)}"
     caplog.set_level(logging.DEBUG, logger="vbot.server.portals")
-    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{portal.listen_port}") as browser:
+    base = f"http://127.0.0.1:{portal.listen_port}"
+    async with httpx.AsyncClient(
+        base_url=base, verify=ssl_context_for(base), trust_env=False
+    ) as browser:
         statuses = [
             (await browser.get(path, headers={"cookie": cookie})).status_code
             for path in ("/broken", "/broken", "/", "/", "/broken")
@@ -314,14 +321,15 @@ async def test_the_credential_redirect_keeps_the_address_the_browser_sent() -> N
     portal, _opened = await registry.open(_OWNER, target_port=5173, title="t", path="/")
     credential = f"vbot_portal={delivery.portal_token(portal.id)}"
     locations = {}
-    async with httpx.AsyncClient() as browser:
+    base = f"http://127.0.0.1:{portal.listen_port}"
+    async with httpx.AsyncClient(verify=ssl_context_for(base), trust_env=False) as browser:
         for target in (
             f"/files/a%3Fb/caf%C3%A9/x%2Fy/100%25?{credential}",
             f"/search?flag&q=a+b%26c&{credential}&page=2",
             # Not a protocol-relative address of another host.
             f"//other.host/x?{credential}",
         ):
-            response = await browser.get(f"http://127.0.0.1:{portal.listen_port}{target}")
+            response = await browser.get(f"{base}{target}")
             locations[target.split("?")[0]] = response.headers["location"]
     await registry.aclose()
     await server.aclose()
@@ -352,7 +360,8 @@ async def test_signed_in_access_needs_a_capability_bound_to_a_live_principal(
     token = delivery.portal_token(portal.id)
     other, _opened = await registry.open(_OWNER, target_port=5174, title="t", path="/")
     statuses = {}
-    async with httpx.AsyncClient() as browser:
+    base = f"http://127.0.0.1:{portal.listen_port}"
+    async with httpx.AsyncClient(verify=ssl_context_for(base), trust_env=False) as browser:
         for name, credential in {
             "unbound": token,
             "unknown device": delivery.bind_payload(token, "dev_unknown"),
@@ -360,7 +369,7 @@ async def test_signed_in_access_needs_a_capability_bound_to_a_live_principal(
             "host": delivery.bind_payload(token, HOST_PRINCIPAL),
         }.items():
             response = await browser.get(
-                f"http://127.0.0.1:{portal.listen_port}/",
+                f"{base}/",
                 headers={"cookie": f"vbot_portal_{portal.listen_port}={credential}"},
             )
             statuses[name] = response.status_code

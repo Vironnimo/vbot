@@ -222,15 +222,17 @@ async def test_cached_attachment_preview_can_serve_while_another_encodes(
         assert generated.status_code == 200 and generated.content == initial.content
 
 
-@pytest.mark.parametrize("width", ["1", "320.0", "999999999", "", ["320", "640"]])
 def test_attachment_preview_rejects_unsupported_or_repeated_widths(
-    tmp_path: Path, width: str | list[str]
+    tmp_path: Path, subtests: pytest.Subtests
 ) -> None:
     store = AttachmentStore(tmp_path / "data")
     record = store.store("photo.jpg", _JPEG)
+    widths: tuple[str | list[str], ...] = ("1", "320.0", "999999999", "", ["320", "640"])
     with _client(tmp_path, store) as client:
-        response = client.get(f"/api/attachments/{record.id}", params={"w": width})
-    assert response.status_code == 422
+        for width in widths:
+            with subtests.test(width=width):
+                response = client.get(f"/api/attachments/{record.id}", params={"w": width})
+                assert response.status_code == 422
 
 
 @pytest.mark.parametrize(

@@ -96,6 +96,7 @@ async def test_wakeword_routing_uses_the_caller_without_computer_grants(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("bundled_runtime_models")
 async def test_wakeword_dispatch_and_optional_session_delivery(
     tmp_path: Path,
     current_format_data_directory: None,

@@ -440,9 +440,10 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
         assert client.get("/").status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("path", "status"),
-    [
+def test_webui_paths_that_could_leave_the_build_touch_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    paths = [
         # Decoded, these name a UNC path, which Windows would contact while resolving it.
         ("/%5C%5Cattacker.invalid%5Cshare%5Cx", 200),
         ("/%2F%2Fattacker.invalid/share/x", 200),
@@ -453,11 +454,7 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
         ("/assets/%2F%2Fattacker.invalid%2Fshare%2Fapp.js", 404),
         ("/assets/C:app.js", 404),
         ("/assets/..%2F..%2Foutside.txt", 404),
-    ],
-)
-def test_webui_paths_that_could_leave_the_build_touch_no_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str, status: int
-) -> None:
+    ]
     monkeypatch.setattr(server_app, "WEBUI_DIST_DIR", _write_webui_build(tmp_path))
     (tmp_path / "outside.txt").write_text("outside", encoding="utf-8")
     touched: list[str] = []
@@ -473,17 +470,21 @@ def test_webui_paths_that_could_leave_the_build_touch_no_file(
 
         return checked
 
-    with TestClient(create_app(runtime=ServerStubRuntime(tmp_path / "data"))) as client:
-        monkeypatch.setattr(os.path, "realpath", unless_foreign(realpath))
-        monkeypatch.setattr(os, "stat", unless_foreign(stat))
-        response = client.get(path)
-        monkeypatch.undo()
-
-    assert touched == []
-    assert response.status_code == status
-    if status == 200:
-        # The app shell answers every other path, as for any unknown client route.
-        assert '<div id="app"></div>' in response.text
+    with (
+        TestClient(create_app(runtime=ServerStubRuntime(tmp_path / "data"))) as client,
+        monkeypatch.context() as guard,
+    ):
+        guard.setattr(os.path, "realpath", unless_foreign(realpath))
+        guard.setattr(os, "stat", unless_foreign(stat))
+        for path, status in paths:
+            with subtests.test(path=path):
+                touched.clear()
+                response = client.get(path)
+                assert touched == []
+                assert response.status_code == status
+                if status == 200:
+                    # Unknown client routes should still get the app shell.
+                    assert '<div id="app"></div>' in response.text
 
 
 def _write_webui_build(tmp_path: Path) -> Path:

@@ -14,7 +14,6 @@ import pytest
 
 from core.agents.agents import AgentStore
 from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
-from core.database import write_bootstrap_marker
 from core.permissions import (
     BUILTIN_PERMISSION_PROFILES,
     BoundaryContext,
@@ -36,6 +35,7 @@ from server.access._principal import HOST
 from tests.core.permissions.command_check_support import restricted
 from tests.core.tools.tools_test_support import make_context
 from tests.server.rpc_test_support import JsonObject, rpc_error, rpc_result
+from tests.session_store_support import prepare_session_store
 
 
 @pytest.mark.asyncio
@@ -127,13 +127,12 @@ def _state(tmp_path: Path, defaults: JsonObject) -> SimpleNamespace:
     for filename in ("SOUL.md", "USER.md", "MEMORY.md"):
         (templates / filename).write_text(f"# {filename}\n", encoding="utf-8")
     data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    write_bootstrap_marker(data_dir)
-    sessions = ChatSessionManager(data_dir)
+    prepare_session_store(data_dir)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     agents = AgentStore(
         data_dir, template_dir=templates, defaults_provider=lambda: defaults, sessions=sessions
     )
-    projects = ProjectStore(data_dir)
+    projects = ProjectStore(data_dir, sessions=sessions)
     checker = ModelConfigurationChecker(_NoModels(), _NoModels(), _NoCredentials())
     temporary = TemporaryAgentRegistry(sessions)
     storage = StorageManager(data_dir)

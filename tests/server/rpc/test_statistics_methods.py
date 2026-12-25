@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 
 from core.chat.messages import ChatMessage
-from core.database import write_bootstrap_marker
 from core.projects import ProjectStore
 from core.sessions import ChatSession, ChatSessionManager
 from core.statistics import REPORT_SECTIONS, StatisticsIndex
@@ -30,6 +29,7 @@ from server.events import ServerEventBus
 from server.rpc.methods import dispatch_rpc
 from server.rpc.statistics_methods import _RuntimeSkillInventory
 from tests.core.sessions.history_fixtures import complete_run, settle_run
+from tests.session_store_support import prepare_session_store
 
 BASE = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
 JsonObject = dict[str, Any]
@@ -95,8 +95,8 @@ def _timing(start: datetime, duration_ms: int) -> dict[str, Any]:
 
 
 def _state(tmp_path: Path, agent_ids: list[str]) -> tuple[SimpleNamespace, ChatSessionManager]:
-    write_bootstrap_marker(tmp_path)
-    manager = ChatSessionManager(tmp_path)
+    prepare_session_store(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     runtime = _RuntimeStub(tmp_path, manager, agent_ids)
     return SimpleNamespace(runtime=runtime), manager
 
@@ -501,12 +501,6 @@ _INVERTED = {"since": "2026-06-10T00:00:00Z", "until": "2026-06-01T00:00:00Z"}
         pytest.param("statistics.report", {"since": "not-a-date"}, "since", id="malformed"),
         pytest.param(
             "statistics.report",
-            {"until": "9999-12-31T23:59:00Z"},
-            "until",
-            id="until-cannot-be-rounded",
-        ),
-        pytest.param(
-            "statistics.report",
             {"since": "2026-06-01T12:00:00", "timezone": "Europe/Berlin"},
             "explicit offset",
             id="report-offset-required",
@@ -533,15 +527,29 @@ _INVERTED = {"since": "2026-06-10T00:00:00Z", "until": "2026-06-01T00:00:00Z"}
     ],
 )
 async def test_invalid_statistics_requests_are_rejected(
-    tmp_path: Path, method: str, params: JsonObject, fragment: str
+    method: str, params: JsonObject, fragment: str
 ) -> None:
-    state, _manager = _state(tmp_path, ["main"])
+    # Request validation may read the timezone but must not reach the index.
+    state = SimpleNamespace(runtime=SimpleNamespace(timezone_name=lambda: "Europe/Berlin"))
 
     response = await dispatch_rpc(state, {"method": method, "params": params})
 
     assert response["ok"] is False
     assert response["error"]["code"] == "invalid_request"
     assert fragment in response["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_report_maps_the_services_unroundable_end_time_to_invalid_request(
+    tmp_path: Path,
+) -> None:
+    state, _manager = _state(tmp_path, ["main"])
+    response = await dispatch_rpc(
+        state, {"method": "statistics.report", "params": {"until": "9999-12-31T23:59:00Z"}}
+    )
+    assert response["ok"] is False
+    assert response["error"]["code"] == "invalid_request"
+    assert "until" in response["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -594,9 +602,8 @@ async def test_an_unreadable_period_is_a_domain_error_that_keeps_the_document(
 
 
 def test_runtime_skill_inventory_reads_global_agent_and_project_scopes(tmp_path: Path) -> None:
-    write_bootstrap_marker(tmp_path)
-    manager = ChatSessionManager(tmp_path)
-    runtime = _RuntimeStub(tmp_path, manager, ["assistant"])
+    state, _manager = _state(tmp_path, ["assistant"])
+    runtime = state.runtime
     runtime.global_skills = [_skill("deploy", "bundled"), _skill("teach", "global")]
     # An agent private skills home on disk.
     agent_home = runtime.agent_skills_dir("assistant")
@@ -609,7 +616,7 @@ def test_runtime_skill_inventory_reads_global_agent_and_project_scopes(tmp_path:
     repo = tmp_path / "repo"
     repo.mkdir()
     runtime.projects.create("vbot", "vBot", repo)
-    runtime.project_own_skills = lambda project_id: [_skill("proj")]  # type: ignore[method-assign]
+    runtime.project_own_skills = lambda project_id: [_skill("proj")]
 
     inventory = _RuntimeSkillInventory(runtime)
 

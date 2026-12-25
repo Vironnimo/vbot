@@ -11,7 +11,7 @@ from typing import Any, cast
 from core.agents.agents import AgentStore
 from core.archive import ArchiveService, ArchiveServices
 from core.automation import AutomationReferences
-from core.database import SnapshotBarrier, write_bootstrap_marker
+from core.database import SnapshotBarrier
 from core.projects.resolver import (
     AgentResolver,
     ModelConfigurationChecker,
@@ -26,6 +26,7 @@ from tests.server.rpc_test_support_runtime import (
     StubJobService,
     StubScratchAreas,
 )
+from tests.session_store_support import prepare_session_store
 
 OPENCODE_AGENTS_SUBPATH = (".opencode", "agents")
 
@@ -168,9 +169,8 @@ def _make_state(
     cron_jobs: list | None = None,
 ) -> SimpleNamespace:
     data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    write_bootstrap_marker(data_dir)
-    sessions = ChatSessionManager(data_dir)
+    prepare_session_store(data_dir)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     barrier = SnapshotBarrier()
     projects = ProjectStore(data_dir, sessions=sessions, snapshot_barrier=barrier)
     agents = AgentStore(data_dir, sessions=sessions, snapshot_barrier=barrier)
