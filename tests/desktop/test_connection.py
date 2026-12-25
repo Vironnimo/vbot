@@ -948,23 +948,60 @@ def test_a_connect_a_page_starts_offers_pairing_only_on_the_connection_screen(
     assert len(rig.window.loaded_html) == 1
 
 
-def test_a_cancelled_pairing_leaves_the_window_alone(rig: SignInRig) -> None:
+def test_an_approved_pairing_reports_a_failed_switch_and_keeps_the_previous_server(
+    rig: SignInRig,
+) -> None:
+    rig.pair_earlier()
+    rig.controller.launch_connect(CLOUD_HOST, None)
+    rig.ticket_redirected()
+    next_host = "https://other.example.com"
+    prepared = rig.controller.prepare_connect(next_host, None)
+    assert prepared.navigation_url == SIGN_IN_PAGE
+    rig.window.current_url = SIGN_IN_PAGE
+    rig.controller.page_loaded()
+    rig.settings_file.write_bytes(b"{")
+    rig.server.pairing_outcome = "approved"
+
+    rig.controller.start_pairing(next_host, None)
+    rig.window.wait_for_loads(3)
+    rig.controller.close()
+
+    assert 'role="alert"' in rig.window.loaded_html[-1]
+    assert rig.controller.active_target() == (CLOUD_HOST, 443)
+    assert len(rig.window.loaded_urls) == 1
+    assert rig.settings_file.read_bytes() == b"{"
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_cancelled_pairing_leaves_the_window_alone(rig: SignInRig, approved: bool) -> None:
+    polling, release = threading.Event(), threading.Event()
+
+    def delay_poll(request: httpx.Request) -> None:
+        if request.url.path == "/api/auth/pair/poll":
+            polling.set()
+            assert release.wait(5)
+
+    rig.server.on_request = delay_poll
     rig.controller.launch_connect(CLOUD_HOST, None)
     rig.controller.start_pairing(CLOUD_HOST, 443)
+    try:
+        assert polling.wait(5)
+        if approved:
+            rig.server.decide(rig.pairing_code(), "approved")
+        assert rig.controller.cancel_pairing() is True
+        assert rig.controller.cancel_pairing() is False
+    finally:
+        release.set()
+        rig.controller.close()
 
-    assert rig.controller.cancel_pairing() is True
-    assert rig.controller.cancel_pairing() is False
-    rig.controller.close()
-    polls = rig.server.requests.copy()
-    rig.server.decide(rig.pairing_code(), "approved")
-    time.sleep(0.05)
-
-    assert rig.server.requests == polls
+    # Keep an approval already granted, without starting a cancelled sign-in.
+    assert rig.access.signed_in(CLOUD) is approved
+    assert not rig.server.calls("auth.login_ticket")
     assert len(rig.window.loaded_html) == 1
     assert rig.window.loaded_urls == []
 
 
-@pytest.mark.parametrize("recovery", ["current", "new_connect", "closed"])
+@pytest.mark.parametrize("recovery", ["current", "new_connect", "during_connect", "closed"])
 def test_a_lost_sign_in_offers_pairing_in_the_window_once(
     rig: SignInRig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, recovery: str
 ) -> None:
@@ -985,11 +1022,23 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
 
     monkeypatch.setattr(rig.controller, "_reconnect", delayed_reconnect)
 
-    with caplog.at_level(logging.INFO, logger="vbot.desktop.connection"):
+    def refuse_sign_in() -> None:
         # A native request (Voice, dictation) is refused: the server revoked this Desktop.
         assert rig.access.rejected(CLOUD.url, rig.access.header(CLOUD.url)) is False
+
+    def probe_during_refusal(target: DesktopTarget) -> DesktopProbeResult:
+        if target.host == NAS[0]:
+            refuse_sign_in()
+        return DesktopProbeResult(PROBE_WEBUI_AVAILABLE, target)
+
+    with caplog.at_level(logging.INFO, logger="vbot.desktop.connection"):
         try:
-            assert entered.wait(5)
+            if recovery == "during_connect":
+                monkeypatch.setattr(rig.controller, "_probe", probe_during_refusal)
+                assert rig.controller.prepare_connect(*NAS).status == PROBE_WEBUI_AVAILABLE
+            else:
+                refuse_sign_in()
+                assert entered.wait(5)
             if recovery == "new_connect":
                 monkeypatch.setattr(
                     rig.controller, "_probe", probe_returning(PROBE_WEBUI_AVAILABLE)
@@ -1013,13 +1062,13 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
         assert rig.window.loaded_html == []
         assert len(rig.window.loaded_urls) == 1
         assert rig.controller.active_target() == (
-            NAS if recovery == "new_connect" else (CLOUD_HOST, 443)
+            NAS if recovery in {"new_connect", "during_connect"} else (CLOUD_HOST, 443)
         )
     assert rig.server.pairings == {}
     reconnects = [
         record for record in caplog.records if "connecting the window again" in record.message
     ]
-    assert len(reconnects) == 1
+    assert len(reconnects) == (0 if recovery == "during_connect" else 1)
 
 
 def test_forgetting_a_sign_in_signs_out_without_pairing_again(rig: SignInRig) -> None:

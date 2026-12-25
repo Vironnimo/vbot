@@ -40,8 +40,8 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -153,6 +153,7 @@ class ConnectionController:
         self._lock = threading.Lock()
         self._pending: state._LaunchConnect | state._PairingWait | None = None
         self._connect_revision = 0
+        self._choosing = False
         self._worker: threading.Thread | None = None
         self._closed = False
         if access is not None:
@@ -398,23 +399,25 @@ class ConnectionController:
         choice wins.
         """
 
-        revision, _ = self._end_pending("user_connect")
-        target = self._build_target(host, port)
-        attempt = self._attempt(target, self._app_path(None))
-        with self._lock:
-            if (
-                self._closed
-                or revision != self._connect_revision
-                or (document_is_current is not None and not document_is_current())
-            ):
-                return state._failed(attempt.result, STATUS_SWITCH_CANCELLED)
-            prepared = self._settle(target, attempt, label, document_is_current=document_is_current)
-            if prepared.offer is None or on_screen:
-                return prepared
-            with self._window_lock:
-                if self._offer is not None:
-                    self._offer.screen_due = self._clock() + SIGN_IN_LANDING_SECONDS
-            return replace(prepared, offer=None, navigation_url=state.SIGN_IN_PAGE)
+        with self._user_choice() as (revision, _):
+            target = self._build_target(host, port)
+            attempt = self._attempt(target, self._app_path(None))
+            with self._lock:
+                if (
+                    self._closed
+                    or revision != self._connect_revision
+                    or (document_is_current is not None and not document_is_current())
+                ):
+                    return state._failed(attempt.result, STATUS_SWITCH_CANCELLED)
+                prepared = self._settle(
+                    target, attempt, label, document_is_current=document_is_current
+                )
+                if prepared.offer is None or on_screen:
+                    return prepared
+                with self._window_lock:
+                    if self._offer is not None:
+                        self._offer.screen_due = self._clock() + SIGN_IN_LANDING_SECONDS
+                return replace(prepared, offer=None, navigation_url=state.SIGN_IN_PAGE)
 
     def start_pairing(self, host: str, port: Any, name: Any = None) -> state.PreparedConnection:
         """Ask the server for a pairing code with the device ``name`` the user confirmed.
@@ -425,44 +428,44 @@ class ConnectionController:
         for) and the screen shows a pairing that fails.
         """
 
-        revision, offer = self._end_pending("user_connect")
-        target = self._build_target(host, port)
-        address = target.address
-        if address is None or self._access is None:
-            return state._failed(
-                DesktopProbeResult(PROBE_INVALID_TARGET, target), PROBE_INVALID_TARGET
+        with self._user_choice() as (revision, offer):
+            target = self._build_target(host, port)
+            address = target.address
+            if address is None or self._access is None:
+                return state._failed(
+                    DesktopProbeResult(PROBE_INVALID_TARGET, target), PROBE_INVALID_TARGET
+                )
+            result = DesktopProbeResult(PROBE_WEBUI_AVAILABLE, target, ACCESS_MODE_AUTHENTICATED)
+            if offer is not None and offer.target.address != address:
+                offer = None
+            try:
+                request = self._access.start_pairing(address, name)
+            except AccessFailure as exc:
+                logger.warning("Desktop pairing with %s failed to start (%s)", address.display, exc)
+                return state._failed(result, exc.error_code)
+            view = PairingView(
+                code=request.code, server=address.display, origin=address.origin, target=target
             )
-        result = DesktopProbeResult(PROBE_WEBUI_AVAILABLE, target, ACCESS_MODE_AUTHENTICATED)
-        if offer is not None and offer.target.address != address:
-            offer = None
-        try:
-            request = self._access.start_pairing(address, name)
-        except AccessFailure as exc:
-            logger.warning("Desktop pairing with %s failed to start (%s)", address.display, exc)
-            return state._failed(result, exc.error_code)
-        view = PairingView(
-            code=request.code, server=address.display, origin=address.origin, target=target
-        )
-        logger.info("Desktop waiting for %s to approve its pairing", address.display)
-        wait = state._PairingWait(
-            request,
-            target,
-            offer.label if offer is not None else None,
-            offer.open_session if offer is not None else None,
-            offer.location if offer is not None else None,
-            on_screen=True,
-        )
-        with self._lock:
-            if self._closed or revision != self._connect_revision:
-                return state._failed(result, STATUS_SWITCH_CANCELLED)
-            self._wait_for_pairing_locked(wait)
-        return state.PreparedConnection(
-            result=result,
-            failure=STATUS_PAIRING_REQUIRED,
-            error_title=view.title,
-            error_body=view.body,
-            pairing=view,
-        )
+            logger.info("Desktop waiting for %s to approve its pairing", address.display)
+            wait = state._PairingWait(
+                request,
+                target,
+                offer.label if offer is not None else None,
+                offer.open_session if offer is not None else None,
+                offer.location if offer is not None else None,
+                on_screen=True,
+            )
+            with self._lock:
+                if self._closed or revision != self._connect_revision:
+                    return state._failed(result, STATUS_SWITCH_CANCELLED)
+                self._wait_for_pairing_locked(wait)
+            return state.PreparedConnection(
+                result=result,
+                failure=STATUS_PAIRING_REQUIRED,
+                error_title=view.title,
+                error_body=view.body,
+                pairing=view,
+            )
 
     def cancel_pairing(self) -> bool:
         """End a pairing waiting for approval; reports whether one was waiting.
@@ -703,6 +706,8 @@ class ConnectionController:
             return
         try:
             outcome = access.await_pairing(wait.request, wait.stop)
+            if wait.stop.is_set():
+                return
             attempt = (
                 self._attempt(wait.target, self._app_path(wait.open_session), pair=False)
                 if outcome.status == "approved"
@@ -713,13 +718,20 @@ class ConnectionController:
                     return
                 self._pending = None
                 if attempt is not None:
-                    prepared = self._settle(
-                        wait.target,
-                        attempt,
-                        wait.label,
-                        open_session=wait.open_session,
-                        location=wait.location,
-                    )
+                    try:
+                        prepared = self._settle(
+                            wait.target,
+                            attempt,
+                            wait.label,
+                            open_session=wait.open_session,
+                            location=wait.location,
+                        )
+                    except (OSError, ValueError) as error:
+                        # No bridge caller is waiting for this background outcome.
+                        logger.warning(
+                            "Desktop server switch after pairing failed (%s)", type(error).__name__
+                        )
+                        prepared = state._failed(attempt.result, STATUS_SWITCH_CANCELLED)
                     if prepared.navigation_url is not None or wait.on_screen:
                         self._apply(prepared)
                     return
@@ -886,7 +898,14 @@ class ConnectionController:
         """
 
         with self._lock:
-            if self._closed:
+            # A refusal from the previous server can arrive while probing or
+            # pairing with its replacement. Never supersede that selection.
+            if (
+                self._closed
+                or self._choosing
+                or self._pending is not None
+                or self._offer is not None
+            ):
                 return
             with self._window_lock:
                 active = self._active_address
@@ -919,6 +938,16 @@ class ConnectionController:
         except Exception:
             logger.exception("Desktop could not connect the window to %s again", address.display)
 
+    @contextmanager
+    def _user_choice(self) -> Iterator[tuple[int, state._Offer | None]]:
+        revision, offer = self._end_pending("user_connect")
+        try:
+            yield revision, offer
+        finally:
+            with self._lock:
+                if self._connect_revision == revision:
+                    self._choosing = False
+
     def _end_pending(self, reason: str) -> tuple[int, state._Offer | None]:
         with self._lock:
             if reason == "closed":
@@ -926,6 +955,7 @@ class ConnectionController:
             with self._window_lock:
                 offer = self._offer
             pending = self._end_pending_locked()
+            self._choosing = reason == "user_connect"
             revision = self._connect_revision
         if isinstance(pending, state._LaunchConnect) and pending.waiting:
             logger.info(
@@ -941,6 +971,7 @@ class ConnectionController:
 
     def _end_pending_locked(self) -> state._LaunchConnect | state._PairingWait | None:
         self._connect_revision += 1
+        self._choosing = False
         with self._window_lock:
             self._landing = None
             self._offer = None
@@ -1039,5 +1070,5 @@ def _display_port(value: Any) -> int:
 
     try:
         return int(value)
-    except TypeError, ValueError:
+    except TypeError, ValueError, OverflowError:
         return 0

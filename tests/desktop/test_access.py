@@ -328,15 +328,25 @@ def test_a_cancelled_pairing_stops_polling(tmp_path: Path) -> None:
     assert _polls(server) == 1
 
 
-def test_a_poll_the_server_refuses_fails_the_pairing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            httpx.Response(503, json={"ok": False, "error": {"code": "devices_unavailable"}}),
+            ERROR_DEVICES_UNAVAILABLE,
+        ),
+        (httpx.Response(200, json={"status": []}), ERROR_SIGN_IN_FAILED),
+    ],
+)
+def test_a_refused_or_malformed_poll_fails_the_pairing(
+    tmp_path: Path, answer: httpx.Response, expected: str
+) -> None:
     server, access, _, request = _start(tmp_path)
-    server.scripted["/api/auth/pair/poll"] = [
-        httpx.Response(503, json={"ok": False, "error": {"code": "devices_unavailable"}})
-    ]
+    server.scripted["/api/auth/pair/poll"] = [answer]
 
     outcome = access.await_pairing(request, threading.Event())
 
-    assert (outcome.status, outcome.error_code) == ("failed", "devices_unavailable")
+    assert (outcome.status, outcome.error_code) == ("failed", expected)
 
 
 @pytest.mark.parametrize(
@@ -357,6 +367,12 @@ def test_a_poll_the_server_refuses_fails_the_pairing(tmp_path: Path) -> None:
             ERROR_SIGN_IN_FAILED,
             None,
             id="invalid-answer",
+        ),
+        pytest.param(
+            httpx.Response(200, json={"expires_in": 10**400}),
+            ERROR_SIGN_IN_FAILED,
+            None,
+            id="overflowing-expiry",
         ),
     ],
 )
