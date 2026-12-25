@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, expect, vi } from 'vitest';
 const { flushSync, mount, tick, unmount } = await import('svelte');
 
@@ -350,9 +351,18 @@ function callsTo(operation, name) {
   return operation.mock.calls.filter(([called]) => called === name);
 }
 
-async function settle(ms = 0) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+async function settle() {
+  // The bridge returns resolved promises, including for follow-up reads.
+  await setImmediate();
   await tick();
+}
+
+async function openTab(trigger) {
+  trigger.click();
+  // Let the host accept the route before waiting for the tab's lazy module.
+  await settle();
+  await vi.dynamicImportSettled();
+  await settle();
 }
 
 function fill(id, value) {
@@ -395,18 +405,15 @@ async function render(bridge) {
   });
   flushSync();
   bridge.show();
-  await new Promise((resolve) => setTimeout(resolve));
-  await tick();
-  flushSync();
+  await settle();
 }
 
 // Opens the fixture Swarm, whose goal "Investigate" names it in the Run list.
 async function openSwarm(bridge) {
   await render(bridge);
   button('Investigate').click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('.swarm-head')).not.toBeNull(),
-  );
+  await settle();
+  expect(document.querySelector('.swarm-head')).not.toBeNull();
 }
 
 afterEach(async () => {
@@ -438,6 +445,7 @@ export {
   overrideOperations,
   callsTo,
   settle,
+  openTab,
   fill,
   pickFolder,
   choose,

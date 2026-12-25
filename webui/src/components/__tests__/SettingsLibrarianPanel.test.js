@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { waitForCondition } from './render.support.js';
 
 import { createAutosaveCoordinator } from '../../lib/autosave.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
@@ -425,15 +426,3 @@ describe('SettingsLibrarianPanel', () => {
     expect(document.getElementById('settings-librarian-model')).toBeNull();
   });
 });
-
-async function waitForCondition(check, attempts = 20) {
-  for (let index = 0; index < attempts; index += 1) {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-    if (check()) {
-      return;
-    }
-  }
-  throw new Error('Timed out waiting for condition.');
-}

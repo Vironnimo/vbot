@@ -31,9 +31,10 @@ export function installFakeLayout({
   let scrollTop = 0;
   const frames = new Map();
   let nextFrameId = 1;
-  const originalFrameApi = {
+  const originalLayoutApi = {
     requestAnimationFrame: globalThis.requestAnimationFrame,
     cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    ResizeObserver: globalThis.ResizeObserver,
   };
   globalThis.requestAnimationFrame = (callback) => {
     const id = nextFrameId;
@@ -82,33 +83,24 @@ export function installFakeLayout({
     return { boxes, shift, columnHeight, height: trackHeight || columnHeight };
   }
 
-  function currentScrollTop() {
-    scrollTop = Math.max(
-      0,
-      Math.min(scrollTop, flow().height - viewportHeight),
-    );
+  function currentScrollTop({ height } = flow()) {
+    scrollTop = Math.max(0, Math.min(scrollTop, height - viewportHeight));
     return scrollTop;
   }
 
   // The element's box relative to the scroller's top edge (the viewport), or
   // null for elements without fake layout.
   function box(element) {
-    if (element === scroller()) {
-      return { top: 0, height: viewportHeight };
-    }
+    if (element === scroller()) return { top: 0, height: viewportHeight };
     const content = column();
-    if (element === content) {
-      const { shift, columnHeight } = flow();
-      return { top: shift - currentScrollTop(), height: columnHeight };
-    }
-    if (content && element.parentElement === content) {
-      const childBox = flow().boxes.get(element);
-      return {
-        top: childBox.top - currentScrollTop(),
-        height: childBox.height,
-      };
-    }
-    return null;
+    if (!content || (element !== content && element.parentElement !== content))
+      return null;
+    const layout = flow();
+    const { top, height } =
+      element === content
+        ? { top: layout.shift, height: layout.columnHeight }
+        : layout.boxes.get(element);
+    return { top: top - currentScrollTop(layout), height };
   }
 
   function override(target, name, descriptor) {
@@ -208,9 +200,19 @@ export function installFakeLayout({
 
   function deliverResizes() {
     for (const observer of observers) {
+      // A delivery measures all targets against one layout. The callback
+      // can change the DOM, so take a fresh snapshot for the next observer.
       const entries = [];
+      const layout = flow();
+      const container = scroller();
+      const content = column();
       for (const [target, reported] of observer.targets) {
-        const height = target.isConnected ? (box(target)?.height ?? 0) : 0;
+        const height =
+          target === container
+            ? viewportHeight
+            : target === content
+              ? layout.columnHeight
+              : (layout.boxes.get(target)?.height ?? 0);
         if (height !== reported?.height || viewportWidth !== reported?.width) {
           observer.targets.set(target, { height, width: viewportWidth });
           entries.push({ target, borderBoxSize: [{ blockSize: height }] });
@@ -255,16 +257,16 @@ export function installFakeLayout({
     },
     // The first row visible in the viewport, or null when it shows none.
     firstVisibleRowId() {
-      for (const element of column()?.children ?? []) {
+      const layout = flow();
+      const start = currentScrollTop(layout);
+      for (const [element, { top, height }] of layout.boxes) {
         const id = element.dataset.timelineItemId;
-        const elementBox = box(element);
         if (
           id !== undefined &&
-          elementBox.top + elementBox.height > 0 &&
-          elementBox.top < viewportHeight
-        ) {
+          top + height > start &&
+          top < start + viewportHeight
+        )
           return id;
-        }
       }
       return null;
     },
@@ -272,8 +274,7 @@ export function installFakeLayout({
       for (const [target, name, descriptor] of originals) {
         Object.defineProperty(target, name, descriptor);
       }
-      delete globalThis.ResizeObserver;
-      Object.assign(globalThis, originalFrameApi);
+      Object.assign(globalThis, originalLayoutApi);
       observers.clear();
     },
   };

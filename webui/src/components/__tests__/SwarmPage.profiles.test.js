@@ -99,7 +99,7 @@ describe('Swarm profile prompt', () => {
     toggle('wake').click();
     await tick();
     saveButton().click();
-    await settle(20);
+    await settle();
     const saved = lastSaved(operation);
     expect(saved.prompt_blocks).toEqual([
       'core:tools',
@@ -207,7 +207,7 @@ describe('Swarm profile prompt', () => {
       fill('swarm-directory', 'C:/work');
       await tick();
       button(CREATE_SWARM).click();
-      await settle(20);
+      await settle();
       expect(lastSaved(operation).instructions).toBe(replacement);
       await reopenEditor(bridge);
       expect(document.getElementById('swarm-instructions').value).toBe(
@@ -249,7 +249,7 @@ describe('Swarm profile settings', () => {
     expect(tool('read').getAttribute('aria-checked')).toBe('true');
     expect(tool('write').getAttribute('aria-checked')).toBe('false');
     button(CREATE_SWARM).click();
-    await settle(20);
+    await settle();
     expect(document.body.textContent).not.toContain(
       t('swarm.profile.nameRequired'),
     );
@@ -325,7 +325,7 @@ describe('Swarm profile settings', () => {
     fill('swarm-profile-name', 'Mapped reasoning');
     fill('swarm-directory', 'C:/work');
     button(CREATE_SWARM).click();
-    await settle(20);
+    await settle();
     expect(lastSaved(operation).participants).toEqual([
       { model: 'demo/medium', count: 2, thinking_effort: 'medium' },
     ]);
@@ -909,7 +909,7 @@ describe('Swarm profile saving', () => {
     fill('swarm-directory', 'C:/work');
     await tick();
     button(CREATE_SWARM).click();
-    await settle(20);
+    await settle();
     expect(lastSaved(operation)).toMatchObject({ name: 'Created draft' });
     button(NEW_SWARM).click();
     await vi.waitFor(() =>

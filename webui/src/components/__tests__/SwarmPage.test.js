@@ -283,31 +283,21 @@ describe('SwarmPage overview', () => {
     async (_name, changes, expected) => {
       const { bridge, operation } = createBridge();
       await openSwarm(bridge);
-      await settle(150);
-      const counts = () =>
-        Object.fromEntries(
-          Object.entries(reads).map(([name, matches]) => [
-            name,
-            operation.mock.calls.filter(matches).length,
-          ]),
-        );
-      const before = counts();
+      vi.useFakeTimers();
+      operation.mockClear();
       bridge.invalidate(
         changed('sessions', 'session'),
         'public_resource_changed',
       );
       for (const change of changes) bridge.invalidate(change);
-      await settle(150);
-      await vi.waitFor(() =>
-        expect(
-          Object.fromEntries(
-            Object.entries(counts()).map(([name, count]) => [
-              name,
-              count - before[name],
-            ]),
-          ),
-        ).toEqual(expected),
+      await vi.advanceTimersByTimeAsync(100);
+      const counts = Object.fromEntries(
+        Object.entries(reads).map(([name, matches]) => [
+          name,
+          operation.mock.calls.filter(matches).length,
+        ]),
       );
+      expect(counts).toEqual(expected);
       if (expected['swarms.get']) {
         expect(callsTo(operation, 'swarms.get').at(-1)).toEqual([
           'swarms.get',

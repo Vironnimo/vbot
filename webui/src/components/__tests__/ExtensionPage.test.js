@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setImmediate } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
@@ -111,7 +112,10 @@ function loadFrame() {
           data.id === id &&
           ['vbot.extension.result', 'vbot.extension.error'].includes(data.type),
       ),
-    replied: (id) => vi.waitFor(() => expect(page.reply(id)).toBeDefined()),
+    async replied(id) {
+      await flushReplies();
+      expect(page.reply(id), `Missing frame reply for ${id}`).toBeDefined();
+    },
     errors: () =>
       posted()
         .filter((data) => data.type === 'vbot.extension.error')
@@ -138,10 +142,8 @@ function message(source, data) {
   window.dispatchEvent(event);
 }
 
-async function flushReplies() {
-  await Promise.resolve();
-  await Promise.resolve();
-}
+// Let the mocked operations and host reply promises finish in one turn.
+const flushReplies = () => setImmediate();
 
 describe('ExtensionPage frame bridge', () => {
   it('fits a Settings frame to its current content and restores the declared height on reload', () => {

@@ -9,7 +9,7 @@ import {
   overrideOperations,
   callsTo,
   settle,
-  render,
+  openTab,
   openSwarm,
 } from './SwarmPage.support.js';
 import { t } from '../../lib/i18n.js';
@@ -49,10 +49,8 @@ describe('Swarm participant Sessions', () => {
   it('opens the selected Session directly, releases it on switching or leaving, and remembers the selection across tabs', async () => {
     const { bridge, operation } = createBridge();
     await openSwarm(bridge);
-    button('Alpha').click();
-    await vi.waitFor(() =>
-      expect(bridge.mountSession).toHaveBeenCalledTimes(1),
-    );
+    await openTab(button('Alpha'));
+    expect(bridge.mountSession).toHaveBeenCalledTimes(1);
     const first = bridge.mountSession.mock.lastCall;
     expect(participantPanel().contains(first[0])).toBe(true);
     expect(first.slice(1, 3)).toEqual([swarm.id, 'prt-a']);
@@ -64,23 +62,19 @@ describe('Swarm participant Sessions', () => {
     expect(callsTo(operation, 'catalog')).toHaveLength(0);
     const releaseAlpha = bridge.mountSession.mock.results[0].value;
 
-    button('Beta').click();
-    await vi.waitFor(() =>
-      expect(bridge.mountSession).toHaveBeenCalledTimes(2),
-    );
+    await openTab(button('Beta'));
+    expect(bridge.mountSession).toHaveBeenCalledTimes(2);
     expect(releaseAlpha).toHaveBeenCalledTimes(1);
     expect(bridge.mountSession.mock.lastCall.slice(1, 3)).toEqual([
       swarm.id,
       'prt-b',
     ]);
     const releaseBeta = bridge.mountSession.mock.results[1].value;
-    button(t('swarm.tabs.board')).click();
-    await vi.waitFor(() => expect(releaseBeta).toHaveBeenCalledTimes(1));
+    await openTab(button(t('swarm.tabs.board')));
+    expect(releaseBeta).toHaveBeenCalledTimes(1);
 
-    participantTab().click();
-    await vi.waitFor(() =>
-      expect(bridge.mountSession).toHaveBeenCalledTimes(3),
-    );
+    await openTab(participantTab());
+    expect(bridge.mountSession).toHaveBeenCalledTimes(3);
     expect(bridge.mountSession.mock.lastCall.slice(1, 3)).toEqual([
       swarm.id,
       'prt-b',
@@ -100,10 +94,8 @@ describe('Swarm participant Sessions', () => {
     await tick();
     expect(bridge.mountSession).not.toHaveBeenCalled();
     expect(bridge.route).toBe('/swarms/swr-a');
-    button('Alpha').click();
-    await vi.waitFor(() =>
-      expect(bridge.mountSession).toHaveBeenCalledTimes(1),
-    );
+    await openTab(button('Alpha'));
+    expect(bridge.mountSession).toHaveBeenCalledTimes(1);
     pending.resolve({});
     await settle();
     expect(bridge.mountSession.mock.lastCall.slice(1, 3)).toEqual([
@@ -140,27 +132,22 @@ describe('Swarm participant Sessions', () => {
       network: t('swarm.activity.stop.network'),
     };
     for (const [id, name, , reason] of stopped) {
-      button(name).click();
-      await vi.waitFor(() =>
-        expect(bridge.mountSession.mock.lastCall?.[2]).toBe(id),
-      );
+      await openTab(button(name));
+      expect(bridge.mountSession.mock.lastCall?.[2]).toBe(id);
       const stop = participantPanel().querySelector('.activity-stop');
       expect(stop?.textContent.trim()).toBe(notices[reason]);
       resume().click();
-      await vi.waitFor(() =>
-        expect(operation).toHaveBeenCalledWith(
-          'swarms.resume',
-          expect.objectContaining({
-            swarm_id: swarm.id,
-            participant_id: id,
-          }),
-        ),
+      await settle();
+      expect(operation).toHaveBeenCalledWith(
+        'swarms.resume',
+        expect.objectContaining({
+          swarm_id: swarm.id,
+          participant_id: id,
+        }),
       );
     }
-    button('Alpha').click();
-    await vi.waitFor(() =>
-      expect(bridge.mountSession.mock.lastCall?.[2]).toBe('prt-a'),
-    );
+    await openTab(button('Alpha'));
+    expect(bridge.mountSession.mock.lastCall?.[2]).toBe('prt-a');
     expect(resume()).toBeUndefined();
   });
 
@@ -179,28 +166,26 @@ describe('Swarm participant Sessions', () => {
         },
       }),
     });
-    await render(bridge);
-    button('Investigate').click();
+    await openSwarm(bridge);
     const pending = () =>
       button('Alpha')?.getAttribute('aria-label') ||
       button('Alpha')?.querySelector('small')?.textContent;
-    await vi.waitFor(() => expect(pending()).toMatch(/12\s+pending/));
+    expect(pending()).toMatch(/12\s+pending/);
+    vi.useFakeTimers();
     for (const remaining of [8, 4, 0]) {
       pendingCount = remaining;
       bridge.invalidate();
-      await vi.waitFor(() =>
-        expect(pending()).toMatch(
-          new RegExp(`running.*${remaining}\\s+pending`, 'i'),
-        ),
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pending()).toMatch(
+        new RegExp(`running.*${remaining}\\s+pending`, 'i'),
       );
     }
-    button('Alpha').click();
-    await vi.waitFor(() =>
-      expect(bridge.mountSession).toHaveBeenCalledTimes(1),
-    );
+    await openTab(button('Alpha'));
+    expect(bridge.mountSession).toHaveBeenCalledTimes(1);
     pendingCount = 2;
     bridge.invalidate();
-    await vi.waitFor(() => expect(pending()).toMatch(/2\s+pending/));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pending()).toMatch(/2\s+pending/);
     expect(bridge.mountSession).toHaveBeenCalledTimes(1);
   });
 });
