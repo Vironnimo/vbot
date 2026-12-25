@@ -228,7 +228,10 @@ def test_future_grant_needs_a_persisted_target_identity(
     assert not store.delegation_target_allowed("target", holder.delegation_bindings["target"])
 
 
-def test_restore_follows_renamed_holder_without_granting_its_replacement(store: AgentStore) -> None:
+@pytest.mark.parametrize("new_id", ["renamed-holder", "Holder"])
+def test_restore_follows_renamed_holder_without_granting_its_replacement(
+    store: AgentStore, new_id: str
+) -> None:
     store.create("target")
     store.create("holder", tools=_tools("target"))
     payload = store.data_dir / "archive" / "target"
@@ -236,14 +239,17 @@ def test_restore_follows_renamed_holder_without_granting_its_replacement(store: 
         pass
     recorded: list[Any] = []
     store.remove_delegation_grants("target", recorded.extend)
-    renamed = store.rename("holder", "renamed-holder")
+    renamed = store.rename("holder", new_id)
     store.finish_rename(renamed.rename)
-    store.create("holder", tools=_tools())
+    if new_id != "Holder":
+        store.create("holder", tools=_tools())
+    assert store.delegation_grant_problem(recorded[0]) is None
     with store.restore_files(payload, "restored-target", workspace=None, root_project_id=None):
         pass
-    assert store.restore_delegation_grants("restored-target", recorded) == ("renamed-holder",)
-    assert store.get("holder").tools == _tools()
-    restored_holder = store.get("renamed-holder")
+    assert store.restore_delegation_grants("restored-target", recorded) == (new_id,)
+    if new_id != "Holder":
+        assert store.get("holder").tools == _tools()
+    restored_holder = store.get(new_id)
     assert store.delegation_target_allowed(
         "restored-target", restored_holder.delegation_bindings["restored-target"]
     )

@@ -388,7 +388,8 @@ def _delegation_grant_holder(store: AgentStore, grant: Grant) -> tuple[Agent | N
         # unique persisted match proves it; synthesized defaults never do.
         matches: builtins.list[dict[str, Any]] = []
         for path in (store.data_dir / "agents").glob("*/agent.json"):
-            if path == holder_path:
+            # Agent ids still distinguish case on Windows after a case-only rename.
+            if path.parent.name == holder_id:
                 continue
             try:
                 candidate = _validated_agent_data(path)

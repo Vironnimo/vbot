@@ -70,7 +70,12 @@ class AgentRoster:
         return self._owner._repairing_read(lambda: self._list_with_order(personal_only))
 
     def _list_with_order(
-        self, personal_only: bool, *, include_builtins: bool = False, strict_order: bool = False
+        self,
+        personal_only: bool,
+        *,
+        include_builtins: bool = False,
+        strict_order: bool = False,
+        reconcile_order: bool = True,
     ) -> AgentListResult:
         """:meth:`list_with_order` under the store lock."""
         agents_dir = self._owner._data_dir / "agents"
@@ -83,6 +88,7 @@ class AgentRoster:
             _LOGGER.warning("Could not scan Agent configs in %s: %s", agents_dir, error)
             return AgentListResult(agents=(), order_revision=0, complete=False)
 
+        order = self._load_agent_order(strict=strict_order)
         complete = True
         invalid_ids: set[str] = set()
         loaded: list[tuple[Path, Agent]] = []
@@ -134,7 +140,6 @@ class AgentRoster:
                 complete = False
                 _LOGGER.warning("Skipping invalid Agent config %s: %s", agent_path, error)
 
-        order = self._load_agent_order(strict=strict_order)
         # A malformed directory that never joined the roster does not block
         # bootstrap. A saved member, however, still owns its slot until removed.
         if order is not None and not invalid_ids.isdisjoint(order.agent_ids):
@@ -168,7 +173,7 @@ class AgentRoster:
                 missing = set(order.agent_ids).difference(effective_ids)
                 if any(agents_dir / agent_id in reserved for agent_id in missing):
                     complete = False
-        if not complete or (not agents and order is None):
+        if not reconcile_order or not complete or (not agents and order is None):
             return AgentListResult(
                 agents=listed_agents,
                 order_revision=order.revision if order is not None else 0,

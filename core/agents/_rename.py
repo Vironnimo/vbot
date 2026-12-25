@@ -139,8 +139,11 @@ class AgentRenames:
             )
             if references:
                 raise AgentReferencedError(new_agent_id, references)
-            # Refuse before removing grants or repairing the current Session.
-            self._owner._roster._load_agent_order(strict=True)
+            # Both directions need the complete roster for Private owner retargeting.
+            # Check before consuming future grants, keeping an absent order absent.
+            self._owner._roster._list_with_order(
+                personal_only=False, strict_order=True, reconcile_order=False
+            ).require_complete()
             # Before the record, outside every rename direction: an interruption
             # leaves only fewer leftovers, and no revert brings them back.
             leftover_policy_agent_ids = self._owner._remove_from_allow_lists(new_agent_id)

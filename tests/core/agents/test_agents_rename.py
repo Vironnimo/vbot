@@ -684,12 +684,14 @@ def test_owner_rename_retargets_only_matching_private_agents_and_recovery_conver
     store._write_agent(
         replace(orphan, placement=AgentPlacement("private", "owner", "2020-01-01T00:00:00Z"))
     )
+    store.create("writer", tools={"subagent": {"allowed_agents": ["renamed"]}})
+    writer = persisted(store, "writer")
     deny_access(store.data_dir / "agents" / "private" / "agent.json")
     with pytest.raises(AgentError, match="incomplete"):
         store.rename("owner", "renamed")
     monkeypatch.undo()
-    if pending := store.recover_rename():
-        store.finish_rename(pending)
+    assert not _record(store).exists()
+    assert persisted(store, "writer") == writer
     assert [item.id for item in store.private_agents("owner")] == ["private"]
     result = store.rename("owner", "renamed")
     assert store.get("private").placement == AgentPlacement("private", "renamed", owner.created_at)
