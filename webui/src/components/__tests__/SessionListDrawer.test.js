@@ -41,6 +41,28 @@ describe('SessionListDrawer list', () => {
     expect(api.listSessions.mock.calls.at(-1)[1]).toMatchObject({ limit: 35 });
   });
 
+  it('retires rows and outstanding reads when their Agent leaves the list', async () => {
+    const pending = Promise.withResolvers();
+    api.listSessions
+      .mockResolvedValueOnce({ sessions: [session('session-1')] })
+      .mockReturnValueOnce(pending.promise);
+    const props = drawer.mount();
+    await waitForCondition(() => rowCount() === 1);
+
+    props.agentId = 'beta';
+    flushSync();
+    expect(rowCount()).toBe(0);
+    expect(api.listSessions.mock.lastCall[0]).toBe('beta');
+    props.agentId = '';
+    props.currentSessionId = '';
+    flushSync();
+    pending.resolve({ sessions: [session('session-1')] });
+    await pending.promise;
+    await Promise.resolve();
+    flushSync();
+    expect(rowCount()).toBe(0);
+  });
+
   it('lists pins first, whatever their last activity or hidden category', async () => {
     api.listSessions.mockResolvedValue({
       pinned: [
@@ -163,23 +185,34 @@ describe('SessionListDrawer list', () => {
         unread_run_at: '2026-07-20T10:00:00+00:00',
       });
     api.listSessions.mockResolvedValue({
-      sessions: [unread('session-1'), unread('session-2')],
+      sessions: [
+        unread('session-1'),
+        unread('session-2'),
+        { ...unread('session-1'), agent_address: 'alpha@work', title: 'Team' },
+      ],
     });
-    const props = drawer.mount();
+    const props = drawer.mount({
+      agents: [{ address: 'alpha' }, { address: 'alpha@work' }],
+      initialFilters: { view: 'all' },
+    });
 
     await waitForCondition(
       () => document.querySelector('.session-row__unread') !== null,
     );
-    const markers = document.querySelectorAll('.session-row__unread');
-    expect(markers).toHaveLength(1);
-    expect(markers[0].textContent.trim()).toBe('');
-    expect(markers[0].getAttribute('aria-label')).toBe(
+    expect(document.querySelectorAll('.session-row__unread')).toHaveLength(2);
+    expect(
+      sessionRowButton('Team').querySelector('.session-row__unread'),
+    ).not.toBeNull();
+    const marker = sessionRowButton('session-2').querySelector(
+      '.session-row__unread',
+    );
+    expect(marker.textContent.trim()).toBe('');
+    expect(marker.getAttribute('aria-label')).toBe(
       t('sessions.unreadCompletion'),
     );
-    expect(sessionRowButton('session-2').contains(markers[0])).toBe(true);
     // The status dot leads the title.
     expect(
-      markers[0].compareDocumentPosition(
+      marker.compareDocumentPosition(
         sessionRowButton('session-2').querySelector('.session-row__name'),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -189,7 +222,7 @@ describe('SessionListDrawer list', () => {
     props.currentSessionId = '';
     flushSync();
     expect(document.querySelector('.session-row__select--active')).toBeNull();
-    expect(document.querySelectorAll('.session-row__unread')).toHaveLength(2);
+    expect(document.querySelectorAll('.session-row__unread')).toHaveLength(3);
     expect(api.listSessions).toHaveBeenCalledTimes(1);
   });
 
@@ -555,7 +588,7 @@ describe('SessionListDrawer list', () => {
       };
     });
     const onSessionSelected = vi.fn();
-    drawer.mount({
+    const props = drawer.mount({
       currentSessionId: 'session-alpha',
       agents: [
         { address: 'alpha', name: 'Alpha' },
@@ -597,6 +630,15 @@ describe('SessionListDrawer list', () => {
       'beta',
       false,
     );
+    props.agentId = 'beta';
+    props.currentSessionId = 'session-beta';
+    flushSync();
+    expect(api.listSessions).toHaveBeenCalledTimes(2);
+    expect(
+      sessionRowButton('Session beta').classList.contains(
+        'session-row__select--active',
+      ),
+    ).toBe(true);
   });
 
   it('resizes the list from its edge within its bounds and remembers the width', async () => {
@@ -1024,7 +1066,7 @@ describe('SessionListDrawer by Project', () => {
         total_count: 12,
       });
     const onFiltersChange = vi.fn();
-    drawer.mount({
+    const props = drawer.mount({
       currentSessionId: 'plan-1',
       agents: roster,
       projects,
@@ -1178,6 +1220,31 @@ describe('SessionListDrawer by Project', () => {
       'oldest-2',
     ]);
     expect(api.listProjectSessions).toHaveBeenCalledTimes(2);
+
+    // The visible group's cursor belongs to the previous snapshot until
+    // the reload finishes. Do not read another page of that snapshot.
+    buttonByText(t('sessions.projects.less')).click();
+    flushSync();
+    const refresh = Promise.withResolvers();
+    api.listSessionProjectGroups.mockReturnValueOnce(refresh.promise);
+    props.reloadToken = 1;
+    flushSync();
+    await waitForCondition(
+      () => api.listSessionProjectGroups.mock.calls.length === 2,
+    );
+    expect(buttonByText(t('sessions.projects.less')).disabled).toBe(true);
+    expect(buttonByText(t('sessions.projects.showMore')).disabled).toBe(true);
+    refresh.resolve({
+      groups: [
+        {
+          project_id: 'vbot',
+          sessions: [session('latest')],
+          next_cursor: vbotCursor,
+        },
+      ],
+    });
+    await waitForCondition(() => groupRows('vBot')[0] === 'latest');
+    expect(buttonByText(t('sessions.projects.showMore')).disabled).toBe(false);
 
     const vbotToggle = group('vBot').querySelector('.session-group__toggle');
     vbotToggle.click();

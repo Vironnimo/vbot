@@ -528,6 +528,7 @@
       return sessionActivity;
     },
     get shownSession() {
+      if (!active) return null;
       const shown = navigation.shownSession();
       return shown?.sessionId
         ? { agentAddress: shown.agentId, sessionId: shown.sessionId }

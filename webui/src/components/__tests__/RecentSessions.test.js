@@ -75,6 +75,7 @@ describe('RecentSessions', () => {
           agent_address: 'alpha',
           title: 'Older topic',
           last_active_at: '2026-12-05T10:00:00Z',
+          local_unread_count: 1,
         },
         {
           id: 'b-1',
@@ -112,6 +113,7 @@ describe('RecentSessions', () => {
     props.chatShown = false;
     flushSync();
     expect(rows()[1].hasAttribute('aria-current')).toBe(false);
+    expect(rows()[1].querySelector('.tab-indicator--unread')).not.toBeNull();
   });
 
   it('shows ten Sessions, pages through more and back, and reloads with the Session list', async () => {

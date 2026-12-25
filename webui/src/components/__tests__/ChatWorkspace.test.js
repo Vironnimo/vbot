@@ -315,6 +315,7 @@ describe('ChatWorkspace', () => {
       sharedAgents: [createAgent()],
       sharedSelectedAgentId: 'alpha',
       sessionListRelease: null,
+      active: true,
       onSessionListShownChange,
       onMenuSessionsSource,
     });
@@ -329,7 +330,13 @@ describe('ChatWorkspace', () => {
     expect(onMenuSessionsSource.mock.lastCall[0]).toMatchObject({
       roster: [expect.objectContaining({ address: 'alpha' })],
       newSession: expect.any(Function),
+      shownSession: { agentAddress: 'alpha', sessionId: 'session-1' },
     });
+    props.active = false;
+    flushSync();
+    expect(onMenuSessionsSource.mock.lastCall[0].shownSession).toBeNull();
+    props.active = true;
+    flushSync();
 
     action(0, 'Split view');
     await waitForCondition(() => button(pane(1), 'Session list'));

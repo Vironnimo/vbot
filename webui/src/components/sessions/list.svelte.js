@@ -1,5 +1,5 @@
 import { onDestroy, untrack } from 'svelte';
-import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { SvelteMap } from 'svelte/reactivity';
 import { asText } from './presentation.js';
 import {
   applyProjectGroups,
@@ -82,7 +82,12 @@ export function createSessionList(context) {
       hasLess: shownGroupSessions(group) > initialGroupDisplayCount(group),
     })),
   });
-  let loadingMoreGroupKey = $state(null);
+  let loadingMoreGroup = $state(false);
+  // A refresh replaces every group's cursor. A page started during it
+  // would use the old cursor but share the new request generation.
+  const groupPagingDisabled = $derived(
+    projectState.loading || loadingMoreGroup,
+  );
 
   let loadedListKey = '';
   let loadVersion = 0;
@@ -90,23 +95,31 @@ export function createSessionList(context) {
   let observedSelection = '';
   let requiredRequestVersion = 0;
 
-  // The list reloads when the addressed agent changes, when the view changes
-  // which addresses are loaded, or when the roster itself changes while the
-  // All agents view is shown.
+  const categoryQuery = () => ({
+    splitPinned: true,
+    includeSubagents: context.filters.subagents,
+    includeMemoryReflections: context.filters.memoryReflections,
+    includeSkillReflections: context.filters.skillReflections,
+    includeCron: context.filters.cron,
+    includeChannels: context.filters.channels === true,
+  });
+
+  // In All agents, choosing a row of another listed Agent keeps the loaded
+  // pages and cursor. An override outside the roster expands the source.
+  const listedAgents = $derived.by(() => {
+    if (context.filters.view === 'projects') return null;
+    const target = asText(context.agentId);
+    if (
+      !target ||
+      context.filters.view !== 'all' ||
+      !context.rosterAgents.length
+    )
+      return target;
+    const roster = context.rosterAgents.map((entry) => entry.address);
+    return roster.includes(target) ? roster : [target, ...roster];
+  });
   let listSourceKey = $derived(
-    [
-      context.filters.view === 'projects'
-        ? '~projects'
-        : asText(context.agentId),
-      context.filters.view === 'all'
-        ? context.rosterAgents.map((entry) => entry.address).join('|')
-        : '',
-      Number(context.filters.channels),
-      Number(context.filters.subagents),
-      Number(context.filters.memoryReflections),
-      Number(context.filters.skillReflections),
-      Number(context.filters.cron),
-    ].join('||'),
+    JSON.stringify([context.filters.view, listedAgents, categoryQuery()]),
   );
 
   $effect(() => {
@@ -116,12 +129,11 @@ export function createSessionList(context) {
 
     loadedListKey = listSourceKey;
 
-    if (context.filters.view !== 'projects' && !asText(context.agentId)) {
-      sessionState = createSessionListState();
-      return;
-    }
-
-    loadSessions();
+    // A refresh may keep the current rows, but another source cannot reuse
+    // their actions, filters or page cursors.
+    sessionState = createSessionListState();
+    projectState = { groups: [], loading: false, error: null };
+    void loadSessions();
   });
 
   $effect(() => {
@@ -220,12 +232,9 @@ export function createSessionList(context) {
         listReloads.schedule();
         return;
       }
-      const listedAddresses = [
-        asText(context.agentId),
-        ...(context.filters.view === 'all'
-          ? context.rosterAgents.map((entry) => entry.address)
-          : []),
-      ];
+      const listedAddresses = Array.isArray(listedAgents)
+        ? listedAgents
+        : [listedAgents];
       if (
         overflowed ||
         targets.some(
@@ -247,16 +256,16 @@ export function createSessionList(context) {
       return;
     }
     const targetAgentId = asText(context.agentId);
+    const requestVersion = ++loadVersion;
+    nextCursor = null;
+    totalSessionCount = 0;
+    loadingMore = false;
     if (!targetAgentId) {
       sessionState = createSessionListState();
       return;
     }
 
-    const requestVersion = ++loadVersion;
     lastRequiredSession = `${targetAgentId}::${asText(context.currentSessionId)}`;
-    nextCursor = null;
-    totalSessionCount = 0;
-    loadingMore = false;
     sessionState = {
       ...sessionState,
       loading: true,
@@ -333,15 +342,6 @@ export function createSessionList(context) {
   // SQLite for either one owner or the complete roster. The browser keeps only
   // the pages the user has actually reached.
   const loadRawSessions = async (targetAgentId, limit, cursor = null) => {
-    const listedAgents =
-      context.filters.view === 'all' && context.rosterAgents.length > 0
-        ? [
-            ...new SvelteSet([
-              targetAgentId,
-              ...context.rosterAgents.map((entry) => entry.address),
-            ]),
-          ]
-        : targetAgentId;
     const requiredSessionId = asText(context.currentSessionId);
     const result = await listSessions(listedAgents, {
       limit,
@@ -410,18 +410,9 @@ export function createSessionList(context) {
     }
   };
 
-  const categoryQuery = () => ({
-    splitPinned: true,
-    includeSubagents: context.filters.subagents,
-    includeMemoryReflections: context.filters.memoryReflections,
-    includeSkillReflections: context.filters.skillReflections,
-    includeCron: context.filters.cron,
-    includeChannels: context.filters.channels === true,
-  });
-
   const loadProjectGroups = async () => {
     const requestVersion = ++loadVersion;
-    loadingMoreGroupKey = null;
+    loadingMoreGroup = false;
     projectState = { ...projectState, loading: true, error: null };
     try {
       const result = await listSessionProjectGroups({
@@ -465,7 +456,7 @@ export function createSessionList(context) {
   };
 
   const showLessInGroup = (group) => {
-    if (loadingMoreGroupKey !== null) return;
+    if (groupPagingDisabled) return;
     setGroupDisplayCount(
       group.projectId,
       Math.max(
@@ -479,7 +470,7 @@ export function createSessionList(context) {
     const cached = projectState.groups.find(
       (entry) => entry.projectId === group.projectId,
     );
-    if (!cached || loadingMoreGroupKey !== null) {
+    if (!cached || groupPagingDisabled) {
       return;
     }
     const displayCount = shownGroupSessions(cached) + PROJECT_GROUP_PAGE_SIZE;
@@ -489,7 +480,7 @@ export function createSessionList(context) {
       return;
     }
     const requestVersion = loadVersion;
-    loadingMoreGroupKey = group.key;
+    loadingMoreGroup = true;
     try {
       const page = await listProjectSessions(group.projectId, {
         limit: PROJECT_GROUP_PAGE_SIZE,
@@ -514,7 +505,7 @@ export function createSessionList(context) {
       }
     } finally {
       if (requestVersion === loadVersion) {
-        loadingMoreGroupKey = null;
+        loadingMoreGroup = false;
       }
     }
   };
@@ -565,8 +556,8 @@ export function createSessionList(context) {
     get projectState() {
       return visibleProjectState;
     },
-    get loadingMoreGroupKey() {
-      return loadingMoreGroupKey;
+    get groupPagingDisabled() {
+      return groupPagingDisabled;
     },
     loadSessions,
     loadMoreSessions,
