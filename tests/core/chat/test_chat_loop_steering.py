@@ -231,7 +231,8 @@ async def test_steering_into_an_open_plan_asks_to_update_it(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "steering_transcription", ["success", "failure", "empty", "withdrawn", "abandoned", "paused"]
+    "steering_transcription",
+    ["success", "failure", "empty", "withdrawn", "abandoned", "paused", "prepared_before_pause"],
 )
 async def test_voice_input_persists_with_its_transcription(
     tmp_path: Path, steering_transcription: str
@@ -261,7 +262,7 @@ async def test_voice_input_persists_with_its_transcription(
                     await pauses.enter_async_context(
                         runtime.chat_run_manager.pause_queue(session_address("coder", "one"))
                     )
-                if steering_transcription == "failure":
+                if steering_transcription in {"failure", "prepared_before_pause"}:
                     raise SpeechError("transcription unavailable")
                 if steering_transcription == "empty":
                     return SimpleNamespace(text="")
@@ -282,16 +283,23 @@ async def test_voice_input_persists_with_its_transcription(
     )
     run = await loop.start_run("coder", [blocks[0]], session_id="one")
     await asyncio.wait_for(adapter.entered.wait(), 5)
-    item = await loop.queue_run("coder", [blocks[1]], session_id="one")
-    runtime.chat_run_manager.steer_queued("coder", "one", item.item_id, project_id=None)
+    preselected = steering_transcription == "prepared_before_pause"
+    item = await loop.queue_run("coder", [blocks[1]], session_id="one", steering=preselected)
     async with AsyncExitStack() as pauses:
+        if preselected:
+            # A successor must take even an unsuccessful preparation exactly once.
+            await pauses.enter_async_context(
+                runtime.chat_run_manager.pause_queue(session_address("coder", "one"))
+            )
+        else:
+            runtime.chat_run_manager.steer_queued("coder", "one", item.item_id, project_id=None)
         adapter.release.set()
         await asyncio.wait_for(run.wait(), 10)
-        if steering_transcription == "paused":
+        if steering_transcription == "paused" or preselected:
             assert not item.future.done()
             assert len(adapter.requests) == 1
 
-    if steering_transcription == "paused":
+    if steering_transcription == "paused" or preselected:
         successor = await item.future
         assert successor is not run
         await successor.wait()

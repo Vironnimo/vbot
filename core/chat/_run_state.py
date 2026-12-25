@@ -414,11 +414,39 @@ def ssh_scope_fields(scope: bool | SshDirectory) -> dict[str, Any]:
     }
 
 
+type _ToolDenial = Callable[[str], str | None]
+
+
+@dataclass(frozen=True)
+class _CombinedDenial:
+    checks: tuple[_ToolDenial, ...]
+
+    def __call__(self, name: str) -> str | None:
+        for check in self.checks:
+            if (reason := check(name)) is not None:
+                return reason
+        return None
+
+
+def combine_tool_denials(
+    current: _ToolDenial | None, incoming: _ToolDenial | None
+) -> _ToolDenial | None:
+    """Every contributing sender's live ceiling applies to subsequent Tool calls."""
+    if current is None:
+        return incoming
+    if incoming is None or incoming is current:
+        return current
+    checks = current.checks if isinstance(current, _CombinedDenial) else (current,)
+    return _CombinedDenial((*checks, incoming))
+
+
 @dataclass(frozen=True)
 class _RunRequest:
     """Immutable input captured by one admitted Run executor."""
 
     content: str | list[ContentBlock] | None
+    # Selected Queue input can prepare attachments while the Model is still working.
+    preparing: asyncio.Task[str | list[ContentBlock]] | None = field(default=None, kw_only=True)
     allow_ssh: bool = field(default_factory=ssh_work_allowed)
     ssh_target: SshDirectory | None = field(default_factory=captured_ssh_target, kw_only=True)
     run_overrides: AgentOverrides | None = None
@@ -462,13 +490,13 @@ class _RunRequest:
 
     @property
     def supports_steering(self) -> bool:
-        """Only ordinary user input can share the current execution policy."""
+        """Chat carries Channel attribution and intersects live Tool limits on delivery."""
+        channel = self.reply_surface is not None and self.reply_surface.kind == "channel"
         return (
             not self.internal
-            and (self.sender is None or self.session_message)
-            and (self.reply_surface is None or self.reply_surface.kind != "channel")
+            and (channel or self.sender is None or self.session_message)
             and self.tool_restriction is None
-            and self.tool_denial_resolver is None
+            and (channel or self.tool_denial_resolver is None)
             and self.max_tool_iterations is None
             and (self.run_overrides is None or self.run_overrides.is_empty)
             and self.input_persisted_hook is None

@@ -377,7 +377,9 @@ async def test_stop_is_dispatched_at_once_past_a_busy_worker_and_a_full_queue(
     try:
         await engine.handle_inbound_text(make_conversation(), "running")
         await runs.wait_started()
-        await engine.handle_inbound_text(make_conversation(), "queued")
+        # An internal prompt stays serialized behind the active turn.
+        assert await engine.trigger_internal_reply(make_conversation(), "queued")
+        assert waiting_work_manager.waiting_work_count() == 1
         await engine.handle_inbound_text(make_conversation(), "/stop")
 
         command_dispatcher.execute.assert_awaited_once()

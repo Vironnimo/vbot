@@ -465,9 +465,8 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
     conversation = make_conversation(chat_id=-100, kind="group", thread_id="7")
     await engine.handle_inbound_text(conversation, "first")
     await asyncio.wait_for(runs.started.wait(), timeout=5)
-    # All wait behind the running first message when the engine ends. Each tap
+    # The serialized taps wait behind the running first message. Each tap
     # must keep its own origin, reply reference and topic in the same chat.
-    await engine.handle_inbound_text(conversation, "second")
     taps = []
     for binding_id, thread_id, message_id in [("binding", "7", "777"), ("other", "8", "888")]:
         sessions.create("assistant", session_id=binding_id)
@@ -509,6 +508,8 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
         await adapter._handle_callback_query(update, None)
         assert bot.edit_message_reply_markup.await_args.kwargs["reply_markup"] is None
         assert await engine.trigger_interaction_reply(tap_conversation, tap) == "already_handled"
+    # This message is still waiting for the preceding taps to select their Session.
+    await engine.handle_inbound_text(conversation, "second")
     await adapter.stop()
 
     if restoration == "missing":

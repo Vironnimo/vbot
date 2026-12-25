@@ -17,6 +17,7 @@ from core.chat._request_history import _assign_session_image_references
 from core.chat._run_state import (
     RequestBuildInputs,
     _RunRequest,
+    combine_tool_denials,
     joined_input_authority,
     owned_skill_registry,
     report_peer_message,
@@ -68,6 +69,31 @@ class QueuedChatInput:
 
     loop: ChatLoop
     request: _RunRequest
+
+    def prepare_media(self, item: QueuedRunItem) -> None:
+        """Overlap preparation with an active Run. A successor can use the same result."""
+        content = self.request.content
+        if not isinstance(content, list) or item.future.done():
+            return
+        task = asyncio.create_task(
+            self.loop._requests.media.transcribe_user_audio(content),
+            name=f"chat:prepare:{item.item_id}",
+        )
+        item.executor = replace(self, request=replace(self.request, preparing=task))
+
+        def settled(future: asyncio.Future[Run]) -> None:
+            if future.cancelled() or future.exception() is not None:
+                task.cancel()
+            elif not task.done():
+                # A successor took the item but can still fail before executor entry.
+                async def cancel_unused(_status: object) -> None:
+                    task.cancel()
+
+                future.result().add_completion_observer(cancel_unused)
+
+        item.future.add_done_callback(settled)
+        # A withdrawal can leave an already failed preparation without a consumer.
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
 
     async def __call__(self, run: Run) -> ChatMessage:
         request = self.request
@@ -171,6 +197,10 @@ async def persist_steering_input(
             return False
     if item not in dependencies.run_manager.pending_steering(context.run):
         return False
+    if item.admission.prepare_executor is not None:
+        # A guarded Channel reply must still be authorized after media preparation
+        # and any wait for the Session lock, just as on a queued start.
+        item.admission.prepare_executor(executor)
     session.begin_defer_notes()
     _append_reply_surface_note(
         session, request.reply_surface, messages=context.session_snapshot.active_messages
@@ -207,6 +237,9 @@ async def persist_steering_input(
     active_request = replace(
         context.request,
         reply_surface=request.reply_surface or context.request.reply_surface,
+        tool_denial_resolver=combine_tool_denials(
+            context.request.tool_denial_resolver, request.tool_denial_resolver
+        ),
         **ssh_scope_fields(
             joined_input_authority(context.request.ssh_authority, request.ssh_authority)
         ),

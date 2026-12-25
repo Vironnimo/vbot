@@ -17,6 +17,7 @@ from core.attachments import AttachmentStore
 from core.channels import ChannelConfigError
 from core.chat import MessageSender
 from core.chat.content_blocks import MediaBlock
+from core.runs import Run
 from core.sessions import SessionAddress
 
 from .engine_test_support import (
@@ -24,7 +25,6 @@ from .engine_test_support import (
     CHANNEL_REPLY_SURFACE,
     QUEUE_DRAIN_TIMEOUT_SECONDS,
     SESSION_ID,
-    HeldRuns,
     MemoryChannelAccessRegistry,
     assert_member_trigger,
     channel_state,
@@ -420,31 +420,37 @@ async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
 ) -> None:
     # PTB runs one handler at a time, so no handler may wait for a Run, a queued
     # turn or a media download; immediate commands still answer at once.
-    held = HeldRuns()
+    run = Run(run_id="active", agent_id="assistant", session_id=SESSION_ID)
+    trigger = AsyncMock(return_value=run)
     adapter, _sessions, _trigger, bot = make_adapter(
         tmp_path,
         monkeypatch,
         allowed_chat_ids=[12345],
-        trigger_run=held.trigger,
+        trigger_run=trigger,
         command_dispatcher=make_workflow_dispatcher(),
         attachment_store=AttachmentStore(tmp_path),
     )
-    bot.get_file.return_value = telegram_file(PNG_BYTES)
+    downloading = asyncio.Event()
+
+    async def get_file(*_args: Any, **_kwargs: Any) -> Any:
+        downloading.set()
+        return telegram_file(PNG_BYTES)
+
+    bot.get_file.side_effect = get_file
 
     def handled(work: Any) -> Any:
         return asyncio.wait_for(work, timeout=QUEUE_DRAIN_TIMEOUT_SECONDS)
 
     await handled(adapter._handle_inbound_message(make_update(text="hello"), None))
-    await held.wait_started()
     await handled(adapter._handle_inbound_message(make_update(text="still queued"), None))
     await handled(adapter._handle_inbound_media(make_media_update(photo=photo("u1")), None))
-    bot.get_file.assert_not_awaited()
+    await handled(downloading.wait())
     await handled(adapter._handle_inbound_message(make_update(text="/ping"), None))
     assert sent_texts(bot) == ["pong"]
 
-    held.release()
+    run.mark_completed("done")
     await drain_chat_queue(adapter, 12345)
-    first, second, media = held.contents
+    first, second, media = [call.args[1] for call in trigger.await_args_list]
     assert (first, second) == ("hello", "still queued")
     assert [type(block) for block in media] == [MediaBlock]
     await adapter.stop()

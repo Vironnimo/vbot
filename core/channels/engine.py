@@ -1084,6 +1084,8 @@ class ChannelConversationEngine:
                     self._chat_queues.pop(platform_target, None)
 
     async def _process_queued_work(self, queued: _QueuedWork) -> None:
+        if isinstance(queued, (_QueuedPreparedCommand, _QueuedInternalPrompt)):
+            await self._replies.wait_for_turns(queued.conversation.chat_id)
         if isinstance(queued, (_QueuedInboundMessage, _QueuedInboundMedia)):
             # Bounded history belongs to the addressed turn, not independent work
             # that could fill its capacity budget before the turn itself is admitted.
@@ -1494,7 +1496,7 @@ class ChannelConversationEngine:
             if from_ingress:
                 self._replies.spawn(self._replies.relay(command_run.run, reply_plan))
             else:
-                await self._replies.relay(command_run.run, reply_plan)
+                await self._replies.relay(command_run.run, reply_plan, detached=True)
 
     def _log_command_failure(
         self,

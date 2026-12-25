@@ -352,6 +352,37 @@ class TriggerService:
         await run.wait_admitted()
         return run
 
+    async def submit_channel_message(
+        self,
+        agent_id: str,
+        content: str | list[ContentBlock],
+        session_id: str,
+        *,
+        sender: MessageSender | None,
+        reply_surface: ReplySurface,
+        waiting_work_admission: WaitingWorkAdmission | None,
+        tool_denial_resolver: Callable[[str], str | None] | None = None,
+        expected_session_generation_id: str | None = None,
+        start_guard: Callable[[], None] | None = None,
+        prepare_guard: Callable[[], Awaitable[None]] | None = None,
+    ) -> asyncio.Future[Run]:
+        """Return at admission so the conversation can submit more input before delivery."""
+        item = await self._chat_loop.queue_run(
+            agent_id,
+            content,
+            session_id=session_id,
+            sender=sender,
+            reply_surface=reply_surface,
+            waiting_work_admission=waiting_work_admission,
+            tool_denial_resolver=tool_denial_resolver,
+            expected_session_generation_id=expected_session_generation_id,
+            start_guard=start_guard,
+            prepare_guard=prepare_guard,
+            run_kind=RunKind.CHANNEL,
+            steering=True,
+        )
+        return item.future
+
     async def trigger_run(
         self,
         agent_id: str,

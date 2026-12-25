@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels.adapter import (
@@ -24,6 +25,7 @@ from core.channels.adapter import (
 )
 from core.channels.config import ChannelError, telegram_chats_for
 from core.channels.platforms import call_transport
+from core.chat import combine_tool_denials
 from core.chat.content_blocks import ContentBlock
 from core.chat.messages import MessageSender, ReplySurface
 from core.database import DatabaseUnavailableError
@@ -137,6 +139,14 @@ class ChannelReplies:
         self._recovered_targets: set[str | None] = set()
         self._stopped = False
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._turns: dict[str, set[asyncio.Task[Any]]] = {}
+        self._waiting: set[asyncio.Future[Run]] = set()
+        # One Run can accept many messages before answering. Keep one relay per
+        # destination for its lifetime, including a late waiter after completion.
+        self._destinations: WeakKeyDictionary[Run, set[tuple[str, str | None]]] = (
+            WeakKeyDictionary()
+        )
+        self._live_retries: WeakKeyDictionary[Run, ChannelRetry] = WeakKeyDictionary()
         self._recordings: set[asyncio.Task[bool]] = set()
 
     def attach(self, transport: ConversationTransport) -> None:
@@ -162,6 +172,9 @@ class ChannelReplies:
     def begin_stop(self) -> tuple[asyncio.Task[Any], ...]:
         self._stopped = True
         self._retry_targets.clear()
+        # Stop can precede the reply task's first await on a queued delivery.
+        for delivery in self._waiting:
+            delivery.cancel()
         self.set_connected(False)
         return tuple(self._tasks)
 
@@ -198,9 +211,58 @@ class ChannelReplies:
             conversation.kind, reply_plan, message_id=conversation.message_id
         )
         transport_epoch = self._transport_epoch
+
+        async def follow(run: Run) -> None:
+            if run.expected_session_generation_id:
+                await self._remember_failure(
+                    run,
+                    ChannelRetry(
+                        self,
+                        route,
+                        run.expected_session_generation_id,
+                        conversation,
+                        reply_plan,
+                        reply_surface,
+                        tool_denial_resolver,
+                        transport_epoch,
+                    ),
+                )
+            await self.relay(
+                run,
+                reply_plan,
+                pending,
+                reply_origin=route if origin_bot_id is not None else None,
+                origin_bot_id=origin_bot_id,
+                after_admitted=after_admitted,
+                detached=True,
+            )
+
+        async def refused(error: Exception) -> None:
+            if not isinstance(error, (RunAdmissionBlockedError, RunCancelledError)):
+                _LOGGER.error(
+                    "Channel trigger run failed (channel=%s agent=%s): %s",
+                    reply_plan.channel_id,
+                    route.agent_id,
+                    error,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+            text = _CANCELLED_REPLY if isinstance(error, RunCancelledError) else _FAILED_REPLY
+            await self.answer_admitted(pending, reply_plan, text)
+
+        async def wait_for_delivery(delivery: asyncio.Future[Run]) -> None:
+            try:
+                run = await delivery
+            except asyncio.CancelledError:
+                if self._stopped:
+                    raise
+                # A removed Queue item cancels its future, not the conversation.
+                await self.answer_admitted(pending, reply_plan, _CANCELLED_REPLY)
+            except Exception as error:
+                await refused(error)
+            else:
+                await follow(run)
+
         try:
-            # An internal run persists the content as a kernel note instead of a
-            # visible user message; it never carries a sender.
             if internal:
                 run = await self._trigger_service.trigger_run(
                     route.agent_id,
@@ -212,74 +274,58 @@ class ChannelReplies:
                     **tool_access_kwargs,
                     waiting_work_admission=waiting_work_admission,
                 )
+                if after_admitted is not None:
+                    await run.wait_admitted()
             else:
-                run = await self._trigger_service.trigger_run(
+                delivery = await self._trigger_service.submit_channel_message(
                     route.agent_id,
                     content,
                     route.session_id,
                     sender=sender,
                     reply_surface=reply_surface,
-                    run_kind=RunKind.CHANNEL,
                     **tool_access_kwargs,
                     waiting_work_admission=waiting_work_admission,
                 )
-            if after_admitted is not None:
-                await run.wait_admitted()
-        except RunAdmissionBlockedError:
-            await self.answer_admitted(pending, reply_plan, _FAILED_REPLY)
-            return
-        except RunCancelledError:
-            # The queued turn was removed (for example from the WebUI Queue) or
-            # its Run was cancelled before it started.
-            await self.answer_admitted(pending, reply_plan, _CANCELLED_REPLY)
-            return
+                if not delivery.done():
+                    # The Queue owns capacity now. Keep the admission owed until
+                    # the Run that actually took this message is known.
+                    if pending is not None:
+                        pending.taken = True
+                    if self.spawn(wait_for_delivery(delivery), turn=reply_plan.platform_target):
+                        self._waiting.add(delivery)
+                        delivery.add_done_callback(self._waiting.discard)
+                    else:
+                        delivery.cancel()
+                    return
+                if delivery.cancelled():
+                    raise RunCancelledError("queued Run removed")
+                run = delivery.result()
         except Exception as error:
-            _LOGGER.error(
-                "Channel trigger run failed (channel=%s agent=%s): %s",
-                reply_plan.channel_id,
-                route.agent_id,
-                error,
-                exc_info=(type(error), error, error.__traceback__),
-            )
-            await self.answer_admitted(pending, reply_plan, _FAILED_REPLY)
+            await refused(error)
             return
-
-        if run.expected_session_generation_id:
-            # Keep the generation separate. Only a genuinely origin-bound
-            # Telegram turn should bind replies to its exact Session.
-            await self._remember_failure(
-                run,
-                ChannelRetry(
-                    self,
-                    route,
-                    run.expected_session_generation_id,
-                    conversation,
-                    reply_plan,
-                    reply_surface,
-                    tool_denial_resolver,
-                    transport_epoch,
-                ),
-            )
-        await self.relay(
-            run,
-            reply_plan,
-            pending,
-            reply_origin=route if origin_bot_id is not None else None,
-            origin_bot_id=origin_bot_id,
-            after_admitted=after_admitted,
-        )
+        await follow(run)
 
     async def _remember_failure(self, run: Run, retry: ChannelRetry) -> None:
         run_id = run.id
+        previous = self._live_retries.get(run)
+        if previous is not None:
+            retry = replace(
+                retry,
+                tool_denial_resolver=combine_tool_denials(
+                    previous.tool_denial_resolver, retry.tool_denial_resolver
+                ),
+            )
+        self._live_retries[run] = retry
 
         async def remember(status: RunStatus) -> None:
             if status in (RunStatus.FAILED, RunStatus.INTERRUPTED) and not self._stopped:
-                self._retry_targets[run_id] = retry
+                self._retry_targets[run_id] = self._live_retries[run]
                 if len(self._retry_targets) > _MAX_RETRY_TARGETS:
                     self._retry_targets.pop(next(iter(self._retry_targets)))
 
         if run.status == RunStatus.RUNNING:
-            run.add_completion_observer(remember)
+            if previous is None:
+                run.add_completion_observer(remember)
         else:
             await remember(run.status)
 
@@ -334,10 +380,10 @@ class ChannelReplies:
             await self._remember_failure(run, retry)
             bot_id = retry.conversation.telegram_bot_id
             origin = route if bot_id is not None else None
-            reply_id = await self._owe_run_reply(
-                run, retry.plan, None, reply_origin=origin, origin_bot_id=bot_id
+            await self.relay(
+                run, retry.plan, reply_origin=origin, origin_bot_id=bot_id, detached=True
             )
-            return self.spawn(self._relay_recorded(run, retry.plan, reply_id, origin, bot_id))
+            return not self._stopped
 
         # A disconnected requester or stopping engine must not lose the
         # admitted answer between committing the Run and recording the debt.
@@ -367,6 +413,14 @@ class ChannelReplies:
             recovery_bot_id=pending.recovery_bot_id if pending else None,
         )
 
+    def _first_relay(self, run: Run, plan: ReplyPlanFacts) -> bool:
+        destinations = self._destinations.setdefault(run, set())
+        destination = (plan.platform_target, plan.thread_id)
+        if destination in destinations:
+            return False
+        destinations.add(destination)
+        return True
+
     async def relay(
         self,
         run: Run,
@@ -377,8 +431,17 @@ class ChannelReplies:
         origin_bot_id: int | None = None,
         after_admitted: Callable[[], Awaitable[None]] | None = None,
         background: bool = False,
+        detached: bool = False,
     ) -> None:
-        """Owe the Run's answer durably. Background callers wait only for the Run."""
+        """Record the answer before letting the conversation accept further input."""
+        if not self._first_relay(run, reply_plan):
+            if pending is not None:
+                pending.taken = True
+                await settle_before_cancelling(self._settle_notice(pending))
+            if background:
+                with contextlib.suppress(Exception):
+                    await run.wait()
+            return
         reply_id = await self._owe_run_reply(
             run, reply_plan, pending, reply_origin=reply_origin, origin_bot_id=origin_bot_id
         )
@@ -397,7 +460,7 @@ class ChannelReplies:
                     self._config.id,
                     exc_info=True,
                 )
-        await self._relay_recorded(
+        work = self._relay_recorded(
             run,
             reply_plan,
             reply_id,
@@ -406,6 +469,10 @@ class ChannelReplies:
             admission_id=admission_id,
             background=background,
         )
+        if detached:
+            self.spawn(work, turn=reply_plan.platform_target)
+        else:
+            await work
 
     async def _relay_recorded(
         self,
@@ -696,6 +763,9 @@ class ChannelReplies:
     async def settle_admitted(self, pending: _PendingItem | None) -> None:
         if pending is None or pending.taken:
             return
+        await self._settle_notice(pending)
+
+    async def _settle_notice(self, pending: _PendingItem) -> None:
         if await asyncio.shield(pending.recorded):
             await self._update_pending(self._pending_replies.settle_reply, pending.reply_id)
 
@@ -762,6 +832,9 @@ class ChannelReplies:
             return
         run = self._trigger_service.running_run(run_id)
         if run is not None:
+            if not self._first_relay(run, reply.reply_plan):
+                await self._update_pending(self._pending_replies.settle_reply, reply.id)
+                return
             text = await self._await_run_reply(
                 run,
                 reply.reply_plan,
@@ -1264,13 +1337,28 @@ class ChannelReplies:
                     indicator.cancel()
                 await asyncio.gather(indicator, return_exceptions=True)
 
-    def spawn(self, work: Coroutine[Any, Any, Any]) -> bool:
+    async def wait_for_turns(self, target: str) -> None:
+        """Serialized Commands and taps must follow the turns preceding them."""
+        while pending := [t for t in self._turns.get(target, ()) if not t.done()]:
+            await asyncio.wait(pending)
+
+    def spawn(self, work: Coroutine[Any, Any, Any], *, turn: str | None = None) -> bool:
         """Run engine-owned work that stop cancels; refused once the engine stopped."""
         if self._stopped:
             work.close()
             return False
         task = asyncio.create_task(work, name=f"channel:{self._config.id}:reply")
         self._tasks.add(task)
+        if turn is not None:
+            turns = self._turns.setdefault(turn, set())
+            turns.add(task)
+
+            def finished(completed: asyncio.Task[Any]) -> None:
+                turns.discard(completed)
+                if not turns:
+                    self._turns.pop(turn, None)
+
+            task.add_done_callback(finished)
         task.add_done_callback(self._on_task_done)
         return True
 

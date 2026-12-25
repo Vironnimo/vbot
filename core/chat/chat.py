@@ -679,6 +679,17 @@ class ChatLoop:
             await preparation.bind_working_project(working_project_id)
             _reject_live_input(agent, run_kind)
             await _CHAT_TRANSFORM_WORKERS.run(validate_run_model, self._dependencies, agent)
+            channel_message = (
+                run_kind == RunKind.CHANNEL
+                and reply_surface is not None
+                and reply_surface.kind == "channel"
+                and not internal
+            )
+            if channel_message:
+                # Channel ingress uses this one admission path even on an idle Session.
+                await self._dependencies.sessions.run_async(
+                    resolver.capture_session_settings, session.address, agent
+                )
             manager = self._dependencies.run_manager
             prepared_content, masker_for_input = await prepare_run_input(
                 self._dependencies,
@@ -713,9 +724,9 @@ class ChatLoop:
             )
             steerable = (
                 steering_request.supports_steering
-                and run_kind in {RunKind.USER, RunKind.LIVE}
+                and (channel_message or run_kind in {RunKind.USER, RunKind.LIVE})
                 and context_note_factory is None
-                and start_guard is None
+                and (start_guard is None or channel_message)
             )
             if steering and not steerable:
                 raise ChatError("this queued input cannot steer a Run")
@@ -723,9 +734,10 @@ class ChatLoop:
                 await self._dependencies.sessions.run_async(
                     resolver.join_session_ceiling, session.address, permission_ceiling
                 )
-            return await manager.enqueue(
+            executor = _QueuedRunExecutor(self, request)
+            item = await manager.enqueue(
                 SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session.id),
-                _QueuedRunExecutor(self, request),
+                executor,
                 display_content=_display_content_preview(prepared_content),
                 editable=queue_content_is_editable(prepared_content),
                 steerable=steerable,
@@ -748,6 +760,9 @@ class ChatLoop:
                     expected_session_generation_id=session.generation_id,
                 ),
             )
+            if steering:
+                executor.prepare_media(item)
+            return item
 
     async def build_queue_update(
         self,

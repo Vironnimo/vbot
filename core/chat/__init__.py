@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from core.chat._run_state import (
         ChatLoopDependencies,
         RequestState,
+        combine_tool_denials,
     )
     from core.chat.chat import (
         ChatLoop,
@@ -87,6 +88,7 @@ _EXPORT_MODULES = {
     "note_request_messages": "core.chat.wire_shaping",
     "system_reminder_request_message": "core.chat.wire_shaping",
     "RequestState": "core.chat._run_state",
+    "combine_tool_denials": "core.chat._run_state",
     "compaction_projection_without_active_skills": "core.chat._message_history",
     "effective_compaction_messages": "core.chat._message_history",
     "is_compaction_plan_note": "core.chat._plan_followup",
@@ -146,6 +148,7 @@ __all__ = [
     "note_request_messages",
     "system_reminder_request_message",
     "RequestState",
+    "combine_tool_denials",
     "compaction_projection_without_active_skills",
     "effective_compaction_messages",
     "is_compaction_plan_note",

@@ -324,7 +324,19 @@ class AgenticProgression:
                 # Keep speech-to-text cancellable and outside the Session lock.
                 # Pass its result directly: failed attempts have no cached text
                 # and must not retry inside the protected persistence boundary.
-                content = await self._requests.media.transcribe_user_audio(executor.request.content)
+                preparation = executor.request.preparing
+                if preparation is None:
+                    content = await self._requests.media.transcribe_user_audio(
+                        executor.request.content
+                    )
+                else:
+                    try:
+                        # A cancelled Run leaves selected input for its successor.
+                        content = await asyncio.shield(preparation)
+                    except asyncio.CancelledError:
+                        if item.abandoned or item.withdrawn:
+                            return False
+                        raise
                 async with (
                     self._dependencies.sessions.write_lock(session_address),
                     item.steering_commit,

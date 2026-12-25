@@ -876,7 +876,7 @@ vbot archive purge --all --kind session --agent coder --yes
 
 ## Chat, Queue, and Built-in Commands
 
-One Session admits one active Run. New messages sent while it is busy enter its Queue and execute in order; WebUI and Channels surface queued state. Cancellation is cooperative and stops further model or Tool progression as quickly as possible, but already-running external work may not be hard-abortable.
+One Session admits one active Run. While it is busy, messages enter its Queue. A Steer joins the active Run at the next Model request. Other messages wait for their own Run. Cancellation is cooperative and stops further model or Tool progression as quickly as possible, but already-running external work may not be hard-abortable.
 
 The composer accepts plain text, uploaded attachments, `@` file mentions, Built-in Commands, and Skill triggers. The WebUI and Channels accept any attachment type within the configured file size limit and the platform's own limits. Agents can use their permitted Tools to work with original files, including ZIP archives. Uploading an archive does not extract or run its contents. Provider adapters receive only formats they support. Audio transcription is cached on the attachment after its first successful transcription.
 
@@ -1312,7 +1312,9 @@ Groups respond only when addressed by default: a platform mention, a reply to th
 
 All adapters ingest supported media and files and preserve Channel Session context. Telegram and Discord show activity and reply to the triggering group message. Telegram supports outbound inline buttons and deterministic Extension tap handlers; the other adapters reject button payloads. A reserved `run:<payload>` Telegram button wakes the Agent with the complete keyboard state instead of invoking an Extension handler.
 
-Channels serialize work per conversation and share bounded Queue capacity. Only the final Assistant text from a completed Run is relayed; reasoning, Tool events, and intermediate output remain available in the vBot Session and server event streams.
+Every accepted Channel message automatically steers its Session's active Run, including messages from other group members. Attachments are prepared while the Agent works. Messages arrive in order and share one answer per chat and topic. Each participant's Tool limits apply to subsequent calls in that Run. If the Session is idle, the message starts a Run.
+
+Channels share bounded Queue capacity. Reasoning, Tool events and intermediate output remain available in the vBot Session and server event streams. The Channel relays the final Assistant answer.
 
 
 ### WhatsApp: use your existing account
