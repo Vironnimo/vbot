@@ -508,15 +508,21 @@ class SubAgentTreeControl:
         stopped = 0
         runs: list[Run] = []
         handoffs: list[tuple[str, str]] = []
-        failures: list[Exception | asyncio.CancelledError] = []
+        failure: Exception | None = None
+        cancellation: asyncio.CancelledError | None = None
 
         @contextmanager
         def cleanup_step() -> Iterator[None]:
             # A failed resource must not prevent cleanup of the rest of the tree.
+            nonlocal failure, cancellation
             try:
                 yield
-            except (Exception, asyncio.CancelledError) as error:
-                failures.append(error)
+            except asyncio.CancelledError as error:
+                if cancellation is None:
+                    cancellation = error
+            except Exception as error:
+                if failure is None:
+                    failure = error
 
         # A child start already in flight must finish before the tree is read.
         # Cancel every captured Run while admissions are still excluded, so a
@@ -589,6 +595,8 @@ class SubAgentTreeControl:
         for generation, run_id in handoffs:
             with cleanup_step():
                 await sessions.run_async(sessions.discard_subagent_answer, generation, run_id)
-        if failures:
-            raise failures[0]
+        if cancellation is not None:
+            raise cancellation from failure
+        if failure is not None:
+            raise failure
         return stopped

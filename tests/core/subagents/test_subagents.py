@@ -1601,7 +1601,9 @@ async def test_stop_does_not_retain_a_forwarding_signal_for_an_unfollowed_run(
     assert run.id not in harness.coordinator._forwarding._silenced  # noqa: SLF001
 
 
-@pytest.mark.parametrize("stop", ["cancel-tool", "stop-all", "report-failure"])
+@pytest.mark.parametrize(
+    "stop", ["cancel-tool", "stop-all", "report-failure", "cancel-after-failure"]
+)
 async def test_a_tree_stop_stops_its_background_commands_without_delivery(
     harness: SubAgentHarness, commands: CommandHarness, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
@@ -1620,11 +1622,24 @@ async def test_a_tree_stop_stops_its_background_commands_without_delivery(
             "run_active": False,
             "background_work_running": True,
         }
-        if stop == "report-failure":
+        if stop in {"report-failure", "cancel-after-failure"}:
             with monkeypatch.context() as patch:
                 patch.setattr(commands.manager, "commands", Mock(side_effect=OSError()))
-                with pytest.raises(OSError):
-                    await harness.coordinator.stop_tree(harness.parent)
+                if stop == "cancel-after-failure":
+                    close_scope = commands.manager.close_scope
+
+                    async def close_and_cancel(address: SessionAddress) -> None:
+                        await close_scope(address)
+                        if address == harness.parent:
+                            raise asyncio.CancelledError
+
+                    patch.setattr(commands.manager, "close_scope", close_and_cancel)
+                    with pytest.raises(asyncio.CancelledError) as cancelled:
+                        await harness.coordinator.stop_tree(harness.parent)
+                    assert isinstance(cancelled.value.__cause__, OSError)
+                else:
+                    with pytest.raises(OSError):
+                        await harness.coordinator.stop_tree(harness.parent)
         else:
             assert await harness.coordinator.stop_tree(harness.parent) == 2
         assert await harness.coordinator.work_snapshot(harness.parent) == {
