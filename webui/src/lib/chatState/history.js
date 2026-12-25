@@ -23,8 +23,8 @@ export function loadHistory(sessionState, messages, options = {}) {
     if (sessionState.notificationGeneration === sessionState.historyGeneration)
       resetSessionCompletionActivity(sessionState, options.generation);
     sessionState.generationEpoch++;
-    retireSessionActions(sessionState);
-  } else if (options.reset) {
+  }
+  if (changedGeneration || options.reset) {
     retireSessionActions(sessionState, options.activeRunId);
   }
   const incremental =

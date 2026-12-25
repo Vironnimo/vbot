@@ -1528,6 +1528,7 @@ describe('Queue', () => {
 describe('Run controls and cancellation', () => {
   it.each([
     'new generation',
+    'new generation after a live start',
     'History reset',
     'History reset after a live start',
     'local edit',
@@ -1579,7 +1580,7 @@ describe('Run controls and cancellation', () => {
         controller.stopAll(session),
       ];
       session.actionError = 'first error';
-      const earlyStart = replacement === 'History reset after a live start';
+      const earlyStart = replacement.endsWith('after a live start');
       if (replacement === 'local edit' || earlyStart) {
         appendRunEvent(session, {
           run_id: 'run-one',
@@ -1595,10 +1596,11 @@ describe('Run controls and cancellation', () => {
       if (replacement === 'local edit') {
         await controller.editMessage(session, 'original', 'Edited');
       } else {
+        const newGeneration = replacement.startsWith('new generation');
         loadHistory(session, [], {
-          generation: replacement === 'new generation' ? 'second' : 'first',
+          generation: newGeneration ? 'second' : 'first',
           activeRunId: 'run-two',
-          reset: replacement !== 'new generation',
+          reset: !newGeneration,
         });
         startRun(session, { run_id: 'run-two', status: 'running' });
       }
@@ -1619,6 +1621,7 @@ describe('Run controls and cancellation', () => {
         nextCancel.reject(new Error('cancel failed'));
         await cancel;
         expect(session.cancellingRunIds).toEqual([]);
+        expect(session.actionError).toContain('cancel failed');
       }
       next.resolve({ run_id: 'run-two' });
       await compact;
