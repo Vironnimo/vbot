@@ -390,13 +390,17 @@ def test_tool_result_persisted_needs_the_call_and_its_result_in_that_session(man
     run.append_many([ChatMessage.user("update"), assistant])
     run.assistant_message_id = assistant.id
 
-    def persisted(address) -> bool:
-        return bool(asyncio.run(manager.tool_result_persisted_async(address, "call-one")))
+    def persisted(address, run_id="run-one") -> bool:
+        return bool(asyncio.run(manager.tool_result_persisted_async(address, run_id, "call-one")))
 
     # Requested but not yet answered is not durable.
     assert persisted(session.address) is False
     run.append(ChatMessage.tool(tool_call_id="call-one", name="bash", content="ok"))
     assert persisted(session.address) is True
+    assert persisted(session.address, "other-run") is False
+    # A side conversation stores its own frozen copies of the in-progress Run.
+    side = asyncio.run(manager.fork(session.address, side_chat_note="Context"))
+    assert persisted(side.address) is False
     assert persisted(other.address) is False
     with pytest.raises(SessionNotFoundError):
         persisted(_address("coder", "missing"))

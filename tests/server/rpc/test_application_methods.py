@@ -38,10 +38,10 @@ def make_server(tmp_path: Path):
         project_id=None,
         session_id="session-one",
     )
-    persisted_calls = {("session-one", "call-one")}
+    persisted_calls = {("session-one", "run-one", "call-one")}
 
-    async def tool_result_persisted_async(address, tool_call_id):
-        return (address.session_id, tool_call_id) in persisted_calls
+    async def tool_result_persisted_async(address, run_id, tool_call_id):
+        return (address.session_id, run_id, tool_call_id) in persisted_calls
 
     bootstrap = BootstrapStub()
     runtime = SimpleNamespace(
@@ -203,14 +203,14 @@ async def test_update_continuation_requires_the_durable_tool_call_and_its_sessio
         "handoff_ticket_id": ticket.ticket_id,
     }
 
-    async def not_persisted(_address, _tool_call_id):
+    async def not_persisted(_address, _run_id, _tool_call_id):
         return False
 
     state.runtime.chat_sessions.tool_result_persisted_async = not_persisted
     with pytest.raises(RpcError, match="does not match a durable Tool call"):
         await dispatch_method(state, "application.update_continuation", params, method_handlers())
 
-    async def session_gone(_address, _tool_call_id):
+    async def session_gone(_address, _run_id, _tool_call_id):
         raise SessionNotFoundError("session-one")
 
     state.runtime.chat_sessions.tool_result_persisted_async = session_gone

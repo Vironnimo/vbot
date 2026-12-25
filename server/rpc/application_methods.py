@@ -57,7 +57,7 @@ async def _verified_ticket(state: Any, ticket_id: str):
     try:
         # One indexed probe off the loop: the call and its result, never the transcript.
         persisted = await state.runtime.chat_sessions.tool_result_persisted_async(
-            address, ticket.tool_call_id
+            address, ticket.run_id, ticket.tool_call_id
         )
     except Exception as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "update handoff Session is unavailable") from exc

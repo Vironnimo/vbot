@@ -1445,9 +1445,13 @@ class ChatSessionManager:
             self._store.execution.owned_run_by_input, address, input_id
         )
 
-    async def tool_result_persisted_async(self, address: SessionAddress, tool_call_id: str) -> bool:
-        """Report in one indexed probe whether a live Session holds a Tool call's result."""
-        return await self._store.run_async(self._store.tool_result_persisted, address, tool_call_id)
+    async def tool_result_persisted_async(
+        self, address: SessionAddress, run_id: str, tool_call_id: str
+    ) -> bool:
+        """Check for a persisted Tool Result in the live Session's own Run."""
+        return await self._store.run_async(
+            self._store.tool_result_persisted, address, run_id, tool_call_id
+        )
 
     async def tool_result_payload_async(
         self, address: SessionAddress, payload_id: str, *, owner_name: str

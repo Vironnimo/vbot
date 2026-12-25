@@ -1002,10 +1002,12 @@ class SessionStore:
             )
         )
 
-    def tool_result_persisted(self, address: SessionAddress, tool_call_id: str) -> bool:
+    def tool_result_persisted(
+        self, address: SessionAddress, run_id: str, tool_call_id: str
+    ) -> bool:
         return self._read(
             lambda connection: _store_history.tool_result_persisted(
-                connection, address, tool_call_id
+                connection, address, run_id, tool_call_id
             )
         )
 

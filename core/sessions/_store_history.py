@@ -373,14 +373,16 @@ def title_user_messages(
 
 
 def tool_result_persisted(
-    connection: sqlite3.Connection, address: SessionAddress, tool_call_id: str
+    connection: sqlite3.Connection, address: SessionAddress, run_id: str, tool_call_id: str
 ) -> bool:
-    """Report whether a Tool call this Session stored already has its result."""
+    """Check the issuing Run, excluding even locally materialized inherited calls."""
     state = _store_values._require_live(connection, address)
     row = connection.execute(
         "SELECT 1 FROM tool_calls AS c JOIN entries AS e ON e.entry_key = c.entry_key "
-        "WHERE c.call_id = ? AND e.session_key = ? AND c.result_entry_key IS NOT NULL LIMIT 1",
-        (tool_call_id, state["session_key"]),
+        "JOIN runs AS r ON r.run_key = e.run_key "
+        "WHERE c.call_id = ? AND r.session_key = ? AND r.run_id = ? "
+        "AND r.inherited = 0 AND c.result_entry_key IS NOT NULL LIMIT 1",
+        (tool_call_id, state["session_key"], run_id),
     ).fetchone()
     return row is not None
 

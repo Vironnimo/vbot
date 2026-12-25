@@ -407,8 +407,8 @@ def test_tool_result_probe_reads_one_call_by_its_public_id(history) -> None:
     _address, _anchor, connection = history
     address = SessionAddress("project", "agent", "two")
     recorder, statements = _recording(connection)
-    assert _store_history.tool_result_persisted(recorder, address, "call") is True
-    assert _store_history.tool_result_persisted(recorder, address, "missing") is False
+    assert _store_history.tool_result_persisted(recorder, address, "run-two", "call") is True
+    assert _store_history.tool_result_persisted(recorder, address, "run-two", "missing") is False
     _assert_indexed(connection, statements)
     assert any("tool_calls_by_call_id" in detail for detail in _plans(connection, statements))
 
