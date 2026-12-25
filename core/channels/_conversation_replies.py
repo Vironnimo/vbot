@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from core.automation.automation import TriggerService
     from core.channels.config import ChannelConfig
     from core.extensions.interactions import InteractionButton
-    from core.runs import Run
+    from core.runs import QueuedRunItem, Run
     from core.sessions import ChatSessionManager, SessionAddress
 from ._conversation_access import ChannelAccessPolicy
 from ._conversation_content import (
@@ -140,7 +140,7 @@ class ChannelReplies:
         self._stopped = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._turns: dict[str, set[asyncio.Task[Any]]] = {}
-        self._waiting: set[asyncio.Future[Run]] = set()
+        self._waiting: dict[asyncio.Task[Any], QueuedRunItem] = {}
         # One Run can accept many messages before answering. Keep one relay per
         # destination for its lifetime, including a late waiter after completion.
         self._destinations: WeakKeyDictionary[Run, set[tuple[str, str | None]]] = (
@@ -172,13 +172,27 @@ class ChannelReplies:
     def begin_stop(self) -> tuple[asyncio.Task[Any], ...]:
         self._stopped = True
         self._retry_targets.clear()
-        # Stop can precede the reply task's first await on a queued delivery.
-        for delivery in self._waiting:
-            delivery.cancel()
+        # Withdraw before preparation or the Session lock can complete. A Steer
+        # already committing needs its waiter even if the future just resolved.
+        for task, item in tuple(self._waiting.items()):
+            if not item.steering_commit.locked():
+                item.future.cancel()
+            if item.future.done() and (
+                item.future.cancelled() or item.future.exception() is not None
+            ):
+                del self._waiting[task]
         self.set_connected(False)
-        return tuple(self._tasks)
+        return tuple(self._tasks.difference(self._waiting))
 
     async def finish_stop(self) -> None:
+        # Chat acknowledges a successful append before yielding after this lock.
+        # A failed or deferred append still leaves the admission unanswered.
+        for item in tuple(self._waiting.values()):
+            if not item.future.done():
+                async with item.steering_commit:
+                    item.future.cancel()
+        if self._waiting:
+            await asyncio.gather(*self._waiting, return_exceptions=True)
         if self._recordings:
             await asyncio.gather(*self._recordings, return_exceptions=True)
 
@@ -258,7 +272,8 @@ class ChannelReplies:
                 # A removed Queue item cancels its future, not the conversation.
                 await self.answer_admitted(pending, reply_plan, _CANCELLED_REPLY)
             except Exception as error:
-                await refused(error)
+                if not self._stopped:
+                    await refused(error)
             else:
                 await follow(run)
 
@@ -277,7 +292,7 @@ class ChannelReplies:
                 if after_admitted is not None:
                     await run.wait_admitted()
             else:
-                delivery = await self._trigger_service.submit_channel_message(
+                item = await self._trigger_service.submit_channel_message(
                     route.agent_id,
                     content,
                     route.session_id,
@@ -286,15 +301,15 @@ class ChannelReplies:
                     **tool_access_kwargs,
                     waiting_work_admission=waiting_work_admission,
                 )
+                delivery = item.future
                 if not delivery.done():
                     # The Queue owns capacity now. Keep the admission owed until
                     # the Run that actually took this message is known.
                     if pending is not None:
                         pending.taken = True
-                    if self.spawn(wait_for_delivery(delivery), turn=reply_plan.platform_target):
-                        self._waiting.add(delivery)
-                        delivery.add_done_callback(self._waiting.discard)
-                    else:
+                    if not self.spawn(
+                        wait_for_delivery(delivery), turn=reply_plan.platform_target, delivery=item
+                    ):
                         delivery.cancel()
                     return
                 if delivery.cancelled():
@@ -1342,13 +1357,21 @@ class ChannelReplies:
         while pending := [t for t in self._turns.get(target, ()) if not t.done()]:
             await asyncio.wait(pending)
 
-    def spawn(self, work: Coroutine[Any, Any, Any], *, turn: str | None = None) -> bool:
-        """Run engine-owned work that stop cancels; refused once the engine stopped."""
+    def spawn(
+        self,
+        work: Coroutine[Any, Any, Any],
+        *,
+        turn: str | None = None,
+        delivery: QueuedRunItem | None = None,
+    ) -> bool:
+        """Track engine work until stop, draining committed deliveries before exit."""
         if self._stopped:
             work.close()
             return False
         task = asyncio.create_task(work, name=f"channel:{self._config.id}:reply")
         self._tasks.add(task)
+        if delivery is not None:
+            self._waiting[task] = delivery
         if turn is not None:
             turns = self._turns.setdefault(turn, set())
             turns.add(task)
@@ -1364,6 +1387,7 @@ class ChannelReplies:
 
     def _on_task_done(self, task: asyncio.Task[Any]) -> None:
         self._tasks.discard(task)
+        self._waiting.pop(task, None)
         if task.cancelled():
             return
         error = task.exception()

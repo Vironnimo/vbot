@@ -44,8 +44,8 @@ class InlineSpan:
 
 def fit_references(
     refs: list[InlineSpan], rest: str, budget: int, measure: Callable[[str], int]
-) -> tuple[int, list[InlineSpan]]:
-    """Reserve each needed definition once. Stop before the first link that won't fit."""
+) -> tuple[int, list[InlineSpan], int]:
+    """Return the body budget, reserved spans and any leading separator to skip."""
     selected: list[InlineSpan] = []
     seen: set[str] = set()
     in_place: set[str] = set()
@@ -55,23 +55,29 @@ def fit_references(
         start, end = len(rest) + ref.start, len(rest) + ref.end
         if start >= budget:
             break
-        extra = 0
-        for definition in ref.definitions:
-            if definition not in seen and definition not in in_place:
-                extra += measure(definition) + (0 if seen else measure("\n"))
-                seen.add(definition)
+        needed = [d for d in ref.definitions if d not in seen and d not in in_place]
+        extra = sum(map(measure, needed))
+        if needed and not seen:
+            extra += measure("\n")
         if end + extra > budget or measure(rest[:end]) + extra > budget:
-            # A single reference larger than a whole post must still make progress.
-            if start:
-                budget = min(budget, measure(rest[:start]))
+            if not start:
+                if ref.in_place:
+                    # The lists are already in separate posts. Never hard-split
+                    # this invisible definition into visible fragments.
+                    return budget, [], end
+                # This link cannot fit even on a fresh post. Its definitions
+                # are not reserved, including any shared with a later link.
+                continue
+            budget = min(budget, measure(rest[:start]))
             break
+        seen.update(needed)
         budget -= extra
         selected.append(ref)
         if ref.in_place:
             # Later uses cannot be kept without this separator. Earlier uses
             # still need their reservation if a preferred cut precedes it.
             in_place.add(ref.in_place)
-    return budget, selected
+    return budget, selected, 0
 
 
 def _definition(token: Token) -> str:
@@ -188,4 +194,4 @@ def resolve_references(message: str, tokens: list[Token]) -> tuple[str, list[Inl
             start = span.start + origins[bisect_right(inline_starts, span.start) - 1]
             end = span.end + origins[bisect_right(inline_starts, span.end - 1) - 1]
             refs.append(InlineSpan(start, end, span.definitions))
-    return (text, refs) if any(ref.definitions for ref in refs) else (message, [])
+    return (text, refs) if separators or any(ref.definitions for ref in refs) else (message, [])

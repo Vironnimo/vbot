@@ -314,7 +314,7 @@ class DiscordChannelAdapter(ChannelAdapter):
         return QuotedMessageFacts(
             user_id=user_id,
             user_display_name=_user_display_name(getattr(replied_message, "author", None)),
-            content=blocks or None,
+            content=blocks,
             message_id=_snowflake_string(getattr(replied_message, "id", None)),
         )
 

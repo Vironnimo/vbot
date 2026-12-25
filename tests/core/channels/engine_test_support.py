@@ -386,11 +386,11 @@ def make_trigger_service(
             waiting_work_manager.release_waiting_work(admission)
         return await trigger_run(*args, **kwargs)
 
-    async def submit_channel_message(*args: Any, **kwargs: Any) -> asyncio.Future[Run]:
+    async def submit_channel_message(*args: Any, **kwargs: Any) -> SimpleNamespace:
         run = await trigger_with_admission(*args, run_kind=RunKind.CHANNEL, **kwargs)
         delivery = asyncio.get_running_loop().create_future()
         delivery.set_result(run)
-        return delivery
+        return SimpleNamespace(future=delivery)
 
     admission_ids = count()
 

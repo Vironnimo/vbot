@@ -349,10 +349,12 @@ async def test_group_reply_attributes_the_selected_text_to_its_author(
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
     try:
-        for index, proposal in enumerate(("Tuesday 09:00", "Friday 15:00")):
+        for index, proposal in enumerate(("Tuesday 09:00", "Friday 15:00", "")):
             original = make_message(
                 channel, message_id=190 + index, author_id=77, display_name="Mira", content=proposal
             )
+            if not proposal:
+                original.stickers = [SimpleNamespace(id=1)]
             channel.fetch_message.side_effect = None
             channel.fetch_message.return_value = original
             await h.receive(
@@ -370,14 +372,16 @@ async def test_group_reply_attributes_the_selected_text_to_its_author(
             )
             await h.drain()
             assert h.trigger.await_args is not None
-            assert h.trigger.await_args.args[1] == [
+            expected = [
                 TextBlock(type="text", text="This one, <@999>"),
                 TextBlock(type="text", text="[quoted-message] [Mira|77|member]:"),
-                TextBlock(type="text", text=proposal),
             ]
+            if proposal:
+                expected.append(TextBlock(type="text", text=proposal))
+            assert h.trigger.await_args.args[1] == expected
             assert h.trigger.await_args.kwargs["sender"].id == "50"
-        assert h.trigger.await_count == 2
-        assert channel.fetch_message.await_count == (0 if cached else 2)
+        assert h.trigger.await_count == 3
+        assert channel.fetch_message.await_count == (0 if cached else 3)
     finally:
         await h.adapter.stop()
 

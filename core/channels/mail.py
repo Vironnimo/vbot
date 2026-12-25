@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 # How much body text one mail carries; longer text is cut and marked.
 MAIL_TEXT_MAX_CHARS = 16_000
+# With text_cut=True, this stands in for a body the Channel did not fetch.
+HEADER_ONLY_TEXT = "(This mail is larger than 50 MB; vBot read only its headers.)"
 
 
 @dataclass(frozen=True, slots=True)

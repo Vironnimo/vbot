@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.permissions import PermissionCeiling
     from core.projects import AgentOverrides
-    from core.runs import RunContinuationSource
+    from core.runs import QueuedRunItem, RunContinuationSource
     from core.runtime.runtime import Runtime
     from core.secrets.agent_secrets import AgentSecrets
     from core.sessions import ChatSession, ChatSessionManager, RunRetryCandidate
@@ -365,9 +365,9 @@ class TriggerService:
         expected_session_generation_id: str | None = None,
         start_guard: Callable[[], None] | None = None,
         prepare_guard: Callable[[], Awaitable[None]] | None = None,
-    ) -> asyncio.Future[Run]:
+    ) -> QueuedRunItem:
         """Return at admission so the conversation can submit more input before delivery."""
-        item = await self._chat_loop.queue_run(
+        return await self._chat_loop.queue_run(
             agent_id,
             content,
             session_id=session_id,
@@ -381,7 +381,6 @@ class TriggerService:
             run_kind=RunKind.CHANNEL,
             steering=True,
         )
-        return item.future
 
     async def trigger_run(
         self,
