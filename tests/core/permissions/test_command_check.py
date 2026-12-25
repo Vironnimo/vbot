@@ -936,6 +936,15 @@ async def test_powershell_search_refusals_distinguish_syntax_and_binding_errors(
     assert split is not None and split.reason == "unsafe_form"
     assert "backtick" in (split.hint or "")
 
+    for line in (r'rg "field\": \"value" src', r"rg 'x\'value\'z:' src"):
+        joined = await assess(line)
+        assert joined is not None and joined.reason == "unsafe_form"
+        assert joined.hint == split.hint
+
+    stream = await assess(r'rg "field\" ./file.txt:label')
+    assert stream is not None and stream.reason == "unsafe_form"
+    assert stream.hint is None
+
     fragment = await assess(r'rg "from [\"]\$pkg/api/|to [\"]end" src')
     assert fragment is not None and fragment.reason == "unanalyzable"
     assert fragment.hint == split.hint
