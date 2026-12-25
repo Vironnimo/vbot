@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -44,8 +45,9 @@ _SUMMARY_FIELDS = (
     "stopped_reason",
 )
 
-# (ph, pid, tid, ts_us, dur_us, name, cat, args); tuples keep large buffers compact.
-_Event = tuple[str, int, int, int, int | None, str, str | None, dict[str, Any] | None]
+# (ph, pid, tid, ts_us, dur_us, name, cat, args). Counter samples keep only
+# their numeric value until serialization, avoiding a dict per sample.
+type _Event = tuple[str, int, int, int, int | None, str, str | None, dict[str, Any] | float | None]
 
 
 @dataclass(slots=True)
@@ -215,7 +217,7 @@ class Recording:
             if not self._accepts_events():
                 return
             pid = self._track(track).pid
-            self._append(("C", pid, 0, self._ts(at), None, name, "gauge", {"value": value}))
+            self._append(("C", pid, 0, self._ts(at), None, name, "gauge", value))
 
     def add_stall(self, record: Mapping[str, Any], started: float, track: str) -> None:
         """Store one Event Loop stall and emit its instant event."""
@@ -263,10 +265,10 @@ class Recording:
             "stalls": stalls,
         }
 
-    def events(self) -> list[_Event]:
-        """Return the buffered events; call only after :meth:`close`."""
+    def events(self) -> Iterator[_Event]:
+        """Iterate a stable snapshot. The closed buffer can be read in place."""
         with self._lock:
-            return list(self._events)
+            return iter(self._events if self._closed else self._events.copy())
 
     @property
     def event_count(self) -> int:
@@ -344,19 +346,18 @@ def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict
     if recording.stopped_perf is None or recording.stopped_reason is None:
         raise RuntimeError("Recording must be closed before it is written")
     duration_seconds = round(recording.stopped_perf - recording.started_perf, 3)
-    events = recording.events()
     summary = recording.summary()
     trace_path = directory / f"{recording.recording_id}{TRACE_SUFFIX}"
     summary_path = directory / f"{recording.recording_id}{SUMMARY_SUFFIX}"
     directory.mkdir(parents=True, exist_ok=True)
-    atomic_write_stream(trace_path, lambda handle: _write_trace(handle, events))
+    atomic_write_stream(trace_path, lambda handle: _write_trace(handle, recording.events()))
     document = {
         "recording_id": recording.recording_id,
         "label": recording.label,
         "started_at": _iso(recording.started_at),
         "stopped_at": _iso(recording.started_at + timedelta(seconds=duration_seconds)),
         "duration_seconds": duration_seconds,
-        "event_count": len(events),
+        "event_count": recording.event_count,
         "truncated": recording.truncated,
         "stopped_reason": recording.stopped_reason,
         "summary": summary,
@@ -436,12 +437,12 @@ def _newest_first(directory: Path) -> list[tuple[str, list[Path], dict[str, Any]
     return [(recording_id, paths, entry) for _, recording_id, paths, entry in ranked]
 
 
-def _write_trace(handle: BinaryIO, events: list[_Event]) -> None:
+def _write_trace(handle: BinaryIO, events: Iterator[_Event]) -> None:
     handle.write(b'{"traceEvents":[')
-    for start in range(0, len(events), _ENCODE_CHUNK_EVENTS):
-        chunk = [_event_object(event) for event in events[start : start + _ENCODE_CHUNK_EVENTS]]
+    for index, batch in enumerate(batched(events, _ENCODE_CHUNK_EVENTS, strict=False)):
+        chunk = [_event_object(event) for event in batch]
         encoded = json.dumps(chunk, separators=(",", ":"), ensure_ascii=False, default=str)
-        if start:
+        if index:
             handle.write(b",")
         handle.write(replace_lone_surrogates(encoded[1:-1]).encode("utf-8"))
     handle.write(b'],"displayTimeUnit":"ms"}\n')
@@ -454,7 +455,9 @@ def _event_object(event: _Event) -> dict[str, Any]:
         item["dur"] = dur
     if category is not None:
         item["cat"] = category
-    if args is not None:
+    if phase == "C":
+        item["args"] = {"value": args}
+    elif args is not None:
         item["args"] = args
     if phase == "i":
         item["s"] = "p"
