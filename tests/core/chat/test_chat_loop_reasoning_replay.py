@@ -428,7 +428,7 @@ async def test_auto_compaction_preserves_reasoning_for_all_current_run_turns(
                 "summary_model": None,
             }
         ),
-        models=StubModels({("openai", "gpt-5.2"): 100}),
+        models=StubModels({("openai", "gpt-5.2"): 100_000}),
     )
     compaction_service = SecondCycleCompactionService()
 

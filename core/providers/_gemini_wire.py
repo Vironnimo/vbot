@@ -254,9 +254,7 @@ def _to_gemini_user_parts(
 def gemini_returned_reasoning(response: Mapping[str, Any]) -> bool:
     """Whether a ``generateContent`` reply carries thought text (a reasoning summary)."""
 
-    candidates = response.get("candidates")
-    candidate = candidates[0] if isinstance(candidates, list) and candidates else None
-    content = candidate.get("content") if isinstance(candidate, Mapping) else None
+    content = _primary_candidate(response).get("content")
     parts = content.get("parts") if isinstance(content, Mapping) else None
     return isinstance(parts, list) and any(
         isinstance(part, Mapping)

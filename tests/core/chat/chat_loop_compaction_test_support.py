@@ -35,7 +35,8 @@ WAIT_SECONDS = 10.0
 # Every Compaction prompt fragment of CompactionPromptStorage.
 COMPACTION_INSTRUCTION = "Summarize the earlier Context and preserve unfinished work."
 
-# Automatic Compaction at 80% of the window; tests pair it with a 100-token window.
+# Tests of the trigger use a small window explicitly; other tests need room
+# for the projected prompt and Tool definitions even with a stub summary.
 AUTO_COMPACTION: JsonObject = {
     "auto": True,
     "threshold": 0.8,
@@ -50,7 +51,7 @@ def compaction_runtime(
     agent: StubAgent | None = None,
     adapter: StubAdapter | None = None,
     settings: JsonObject | None = None,
-    context_window: int | None = 100,
+    context_window: int | None = 100_000,
     **kwargs: Any,
 ) -> Any:
     """Build a Chat runtime for ``openai/gpt-5.2`` with automatic Compaction enabled."""

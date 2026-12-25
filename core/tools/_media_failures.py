@@ -109,7 +109,7 @@ def provider_failure_message(error: BaseException, *, task: str, setting: str) -
     refusal = _cause(error, (ProviderContentRefusedError,))
     if isinstance(refusal, ProviderContentRefusedError):
         return refusal_message(refusal.reason, task=task)
-    detail = provider_detail(error)
+    detail = provider_detail(error).removesuffix(".")
     if _cause(error, (ProviderAuthError,)) is not None:
         return (
             f"The {task} provider rejected its credentials ({detail}). Tell the user to "

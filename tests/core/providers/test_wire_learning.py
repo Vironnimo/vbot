@@ -937,8 +937,17 @@ async def test_an_unattributable_rejection_passes_through_unchanged_and_teaches_
     assert json.loads(later.request.content) == json.loads(first.request.content)
 
 
-def _gemini_reply(*parts: dict[str, Any]) -> dict[str, Any]:
-    return {"candidates": [{"content": {"parts": list(parts)}, "finishReason": "STOP"}]}
+def _gemini_reply(*, thought_index: int) -> dict[str, Any]:
+    return {
+        "candidates": [
+            {
+                "index": index,
+                "content": {"parts": [{"text": "Checking.", "thought": index == thought_index}]},
+                "finishReason": "STOP",
+            }
+            for index in (1, 0)
+        ]
+    }
 
 
 _REASONING_ITEM = {
@@ -1012,12 +1021,15 @@ _REASONING_ITEM = {
         ),
         pytest.param(
             paths.ZEN_GEMINI,
-            lambda: httpx.Response(
-                200,
-                json=_gemini_reply({"text": "Checking.", "thought": True}, {"text": "ok"}),
-            ),
+            lambda: httpx.Response(200, json=_gemini_reply(thought_index=0)),
             True,
             id="gemini-send",
+        ),
+        pytest.param(
+            paths.ZEN_GEMINI,
+            lambda: httpx.Response(200, json=_gemini_reply(thought_index=1)),
+            False,
+            id="gemini-secondary-thought",
         ),
     ],
 )

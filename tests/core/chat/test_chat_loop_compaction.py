@@ -77,7 +77,7 @@ def _probe_tools() -> ToolRegistry:
 @pytest.mark.parametrize(
     ("reservation", "input_limit", "input_tokens", "window", "capacity", "reason"),
     [
-        pytest.param(0, None, 90, 100, 100, "context_ratio", id="context-ratio"),
+        pytest.param(0, None, 90_000, 100_000, 100_000, "context_ratio", id="context-ratio"),
         # Measured input carries no estimation margin: the thinking budget's
         # room alone (200,000 - 32,769) decides.
         pytest.param(

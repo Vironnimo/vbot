@@ -46,7 +46,7 @@ from core.chat._tool_epoch import called_tool_names
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.usage import RequestContextUsage
 from core.chat.wire_shaping import PINNED_IMAGE_RETIREMENT_SLOT, RequestImageBudget
-from core.compaction.errors import CompactionPromptChangedError
+from core.compaction.errors import CompactionError, CompactionPromptChangedError
 from core.compaction.run_coordination import SummaryTarget
 from core.computers.policy import working_directory_execution
 from core.projects import resolve_prompt_project, resolve_skill_scope, runtime_agent_body
@@ -950,6 +950,24 @@ class ChatCompactionHost:
             target=active_target,
             tools=projected_state.tools,
         )
+        # The newest whole step, refreshed prompt and notes arriving during the
+        # summary call can still fill the window despite a large history reclaim.
+        # Check the actual send limits, not the trigger's estimation margin.
+        window = await self.run_transform(self.resolve_context_window, agent, active_target)
+        adapter, model_id = active_target.adapter, active_target.model_id
+        input_limit = adapter.input_token_limit(model_id)
+        if window is not None:
+            effort = projected_state.effort
+            reserve = adapter.minimum_output_tokens(
+                model_id, effort.current if effort is not None else agent.thinking_effort
+            )
+            room = window - max(1, reserve)
+            input_limit = room if input_limit is None else min(room, input_limit)
+        if input_limit is not None and context_tokens_after > input_limit:
+            raise CompactionError(
+                f"The compacted request still needs {context_tokens_after} input tokens, "
+                f"but the Model has room for {max(0, input_limit)}. No checkpoint was saved."
+            )
         stamped_checkpoint = checkpoint.with_compaction_context_tokens(
             context_tokens_before=context_tokens_before,
             context_tokens_after=context_tokens_after,

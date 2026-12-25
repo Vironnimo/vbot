@@ -288,7 +288,7 @@ async def test_compact_session_keeps_configured_summary_model(
         adapters_by_connection={"anthropic:api-key:default": summary_adapter},
         provider_ids={"openai", "anthropic"},
         settings={"summary_model": "anthropic/claude-summary"},
-        models=StubModels({("openai", "gpt-5.2"): 100, ("anthropic", "claude-summary"): 100}),
+        models=StubModels({("openai", "gpt-5.2"): 100_000, ("anthropic", "claude-summary"): 100}),
     )
     runtime.provider_credentials = StubProviderCredentials({"openai:api-key", "anthropic:api-key"})
     session = runtime.chat_sessions.create("coder", session_id="session-one")

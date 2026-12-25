@@ -14,6 +14,7 @@ import pytest
 import respx
 
 from core.model_tasks.image_types import ImageInput
+from core.model_tasks.music import MusicTrackCountError
 from core.model_tasks.music_providers import MUSIC_REQUEST_TIMEOUT_SECONDS, ProviderMusicClient
 from core.model_tasks.speech_audio import pcm_to_wav
 from core.model_tasks.video_providers import (
@@ -451,9 +452,12 @@ async def test_google_music_sends_one_generate_content_and_reads_track_and_lyric
     observer.start.return_value = "call"
     cover = ImageInput("cover.png", "image/png", b"cover")
 
-    result = await _google_music_client(usage_observer=observer).generate(
+    client = _google_music_client(usage_observer=observer)
+    with pytest.raises(MusicTrackCountError):
+        await client.generate("A song", options={"extra_options": {"n": 2}})
+    result = await client.generate(
         "Rainy lo-fi",
-        options={"response_format": "wav", "extra_options": {"labels": {"team": "music"}}},
+        options={"response_format": "wav", "extra_options": {"labels": {"team": "music"}, "n": 1}},
         input_images=(cover,),
     )
 

@@ -475,7 +475,7 @@ async def test_auto_compaction_preserves_active_tool_continuation_reasoning(
         storage=StubStorage(
             {"auto": True, "threshold": 0.8, "tail_tokens": 15_000, "summary_model": None}
         ),
-        models=StubModels({("openai", "gpt-5.2"): 100}),
+        models=StubModels({("openai", "gpt-5.2"): 100_000}),
     )
     compaction_service = SingleCheckpointCompactionService()
 
@@ -980,7 +980,7 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
         storage=StubStorage(
             {"auto": True, "threshold": 0.8, "tail_tokens": 15_000, "summary_model": None}
         ),
-        models=StubModels({("openai", "gpt-5.2"): 100}),
+        models=StubModels({("openai", "gpt-5.2"): 100_000}),
     )
     runtime.plans = SessionPlans(runtime.chat_sessions)
     register_update_plan_tool(tools, plans=runtime.plans)
