@@ -39,6 +39,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import Any, Literal
 
+from core.config_validation import FORMAT_VERSION_FIELD as FORMAT_VERSION_FIELD
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
@@ -53,8 +54,6 @@ from core.config_validation import (
 from core.database.snapshot_barrier import member_change
 from core.utils.atomic import atomic_write_text
 from core.utils.file_status import is_link_status
-
-FORMAT_VERSION_FIELD = "format_version"
 
 #: Every durable JSON document under this contract: a stable kind name and the
 #: document's data-dir relative location, where ``*`` matches within one path

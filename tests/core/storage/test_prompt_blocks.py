@@ -138,6 +138,7 @@ def test_layout_file_omits_defaults_and_keeps_unknown_fields(tmp_path: Path) -> 
         (None, b'[{"id":"core:intro"}]'),
         ("assistant", b'{"format_version":1}'),
         (None, b'{"format_version":2,"entries":[]}'),
+        (None, b'{"format_version":2,"format_version":1,"entries":[{"id":"core:intro"}]}'),
         (None, b'{"format_version":1,"entries":[{"enabled": true}]}'),
         ("assistant", b'{"format_version":1,"entries":[{"id":"core:intro","enabled":"yes"}]}'),
         (None, b'{"format_version":1,"entries":[{"id":"core:intro","source":42}]}'),

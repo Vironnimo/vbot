@@ -45,13 +45,13 @@ start and through ``vbot data-store convert``, never in normal startup
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from core.config_validation import decode_json_document
 from core.json_documents import (
     DURABLE_DOCUMENTS,
     FORMAT_VERSION_FIELD,
@@ -235,12 +235,10 @@ def _convert_file(path: Path, *, snapshot_document: bool = True) -> ConversionRe
     payload, which no data snapshot holds.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        data = decode_json_document(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return "current"
-    try:
-        data = json.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         return "invalid"
     if not isinstance(data, dict):
         return "invalid"
@@ -298,8 +296,8 @@ def pending_project_documents(data_dir: Path) -> tuple[str, ...]:
 def project_file_needs_conversion(path: Path) -> bool:
     """Whether ``path`` holds a ``project.json`` of an older version. Raises ``OSError``."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError, ValueError:
+        data = decode_json_document(path.read_text(encoding="utf-8"))
+    except FileNotFoundError, ValueError, RecursionError:
         return False
     if not isinstance(data, dict):
         return False

@@ -14,6 +14,7 @@ from core.config_validation import (
     JsonDiagnostic,
     JsonObject,
     JsonValidationReport,
+    decode_json_document,
     discover_json_documents,
     load_validated_json_file,
     validate_json_file,
@@ -196,7 +197,7 @@ def decode_runtime_settings_json(
 ) -> tuple[JsonObject, tuple[JsonDiagnostic, ...]]:
     """Use the same tolerant Settings view for read or newly committed JSON."""
     try:
-        data = json.loads(raw)
+        data = decode_json_document(raw)
     except json.JSONDecodeError as error:
         raise SettingsValidationError(
             f"{path}: error $: Invalid JSON: {error.msg} "

@@ -387,7 +387,14 @@ def test_archive_files_moves_only_the_anchor_and_restore_files_brings_it_back(
     document["future_field"] = {"kept": True}
     if older:
         document.update(format_version=2, allowed_tools=["read"])
-    (payload / "project.json").write_text(json.dumps(document), encoding="utf-8")
+    config = payload / "project.json"
+    ambiguous = '{"format_version":99,' + json.dumps(document)[1:]
+    config.write_text(ambiguous, encoding="utf-8")
+    assert store.inspect_archived(payload).problem == "payload_invalid"
+    with pytest.raises(ProjectError), store.restore_files(payload, "vbot-old"):
+        pytest.fail("an ambiguous version must block restore")
+    assert config.read_text(encoding="utf-8") == ambiguous
+    config.write_text(json.dumps(document), encoding="utf-8")
 
     assert not (data_dir / "projects" / "vbot").exists()
     # Archiving never touches the repository.

@@ -30,7 +30,6 @@ an edit; only an explicit layout reset replaces it.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Sequence
 from functools import lru_cache
@@ -43,6 +42,7 @@ from core.config_validation import (
     JsonValidationReport,
     add_error,
     child_path,
+    decode_json_document,
     validate_json_file,
     validate_non_empty_string,
 )
@@ -144,7 +144,7 @@ LAYOUT_FORMAT = JsonDocumentFormat(
 
 @lru_cache(maxsize=128)
 def _parse_layout(text: str) -> tuple[LayoutEntry, ...]:
-    data = json.loads(text)
+    data = decode_json_document(text)
     errors = [issue for issue in validate_prompt_layout_data(data) if issue.severity == "error"]
     if errors:
         raise JsonConfigValidationError(

@@ -1,4 +1,4 @@
-"""The conversion of ``project.json`` format versions 1 through 3 to the current version."""
+"""The conversion of ``project.json`` format versions 1 through 4 to the current version."""
 
 from __future__ import annotations
 
@@ -170,8 +170,16 @@ def test_conversion_keeps_the_instruction_files_a_project_loaded(
     assert project.instruction_files == loaded
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        b"{not json",
+        b"\xff",
+        b'{"format_version":99,"format_version":2,"project_id":"broken","cwd":"."}',
+    ],
+)
 def test_conversion_changes_only_documents_of_older_versions(
-    data_dir: Path, tmp_path: Path
+    data_dir: Path, tmp_path: Path, invalid: bytes
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -181,7 +189,7 @@ def test_conversion_changes_only_documents_of_older_versions(
     converted = path.read_bytes()
     unreadable = data_dir / "projects" / "broken" / "project.json"
     unreadable.parent.mkdir()
-    unreadable.write_text("{not json", encoding="utf-8")
+    unreadable.write_bytes(invalid)
 
     # A second pass, also over a document a newer vBot wrote, changes nothing.
     newer = data_dir / "projects" / "newer" / "project.json"
@@ -193,7 +201,7 @@ def test_conversion_changes_only_documents_of_older_versions(
     assert result.converted == ()
     assert result.invalid == ("projects/broken/project.json",)
     assert path.read_bytes() == converted
-    assert unreadable.read_text(encoding="utf-8") == "{not json"
+    assert unreadable.read_bytes() == invalid
     assert json.loads(newer.read_text(encoding="utf-8")) == {
         "format_version": PROJECT_FORMAT_VERSION + 1
     }

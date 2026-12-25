@@ -407,6 +407,11 @@ def test_settings_written_by_a_newer_vbot_are_not_used_or_overwritten(tmp_path: 
         pytest.param("[]", {}, id="non-object"),
         pytest.param("{", {}, id="invalid-json"),
         pytest.param(
+            '{"format_version":2,"format_version":1,"keep_awake":true}',
+            {},
+            id="ambiguous-version",
+        ),
+        pytest.param(
             '{"defaults": {"agent": {"permission_rules": {"read": "work_area"}}}',
             {"defaults": {"agent": {"permission_rules": "invalid"}}},
             id="invalid-json-with-permission-rules",
