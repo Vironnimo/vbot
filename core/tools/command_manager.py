@@ -226,7 +226,7 @@ class CommandManager:
         running ends (``CommandReport.still_running`` shrank), when it
         finishes, and when it is forgotten (``status`` is then None); also when
         what ``pending_wakes`` counts may have changed: its result reached
-        ``TriggerService`` or was withdrawn, or it was found to be a service.
+        ``TriggerService`` or was withdrawn.
         Returns the unsubscribe function.
         """
         self._callbacks.append(callback)
