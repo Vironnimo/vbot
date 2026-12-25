@@ -11,6 +11,9 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Historical ... from ...` | Keeps foreign Tool/system/context records recognizable after the one-time note is compacted. |
 | `Source image: ...` | Distinguishes standalone Codex image references without presenting embedded bytes as authored User text. |
 | `The Codex message contains invalid image references.` | A malformed image list cannot be treated as a text-only message. |
+| `The transcript contains an invalid Session id.` / `The transcript contains multiple Session ids.` | A malformed or mixed export cannot establish which Session owns the conversation. |
+| `An OpenCode message cannot be matched to its parts.` | Guessing which Message owns a part can import another Session's content. |
+| `Use a complete export of the selected conversation. Nothing was imported.` | Identifies how to recover an unambiguous history and rules out partial import. |
 | Skill description: `Read saved Sessions and Memories ...` | Routes lookups in any of the five named applications here; vBot history and import stay with vbot-docs. |
 | `Read saved Sessions and Memory documents ... without importing them or changing the source.` | Gives the shared supported reader instead of asking the Agent to reverse-engineer each source. |
 | `These read-only CLI commands read files on the vBot server ...` | Prevents confusing a remote CLI client's filesystem with the source location or assuming a read resumes work. |

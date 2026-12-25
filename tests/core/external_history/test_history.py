@@ -259,16 +259,17 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 "CREATE TABLE session_v2 (id TEXT, title TEXT); "
                 "CREATE TABLE session_message (id TEXT, session_id TEXT COLLATE NOCASE, type TEXT, "
                 "seq INTEGER, time_created INTEGER, data TEXT); "
-                "CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, data TEXT);"
+                "CREATE TABLE session_part (message_id TEXT, session_id TEXT COLLATE NOCASE, "
+                "ordinal INTEGER, data TEXT);"
             )
             db.execute("INSERT INTO session_v2 VALUES ('s','title')")
-            db.execute(
-                "INSERT INTO session_message VALUES ('m','s','user',1,1700000000000,?)",
-                (json.dumps({"text": "hello"}),),
+            db.executemany(
+                "INSERT INTO session_message VALUES ('m',?,'user',1,1700000000000,'{}')",
+                [("s",), ("S",)],
             )
-            db.execute(
-                "INSERT INTO session_message VALUES ('n','S','user',2,1700000000001,?)",
-                (json.dumps({"text": "other Session"}),),
+            db.executemany(
+                "INSERT INTO session_part VALUES ('m',?,0,?)",
+                [("s", '{"type":"text","text":"hello"}'), ("S", '{"type":"text","text":"other"}')],
             )
         elif variant == "v1":
             db.executescript(
@@ -325,6 +326,16 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
         assert directory["items"][0]["title"] == session.title == "OpenClaw display title"
     assert path.read_bytes() == before
     if source == "opencode":
+        if variant == "v1":
+            # An optional, unpopulated Session key still allows a unique Message match.
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("ALTER TABLE part ADD COLUMN session_id TEXT")
+            assert reader.read(source, "s", path=str(path)).entries[0].content == "hello"
+            # No Session key on parts: a repeated Message id has no unique owner.
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO message VALUES ('m','S',1700000000001,'{}')")
+            with pytest.raises(ExternalHistoryError):
+                reader.read(source, "s", path=str(path))
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("DROP TABLE session_part" if variant == "v2" else "DROP TABLE part")
         with pytest.raises(ExternalHistoryError, match="Unsupported opencode database schema"):
@@ -359,8 +370,10 @@ def test_sqlite_sessions_require_exact_unique_ids(tmp_path: Path) -> None:
             reader.read("hermes", invalid, path=str(path))
 
 
-@pytest.mark.parametrize("missing", ["payload", "row", "damaged_compressed_payload", "message"])
-def test_openclaw_refuses_an_incomplete_active_path(tmp_path: Path, missing: str) -> None:
+@pytest.mark.parametrize(
+    "problem", ["payload", "row", "damaged_compressed_payload", "message", "event", "position"]
+)
+def test_openclaw_refuses_a_damaged_active_path(tmp_path: Path, problem: str) -> None:
     path = tmp_path / "openclaw-agent.sqlite"
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(
@@ -376,13 +389,23 @@ def test_openclaw_refuses_an_incomplete_active_path(tmp_path: Path, missing: str
             "INSERT INTO transcript_events VALUES ('s',1,?,NULL)",
             ('{"type":"message","message":{"role":"user","content":"visible"}}',),
         )
-        if missing == "message":
+        if problem in {"event", "position"}:
+            db.execute(
+                "INSERT INTO transcript_events VALUES ('s',2,?,NULL)",
+                ('{"type":"message","message":{"role":"user","content":"other"}}',),
+            )
+            if problem == "event":
+                db.execute("UPDATE transcript_events SET seq=1")
+                db.execute("DELETE FROM session_transcript_active_events WHERE event_seq=2")
+            else:
+                db.execute("UPDATE session_transcript_active_events SET active_position=0")
+        elif problem == "message":
             db.execute(
                 "INSERT INTO transcript_events VALUES ('s',2,?,NULL)",
                 ('{"type":"message","message":null}',),
             )
-        elif missing != "row":
-            compressed = b"damaged" if missing == "damaged_compressed_payload" else None
+        elif problem != "row":
+            compressed = b"damaged" if problem == "damaged_compressed_payload" else None
             db.execute("INSERT INTO transcript_events VALUES ('s',2,NULL,?)", (compressed,))
     with pytest.raises(ExternalHistoryError):
         ExternalHistory().read("openclaw", "s", path=str(path))
@@ -414,7 +437,7 @@ def test_large_entries_page_without_losing_text_and_invalid_logs_refuse(tmp_path
         reader.read("claude-code", "broken", path=str(invalid))
 
 
-@pytest.mark.parametrize("source", ["codex", "claude-code", "openclaw"])
+@pytest.mark.parametrize("source", ["codex", "claude-code", "openclaw", "hermes"])
 def test_concatenated_logs_cannot_import_one_session_under_another_id(
     tmp_path: Path, source: str
 ) -> None:
@@ -426,6 +449,8 @@ def test_concatenated_logs_cannot_import_one_session_under_another_id(
             rows.append({"type": "response_item", "payload": {"type": "message", **user}})
         elif source == "claude-code":
             rows.append({"type": "user", "sessionId": session_id, "message": user})
+        elif source == "hermes":
+            rows.append({"session_id": session_id, **user})
         else:
             rows.append({"type": "session", "id": session_id})
             rows.append({"type": "message", "message": user})
@@ -433,6 +458,50 @@ def test_concatenated_logs_cannot_import_one_session_under_another_id(
     path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
     with pytest.raises(ExternalHistoryError, match="multiple Session ids"):
         ExternalHistory().read(source, "second", path=str(path))
+
+
+@pytest.mark.parametrize(
+    ("source", "header"),
+    [("hermes", {}), ("openclaw", {"session": {"id": 42, "session_id": "0"}})],
+)
+def test_export_addresses_messages_by_the_public_session_id(
+    tmp_path: Path, source: str, header: dict[str, Any]
+) -> None:
+    path = tmp_path / "export.json"
+    message = {"session_id": 0, "role": "user", "content": "selected"}
+    path.write_text(json.dumps({**header, "messages": [message]}), encoding="utf-8")
+    reader = ExternalHistory()
+    assert reader.list(source, path=str(path))["items"][0]["id"] == "0"
+    saved = reader.read(source, "0", path=str(path)).messages()[0]
+    assert saved.external_history and saved.external_history["session_id"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("hermes", {"role": "user", "session_id": False, "content": "invalid"}),
+        ("hermes", {"role": "user", "session_id": "S", "content": "other"}),
+        ("opencode", {"type": "user", "sessionID": "S", "text": "other"}),
+        ("opencode", {"type": "user", "content": [{"sessionID": "S", "text": "other"}]}),
+        (
+            "opencode",
+            {
+                "info": {"id": "m", "role": "user"},
+                "parts": [{"messageID": "M", "type": "text", "text": "other"}],
+            },
+        ),
+    ],
+)
+def test_export_requires_consistent_session_and_message_ids(
+    tmp_path: Path, source: str, message: dict[str, Any]
+) -> None:
+    path = tmp_path / "export.json"
+    header = "session" if source == "hermes" else "info"
+    path.write_text(json.dumps({header: {"id": "s"}, "messages": [message]}), encoding="utf-8")
+    reader = ExternalHistory()
+    assert not reader.list(source, path=str(path))["items"]
+    with pytest.raises(ExternalHistoryError):
+        reader.read(source, "s", path=str(path), for_import=True)
 
 
 @pytest.mark.parametrize(
@@ -798,17 +867,17 @@ def test_hermes_respects_session_boundaries_and_display_history(
     path = tmp_path / "state.db"
     with sqlite3.connect(path) as db:
         db.executescript(
-            "CREATE TABLE sessions (id TEXT, parent_session_id TEXT, end_reason TEXT);"
+            "CREATE TABLE sessions (id, parent_session_id, end_reason TEXT);"
             "CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT, content TEXT,"
             "active INTEGER, compacted INTEGER, display_order INTEGER, display_metadata TEXT,"
             "message_uid TEXT, timestamp INTEGER);"
         )
-        db.execute("INSERT INTO sessions VALUES ('parent',NULL,?)", (parent_reason,))
-        db.execute("INSERT INTO sessions VALUES ('s','parent',NULL)")
+        db.execute("INSERT INTO sessions VALUES (0,NULL,?)", (parent_reason,))
+        db.execute("INSERT INTO sessions VALUES ('s',0,NULL)")
         db.executemany(
             "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?)",
             [
-                (1, "parent", "user", "old parent context", 1, 0, 0, None, None, 1),
+                (1, "0", "user", "old parent context", 1, 0, 0, None, None, 1),
                 (2, "s", "user", "prompt", 0, 1, 0, None, None, 2),
                 (3, "s", "assistant", "withdrawn answer", 0, 0, 1, None, None, 3),
                 (4, "s", "assistant", "replacement", 1, 0, 1, None, None, 4),

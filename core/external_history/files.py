@@ -82,12 +82,18 @@ def read_session(source: str, path: Path) -> ExternalSession:
         _lines(result, data)
     elif isinstance(data, dict) and isinstance(data.get("messages"), list):
         info = data.get("session", data)
-        result.id = str(info.get("id", info.get("session_id", result.id)))
+        declared_id = _session_id(None, data.get("session_id"), info.get("session_id"))
+        # OpenClaw can also carry an internal row id alongside the public id.
+        if source != "openclaw" or declared_id is None:
+            declared_id = _session_id(declared_id, info.get("id"))
         result.title = str(info.get("title") or "")
         result.cwd = str(info.get("cwd", ""))
-        if not all(isinstance(item, dict) for item in data["messages"]):
-            raise ExternalHistoryError("The transcript contains a non-object message.")
-        result.entries = [conversation_entry(item, modified) for item in data["messages"]]
+        for item in data["messages"]:
+            if not isinstance(item, dict):
+                raise ExternalHistoryError("The transcript contains a non-object message.")
+            declared_id = _session_id(declared_id, item.get("session_id"), item.get("sessionId"))
+            result.entries.append(conversation_entry(item, modified))
+        result.id = declared_id or result.id
     else:
         raise ExternalHistoryError(
             f"Unrecognized {source} transcript at {path.as_posix()}. Use that "
@@ -142,21 +148,29 @@ def _require_linear_openclaw(records: list[dict[str, Any]]) -> None:
             )
 
 
-def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
-    declared_id: str | None = None
-    pending_message: ExternalEntry | None = None
-
-    def select_session(identity: Any) -> None:
-        nonlocal declared_id
+def _session_id(declared: str | None, *identities: Any) -> str | None:
+    """Use the filename only when the export never identifies its Session."""
+    for identity in identities:
         if identity is None:
-            return
+            continue
+        if isinstance(identity, bool) or not isinstance(identity, (str, int)) or identity == "":
+            raise ExternalHistoryError(
+                "The transcript contains an invalid Session id. Use a complete export "
+                "of the selected conversation. Nothing was imported."
+            )
         selected = str(identity)
-        if declared_id is not None and declared_id != selected:
+        if declared is not None and declared != selected:
             raise ExternalHistoryError(
                 "The transcript contains multiple Session ids. Use a complete export "
                 "of the selected conversation. Nothing was imported."
             )
-        declared_id = result.id = selected
+        declared = selected
+    return declared
+
+
+def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
+    declared_id: str | None = None
+    pending_message: ExternalEntry | None = None
 
     for row in records:
         kind = row.get("type")
@@ -173,7 +187,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 continue
             previous, pending_message = pending_message, None
             if kind == "session_meta":
-                select_session(payload.get("id"))
+                declared_id = _session_id(declared_id, payload.get("id"))
                 result.cwd = str(payload.get("cwd", ""))
             elif kind == "response_item":
                 item_kind = payload.get("type")
@@ -253,8 +267,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                     result.entries.append(pending_message)
             continue
         if result.source == "claude-code":
-            if row.get("sessionId"):
-                select_session(row["sessionId"])
+            declared_id = _session_id(declared_id, row.get("sessionId"))
             result.cwd = str(row.get("cwd", result.cwd))
             if kind == "custom-title":
                 result.title = str(row.get("customTitle") or "")
@@ -265,7 +278,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if result.source == "openclaw":
             if kind == "session":
-                select_session(row.get("id"))
+                declared_id = _session_id(declared_id, row.get("id"))
                 result.cwd = str(row.get("cwd", ""))
             elif kind == "message":
                 if not isinstance(row.get("message"), dict):
@@ -283,7 +296,9 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 )
             continue
         if "role" in row or isinstance(row.get("message"), dict):
+            declared_id = _session_id(declared_id, row.get("session_id"))
             result.entries.append(conversation_entry(row, result.updated_at))
+    result.id = declared_id or result.id
 
 
 def _codex_mirror(first: ExternalEntry, second: ExternalEntry) -> bool:
@@ -321,13 +336,20 @@ def _codex_mirror(first: ExternalEntry, second: ExternalEntry) -> bool:
     return authored == event.content
 
 
+def _opencode_message_error() -> ExternalHistoryError:
+    return ExternalHistoryError(
+        "An OpenCode message cannot be matched to its parts. Use a complete export "
+        "of the selected conversation. Nothing was imported."
+    )
+
+
 def _opencode(result: ExternalSession, data: Any) -> None:
     if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
         raise ExternalHistoryError(
             "OpenCode imports require its JSON session export (info and messages)."
         )
     info = data.get("info", {})
-    result.id = str(info.get("id", result.id))
+    declared_id = _session_id(None, info.get("id"))
     result.title = str(info.get("title") or result.title)
     result.cwd = str(info.get("directory", ""))
     for row in data["messages"]:
@@ -337,6 +359,8 @@ def _opencode(result: ExternalSession, data: Any) -> None:
             )
         # v1 exports wrap info/parts; v2 exports typed messages with content.
         message = row.get("info", row)
+        declared_id = _session_id(declared_id, message.get("sessionID"), message.get("session_id"))
+        message_id = message.get("id")
         role = str(message.get("role", message.get("type", "assistant")))
         parts = row.get("parts", message.get("content", []))
         fragments: list[str] = []
@@ -346,6 +370,15 @@ def _opencode(result: ExternalSession, data: Any) -> None:
             part_kinds.append("message" if isinstance(message["text"], str) else "source_record")
         kind = "message"
         for part in parts if isinstance(parts, list) else [parts]:
+            if isinstance(part, dict):
+                declared_id = _session_id(
+                    declared_id, part.get("sessionID"), part.get("session_id")
+                )
+                owner = part.get("messageID", part.get("message_id"))
+                if owner is not None:
+                    if message_id is not None and str(message_id) != str(owner):
+                        raise _opencode_message_error()
+                    message_id = owner
             part_kind = "message"
             if isinstance(part, dict) and part.get("type") in {"text", "reasoning"}:
                 if part.get("type") == "reasoning":
@@ -379,3 +412,4 @@ def _opencode(result: ExternalSession, data: Any) -> None:
                 _message_parts(role, kind, part_kinds, fragments),
             )
         )
+    result.id = declared_id or result.id
