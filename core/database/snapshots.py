@@ -24,7 +24,7 @@ import shutil
 import sqlite3
 import stat
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -351,21 +351,24 @@ def member_restore_candidates(
     *,
     database_id: str,
     spec: DatabaseSpec | None = None,
-) -> list[tuple[Path, SnapshotManifest, SnapshotMember]]:
-    """Snapshots whose ``name`` member has ``database_id`` and verifies, newest first."""
+) -> Iterator[tuple[Path, SnapshotManifest, SnapshotMember]]:
+    """Verify matching members newest first, stopping when recovery takes one."""
     candidates: list[tuple[datetime, Path, SnapshotManifest, SnapshotMember]] = []
     for child in _published_children(data_dir):
         manifest = read_manifest(data_dir, child)
         member = None if manifest is None else manifest.members.get(name)
         if manifest is None or member is None or member.database_id != database_id:
             continue
-        try:
-            verify_member(child, member, spec=spec)
-        except UNUSABLE_COPY_ERRORS:
-            continue
         candidates.append((manifest.created_instant(), child, manifest, member))
     candidates.sort(key=lambda item: item[0], reverse=True)
-    return [(path, manifest, member) for _instant, path, manifest, member in candidates]
+    # An unavailable newer copy must stop recovery. An older copy need not
+    # be readable at all when a newer one can be restored.
+    for _instant, path, manifest, member in candidates:
+        try:
+            verify_member(path, member, spec=spec)
+        except UNUSABLE_COPY_ERRORS:
+            continue
+        yield path, manifest, member
 
 
 def snapshot_summary(manifest: SnapshotManifest) -> dict[str, Any]:

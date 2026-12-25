@@ -20,6 +20,8 @@ from core.database.marker import operation_lock
 from core.utils.atomic import atomic_write_text
 from core.utils.ids import is_safe_id
 
+_MAX_RETENTION_BYTES = 64 * 1024
+
 
 def retention_path(data_dir: Path) -> Path:
     return snapshot_root(data_dir) / "retention.json"
@@ -28,12 +30,13 @@ def retention_path(data_dir: Path) -> Path:
 def _read(data_dir: Path) -> dict[str, Any]:
     path = retention_path(data_dir)
     try:
-        if path.stat().st_size > 64 * 1024:
+        if path.stat().st_size > _MAX_RETENTION_BYTES:
             raise ValueError("record too large")
         value = json.loads(path.read_text(encoding="utf-8"))
         if (
             not isinstance(value, dict)
-            or value.get("format_version") != 1
+            or type(value.get("format_version")) is not int
+            or value["format_version"] != 1
             or not isinstance(value.get("owners"), dict)
             or any(
                 not is_safe_id(owner)
@@ -114,9 +117,8 @@ def release_snapshot_retentions_locked(
 
 
 def _write(data_dir: Path, value: dict[str, Any]) -> None:
-    atomic_write_text(
-        retention_path(data_dir),
-        json.dumps(value, ensure_ascii=False, indent=2) + "\n",
-        mode=0o600,
-        write_through=True,
-    )
+    payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    # Never replace readable claims with a record the next operation must reject.
+    if len(payload.encode("utf-8")) > _MAX_RETENTION_BYTES:
+        raise DatabaseUnavailableError("snapshot retention claims exceed the size limit")
+    atomic_write_text(retention_path(data_dir), payload, mode=0o600, write_through=True)
