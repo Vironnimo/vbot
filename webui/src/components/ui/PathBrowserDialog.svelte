@@ -36,6 +36,7 @@
     root = '',
     value = '',
     startPath = '',
+    pathSyntax,
     listDirectory,
     createDirectory = null,
     createFile = null,
@@ -63,6 +64,9 @@
       },
       get startPath() {
         return startPath;
+      },
+      get pathSyntax() {
+        return pathSyntax;
       },
       get listDirectory() {
         return listDirectory;
@@ -436,7 +440,7 @@
                 disabled={!browser.folderReady}
                 onInput={(next, event) => {
                   // A path typed or pasted here is one to go to.
-                  if (isAbsolutePath(next.trim())) {
+                  if (isAbsolutePath(next.trim(), browser.separator)) {
                     event.currentTarget.value = browser.filter;
                     browser.startPathEdit(next.trim());
                     return;

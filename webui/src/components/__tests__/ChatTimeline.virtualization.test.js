@@ -226,6 +226,7 @@ describe('ChatTimeline virtualization', () => {
 
   it('keeps the thumb range fixed until release and transfers the visible position to measured rows', async () => {
     let extra = 0;
+    let tailGrowth = 0;
     const onLoadOlder = vi.fn(async () => {
       props.hasOlderHistory = false;
       props.sessionState.timelineItems = [
@@ -239,7 +240,14 @@ describe('ChatTimeline virtualization', () => {
         sessionState: sessionWithHistory('drag', historyTurns(40)),
         onLoadOlder,
       },
-      { rowHeight: (row) => rowHeight(row) + extra },
+      {
+        rowHeight: (row) =>
+          rowHeight(row) +
+          extra +
+          (row.dataset.timelineItemId === 'history-run-answer-39'
+            ? tailGrowth
+            : 0),
+      },
     );
     const scroller = document.querySelector('.messages');
     Object.defineProperties(scroller, {
@@ -269,6 +277,20 @@ describe('ChatTimeline virtualization', () => {
     await layout.settle();
     expect(layout.maxScrollTop()).not.toBe(travel);
     expectSameTop(layout.rowTop(anchor), top);
+
+    // Near the old bottom is not near the measured bottom after growth.
+    const oldRange = press(200);
+    layout.scrollTo(oldRange - 40, { upward: false });
+    await layout.settle();
+    tailGrowth = oldRange;
+    await layout.settle();
+    const lastTop = layout.rowTop('history-run-answer-39');
+    release(480);
+    await layout.settle();
+    expect(layout.maxScrollTop() - layout.scrollTop()).toBeGreaterThan(56);
+    expectSameTop(layout.rowTop('history-run-answer-39'), lastTop);
+    tailGrowth = 0;
+    await layout.settle();
 
     // Pointerup can precede the final native movement. It still belongs to
     // the same track, even if rows measured during this drag have grown.

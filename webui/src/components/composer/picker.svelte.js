@@ -485,10 +485,7 @@ export function createComposerPicker(context) {
       }
       modelCatalog = Array.isArray(result?.models) ? result : null;
     } catch {
-      if (fetchToken !== _modelCatalogFetchToken) {
-        return;
-      }
-      modelCatalog = null;
+      // Keep this draft's live catalog. Its owner handles invalidations.
     } finally {
       if (fetchToken === _modelCatalogFetchToken) {
         modelCatalogLoading = false;

@@ -42,7 +42,6 @@
     listingPathFor,
     matchingEntries,
     needsServerSeparator,
-    normalizeServerPath,
     parentMayList,
     splitTypedPath,
     toNativePath,
@@ -249,11 +248,28 @@
     positionPanel();
   }
 
+  // Completion and Browse must resolve ambiguous starts against the same
+  // server syntax before either tries the folder or any of its parents.
+  async function pathSyntax(text) {
+    if (!listings.separator && needsServerSeparator(text, root)) {
+      try {
+        await listings.list({ path: null });
+      } catch {
+        return null;
+      }
+      if (!listings.separator) return null;
+    }
+    return { root, nativeSeparator: listings.separator };
+  }
+
   // An empty field offers the nearest folder of `startPath` that lists, as
   // the one suggestion to complete from.
   async function offerStartFolder() {
     const context = beginCompletion(value);
-    for (const { path } of browseStartPaths(startPath, { root })) {
+    const syntax = await pathSyntax(startPath);
+    if (!syntax || context !== currentCompletion?.context || !isFocused())
+      return;
+    for (const { path } of browseStartPaths(startPath, syntax)) {
       let listing = null;
       let reason = '';
       try {
@@ -276,7 +292,7 @@
       const shown = toNativePath(path, separator);
       const matches = [
         {
-          name: /[\\/]$/.test(shown) ? shown : `${shown}${separator}`,
+          name: shown.endsWith(separator) ? shown : `${shown}${separator}`,
           kind: 'directory',
           link: false,
           hidden: false,
@@ -487,7 +503,7 @@
       )
       .map((project) => ({
         label: project.display_name || project.project_id || project.cwd,
-        path: normalizeServerPath(project.cwd),
+        path: project.cwd,
       }));
   }
 
@@ -640,6 +656,7 @@
     {root}
     {value}
     {startPath}
+    {pathSyntax}
     multiple={Boolean(onSelectMany)}
     {rememberLocation}
     {createFile}

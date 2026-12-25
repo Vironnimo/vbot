@@ -842,6 +842,7 @@ export default Object.freeze({
   'settings.specializedModels.booleanOn': 'On',
   'settings.specializedModels.booleanOff': 'Off',
   'settings.specializedModels.jsonInvalid': 'Invalid JSON: {error}',
+  'settings.specializedModels.numberSyntax': 'Enter a valid number.',
   'settings.specializedModels.numberInvalid':
     'This number cannot be saved exactly. Use a smaller value.',
   'settings.specializedModels.decision': 'Decision model',

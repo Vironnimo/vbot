@@ -27,9 +27,15 @@ function exactOptionNumber(value, source) {
 }
 
 export function parseNumberFieldValue(text, badInput) {
-  if (!badInput && text === '') return { value: undefined, error: '' };
+  // An unfinished number (for example "1e") can have an empty DOM value.
+  if (badInput)
+    return {
+      value: undefined,
+      error: t('settings.specializedModels.numberSyntax'),
+    };
+  if (text === '') return { value: undefined, error: '' };
   const value = Number(text);
-  return !badInput && exactOptionNumber(value, text)
+  return exactOptionNumber(value, text)
     ? { value, error: '' }
     : {
         value: undefined,

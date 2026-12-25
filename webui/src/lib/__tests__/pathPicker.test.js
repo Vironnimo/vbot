@@ -265,6 +265,15 @@ describe('opening the dialog', () => {
       ],
     ],
     ['C:/elsewhere/a.md', { root: 'C:/repo' }, []],
+    [
+      '\\docs/Plan\\',
+      { root: '/repo', nativeSeparator: '/' },
+      [
+        { path: '\\docs/Plan\\', highlight: '' },
+        { path: '\\docs', highlight: 'Plan\\' },
+        { path: '', highlight: '\\docs' },
+      ],
+    ],
   ])('tries %j with %j at %j', (value, options, expected) => {
     expect(browseStartPaths(value, options)).toEqual(expected);
   });
