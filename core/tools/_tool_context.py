@@ -372,7 +372,7 @@ class ToolContext:
     _background_wait_hook: Callable[[ToolBackgroundCallback], None] | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
-    earlier_calls_hook: ToolEarlierCallsHook | None = field(
+    _earlier_calls_hook: ToolEarlierCallsHook | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
     note_hook: ToolNoteHook | None = None
@@ -485,8 +485,8 @@ class ToolContext:
     # Request-only media: never included in result envelopes or lifecycle events.
     result_media: list[JsonObject] = field(default_factory=list, repr=False, compare=False)
     # Reads the Session store, so only a worker thread may call it.
-    received_results_hook: ToolReceivedResultsHook | None = field(
-        default=None, repr=False, compare=False
+    _received_results_hook: ToolReceivedResultsHook | None = field(
+        default=None, kw_only=True, repr=False, compare=False
     )
     # Session-scoped file-content tracker for git-style change statistics.
     # ``None`` keeps direct/legacy callers working without change tracking.
@@ -561,7 +561,7 @@ class ToolContext:
         finished, moved to the background or was cancelled, and at once when
         this call or its Run is cancelled. It holds no execution slot.
         """
-        wait = self.earlier_calls_hook(tool_name) if self.earlier_calls_hook else None
+        wait = self._earlier_calls_hook(tool_name) if self._earlier_calls_hook else None
         if wait is None:
             return None
 
@@ -1352,9 +1352,9 @@ class ToolExecutionConfig:
     unloadable_tools: Collection[str] = frozenset()
     tool_load_registrar: ToolLoadHook | None = None
     worked_paths_registrar: ToolWorkedPathsHook | None = None
-    # See ``ToolContext.received_results_hook``.
+    # See ``ToolContext._received_results_hook``.
     received_results_hook: ToolReceivedResultsHook | None = field(
-        default=None, repr=False, compare=False
+        default=None, kw_only=True, repr=False, compare=False
     )
     # Session-scoped file-content tracker for git-style change statistics.
     # ``None`` keeps direct/legacy execution groups without change tracking.

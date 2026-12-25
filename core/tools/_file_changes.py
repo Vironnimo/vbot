@@ -600,7 +600,7 @@ def _received_content(
     """
     text = _text(snapshot)
     if (
-        context.received_results_hook is None
+        context._received_results_hook is None
         or context.session_generation_id is None
         or text is None
         or len(snapshot.payload or b"") > _RECEIVED_MAX_BYTES
@@ -620,7 +620,7 @@ def _received_content(
     names = "|".join({re.escape(name) for name in (path.name, re.split(r"[/\\]", label)[-1])})
     named = re.compile(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)", re.IGNORECASE)
     try:
-        for result in context.received_results_hook(
+        for result in context._received_results_hook(
             state.recorded_at(context.session_generation_id, path)
         ):
             received = tool_result_text(result.content)
