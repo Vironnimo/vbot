@@ -150,8 +150,8 @@ export function parentPath(path, { relative = false } = {}) {
 }
 
 /** The last segment of a path (`C:/` for a drive root). */
-export function baseName(path) {
-  const normalized = normalizeServerPath(path);
+export function baseName(path, nativeSeparator) {
+  const normalized = normalizeServerPath(path, nativeSeparator);
   if (normalized === '/' || DRIVE_ROOT.test(normalized)) return normalized;
   return normalized.slice(normalized.lastIndexOf('/') + 1);
 }
@@ -260,9 +260,11 @@ export function filterEntries(entries, query = '', { showHidden = true } = {}) {
  * Breadcrumbs for a listed directory, each `{ label, path }`. With a root the
  * first crumb is the root folder itself (path '').
  */
-export function breadcrumbTrail(path, { root = '' } = {}) {
+export function breadcrumbTrail(path, { root = '', nativeSeparator } = {}) {
   if (root) {
-    const crumbs = [{ label: baseName(root) || root, path: '' }];
+    const crumbs = [
+      { label: baseName(root, nativeSeparator) || root, path: '' },
+    ];
     let current = '';
     for (const segment of String(path ?? '')
       .split('/')
@@ -304,24 +306,20 @@ export function breadcrumbTrail(path, { root = '' } = {}) {
  * itself), highlighting the name it came from. Empty when the path names
  * nothing listable (start at the places or the root).
  */
-export function browseStartPaths(value, { root = '' } = {}) {
+export function browseStartPaths(value, { root = '', nativeSeparator } = {}) {
   const text = typeof value === 'string' ? value.trim() : '';
-  if (!text) return [];
-  let path;
-  if (root) {
-    path = isAbsolutePath(text) ? null : normalizeRootPath(text);
-    if (!path) return [];
-  } else {
-    if (!isAbsolutePath(text)) return [];
-    path = normalizeServerPath(text);
-  }
+  const path = listingPathFor(text, { root, nativeSeparator });
+  if (!path) return [];
   const candidates = [{ path, highlight: '' }];
   for (
     let child = path, parent = parentPath(path, { relative: Boolean(root) });
     parent !== null;
     child = parent, parent = parentPath(parent, { relative: Boolean(root) })
   ) {
-    candidates.push({ path: parent, highlight: baseName(child) });
+    candidates.push({
+      path: parent,
+      highlight: baseName(child, nativeSeparator),
+    });
   }
   return candidates;
 }

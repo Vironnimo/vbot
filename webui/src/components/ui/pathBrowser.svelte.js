@@ -52,7 +52,7 @@ export function createPathBrowser(
   let listing = $state.raw(null);
   let places = $state.raw(null);
   let shortcuts = $state.raw([]);
-  let separator = $state('/');
+  let separator = $state();
   let filter = $state('');
   let showHidden = $state(false);
   let selectedKeys = $state.raw([]);
@@ -78,7 +78,9 @@ export function createPathBrowser(
   );
   let folderReady = $derived(view === 'folder' && status === 'ready');
   let crumbs = $derived(
-    view === 'folder' ? breadcrumbTrail(target, { root }) : [],
+    view === 'folder'
+      ? breadcrumbTrail(target, { root, nativeSeparator: separator })
+      : [],
   );
   let visibleEntries = $derived(
     folderReady ? filterEntries(listing?.entries, filter, { showHidden }) : [],
@@ -117,7 +119,7 @@ export function createPathBrowser(
     }),
   );
   let rootText = $derived(
-    root && toNativePath(normalizeServerPath(root), separator),
+    root && toNativePath(normalizeServerPath(root, separator), separator),
   );
   let emptyText = $derived(
     folderReady && rows.length === 0
@@ -153,11 +155,12 @@ export function createPathBrowser(
       });
     }
     for (const shortcut of shortcuts) {
+      const path = normalizeServerPath(shortcut.path, separator);
       result.push({
-        key: `project:${shortcut.path}`,
+        key: `project:${path}`,
         label: shortcut.label,
-        detail: toNativePath(shortcut.path, separator),
-        path: shortcut.path,
+        detail: toNativePath(path, separator),
+        path,
         group: 'projects',
       });
     }
@@ -315,8 +318,15 @@ export function createPathBrowser(
     return root ? openFolder('') : openPlaces();
   }
 
+  async function startPaths(text) {
+    const syntax = await options.pathSyntax(text);
+    return syntax ? browseStartPaths(text, syntax) : [];
+  }
+
   async function start() {
-    const fromValue = browseStartPaths(value, { root });
+    const token = ++loadToken;
+    const fromValue = await startPaths(value);
+    if (token !== loadToken) return;
     let lastFolder = '';
     if (locationKey && !fromValue.length) {
       try {
@@ -327,7 +337,8 @@ export function createPathBrowser(
     }
     const candidates = fromValue.length
       ? fromValue
-      : browseStartPaths(lastFolder || startPath, { root });
+      : await startPaths(lastFolder || startPath);
+    if (token !== loadToken) return;
     for (const { path, highlight } of candidates) {
       const failure = await openFolder(path, { highlight, quiet: true });
       if (failure === null || failure === 'superseded') return;
@@ -372,17 +383,32 @@ export function createPathBrowser(
   // Opens the typed folder, or where files can be chosen a file's folder
   // with the file highlighted. A path that does not open keeps the field.
   async function goToTypedPath() {
-    const text = trimTrailingSeparator(pathText.trim());
+    // Ctrl+L is already available while the first listing is pending.
+    const typed = pathText;
+    const token = loadToken;
+    const syntax = separator
+      ? { root, nativeSeparator: separator }
+      : await options.pathSyntax(typed);
+    if (token !== loadToken || !editingPath || typed !== pathText) return;
+    if (!syntax) {
+      pathFailure = listingFailureText('failed', { root: rootText });
+      return;
+    }
+    const text = trimTrailingSeparator(typed.trim(), syntax.nativeSeparator);
     if (!text) {
       endPathEdit();
       void openStart();
       return;
     }
     // Without a root, a relative path starts at the open folder.
-    const relative = !root && view === 'folder' && !isAbsolutePath(text);
-    const path = listingPathFor(relative ? joinPath(target, text) : text, {
-      root,
-    });
+    const relative =
+      !root &&
+      view === 'folder' &&
+      !isAbsolutePath(text, syntax.nativeSeparator);
+    const path = listingPathFor(
+      relative ? joinPath(target, text) : text,
+      syntax,
+    );
     if (path === null) {
       pathFailure = listingFailureText('invalid', { root: rootText });
       return;

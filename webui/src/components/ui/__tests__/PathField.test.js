@@ -693,6 +693,74 @@ describe('PathField', () => {
     expect(await browse()).toEqual([['Places'], ['//host/share/team', null]]);
   });
 
+  it.each(['field', 'trail during loading'])(
+    'keeps POSIX backslashes when starting from the %s, filtering and navigating',
+    async (source) => {
+      const folder = '/work/Plan\\';
+      const child = '\\details\\';
+      const opening = Promise.withResolvers();
+      const listDirectory = fakeServer(
+        {
+          places: { entries: [dir('/')] },
+          [folder]: { entries: [dir(child), dir('details')] },
+          [`${folder}/${child}`]: { entries: [] },
+        },
+        '/',
+      );
+      if (source !== 'field')
+        listDirectory.mockReturnValueOnce(opening.promise);
+      const input = render({
+        value: source === 'field' ? folder : '',
+        listDirectory,
+      });
+      document.querySelector('.path-field__browse').click();
+      await settle();
+      if (source !== 'field') {
+        press(document.querySelector('.path-browser [role="listbox"]'), 'l', {
+          ctrlKey: true,
+        });
+        await settle();
+        const trail = document.querySelector('.path-browser__path');
+        type(trail, folder);
+        press(trail, 'Enter');
+        await settle();
+        opening.resolve({ separator: '/', entries: [] });
+        await settle();
+      }
+      expect(
+        listDirectory.mock.calls.map(([params]) => params.path).slice(-2),
+      ).toEqual([null, folder]);
+      const filter = document.querySelector('.path-browser__filter');
+      type(filter, '\\');
+      await settle();
+      expect(document.querySelector('.path-browser__path')).toBeNull();
+      expect(
+        document.querySelector('.path-browser__row.active').textContent.trim(),
+      ).toBe(child);
+      press(filter, 'l', { ctrlKey: true });
+      await settle();
+      const path = document.querySelector('.path-browser__path');
+      type(path, child);
+      press(path, 'Enter');
+      await settle();
+      expect(listDirectory).toHaveBeenLastCalledWith({
+        path: `${folder}/${child}`,
+        include_files: false,
+      });
+      document
+        .querySelector('.path-browser .modal-footer .btn-secondary')
+        .click();
+      props.value = '';
+      props.startPath = folder;
+      flushSync();
+      input.focus();
+      press(input, 'ArrowDown');
+      await settle();
+      press(input, 'Tab');
+      expect(props.value).toBe(`${folder}/`);
+    },
+  );
+
   it('lists every folder anew and makes a new folder where it browses', async () => {
     const listings = {
       'C:/work': { entries: [dir('New folder'), dir('repo')] },
