@@ -345,6 +345,12 @@
   border-left: 1px solid var(--border-2);
 }
 
+/* Retain the children and their scroll positions without leaving scroll
+   boxes and animated Tool rows under the following messages. */
+.working-block:not([open]) > .working-block__body {
+  display: none;
+}
+
 .run-footer {
   display: flex;
   flex-wrap: wrap;
@@ -541,13 +547,6 @@
   padding: 0;
   background: none;
   font-size: inherit;
-}
-
-.reasoning-block[open] .reasoning-body,
-.tool-event[open] .tool-event-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 
 .reasoning-block[open] .reasoning-body {
