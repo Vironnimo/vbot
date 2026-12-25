@@ -14,7 +14,6 @@ from core.chat.streaming import (
     StreamingAccumulator,
     StreamRecoveryAction,
     decide_stream_recovery,
-    finalize_model_response,
     iter_with_chunk_timeout,
     stream_stall_timeout,
 )
@@ -370,13 +369,15 @@ async def _completed_summary(
     adapter: Any, messages: list[dict[str, Any]], options: dict[str, Any]
 ) -> AsyncGenerator[dict[str, Any]]:
     raw = await adapter.send(messages, **options)
-    response = finalize_model_response(
-        adapter.normalize_response(raw, model_id=options["model_id"])
-    )
+    # The accumulator finalizes text once, just as on the streaming path.
+    # Splitting here too can discard summary text before a literal closing tag.
+    response = adapter.normalize_response(raw, model_id=options["model_id"])
     if usage := response.get("usage"):
         yield {"type": "usage", **usage}
     if response.get("tool_calls"):
         raise CompactionIncompleteError("Summary requested Tools instead of completing its summary")
+    if reasoning := response.get("reasoning"):
+        yield {"type": "reasoning_delta", "text": reasoning}
     if content := response.get("content"):
         yield {"type": "content_delta", "text": content}
     yield {"type": "finish", "reason": terminal_outcome_from_response(response)}
