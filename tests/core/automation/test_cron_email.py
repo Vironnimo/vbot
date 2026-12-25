@@ -25,7 +25,7 @@ from core.automation.cron import (
 )
 from core.channels import InboundMail, MailAttachment
 from core.channels.config import EmailSettings
-from core.channels.mail import MailboxReference, mailbox_account_key
+from core.channels.mail import HEADER_ONLY_TEXT, MailboxReference, mailbox_account_key
 from core.runs import RunStatus
 from core.utils.timestamps import format_canonical_timestamp
 from tests.core.automation.cron_test_support import FakeChats, make_service, scripted_runs
@@ -272,8 +272,10 @@ async def test_waiting_mails_survive_a_restart_and_beyond_the_cap_the_oldest_dro
 ) -> None:
     service, _trigger = _service(tmp_path)
     job_id = await _email_job(service)
-    for number in range(12):
+    for number in range(10):
         await service.accept_mail(_mail(number))
+    await service.accept_mail(_mail(10, text_cut=True))
+    await service.accept_mail(_mail(11, text=HEADER_ONLY_TEXT, text_cut=True))
     status = service.email_status(service.get_job(job_id))
     assert status is not None and (status.waiting, status.dropped) == (10, 2)
 
@@ -289,9 +291,15 @@ async def test_waiting_mails_survive_a_restart_and_beyond_the_cap_the_oldest_dro
         "This run started because email Channel mail-main received 10 mails that match this job."
     )
     assert "2 earlier mails were dropped unseen" in note
-    assert [record["text"] for record in _records(note)] == [
-        f"Mail {number}" for number in range(2, 12)
+    records = _records(note)
+    assert [record["text"] for record in records] == [
+        *(f"Mail {number}" for number in range(2, 11)),
+        HEADER_ONLY_TEXT,
     ]
+    # Only the actual preview gets a timestamped truncation notice.
+    summary = note.split("\n", 1)[0]
+    assert records[-2]["received_at"] in summary
+    assert records[-1]["received_at"] not in summary
 
 
 @pytest.mark.asyncio

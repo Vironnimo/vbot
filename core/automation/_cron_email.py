@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, override
 from core.automation._cron_delivery import _local
 from core.automation._cron_inbox import CronInbox, InboxBatch, InboxKind
 from core.automation._cron_jobs import CronStorageError, _parse_utc_timestamp
-from core.channels.mail import InboundMail, MailboxReference, mailbox_account_key
+from core.channels.mail import HEADER_ONLY_TEXT, InboundMail, MailboxReference, mailbox_account_key
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -363,7 +363,7 @@ def email_note(
         received = _local(
             _parse_utc_timestamp(mail.received_at, field_name="received_at"), timezone
         )
-        if mail.text_cut:
+        if mail.text_cut and mail.text != HEADER_ONLY_TEXT:
             sentences.append(
                 f"The mail text received at {received} was truncated to at most "
                 f"{EMAIL_TEXT_MAX_CHARS} characters."

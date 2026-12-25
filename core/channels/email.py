@@ -62,7 +62,7 @@ from core.channels.config import (
     normalize_email_address,
 )
 from core.channels.engine import ChannelConversationEngine
-from core.channels.mail import InboundMailSink, MailboxAccount, MailboxReference
+from core.channels.mail import HEADER_ONLY_TEXT, InboundMailSink, MailboxAccount, MailboxReference
 from core.chat.content_blocks import ContentBlock
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -75,7 +75,6 @@ IDLE_SECONDS = 9 * 60
 POLL_SECONDS = 60
 # Waits before handling a mail again that its conversation or triggers could not take.
 RETRY_SECONDS = (30, 60, 120, 300, 600)
-_HEADER_ONLY_TEXT = "(This mail is larger than 50 MB; vBot read only its headers.)"
 
 # Tests patch this seam instead of the process-wide ``asyncio.sleep``.
 _sleep = asyncio.sleep
@@ -356,7 +355,7 @@ class EmailChannelAdapter(ChannelAdapter):
         )
         if header_only:
             mail = replace(
-                mail, text=_HEADER_ONLY_TEXT, text_cut=True, command_text="", attachments=()
+                mail, text=HEADER_ONLY_TEXT, text_cut=True, command_text="", attachments=()
             )
         # A direct client can file a Sent copy under any name without a
         # Channel receipt. Preserve self-mail delivered into a filtered folder.
