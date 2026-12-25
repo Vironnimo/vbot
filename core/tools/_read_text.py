@@ -24,6 +24,8 @@ from core.tools._command_decoding import CommandOutputDecoder, add_line_range
 from core.tools._ssh_files import FileTarget
 from core.tools.arguments import (
     LINE_NUMBER_GUTTER_SEPARATOR,
+    TEXT_LINE_BREAK,
+    count_line_breaks,
     optional_int,
     split_text_lines,
 )
@@ -432,6 +434,24 @@ def render_text_window(
     return page.content, page.next_offset is not None
 
 
+def _after_breaks(text: str, count: int) -> int:
+    """Locate the start of a page without splitting the skipped lines."""
+    if not count:
+        return 0
+    # Each step counts breaks in half the remaining range. A CRLF counts
+    # in the half containing its LF, even when the midpoint splits the pair.
+    low, high = 0, len(text)
+    while low + 1 < high:
+        mid = (low + high) // 2
+        breaks = count_line_breaks(text, low, mid)
+        if breaks < count:
+            low = mid
+            count -= breaks
+        else:
+            high = mid
+    return high
+
+
 def render_text_page(
     text: str,
     start_line: int,
@@ -447,11 +467,9 @@ def render_text_page(
     max_lines = limit or DEFAULT_LINE_LIMIT
     if max_page_lines is not None:
         max_lines = min(max_lines, max_page_lines)
-    all_lines = split_text_lines(text, keepends=True)
-    total_lines = len(all_lines)
-
-    if total_lines == 0:
+    if not text:
         return ReadPage("")
+    total_lines = count_line_breaks(text) + int(not text.endswith(("\n", "\r")))
 
     start_line = _start_line(start_line, total_lines)
     start_index = start_line - 1
@@ -460,10 +478,9 @@ def render_text_page(
             f"[Offset {start_line} is beyond end of file "
             f"({total_lines} {'line' if total_lines == 1 else 'lines'}). Nothing to show.]"
         )
-    selected_lines = [
-        plain_line_end(line) for line in all_lines[start_index : start_index + max_lines]
-    ]
-    if start_character > len(selected_lines[0]):
+    line_start = _after_breaks(text, start_index)
+    start = line_start + start_character - 1
+    if start >= len(text) or TEXT_LINE_BREAK.search(text, line_start, start):
         fallback = _past_line_end(ReadPosition(start_line, start_character), limit)
         if isinstance(fallback, str):
             return ReadPage(fallback)
@@ -479,8 +496,21 @@ def render_text_page(
         )
         return page.prefixed(note)
 
-    selected_lines[0] = selected_lines[0][start_character - 1 :]
-    line_limited = start_index + len(selected_lines) < total_lines
+    # At most two source characters (CRLF) can render as one byte. Keep
+    # enough to detect overflow even on an unbroken line or a huge limit.
+    end = start + 2 * max(1, max_bytes + 1)
+    lines = split_text_lines(text[start:end], keepends=True)
+    if end < len(text) and len(lines) <= max_lines and not text.isascii():
+        # UTF-8 encoding used to reject lone surrogates anywhere in the
+        # requested lines. On malformed input let the exact range decide.
+        try:
+            for offset in range(end, len(text), _TEXT_STREAM_CHUNK_CHARACTERS):
+                text[offset : offset + _TEXT_STREAM_CHUNK_CHARACTERS].encode("utf-8")
+        except UnicodeEncodeError:
+            lines = split_text_lines(text[start:], keepends=True)
+    selected_lines = [plain_line_end(line) for line in lines[:max_lines]]
+    requested_lines = min(max_lines, total_lines - start_index)
+    line_limited = start_index + requested_lines < total_lines
 
     # Number before any byte fitting so the gutter counts against the 50 KB
     # budget and the model can cite/patch lines without hand-counting.
@@ -500,6 +530,7 @@ def render_text_page(
         total_lines=total_lines,
         byte_limited=byte_limited,
         number=number,
+        requested_lines=requested_lines,
         continuation=continuation,
         max_bytes=max_bytes,
     )
@@ -517,6 +548,7 @@ def finalize_limited_text(
     continuation: Callable[[int | str], str] = read_continuation,
     max_bytes: int = MAX_FILE_BYTES,
     byte_ends: list[int] | None = None,
+    requested_lines: int | None = None,
 ) -> tuple[ReadPage, int]:
     """Fit rendered lines, append a continuation hint, and return the last line shown."""
     if not rendered_lines:
@@ -538,7 +570,9 @@ def finalize_limited_text(
         if not byte_limited:
             output = "".join(rendered_lines)
     if byte_limited:
-        provisional_count = shown_line_count
+        # The first hint reserves digits for the entire requested range,
+        # including lines outside the bounded prefix we materialized.
+        provisional_count = requested_lines or shown_line_count
         while True:
             provisional_end = start_line + provisional_count - 1
             if total_lines is not None:
@@ -558,7 +592,8 @@ def finalize_limited_text(
             available_bytes = max(max_bytes - reserved_bytes, 0)
             # Only shrink: a shorter hint must not re-admit a line and oscillate
             # forever when the last line crosses a decimal boundary (999/1000).
-            fitted_count = max(1, bisect_right(byte_ends, available_bytes, hi=provisional_count))
+            retained = min(provisional_count, shown_line_count)
+            fitted_count = max(1, bisect_right(byte_ends, available_bytes, hi=retained))
             if fitted_count == provisional_count:
                 shown_line_count = fitted_count
                 first_line_was_cut = fitted_count == 1 and byte_ends[0] > available_bytes
