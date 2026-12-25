@@ -1,8 +1,8 @@
 """A command's output on the Event Loop: its log file, transcript and newest lines.
 
 Every byte the command writes is appended to its log file unchanged, as it
-arrives (``CommandLog``). Writes run through the blocking runner, off the Event
-Loop, one at a time in the order of the output.
+arrives (``CommandLog``). Writes, close and lease completion run through the
+blocking runner, off the Event Loop, in that order.
 
 Cleaning the output costs CPU time in proportion to what the command prints
 (``_command_cleaning``). Each command's ``OutputCleaner`` therefore runs on a
@@ -78,11 +78,14 @@ class CommandLog:
     goes on without it; the file keeps what was written before.
     """
 
-    def __init__(self, fd: int, run_blocking: Callable[..., Awaitable[Any]]) -> None:
+    def __init__(
+        self, lease: TemporaryFileLease, fd: int, run_blocking: Callable[..., Awaitable[Any]]
+    ) -> None:
+        self._lease = lease
         self._fd: int | None = fd
         self._run_blocking: Callable[..., Awaitable[Any]] | None = run_blocking
         self._writing: asyncio.Task[None] | None = None
-        self._closing = False
+        self._closing: asyncio.Task[None] | None = None
         self._kept_bytes = 0
         self._kept_lines = 0
         self.error: BaseException | None = None
@@ -97,44 +100,59 @@ class CommandLog:
     async def write(self, data: bytes) -> None:
         """Append *data*; returns once it is written or writing failed."""
         fd = self._fd
-        if fd is None or self._closing:
+        if fd is None or self._closing is not None:
             return
         writing = asyncio.create_task(self._write(fd, data))
         self._writing = writing
-        writing.add_done_callback(self._written)
-        # A cancelled caller leaves the write running; the file closes after it.
-        with contextlib.suppress(Exception):
-            await asyncio.shield(writing)
-
-    def pending(self) -> list[asyncio.Task[None]]:
-        """The write in progress, if any."""
-        writing = self._writing
-        return [writing] if writing is not None and not writing.done() else []
-
-    def close(self) -> None:
-        """Close the file once the write in progress, if any, ended; does not wait."""
-        self._closing = True
-        if self._writing is None or self._writing.done():
-            self._close_file()
+        # A cancelled reader leaves the write running; aclose waits for it.
+        await asyncio.shield(writing)
 
     async def _write(self, fd: int, data: bytes) -> None:
         assert self._run_blocking is not None
-        written, error = await self._run_blocking(_write_all, fd, data)
-        self._kept_bytes += written
-        self._kept_lines += data.count(b"\n", 0, written)
-        if error is not None:
-            raise error
-
-    def _written(self, writing: asyncio.Task[None]) -> None:
-        error = None if writing.cancelled() else writing.exception()
-        if error is not None and self.error is None:
+        try:
+            written, error = await self._run_blocking(_write_all, fd, data)
+            self._kept_bytes += written
+            self._kept_lines += data.count(b"\n", 0, written)
+            if error is not None:
+                raise error
+        except Exception as error:
             self.error = error
-            self._close_file()
-        elif self._closing:
-            self._close_file()
+            await self._run_blocking(self._close_file)
+
+    async def aclose(self) -> None:
+        """Shutdown and the supervisor can race. Both wait for the same release."""
+        self.close()
+        assert self._closing is not None
+        await settle_before_cancelling(self._closing)
+
+    async def _finish(self) -> None:
+        try:
+            if self._writing is not None:
+                await self._writing
+        finally:
+            if self._run_blocking is not None:
+                await self._run_blocking(self._release)
+
+    def close(self) -> None:
+        """Schedule release after the last write; block only without an Event Loop."""
+        if self._closing is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if self._writing is not None and not self._writing.done():
+                self._writing.add_done_callback(lambda _: self.close())
+            else:
+                self._release()
+        else:
+            self._closing = loop.create_task(self._finish())
+
+    def _release(self) -> None:
+        self._close_file()
+        self._lease.finish()
+        self._run_blocking = None
 
     def _close_file(self) -> None:
-        self._run_blocking = None
         fd, self._fd = self._fd, None
         if fd is not None:
             with contextlib.suppress(OSError):
@@ -177,22 +195,12 @@ class CommandOutput:
         self._closed = False
 
     @classmethod
-    def open(
-        cls,
-        host: InterpreterHost,
-        log_fd: int | None,
-        run_blocking: Callable[..., Awaitable[Any]],
-    ) -> CommandOutput:
-        """Clean a command's output on *host*; append its bytes to *log_fd*.
-
-        The output owns the file descriptor from now on and writes it through
-        *run_blocking*. Raises RuntimeError when the host is closed; the
-        descriptor stays the caller's then.
-        """
+    def open(cls, host: InterpreterHost, log: CommandLog | None) -> CommandOutput:
+        """Clean on *host* and take ownership of *log* if opening succeeds."""
         cleaner = host.open(
             OutputCleaner, head_chars=COMMAND_HEAD_CHARS, tail_chars=COMMAND_TAIL_CHARS
         )
-        return cls(cleaner, None if log_fd is None else CommandLog(log_fd, run_blocking))
+        return cls(cleaner, log)
 
     # Feeding
 
@@ -280,19 +288,23 @@ class CommandOutput:
 
     # Closing
 
-    def pending_tasks(self) -> list[asyncio.Task[None]]:
-        """The log write in progress, if any."""
-        return [] if self._log is None else self._log.pending()
+    async def aclose(self) -> None:
+        """Release the cleaner and drain the log before giving up its lease."""
+        self._close_cleaner()
+        if self._log is not None:
+            await self._log.aclose()
 
     def close(self) -> None:
-        """Release the cleaner, and close the log file once its write in
-        progress ended; does not wait."""
+        """Blocking fallback without an Event Loop."""
+        self._close_cleaner()
+        if self._log is not None:
+            self._log.close()
+
+    def _close_cleaner(self) -> None:
         if self._closed:
             return
         self._closed = True
         self._cleaner.close()
-        if self._log is not None:
-            self._log.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,14 +368,17 @@ async def _clean_range(
 ) -> CommandTranscript:
     """The transcript of *length* bytes of *path* from *start* on."""
     await run_blocking(host.prepare)
-    output = CommandOutput.open(host, None, run_blocking)
-    with contextlib.ExitStack() as resources:
+    output = CommandOutput.open(host, None)
+    async with contextlib.AsyncExitStack() as resources:
         resources.callback(output.close)
+
+        async def close_log_reader(fd: int) -> None:
+            await settle_before_cancelling(run_blocking(os.close, fd))
 
         def open_log_reader() -> int:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
             # Register ownership before the worker's result crosses the await.
-            resources.callback(os.close, fd)
+            resources.push_async_callback(close_log_reader, fd)
             return fd
 
         fd = await settle_before_cancelling(run_blocking(open_log_reader))

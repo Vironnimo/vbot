@@ -49,7 +49,9 @@ Rules: module docstring of `_command_cleaning.py`. Only the transcript is cleane
 
 ## Log file
 
-A private file in Storage's temp category `commands` (`artifacts/temp/commands/tmp_<id>.log`, kept 72 h after the command finished, mode 0600 on POSIX). `CommandLog` appends each chunk unchanged, before it is cleaned, through the command's own I/O worker (user requirement 3 of 2026-10-13). A failed write logs one WARNING and ends the writing; `report().log_loss` says how many bytes the file holds and why, and `log_path` stays named unless the file is empty. A lost log never undoes the command, so repeat advice is always conditional on its effects. Without temporary-file storage there is no log file. Shutdown finishes an admitted open or read before it closes the descriptor.
+A private file in Storage's temp category `commands` (kept 72 h after the command finished, mode 0600 on POSIX). `CommandLog` appends each chunk unchanged, before it is cleaned, through the command's own I/O worker (user requirement 3 of 2026-10-13). The same worker closes the descriptor and finishes the temporary-file lease after the last admitted write. The supervisor and async shutdown await the same release. Recovery closes readers off the Event Loop after any admitted open or read settles.
+
+A failed write logs one WARNING and ends the writing; `report().log_loss` says how many bytes the file holds and why, and `log_path` stays named unless the file is empty. A lost log never undoes the command, so repeat advice is always conditional on its effects. Without temporary-file storage there is no log file.
 
 ## When a command ends
 

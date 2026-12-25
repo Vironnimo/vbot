@@ -32,7 +32,6 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from core.runs import RunExecutionOwner
-from core.storage.temp_files import TemporaryFileLease
 from core.utils.logging import get_logger
 from core.utils.workers import cancel_and_wait
 
@@ -124,7 +123,6 @@ class CommandRecord:
         on_output: OutputCallback | None,
         output: CommandOutput,
         log_path: Path | None,
-        log_lease: TemporaryFileLease | None,
         services: CommandServices,
         not_run_codes: Mapping[int, NotRunReason] | None = None,
         consumed_once_secrets: bool = False,
@@ -144,7 +142,6 @@ class CommandRecord:
         self._on_output = on_output
         self._output = output
         self._log_path = log_path
-        self._log_lease = log_lease
         self._services = services
         self._not_run_codes = dict(not_run_codes or {})
         self._not_run: NotRunReason | None = None
@@ -460,6 +457,7 @@ class CommandRecord:
             return True
         finally:
             self._abandon()
+            await self._output.aclose()
 
     def kill_now(self) -> bool:
         """``kill_and_release`` with the kill on the calling thread, also without an
@@ -479,6 +477,7 @@ class CommandRecord:
             return True
         finally:
             self._abandon()
+            self._output.close()
 
     def _log_abandoned(self, survivors: tuple[RunningProcess, ...] | None) -> None:
         _LOGGER.warning(
@@ -516,7 +515,7 @@ class CommandRecord:
                 event.set()
 
     def pending_tasks(self) -> list[asyncio.Task[Any]]:
-        tasks: list[asyncio.Task[Any]] = [
+        return [
             task
             for task in (
                 self._reader_task,
@@ -526,8 +525,6 @@ class CommandRecord:
             )
             if task is not None and not task.done()
         ]
-        tasks.extend(self._output.pending_tasks())
-        return tasks
 
     # Output
 
@@ -654,7 +651,7 @@ class CommandRecord:
             await self._finish_output()
             if facts is not None:
                 facts = replace(facts, running=())
-            self._finish(facts)
+            await self._finish(facts)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -701,7 +698,7 @@ class CommandRecord:
             )
             if self._reader_task is not None:
                 await cancel_and_wait(self._reader_task)
-        self._finish(replace(self._facts, running=()) if self._facts is not None else None)
+        await self._finish(replace(self._facts, running=()) if self._facts is not None else None)
 
     def _record_exit(self, exit_code: int, facts: ProcessTreeFacts | None) -> None:
         """The shell exited: keep its exit code while the tree and output settle.
@@ -770,13 +767,16 @@ class CommandRecord:
             self._delivery.submit_result(self)
         self._changed()
 
-    def _finish(self, facts: ProcessTreeFacts | None) -> None:
+    async def _finish(self, facts: ProcessTreeFacts | None) -> None:
         """No process of the command runs any longer: fix the outcome and release."""
-        if self.finished:
-            return
+        # EOF and exit already decided the result. A slow close is not more
+        # command runtime and must not publish another live output update.
         self._record_end(facts)
         if self._facts is not None and self._facts.running:
             self._facts = replace(self._facts, running=())
+        await self._output.aclose()
+        if self.finished:
+            return
         self._release()
         self._finished_at = self._services.monotonic()
         self._finished.set()
@@ -787,10 +787,6 @@ class CommandRecord:
         # Keep both handles alive until every admitted kill finishes.
         if any(not task.done() for task in self._kills):
             return
-        self._output.close()
-        if self._log_lease is not None:
-            self._log_lease.finish()
-            self._log_lease = None
         with contextlib.suppress(Exception):
             self._tree.close()
         with contextlib.suppress(Exception):
