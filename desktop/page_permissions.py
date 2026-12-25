@@ -257,7 +257,9 @@ class PagePermissions:
             "Remove a server",
             "{page} asks to remove {server} from vBot Desktop's servers, together with "
             "this Desktop's sign-in and computer sharing permissions for that server. Remove it?",
-            server=_shown(server),
+            # A malformed saved host can contain controls. Keep the entire
+            # address visible: the distinguishing suffix or port matters here.
+            server=server if server.isprintable() else repr(server),
         )
 
     def read_clipboard(self) -> None:

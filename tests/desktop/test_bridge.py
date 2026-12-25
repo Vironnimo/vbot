@@ -1357,7 +1357,8 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
 def test_removing_an_unparseable_remembered_server_still_requires_consent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    legacy = {"host": "bad host", "port": 9000}
+    host = "bad host\n" + "x" * 80 + ".lan"
+    legacy = {"host": host, "port": 9000}
     other = {"host": "pi.lan", "port": 9000}
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"servers": [legacy, other], "last_used": legacy}))
@@ -1367,11 +1368,12 @@ def test_removing_an_unparseable_remembered_server_still_requires_consent(
         monkeypatch,
         permissions=_page_permissions(lambda: "https://other.example", confirm),
     )
-    assert bridge.removeServer("bad host", 9001) == {"removed": False}
+    assert bridge.removeServer(host, 9001) == {"removed": False}
     with pytest.raises(BridgeError, match="^declined$"):
-        bridge.removeServer("bad host", 9000)
-    assert [entry.host for entry in controller.list_servers()] == ["bad host", "pi.lan"]
-    assert bridge.removeServer("bad host", 9000) == {"removed": True}
+        bridge.removeServer(host, 9000)
+    assert repr(f"{host}:9000") in confirm.questions[0][1]
+    assert [entry.host for entry in controller.list_servers()] == [host, "pi.lan"]
+    assert bridge.removeServer(host, 9000) == {"removed": True}
     assert json.loads(path.read_text()) == {"servers": [other]}
 
 
