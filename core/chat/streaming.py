@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
@@ -1353,7 +1354,7 @@ async def iter_with_chunk_timeout(
     """
     if timeout_seconds is None and progress_timeout_seconds is None and deadline is None:
         async for chunk in source:
-            yield chunk
+            yield _stream_delta(chunk)
             # Local Providers may deliver an entirely buffered response without
             # I/O. Let Stop and other Runs progress after this accepted delta.
             await asyncio.sleep(0)
@@ -1398,10 +1399,11 @@ async def iter_with_chunk_timeout(
                 raise StreamingChunkTimeoutError(
                     f"provider stream stalled for {active_stall_seconds or 0.0:g} seconds"
                 ) from exc
-            if chunk.get("type") == "provider_retry":
+            chunk = _stream_delta(chunk)
+            if chunk["type"] == "provider_retry":
                 provider_backoff_until = time.monotonic() + chunk.get("delay_seconds", 0)
                 progress_remaining = progress_timeout_seconds
-            elif chunk.get("type") in ("heartbeat", "usage_limit_warning"):
+            elif chunk["type"] in ("heartbeat", "usage_limit_warning"):
                 if progress_remaining is not None:
                     active_wait = time.monotonic() - max(started, provider_backoff_until)
                     progress_remaining = max(0.0, progress_remaining - max(0.0, active_wait))
@@ -1409,6 +1411,10 @@ async def iter_with_chunk_timeout(
                 provider_backoff_until = 0.0
                 progress_remaining = progress_timeout_seconds
             yield chunk
+            if timeout_seconds is None and progress_timeout_seconds is None:
+                # A recovery deadline adds a timer but a buffered local
+                # read still need not suspend. Keep Stop responsive here too.
+                await asyncio.sleep(0)
     except asyncio.CancelledError, GeneratorExit:
         await _close_model_stream(iterator)
         raise
@@ -1421,8 +1427,20 @@ def _minimum_timeout(*timeouts: float | None) -> float | None:
     return min(values) if values else None
 
 
+def _stream_delta(delta: JsonObject) -> JsonObject:
+    """Check the event before the read timer or a consumer inspects its fields."""
+    if _require_delta_type(delta) == "provider_retry":
+        delay = delta.get("delay_seconds", 0)
+        if type(delay) not in (int, float) or not 0 <= delay <= sys.float_info.max:
+            # This hint is optional. Keep the retry event without letting
+            # an unusable delay break the stream or disable the stall timer.
+            delta = dict(delta)
+            del delta["delay_seconds"]
+    return delta
+
+
 def _require_delta_type(delta: JsonObject) -> str:
-    return _require_delta_string(delta, "type")
+    return _require_delta_string(delta if isinstance(delta, dict) else {}, "type")
 
 
 def _require_delta_string(delta: JsonObject, key: str) -> str:

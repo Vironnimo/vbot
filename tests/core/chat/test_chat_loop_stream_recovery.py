@@ -11,7 +11,11 @@ import pytest
 
 from core.chat import ChatMessage
 from core.chat._step_outcomes import STREAM_RECOVERY_NOTE
-from core.chat.streaming import StreamingChunkTimeoutError, StreamingRepetitionError
+from core.chat.streaming import (
+    MAX_REASONING_ITEMS,
+    StreamingChunkTimeoutError,
+    StreamingRepetitionError,
+)
 from core.providers._responses_wire import (
     ResponsesStreamState,
     normalize_responses_stream_event,
@@ -74,8 +78,16 @@ _DISCARDED_REASONING: JsonObject = {"type": "reasoning_delta", "text": "Discarde
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("channel", ["content", "reasoning"])
-@pytest.mark.parametrize("started_tool", [False, True])
+@pytest.mark.parametrize(
+    ("channel", "started_tool"),
+    [
+        ("content", False),
+        ("content", True),
+        ("reasoning", False),
+        ("reasoning", True),
+        ("opaque", False),
+    ],
+)
 @pytest.mark.parametrize("prefix", ["", "Useful findings before the damaged output. [boundary]"])
 @pytest.mark.parametrize("close_cancellation", ["none", "user", "callback"])
 async def test_repetition_ends_the_run_without_replaying_corrupt_output(
@@ -93,6 +105,18 @@ async def test_repetition_ends_the_run_without_replaying_corrupt_output(
     tools = ToolRegistry()
     tools.register("get_weather", "Get weather.", {"type": "object"}, run_weather)
     loop = "\nDegenerate repeated output with no new information. " * 40
+    text_type = "content_delta" if channel == "content" else "reasoning_delta"
+    repeated: list[JsonObject] = [{"type": text_type, "text": loop} for _ in range(30)]
+    if channel == "opaque":
+        items = [
+            {
+                "id": f"rs_{index}",
+                "type": "reasoning",
+                "encrypted_content": f"{index:04d}" + "x" * 200,
+            }
+            for index in range(MAX_REASONING_ITEMS + 1)
+        ]
+        repeated = [{"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": items}}]
 
     class RepetitionAdapter(StubAdapter):
         @override
@@ -132,9 +156,9 @@ async def test_repetition_ends_the_run_without_replaying_corrupt_output(
         stream_responses=[
             [
                 *([_tool_call_preview("call_1", "{}")] if started_tool else []),
-                {"type": f"{channel}_delta", "text": prefix},
+                {"type": text_type, "text": prefix},
                 _META,
-                *[{"type": f"{channel}_delta", "text": loop} for _ in range(30)],
+                *repeated,
                 {"type": "finish", "reason": "output_truncated"},
             ],
             answer("The next user turn works."),
@@ -157,6 +181,7 @@ async def test_repetition_ends_the_run_without_replaying_corrupt_output(
     assert (partial.content if channel == "content" else partial.reasoning) == prefix
     assert partial.reasoning_meta is None
     assert partial.reasoning_summary is None
+    assert partial.usage and partial.usage["output_tokens"] > 0
     assert executed == (["ran"] if started_tool else [])
     assert [message.tool_call_id for message in history(runtime) if message.role == "tool"] == (
         ["call_1"] if started_tool else []

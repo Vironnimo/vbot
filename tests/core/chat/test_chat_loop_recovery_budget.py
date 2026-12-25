@@ -107,10 +107,11 @@ async def test_empty_stop_retries_without_persisting_empty_assistant(tmp_path):
     "error",
     [
         ProviderAuthError("invalid credential"),
+        None,
         {"type": "usage", "input_tokens": -1},
         {"type": "reasoning_delta", "text": "invalid", "summary_index": 2, "summary_text": "bad"},
     ],
-    ids=["auth", "invalid-usage", "invalid-summary"],
+    ids=["auth", "invalid-delta", "invalid-usage", "invalid-summary"],
 )
 async def test_fatal_after_text_preserves_partial_without_another_request(tmp_path, error):
     adapter = StubAdapter(
