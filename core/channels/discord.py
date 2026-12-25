@@ -381,15 +381,12 @@ class DiscordChannelAdapter(ChannelAdapter):
             observed_context = await self._backfill_history(message) if should_backfill else []
 
             if attachments:
-                # One observation per post, independent downloads after admission.
-                separate_caption = len(attachments) > 1 or rendered != content
+                # Keep the caption even if the only attachment fails to download.
                 admitted = await self._engine.handle_inbound_media(
                     conversation,
-                    tuple(_InboundAttachment(message, attachment) for attachment in attachments)
-                    if separate_caption
-                    else (message,),
+                    tuple(_InboundAttachment(message, attachment) for attachment in attachments),
                     quote_source=quote_source,
-                    companion_text=content if separate_caption else None,
+                    companion_text=content,
                     rendered_companion=rendered if rendered != content else None,
                     observation_body=_observed_message_body(message),
                     observed_context=observed_context,
