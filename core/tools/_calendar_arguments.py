@@ -23,7 +23,7 @@ import json
 import re
 from collections.abc import Mapping
 from contextlib import suppress
-from datetime import date, timedelta, tzinfo
+from datetime import UTC, date, timedelta, timezone, tzinfo
 from typing import Any
 
 from core.calendar.recurrence import resolve_local_span
@@ -345,8 +345,9 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
             _apply_zone(normalized, zone_name, problems)
         elif action in {"create", "update"}:
             zone = named_zone(zone_name)
-            if zone is None:
-                problems.add(f'timezone "{zone_name}" is not a known time zone.')
+            if zone is None or (isinstance(zone, timezone) and zone is not UTC):
+                problems.add(f'timezone "{zone_name}" is not an IANA zone.')
+                normalized["timezone"] = STAND_INS["timezone"]
             else:
                 normalized["timezone"] = str(zone)
     if action in WINDOW_ACTIONS:
@@ -901,7 +902,10 @@ def _read_length(
     try:
         ends = None if minutes is None or start is None else _end_after(start, minutes, zone)
     except OverflowError:
-        problems.add(f'duration "{length}" exceeds the calendar range; send end instead.')
+        assert minutes is not None
+        problems.add(
+            f"a duration of {length_text(minutes)} exceeds the calendar range; send end instead."
+        )
         arguments.setdefault("end", STAND_INS["end"])
         return
     if ends is None:

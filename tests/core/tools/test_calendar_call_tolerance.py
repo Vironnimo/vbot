@@ -625,6 +625,7 @@ def test_duration_uses_the_stored_series_zone_and_preserves_a_selected_fold(
         "timezone": "America/New_York",
         "rrule": "FREQ=DAILY",
     }
+    tool.refused({**create, "timezone": "+02:00"})
     event, _ = tool.call(create)
     assert event["data"]["end"] == "2026-03-08T04:00-04:00"
     update = {
@@ -695,9 +696,10 @@ def test_text_payloads_are_preserved_and_equivalent_end_formats_are_accepted(
     tool: CalendarTool,
 ) -> None:
     tool.refused({"action": "create", "title": "Trip", "start": "2030-01-01", "duration": "P1DT"})
-    tool.refused(
-        {"action": "create", "title": "Trip", "start": "9999-12-31T23:00", "duration": 180}
+    overflow = tool.refused(
+        {"action": "create", "title": "Trip", "start": "9999-12-31T23:00", "duration": "3h"}
     )
+    assert "3h" in overflow
     tool.succeeded(
         {
             "action": "create",
