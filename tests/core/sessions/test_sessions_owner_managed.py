@@ -450,7 +450,9 @@ async def test_group_titles_label_owned_summaries_and_leave_with_their_group(man
 
 
 @pytest.mark.asyncio
-async def test_archived_group_leaves_live_reads_but_keeps_its_bindings(manager) -> None:
+async def test_archived_group_leaves_live_reads_but_keeps_its_bindings(
+    manager: ChatSessionManager,
+) -> None:
     def bind(owner_name: str, group_id: str, participant_id: str, project_id: str | None = None):
         return manager.create_bound_temporary_session(
             SessionAddress(project_id, f"tmp-{owner_name}-{group_id}", participant_id),
@@ -464,9 +466,31 @@ async def test_archived_group_leaves_live_reads_but_keeps_its_bindings(manager) 
     kept = [bind("fixture", "group-b", "peer"), bind("other", "group-a", "peer")]
     manager.set_temporary_group_title(owner_name="fixture", group_id="group-a", title="Parser")
     # Every Session under a temporary Agent's id, a delegated child too, runs as it.
-    manager.create(archived[0].address.agent_id, "child", project_id="project")
+    root = archived[0].address
+
+    def delegate(parent: SessionAddress, name: str) -> SessionAddress:
+        return manager.create(
+            parent.agent_id,
+            name,
+            project_id=parent.project_id,
+            metadata={
+                "is_subagent_session": True,
+                "subagent_parent": {
+                    "id": f"sa_{name}",
+                    "project_id": parent.project_id,
+                    "agent_id": parent.agent_id,
+                    "session_id": parent.session_id,
+                },
+            },
+        ).address
+
+    child = delegate(root, "child")
+    delegate(child, "grandchild")
     assert manager.temporary_agent_binding("project", archived[0].address.agent_id) == archived[0]
     assert manager.temporary_agent_binding(None, archived[1].address.agent_id) == archived[1]
+    assert manager.list_agent_ids("project") == [root.agent_id]
+    assert manager.list_agent_ids("project", exclude_owner_managed=True) == []
+    assert manager.list_summaries_page(None, limit=10).total_count == 0
 
     assert await manager.temporary_owners_async() == ["fixture", "other"]
     assert await manager.temporary_groups_async(owner_name="fixture", limit=1) == ["group-a"]
@@ -496,6 +520,9 @@ async def test_archived_group_leaves_live_reads_but_keeps_its_bindings(manager) 
     ]
     assert not any(manager.exists(binding.address) for binding in archived)
     assert manager.temporary_agent_binding("project", archived[0].address.agent_id) is None
+    # Only the original generation's descendants stay hidden, not a replacement.
+    manager.create(root.agent_id, root.session_id, project_id=root.project_id)
+    assert manager.list_addresses("project", exclude_owner_managed=True) == [root]
     # An archived participant is never revived; its owner deletes the group instead.
     with pytest.raises(ChatSessionError, match="archived Session"):
         bind("fixture", "group-a", "peer")

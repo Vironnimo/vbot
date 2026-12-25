@@ -377,10 +377,7 @@ def _live_scope_filter(
         clauses.append("s.agent_id = ?")
         params.append(agent_id)
     if exclude_owner_managed:
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM temporary_session_bindings AS owner_binding "
-            "WHERE owner_binding.session_key = s.session_key)"
-        )
+        clauses.append(_store_values._EXCLUDE_OWNER_MANAGED_SQL)
     return " AND ".join(clauses), params
 
 

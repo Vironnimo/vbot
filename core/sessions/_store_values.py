@@ -566,6 +566,42 @@ def _subagent_parent_from_state(state: sqlite3.Row) -> JsonObject | None:
     return values
 
 
+# An actual Identity binding hides only the bound Session. A live temporary
+# Agent owns the whole scope. After archival, only exact Parent generations
+# prove self-delegation: another Agent can reuse the same id. Walk from the
+# bindings once per statement, not from every Session in the outer query. Only
+# read the potentially large config if another live Session shares the scope.
+_TEMPORARY_AGENT_SQL = "json_extract(b.config_json, '$.identity_agent') IS NULL"
+_EXCLUDE_OWNER_MANAGED_SQL = f"""(
+    s.session_key NOT IN (SELECT session_key FROM temporary_session_bindings)
+    AND s.session_key NOT IN (
+        WITH RECURSIVE participants AS MATERIALIZED (
+            SELECT p.session_key, p.generation_id, p.project_id, p.agent_id, p.state
+            FROM temporary_session_bindings AS b
+            CROSS JOIN sessions AS p ON p.session_key = b.session_key
+            WHERE CASE WHEN EXISTS (
+                SELECT 1 FROM sessions AS other
+                WHERE other.state = 'live' AND other.project_id = p.project_id
+                    AND other.agent_id = p.agent_id AND other.session_key != p.session_key
+            ) THEN {_TEMPORARY_AGENT_SQL} END
+        ), archived_tree AS (
+            SELECT session_key, generation_id, project_id, agent_id
+            FROM participants WHERE state = 'archived'
+            UNION
+            SELECT c.session_key, c.generation_id, c.project_id, c.agent_id
+            FROM archived_tree AS parent
+            CROSS JOIN sessions AS c ON c.subagent_parent_generation_id = parent.generation_id
+                AND c.project_id = parent.project_id AND c.agent_id = parent.agent_id
+        )
+        SELECT peer.session_key FROM participants AS p
+        CROSS JOIN sessions AS peer ON peer.project_id = p.project_id AND peer.agent_id = p.agent_id
+        WHERE p.state = 'live' AND peer.state = 'live'
+        UNION ALL
+        SELECT session_key FROM archived_tree
+    )
+)"""
+
+
 def _session_list_listable_sql() -> str:
     """Return the ``sessions AS s`` predicate no Session list filter can lift.
 
@@ -580,8 +616,7 @@ def _session_list_listable_sql() -> str:
         f"(s.project_id = '' AND s.agent_id = '{LIBRARIAN_AGENT_ID}')) AND "
         f"((s.list_visibility_mask & {_LIST_VISIBILITY_LIVE}) = 0 OR (s.project_id = '' AND "
         f"s.agent_id IN ('{LIVE_VOICE_AGENT_ID}', '{LIVE_BACKEND_AGENT_ID}'))) AND "
-        "NOT EXISTS (SELECT 1 FROM temporary_session_bindings AS owner_binding "
-        "WHERE owner_binding.session_key = s.session_key)"
+        f"{_EXCLUDE_OWNER_MANAGED_SQL}"
     )
 
 

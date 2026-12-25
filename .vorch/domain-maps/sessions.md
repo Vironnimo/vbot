@@ -4,7 +4,7 @@ Canonical Session history, accepted Accessor input, metadata, prompt state, acti
 
 ## Overview
 
-`core/sessions/` owns the system-managed Session domain and the single canonical database `<data-dir>/sessions.db`. Every other domain addresses Sessions only through `ChatSessionManager`; no caller constructs storage paths or queries the database directly.
+`core/sessions/` owns the system-managed Session domain and the single canonical database `<data-dir>/sessions.db`. Other domains use `ChatSessionManager` at runtime. Offline CLI conversion opens `SessionStore` directly; read-only inspection also has direct SQLite readers (`sessions/storage.md` -> Operator inspection).
 
 Forks share settled history through lineage. A side conversation freezes the saved tail of a running Run (`sessions/lineage.md` -> Fork). A history edit supersedes its replaced tail in place. Every history read therefore names one view: the current view (what the Session shows and sends to the Model) or the own audit (what the Session itself wrote). See Terms.
 
@@ -53,7 +53,7 @@ Temporary Session bindings, delivery receipts, Run execution owners and group ti
 ## Storage Contract
 
 - `sessions` stores one row per generation, with exactly one live row per public address and any number of archived generations. Entries, Runs, lineage, prompt state and owned relations reference the immutable surrogate `session_key`, so Agent renames and Session moves update one row.
-- Missing live-address reads raise the typed `SessionNotFoundError` (a `ChatSessionError` subtype), allowing disposable consumers to distinguish a concurrent delete/archive race from storage failure.
+- Required reads such as `get` and `get_metadata` raise `SessionNotFoundError` (a `ChatSessionError` subtype) for a missing live address, distinguishing a concurrent delete/archive from storage failure. For the same absent Session, `exists` returns `False` and `summary` returns `None`.
 - Channel conversation pointers, conversation kinds and group participants are Channel state in `channels.db`, not Session metadata (Channel metadata keys: `channels.md`).
 
 ## Interfaces

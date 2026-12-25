@@ -553,7 +553,7 @@ def test_newest_session_selects_only_personal_chats(manager) -> None:
         owner_name="swarm",
         group_id="swr_group",
         participant_id="prt_peer",
-        config={},
+        config={"identity_agent": "coder"},
     )
 
     # The Extension-owned Session is the newest row, yet only listable ones count.

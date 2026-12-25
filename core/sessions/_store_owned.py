@@ -139,7 +139,8 @@ def temporary_agent_binding(
     rows = connection.execute(
         f"SELECT {_BINDING_COLUMNS} FROM temporary_session_bindings AS b "
         "JOIN sessions AS s ON s.session_key = b.session_key "
-        "WHERE s.project_id = ? AND s.agent_id = ? AND s.state = 'live' AND json_extract(b.config_json, '$.identity_agent') IS NULL LIMIT 2",
+        "WHERE s.project_id = ? AND s.agent_id = ? AND s.state = 'live' "
+        f"AND {_store_values._TEMPORARY_AGENT_SQL} LIMIT 2",
         (project_id or "", agent_id),
     ).fetchall()
     return lambda: _temporary_binding(rows[0]) if len(rows) == 1 else None
