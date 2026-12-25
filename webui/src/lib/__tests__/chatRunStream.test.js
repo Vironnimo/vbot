@@ -167,6 +167,9 @@ describe('server conversation projection transport', () => {
     });
     expect(old.close).toHaveBeenCalledOnce();
     expect(h.displayedSession().currentRun.runId).toBe('new');
+    expect(
+      h.subAgentRunStatuses[`sessionRun:${h.displayedSession().key}`],
+    ).toBe('new');
     expect(h.displayedSession().timelineItems[0].outputs[0].content).toBe(
       'Hello',
     );
@@ -190,6 +193,8 @@ describe('server conversation projection transport', () => {
       }),
     );
     expect(h.refreshSessionQueue).toHaveBeenCalledOnce();
+    h.stream.applyConnectionSnapshot({ active_runs: [activeRun('run-one')] });
+    expect(h.subscriptions).toHaveLength(1);
     loadHistory(h.displayedSession(), [], {
       items: timelineSnapshot('run-one', 10).items,
       timelineSequence: 10,
@@ -200,6 +205,19 @@ describe('server conversation projection transport', () => {
     expect(h.displayedSession().timelineItems[0].outputs[0].content).toBe(
       'Final',
     );
+  });
+
+  it('keeps the retry decision when a reconnect snapshot predates durable completion', () => {
+    const h = setup();
+    const session = h.displayedSession();
+    loadHistory(session, [], {
+      runs: [{ run_id: 'failed', complete: true }],
+      retryRunId: 'failed',
+    });
+    h.stream.applyConnectionSnapshot({ active_runs: [activeRun('failed')] });
+    expect(h.subscriptions).toHaveLength(0);
+    expect(session.currentRun).toBeNull();
+    expect(session.retryRunId).toBe('failed');
   });
 
   it('removes a consumed Queue item when the authoritative Run start names it', () => {

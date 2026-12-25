@@ -416,8 +416,17 @@ describe('reflection review tracking', () => {
     });
 
     harness.stream.handleServerEvent(
-      reflectionServerEvent('run_completed', {
+      reflectionServerEvent('tool_call_started', {
         run_event_sequence: 2,
+        run_event_timestamp: '2026-08-24T10:03:00.000Z',
+      }),
+    );
+    expect(sourceReflectionTasks(harness)['run-refl-1'].startedAt).toBe(
+      '2026-08-24T10:00:00.000Z',
+    );
+    harness.stream.handleServerEvent(
+      reflectionServerEvent('run_completed', {
+        run_event_sequence: 3,
         run_event_timestamp: '2026-08-24T10:05:00.000Z',
       }),
     );
@@ -431,6 +440,10 @@ describe('reflection review tracking', () => {
     expect(onReflectionFinished).toHaveBeenCalledExactlyOnceWith(
       harness.chatState.sessions[`alpha::${SOURCE_SESSION_ID}`],
     );
+    const finished = sourceReflectionTasks(harness)['run-refl-1'];
+    finished.outcome = { memory: 1, skills: 0 };
+    harness.stream.handleServerEvent(reflectionServerEvent('run_started'));
+    expect(sourceReflectionTasks(harness)['run-refl-1']).toBe(finished);
     harness.stream.handleServerEvent(
       reflectionServerEvent('run_completed', { run_event_sequence: 3 }),
     );
@@ -482,6 +495,12 @@ describe('reflection review tracking', () => {
     harness.stream.applyConnectionSnapshot({
       type: 'connection_ready',
       active_runs: [
+        activeRun('run-finished', {
+          session_id: 'session-fork-done',
+          run_kind: 'memory_reflection',
+          source_session_id: SOURCE_SESSION_ID,
+          contributes_to_agent_activity: false,
+        }),
         activeRun('run-refl-live', {
           session_id: 'session-fork',
           run_kind: 'memory_reflection',

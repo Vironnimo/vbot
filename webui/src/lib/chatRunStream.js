@@ -21,6 +21,8 @@ import {
   applyRunTokenUsage,
   CHAT_STATUS_IDLE,
   CHAT_STATUS_RUNNING,
+  sessionKey,
+  TERMINAL_RUN_STATUSES,
 } from './chatState/sessionState.js';
 
 const HEARTBEAT_TIMEOUT_MS = 25_000;
@@ -280,6 +282,17 @@ export function createChatRunStream({
       activity.trackSubAgentRunStatus(event, replayActiveIds);
   }
 
+  // A Run's terminal state cannot be undone. History and the timeline
+  // stream can both settle it before a delayed socket hello or start.
+  function alreadyFinished(session, runId) {
+    return (
+      session?.historyRuns?.[runId]?.complete === true ||
+      isReleasedRun(session, runId) ||
+      (session?.currentRun?.runId === runId &&
+        TERMINAL_RUN_STATUSES.has(session.currentRun.status))
+    );
+  }
+
   function handleServerEvent(serverEvent) {
     const event = runEventFromServerEvent(serverEvent);
     if (
@@ -293,12 +306,14 @@ export function createChatRunStream({
       : null;
     if (event.type === 'run_started' && replayActiveIds?.has(event.run_id))
       return;
-    trackActivity(event, replayActiveIds);
     const session = ensureSessionState(
       chatState,
       event.agent_id,
       event.session_id,
     );
+    if (event.type === 'run_started' && alreadyFinished(session, event.run_id))
+      return;
+    trackActivity(event, replayActiveIds);
     if (
       session.historyRuns?.[event.run_id]?.complete === true ||
       // The timeline can finish the successor before socket replay catches up.
@@ -337,15 +352,15 @@ export function createChatRunStream({
 
   function applyConnectionSnapshot(snapshot) {
     if (!Array.isArray(snapshot?.active_runs)) return;
-    const runs = snapshot.active_runs.filter(
-      (run) =>
-        typeof run?.run_id === 'string' &&
-        run.run_id &&
-        acceptsSession(
-          formatAgentAddress(run.agent_id, run.project_id),
-          run.session_id,
-        ),
-    );
+    const runs = snapshot.active_runs.filter((run) => {
+      if (typeof run?.run_id !== 'string' || !run.run_id) return false;
+      const address = formatAgentAddress(run.agent_id, run.project_id);
+      const session = chatState.sessions[sessionKey(address, run.session_id)];
+      return (
+        acceptsSession(address, run.session_id) &&
+        !alreadyFinished(session, run.run_id)
+      );
+    });
     activeAtSnapshot = new Set(runs.map((run) => run.run_id));
     for (const session of Object.values(chatState.sessions)) {
       const current = session.currentRun;
