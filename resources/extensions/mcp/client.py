@@ -835,7 +835,14 @@ class ConnectionRunner:
                     # Unreadable settings are no decision about the access.
                     call.retry = isinstance(error, DatabaseUnavailableError)
                     if not call.result.done():
-                        call.result.set_exception(InvocationNotSentError(str(error), denied=True))
+                        # A resumed task already ran. Losing its Tool revokes access
+                        # to its reply; it must not be reported as an unsent call.
+                        if isinstance(error, ToolChangedError) and not call.resuming:
+                            call.result.set_exception(error)
+                        else:
+                            call.result.set_exception(
+                                InvocationNotSentError(str(error), denied=True)
+                            )
                     slots.release()
                     continue
                 except BaseException:

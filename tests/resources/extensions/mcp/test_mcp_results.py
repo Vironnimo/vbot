@@ -21,6 +21,7 @@ from core.tools.command_manager import CommandManager
 from resources.extensions.mcp._transport import ConnectionTransport
 from resources.extensions.mcp.content import (
     READ_TOO_LARGE,
+    READ_UNAVAILABLE,
     RESULT_DENIED,
     RESULT_MISSING,
     RESULT_READ_ENTRIES,
@@ -374,6 +375,13 @@ async def test_large_error_keeps_full_payload_and_bounded_receipt(
     assert len(message) < 4000
     assert saved["payload"] == payload
     assert page["data"]["content"] == report[:4000]
+
+    remote = remote_tool_name("example", "inspect")
+    restricted = replace(context(host), tool_name=remote)
+    failed = await registry.dispatch(restricted, {"value": "x"}, ["mcp_example", remote])
+    preview = failed["error"]["message"]
+    assert READ_UNAVAILABLE in preview and "background_tasks" not in preview
+    assert len(preview) < 4000
 
 
 def payload_id(message: str) -> str:

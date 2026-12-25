@@ -199,6 +199,10 @@ MCP_MESSAGES = {
         "This Agent's Tool settings do not allow this MCP tool, so nothing was run. Tell the "
         "user if it is needed."
     ),
+    "unknown_prompt": (
+        "Nothing was run. This connection lists no prompt named {name}. "
+        "Use an exact prompt name from its catalog."
+    ),
     "disabled": (
         "The MCP connection {connection} is disabled, so nothing was run. Tell the user to "
         f"enable it in {SETTINGS_LOCATION} if it is needed."

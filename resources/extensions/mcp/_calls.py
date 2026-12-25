@@ -43,7 +43,7 @@ class UnsupportedOperationError(InvocationNotSentError):
 
 
 class ToolChangedError(InvocationNotSentError):
-    """A prepared Tool's input schema changed before transmission; never sent."""
+    """The named Tool disappeared or changed its input schema before transmission."""
 
 
 class TaskAccessChangedError(ValueError):

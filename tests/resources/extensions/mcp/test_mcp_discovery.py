@@ -794,6 +794,15 @@ async def test_cli_explore_and_invoke_return_the_complete_payload_inline(context
     service, registry, runner, calls = context_service
     runner.catalog["instructions"] = "test-owned-guidance " * 500
 
+    for invalid in ({}, {"name": 5}, {"name": " "}):
+        job = await service.management.manage(
+            "invoke",
+            {"id": "example", "agent": "alice", "operation": "tools/call", "arguments": invalid},
+        )
+        failed = await service.jobs.wait(job["job_id"])
+        assert failed["state"] == "failed" and "arguments.name" in failed["error"]
+    assert not calls
+
     async def finished(job):
         await service.jobs.wait(job["job_id"])
         return (await service.management.manage("job", {"job_id": job["job_id"]}))["result"]
