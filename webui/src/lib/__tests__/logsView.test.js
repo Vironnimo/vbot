@@ -394,11 +394,22 @@ describe('logsView older entries', () => {
     expect(state.nextBefore).toBe(900);
     expect(state.loadingOlder).toBe(false);
 
-    // A failed load reports its error until the next attempt.
+    // A failed read can still be retried after clearing a filter, even if
+    // the next ordinary Load older action would only reveal loaded rows.
+    mergeLogStreamEvent(state, {
+      type: 'append',
+      file: FILE,
+      from_offset: 1020,
+      entries: entries(102, LOGS_RENDER_STEP),
+    });
+    setSearchText(state, 'no matches');
     const failing = startOlderLogEntriesLoad(state);
     expect(failOlderLogEntriesLoad(state, failing, 'Offline')).toBe(true);
     expect(state.olderError).toBe('Offline');
+    setSearchText(state, '');
+    expect(olderLogEntriesState(state)).toBe(LOGS_OLDER_REVEAL);
     const retry = startOlderLogEntriesLoad(state);
+    expect(retry).toMatchObject({ file: FILE, before: 900 });
     expect(state.olderError).toBe('');
 
     // The file was replaced meanwhile: the late page belongs to other entries.

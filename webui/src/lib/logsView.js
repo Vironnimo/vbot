@@ -162,7 +162,12 @@ export function revealOlderLogEntries(state) {
 // Starts loading the page before the oldest loaded entry. Returns the request
 // to hand back with its result, or null when there is nothing to load.
 export function startOlderLogEntriesLoad(state) {
-  if (state.loadingOlder || olderLogEntriesState(state) !== LOGS_OLDER_LOAD) {
+  // Retry still addresses the failed page when a different filter makes
+  // more loaded rows available. Replacing or filling the window clears it.
+  if (
+    state.loadingOlder ||
+    (!state.olderError && olderLogEntriesState(state) !== LOGS_OLDER_LOAD)
+  ) {
     return null;
   }
 
