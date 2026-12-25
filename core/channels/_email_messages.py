@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email import policy
-from email.message import EmailMessage, Message
+from email.message import EmailMessage, Message, MIMEPart
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_datetime
 from io import StringIO
@@ -586,18 +586,29 @@ def _html_text(html: str) -> tuple[str, str | None]:
     return render(), visible
 
 
+def _attachment_parts(message: MIMEPart, *, explicit_only: bool = False) -> Iterable[MIMEPart]:
+    # iter_attachments skips entire alternative/related body branches. Look
+    # inside them for explicit files without collecting inline body resources.
+    selected = set() if explicit_only else set(message.iter_attachments())
+    for part in message.iter_parts():
+        if part in selected or part.is_attachment():
+            yield part
+        elif part.get_content_maintype() == "multipart":
+            yield from _attachment_parts(part, explicit_only=True)
+
+
 def _attachments(message: Message) -> list[ParsedAttachment]:
-    if not isinstance(message, EmailMessage):
+    if not isinstance(message, MIMEPart):
         return []
     attachments: list[ParsedAttachment] = []
     # A mail can consist entirely of one file without a multipart wrapper.
-    parts: Iterable[EmailMessage]
+    parts: Iterable[MIMEPart]
     if message.get_content_type() == "message/rfc822" or (
         not message.is_multipart() and message.get_body() is None
     ):
         parts = (message,)
     else:
-        parts = message.iter_attachments()
+        parts = _attachment_parts(message)
     for part in parts:
         if part.get_content_type() == "message/rfc822":
             nested = part.get_payload()

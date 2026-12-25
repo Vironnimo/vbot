@@ -466,7 +466,20 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     harness: Harness,
 ) -> None:
     report = ("report.pdf", b"%PDF-1.7")
-    await harness.deliver(make_mail(attachment=report))
+    mixed = BytesParser(policy=policy.default).parsebytes(make_mail())
+    assert isinstance(mixed, EmailMessage)
+    mixed.add_alternative('<p>Hello<img src="cid:logo"></p>', subtype="html")
+    html = list(mixed.iter_parts())[-1]
+    html.add_related(b"logo", maintype="image", subtype="png", cid="<logo>")
+    html.add_related(
+        report[1],
+        maintype="application",
+        subtype="pdf",
+        filename=report[0],
+        disposition="attachment",
+    )
+    mixed.add_attachment(b"notes", maintype="text", subtype="plain", filename="notes.txt")
+    await harness.deliver(mixed.as_bytes())
     await harness.deliver(
         make_mail(
             sender="Shop <News@Shop.example.org>",
@@ -486,7 +499,11 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     )
 
     [(facts, text, media)] = harness.engine.inbound
-    assert (facts.chat_id, text, media) == (_ME, "Subject: Plan\n\nHello", 1)
+    assert (facts.chat_id, text, media) == (_ME, "Subject: Plan\n\nHello", 2)
+    assert [
+        (item["attachment"].filename, item["attachment"].data)
+        for item in harness.engine.media_payloads[0]
+    ] == [report, ("notes.txt", b"notes")]
     invoice, anonymous, duplicate = harness.sink.mails
     account_key = mailbox_account_key(_SETTINGS)
     assert invoice == InboundMail(
