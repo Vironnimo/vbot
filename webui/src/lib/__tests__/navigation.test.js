@@ -663,6 +663,24 @@ describe('createNavigator', () => {
     expect(restored.view('agents').place).toEqual([]);
   });
 
+  it('keeps Forward and last places after a reload before the mirrored tail', async () => {
+    const storage = createStorage();
+    const first = setup({ storage });
+    first.navigator.navigate('settings', ['tools']);
+    for (let index = 0; index < 205; index += 1) {
+      first.navigator.navigate('chat', ['alpha', `s${index}`]);
+    }
+    first.browser.history.go(-202);
+    await settle();
+
+    const { navigator } = setup({ browser: first.browser.reloaded(), storage });
+    expect(shown(navigator).place).toEqual(['alpha', 's2']);
+    expect(navigator.view('settings').place).toEqual(['tools']);
+    expect(navigator.forward()).toBe(true);
+    await settle();
+    expect(shown(navigator).place).toEqual(['alpha', 's3']);
+  });
+
   it('maps unavailable and renamed destinations when restoring', async () => {
     const rename = (from, to) => (location) => ({
       ...location,

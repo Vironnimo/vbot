@@ -311,6 +311,12 @@ export function createNavigator({
         JSON.stringify({
           start,
           entries: recent,
+          // After a long Back traversal the current entry can precede
+          // the stored tail. Keep it to validate the mirror on reload.
+          olderEntry:
+            entryIndex < start
+              ? { index: entryIndex, location: entries.get(entryIndex) }
+              : undefined,
           lastPlaces: Object.values(memory),
         }),
       );
@@ -336,11 +342,18 @@ export function createNavigator({
       stored &&
       Number.isSafeInteger(stored.start) &&
       stored.start >= 0 &&
-      stored.start <= index &&
       Array.isArray(stored.entries) &&
+      stored.entries.length > 0 &&
       stored.entries.length <= MAX_STORED_ENTRIES &&
       index - stored.start < stored.entries.length
     ) {
+      const older = stored.olderEntry;
+      if (
+        index < stored.start &&
+        older?.index === index &&
+        isStoredLocation(older.location)
+      )
+        entries.set(index, older.location);
       stored.entries.forEach((entry, offset) => {
         if (isStoredLocation(entry))
           entries.set(
@@ -524,11 +537,11 @@ export function createNavigator({
         shownIndex,
         createLocation(displayed.view, displayed.place, displayed.extra),
       );
-      persistStack();
     }
     const steps = shownIndex - entryIndex;
     entryIndex = shownIndex;
     synced = true;
+    persistStack();
     if (steps !== 0) {
       bounce(shownIndex, steps);
     } else if (expectedPopIndex === null) {
@@ -587,10 +600,10 @@ export function createNavigator({
     // A linked hash replaces the forward history even if this move
     // dismisses a layer and the browser returns to the previous entry.
     entries.set(index, target);
-    persistStack();
     const steps = index - entryIndex;
     if (steps !== 0 && layers.length > 0) {
       // Back/Forward with a layer open closes that layer and stays put.
+      persistStack();
       bounce(entryIndex, -steps);
       closeTopLayer();
       return;
@@ -600,6 +613,7 @@ export function createNavigator({
     pendingStep = null;
     entryIndex = index;
     synced = false;
+    persistStack();
     gate(() => applyHistoryEntry(index));
   }
 
