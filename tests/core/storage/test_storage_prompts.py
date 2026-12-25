@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from core.storage import StorageError, StorageManager
+from core.storage.prompt_fragments import PromptFragmentStore
 
 EDITABLE_FRAGMENTS = [
     "channels.md",
@@ -101,11 +102,21 @@ def test_copy_agent_prompt_fragments_seeds_editable_defaults_and_keeps_agent_cop
     agent_prompts_dir.mkdir(parents=True)
     (agent_prompts_dir / "skills.md").write_text("custom agent skills", encoding="utf-8")
 
+    # A user can create an Agent copy while the default is being read.
+    read_default = PromptFragmentStore.read_prompt_fragment
+
+    def concurrent_edit(store: PromptFragmentStore, name: str) -> str:
+        if name == "channels.md":
+            (agent_prompts_dir / name).write_text("custom agent channels", encoding="utf-8")
+        return read_default(store, name)
+
+    monkeypatch.setattr(PromptFragmentStore, "read_prompt_fragment", concurrent_edit)
     written_paths = storage.copy_agent_prompt_fragments("coder")
 
     assert sorted(path.name for path in written_paths) == [
-        name for name in EDITABLE_FRAGMENTS if name != "skills.md"
+        name for name in EDITABLE_FRAGMENTS if name not in {"skills.md", "channels.md"}
     ]
+    assert storage.read_agent_prompt_fragment("coder", "channels.md") == "custom agent channels"
     assert storage.read_agent_prompt_fragment("coder", "runtime.md") == "custom default runtime"
     assert storage.read_agent_prompt_fragment("coder", "skills.md") == "custom agent skills"
     assert not (agent_prompts_dir / "compaction.md").exists()
@@ -122,6 +133,26 @@ def test_copy_agent_prompt_fragments_seeds_editable_defaults_and_keeps_agent_cop
 
 def test_read_missing_agent_prompt_fragment_returns_empty_string(storage: StorageManager) -> None:
     assert storage.read_agent_prompt_fragment("coder", "skills.md") == ""
+
+
+def test_dangling_fragment_links_neither_fall_back_nor_get_replaced(
+    storage: StorageManager,
+) -> None:
+    storage.ensure_directories()
+    agent_path = storage.agent_prompts_dir("coder") / "runtime.md"
+    agent_path.parent.mkdir(parents=True)
+    try:
+        agent_path.symlink_to("missing.md")
+    except OSError as exc:
+        pytest.skip(f"Cannot create file symlinks: {exc}")
+    (storage.prompts_dir / "runtime.md").symlink_to("missing.md")
+
+    with pytest.raises(StorageError):
+        storage.read_prompt_fragment("runtime.md")
+    with pytest.raises(StorageError):
+        storage.read_agent_prompt_fragment("coder", "runtime.md")
+    assert agent_path not in storage.copy_agent_prompt_fragments("coder")
+    assert agent_path.is_symlink()
 
 
 @pytest.mark.parametrize("scope", ["default", "bundled", "agent"])

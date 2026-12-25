@@ -249,12 +249,21 @@ def test_block_override_lifecycle(
     assert written_path.read_bytes() == b"\xff"
 
 
-def test_case_variant_blocks_never_read_write_or_remove_each_others_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dangling", [False, True])
+def test_case_variant_blocks_never_read_write_or_remove_each_others_file(
+    tmp_path: Path, dangling: bool
+) -> None:
     store = make_store(tmp_path)
-    store.write_block_override(None, "user:Notes", "upper")
+    original = store.write_block_override(None, "user:Notes", "upper")
     probe = tmp_path / "prompts" / "blocks" / "user" / "notes.md"
+    if dangling:
+        original.unlink()
+        try:
+            original.symlink_to("missing.md")
+        except OSError as exc:
+            pytest.skip(f"Cannot create file symlinks: {exc}")
 
-    if probe.exists():  # case-insensitive filesystem: one file would serve both ids
+    if probe.exists(follow_symlinks=False):  # one entry would serve both ids
         with pytest.raises(StorageError):
             store.write_block_override(None, "user:notes", "lower")
         assert store.read_block_override(None, "user:notes") is None
@@ -264,7 +273,12 @@ def test_case_variant_blocks_never_read_write_or_remove_each_others_file(tmp_pat
         assert store.read_block_override(None, "user:notes") == "lower"
         assert store.remove_block_override(None, "user:notes") is True
 
-    assert store.read_block_override(None, "user:Notes") == "upper"
+    if dangling:
+        assert original.is_symlink()
+        with pytest.raises(StorageError):
+            store.read_block_override(None, "user:Notes")
+    else:
+        assert store.read_block_override(None, "user:Notes") == "upper"
 
 
 # --------------------------------------------------------------------------
@@ -288,14 +302,27 @@ def test_seed_agent_layout_copies_only_the_default_layout(tmp_path: Path) -> Non
     assert store.read_block_override("assistant", "tool:bash") is None
 
 
-def test_seed_agent_layout_keeps_an_existing_layout_unless_overwriting(tmp_path: Path) -> None:
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_seed_agent_layout_keeps_an_existing_layout_unless_overwriting(
+    tmp_path: Path, concurrent: bool
+) -> None:
     store = make_store(tmp_path)
     existing = [LayoutEntry(id="user:custom", enabled=True, source="user")]
-    store.write_layout("assistant", existing)
+
+    def edit() -> None:
+        store.write_layout("assistant", existing)
+
+    if concurrent:
+        # The operator writes a layout after the initial existence check.
+        store_to_seed = PromptBlockStore(data_dir=tmp_path, ensure_directories=edit)
+    else:
+        edit()
+        store_to_seed = store
     new_default = [LayoutEntry(id="core:intro", enabled=True, source="core")]
 
-    assert store.seed_agent_layout("assistant", new_default) is None
+    assert store_to_seed.seed_agent_layout("assistant", new_default) is None
     assert store.read_layout("assistant") == existing
+    assert _no_staging_leftovers(tmp_path)
 
     store.seed_agent_layout("assistant", new_default, overwrite=True)
     assert store.read_layout("assistant") == new_default

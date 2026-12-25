@@ -257,17 +257,42 @@ class PromptBlockStore:
         """
 
         target_path = self.layout_path(scope)
-        body = {"entries": [self._serialize_layout_entry(entry) for entry in entries]}
-        self._ensure_directories()
+        self._persist_layout(target_path, entries, reset=reset)
+        return target_path
+
+    def _persist_layout(
+        self,
+        target_path: Path,
+        entries: Sequence[LayoutEntry],
+        *,
+        reset: bool = False,
+        replace_existing: bool = True,
+    ) -> bool:
+        """Return False when another entry already owns a layout being seeded."""
         try:
+            if not replace_existing and exists_strict(target_path, follow_symlinks=False):
+                return False
+            self._ensure_directories()
+            body = {"entries": [self._serialize_layout_entry(entry) for entry in entries]}
             write_json_document(
-                target_path, body, LAYOUT_FORMAT, data_dir=self._data_dir, reset=reset
+                target_path,
+                body,
+                LAYOUT_FORMAT,
+                data_dir=self._data_dir,
+                reset=reset,
+                replace_existing=replace_existing,
             )
         except JsonDocumentWriteError as exc:
             raise StorageError(f"{exc} {_LAYOUT_RESET_HINT}") from exc
         except OSError as exc:
+            if (
+                not replace_existing
+                and isinstance(exc, FileExistsError)
+                and exc.filename2 == str(target_path)
+            ):
+                return False
             raise StorageError(f"Cannot write layout {target_path}: {exc}") from exc
-        return target_path
+        return True
 
     def prune_layout(
         self,
@@ -305,9 +330,9 @@ class PromptBlockStore:
         """
 
         target_path = self.layout_path(agent_id)
-        if target_path.exists() and not overwrite:
+        if not self._persist_layout(target_path, default_layout, replace_existing=overwrite):
             return None
-        return self.write_layout(agent_id, default_layout)
+        return target_path
 
     # -- Per-block override I/O ---------------------------------------------
 
@@ -378,7 +403,7 @@ class PromptBlockStore:
         """Whether an override file exists; one that cannot be checked is an error."""
 
         try:
-            return exists_strict(path)
+            return exists_strict(path, follow_symlinks=False)
         except OSError as exc:
             raise StorageError(f"Cannot inspect block override {path}: {exc}") from exc
 
