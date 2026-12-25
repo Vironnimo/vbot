@@ -36,6 +36,8 @@ Every Passage insertion, deletion or FTS rebuild advances the shared literal FTS
 
 When the vector deletion trigger is missing on open, Recall restores it and removes vectors whose Passage is gone or whose rowid now belongs to a queued Passage. Removing stale vectors advances the pin generation for pagination and preserves the other embeddings.
 
+The same open check owns the queue table and both queue triggers. If any is missing, it removes orphaned queue entries and queues Passages without a stored vector. Schema reconciliation alone would hide missed writes. When vector deletion failed and either the queue or its insert trigger was missing, no rowid proves the vector still belongs to its Passage. Recall then requeues every Passage while preserving skipped text hashes and usage.
+
 Waiting character estimates use the expression index for ordinary text. SQLite counts only up to the first NUL in a text value, so a partial index identifies the exceptional rows. The estimate reads their remaining characters once per distinct waiting text.
 
 Queries without sufficient index coverage (`sessions/search.md` -> `search_messages`) check eligible Passages newest first. FTS5 ends a MATCH expression at an embedded NUL. When only NUL-bearing matches require a scan, SQLite filters the eligible Passages for NUL before ranking, then the shared literal check verifies the full query. With `any_term`, ordinary terms still use both applicable FTS indexes. NUL-only candidates tie on score and sort newest first.

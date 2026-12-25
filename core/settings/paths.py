@@ -300,15 +300,30 @@ def apply_settings_patch(
             and operation.resolved.path.values[0] == "model_tasks"
             and operation.resolved.path.values[-1] == "target"
         ):
+            before = _lookup(original, raw_path[:-1], _MISSING)
             _delete_nested(candidate, raw_path[:-1], preservation_source=source)
         else:
             _delete_nested(candidate, raw_path, preservation_source=source)
         if before is not _MISSING:
             changed_paths.append(operation.resolved.canonical_path)
 
+    # A stored targetless binding stays inactive. Require a target on any
+    # binding the patch writes, even when it edits only one of its options.
+    checked = candidate
+    tasks = candidate.get("model_tasks")
+    if isinstance(tasks, dict):
+        edited = {op.resolved.parameters.get("task") for op in operations}
+        checked = {
+            **candidate,
+            "model_tasks": {
+                name: binding
+                for name, binding in tasks.items()
+                if name in edited or not isinstance(binding, dict) or "target" in binding
+            },
+        }
     errors = [
         diagnostic
-        for diagnostic in validate_settings_data(candidate)
+        for diagnostic in validate_settings_data(checked)
         if diagnostic.severity == "error"
     ]
     if errors:

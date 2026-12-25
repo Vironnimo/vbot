@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from pathlib import Path
@@ -75,6 +76,15 @@ def _build_file_data(
     # Telegram reports the outcome once for all its actions in its handler.
     prefix = "" if context.tool_name == "telegram" else f"{REFUSAL_PREFIX}Nothing was sent. "
     text_field = "text" if context.tool_name == "telegram" else "message"
+
+    def check_size(path_text: str, size: int) -> None:
+        if size > max_size_bytes:
+            raise ChannelSendRefusedError(
+                f'{prefix}file_paths "{path_text}" is '
+                f"{_size_text(size)}; the limit is {_size_text(max_size_bytes)}. "
+                f"Send a smaller file or put a download link in {text_field}."
+            )
+
     files: list[FileData] = []
     for raw_path in value:
         path_text = raw_path.strip()
@@ -103,14 +113,13 @@ def _build_file_data(
                     f'{prefix}file_paths "{path_text}" is not a '
                     "regular file. Supply the path of a readable local file."
                 )
-            # Check the size before reading, without loading oversized files into memory.
-            if status.st_size > max_size_bytes:
-                raise ChannelSendRefusedError(
-                    f'{prefix}file_paths "{path_text}" is '
-                    f"{_size_text(status.st_size)}; the limit is {_size_text(max_size_bytes)}. "
-                    f"Send a smaller file or put a download link in {text_field}."
-                )
-            data = resolved_path.read_bytes()
+            # A file can grow between stat and read. Keep the early refusal
+            # and bound the read itself, including one byte to detect overflow.
+            check_size(path_text, status.st_size)
+            with resolved_path.open("rb") as source:
+                data = source.read(max_size_bytes + 1)
+                if len(data) > max_size_bytes:
+                    check_size(path_text, max(len(data), os.fstat(source.fileno()).st_size))
         except FileNotFoundError as error:
             raise ChannelSendRefusedError(
                 _missing_file(path_text, resolved_path, context.permissions, prefix)

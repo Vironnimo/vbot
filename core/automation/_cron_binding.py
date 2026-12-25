@@ -276,10 +276,9 @@ class CronEventBinding:
         if not revived:
             return
         try:
-            if excluding is None:
-                self._owner._check_active_capacity(
-                    sum(job.status == "active" for job in revived), system_owned=False
-                )
+            if excluding is None and any(job.status == "active" for job in revived):
+                # A change can retire some bindings while reviving others.
+                self._owner._check_active_capacity(0, system_owned=False, event=after)
         except CronJobValidationError as exc:
             raise CalendarValidationError(str(exc)) from exc
         problems = (

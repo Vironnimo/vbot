@@ -14,6 +14,7 @@ from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     ChatRunManager,
     Run,
+    RunAdmission,
     RunCancelledError,
     RunNotFoundError,
     RunStatus,
@@ -30,8 +31,18 @@ pytestmark = pytest.mark.asyncio
 SCENARIO_DEADLINE_SECONDS = 10
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-@pytest.mark.parametrize("stage", ["finalizer", "observer"])
+@pytest.mark.parametrize(
+    ("cancelled", "stage"),
+    [
+        (False, "activity"),
+        (False, "span"),
+        (False, "usage"),
+        (False, "finalizer"),
+        (True, "finalizer"),
+        (False, "observer"),
+        (True, "observer"),
+    ],
+)
 async def test_completion_observer_abort_cannot_strand_committed_run(cancelled, stage, caplog):
     class ObserverAbort(BaseException):
         pass
@@ -63,19 +74,42 @@ async def test_completion_observer_abort_cannot_strand_committed_run(cancelled, 
             assert committed == []
         raise failure
 
+    def decide(_status, _result):
+        if stage == "activity":
+            raise failure
+        return True
+
+    if stage == "span":
+
+        def failed_span(_address):
+            manager.bind_work_span(None)
+            raise failure
+
+        manager.bind_work_span(failed_span)
+
+    class Result:
+        @property
+        def usage(self):
+            if stage == "usage":
+                raise failure
+            return None
+
+    output = Result()
+
     async def execute(run):
         if stage == "observer":
             run.add_completion_observer(observer)
-        else:
+        elif stage == "finalizer":
             run.add_completion_finalizer(observer)
-        return "completed output"
+        return output
 
     async def successor(run):
         return "successor"
 
-    run = await manager.start(address, execute)
+    run = await manager.start(address, execute, admission=RunAdmission(completion_activity=decide))
     queued = await manager.enqueue(address, successor)
-    assert await asyncio.wait_for(run.wait(), 1) == "completed output"
+    assert await asyncio.wait_for(run.wait(), 1) is output
+    assert committed[0] == (run.id, "completed")
     assert run.status == RunStatus.COMPLETED
     assert run.events[-1].payload["completion_notification_errors"]
     next_run = await asyncio.wait_for(queued.future, 1)

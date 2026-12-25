@@ -19,6 +19,7 @@ from core.runs import (
     ChatRunManager,
     Run,
     RunAdmission,
+    RunAdmissionBlockedError,
     RunExecutionOwner,
     RunInterruptedError,
     RunKind,
@@ -34,6 +35,7 @@ from server.extension_services import bind_application_services
 from server.file_delivery import FileDelivery
 from server.rpc.errors import (
     RPC_ERROR_COMMAND_NOT_FOUND,
+    RPC_ERROR_DOMAIN,
     RPC_ERROR_INVALID_REQUEST,
     RPC_ERROR_RUN_NOT_FOUND,
 )
@@ -323,18 +325,23 @@ async def test_cancel_tool_call_reports_an_unknown_run_or_tool_call(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("extension", "waiting_goal"),
-    [(False, False), (True, False), (False, True)],
-    ids=["accessor", "extension", "waiting-goal"],
+    ("extension", "waiting_goal", "generation"),
+    [(False, False, None), (True, False, None), (False, True, "current"), (False, True, "old")],
+    ids=["accessor", "extension", "waiting-goal", "replaced-session"],
 )
 async def test_stop_all_stops_the_session_tree_and_reports_how_much_it_stopped(
     extension: bool,
     waiting_goal: bool,
+    generation: str | None,
 ) -> None:
     stopped: list[SessionAddress] = []
-    stop_options = []
+    stop_options: list[dict[str, str]] = []
 
     async def stop_tree(address: SessionAddress, **options: str) -> int:
+        if generation:
+            with pytest.raises(RunAdmissionBlockedError):
+                async with manager.session_admission_guard(address):
+                    pytest.fail("Session could be replaced during Stop all")
         stopped.append(address)
         stop_options.append(options)
         return 0 if waiting_goal else 3
@@ -345,18 +352,33 @@ async def test_stop_all_stops_the_session_tree_and_reports_how_much_it_stopped(
     pause_goal = AsyncMock(return_value=waiting_goal)
     goals: Any = SimpleNamespace(pause_for_stop=pause_goal)
     manager = ChatRunManager()
+    get_session = AsyncMock(return_value=SimpleNamespace(generation_id="current"))
     state = SimpleNamespace(
         chat_runs=manager,
-        runtime=SimpleNamespace(subagents=SimpleNamespace(stop_tree=stop_tree)),
+        runtime=SimpleNamespace(
+            subagents=SimpleNamespace(stop_tree=stop_tree),
+            chat_sessions=SimpleNamespace(get_async=get_session),
+        ),
         command_dispatcher=CommandDispatcher(manager, stop_all=stop_from_command, goals=goals),
     )
 
     response = await (_service_call if extension else call)(
-        state, "chat.stop_all", agent_id="builder@vbot", session_id="s1"
+        state,
+        "chat.stop_all",
+        agent_id="builder@vbot",
+        session_id="s1",
+        **({"expected_generation_id": generation} if generation else {}),
     )
 
-    assert response == {"ok": True, "result": {"ok": True, "stopped": 1 if waiting_goal else 3}}
     address = SessionAddress(project_id="vbot", agent_id="builder", session_id="s1")
+    if generation:
+        get_session.assert_awaited_once_with(address)
+    if generation == "old":
+        assert response["error"]["code"] == RPC_ERROR_DOMAIN
+        assert not stopped
+        pause_goal.assert_not_awaited()
+        return
+    assert response == {"ok": True, "result": {"ok": True, "stopped": 1 if waiting_goal else 3}}
     assert stopped == [address]
     assert stop_options == [
         {"reason": "extension_cancelled", "initiator": "extension_stop_all"} if extension else {}

@@ -653,10 +653,23 @@ async def _stop_all_chat(state: Any, params: JsonObject) -> JsonObject:
     """Stop a Session's Run, its background commands and terminals, and its Sub-Agents."""
     _reject_unsupported(params, rpc_request_fields("chat.stop_all"), "chat.stop_all")
     address = _required_session_address(params)
+    expected_generation = (
+        _required_string(params, "expected_generation_id")
+        if "expected_generation_id" in params
+        else None
+    )
     try:
+        # Prevent an archive or move between checking the generation and stopping the tree.
+        preparation = (
+            state.chat_runs.prepare_admission(
+                address.agent_id, project_id=address.project_id, session_id=address.session_id
+            )
+            if expected_generation is not None
+            else nullcontext()
+        )
         # Keep a queued human successor out of the gap between this check and
         # stop_tree taking its own pause, including when a Goal is paused first.
-        async with state.chat_runs.pause_queue(address):
+        async with preparation, state.chat_runs.pause_queue(address):
             _require_run_operator(
                 state.chat_runs.active_run(
                     agent_id=address.agent_id,
@@ -664,6 +677,10 @@ async def _stop_all_chat(state: Any, params: JsonObject) -> JsonObject:
                     project_id=address.project_id,
                 )
             )
+            if expected_generation is not None:
+                session = await state.runtime.chat_sessions.get_async(address)
+                if session.generation_id != expected_generation:
+                    raise SessionNotFoundError("The original Session is no longer at this address.")
             if is_extension_service_call():
                 stopped = await state.runtime.subagents.stop_tree(
                     address, reason="extension_cancelled", initiator="extension_stop_all"

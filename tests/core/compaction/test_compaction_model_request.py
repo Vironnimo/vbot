@@ -1358,12 +1358,18 @@ async def test_completed_summary_retries_only_before_model_output(partial):
         user("u2", "new request"),
         assistant("a2", "new answer"),
     ]
+    summary = "Keep the edits. The literal </think> closes the tag."
     with respx.mock:
         route = respx.post(paths.CHAT.url).mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "choices": [{"message": {"content": "stored summary"}, "finish_reason": "stop"}]
+                    "choices": [
+                        {
+                            "message": {"content": f"<think>plan</think>{summary}"},
+                            "finish_reason": "stop",
+                        }
+                    ]
                 },
             )
         )
@@ -1385,7 +1391,7 @@ async def test_completed_summary_retries_only_before_model_output(partial):
             assert not route.called
         else:
             for _ in range(2):
-                assert "stored summary" in str((await run()).content)
+                assert summary in str((await run()).content)
             assert route.call_count == 2
         assert attempts == ["stream"]
     await adapter.aclose()

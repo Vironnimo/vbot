@@ -676,7 +676,7 @@ def _coerce_web_search_section(web_search: Any) -> dict[str, Any]:
 
 
 def normalize_model_task_settings(model_tasks: Any) -> dict[str, dict[str, Any]]:
-    """Return the normalized task-model bindings section."""
+    """Return active bindings, leaving targetless stored entries out of effective Settings."""
 
     section = _coerce_model_tasks_section(model_tasks)
     normalized: dict[str, dict[str, Any]] = {}
@@ -693,7 +693,9 @@ def normalize_model_task_settings(model_tasks: Any) -> dict[str, dict[str, Any]]
                 f"Unsupported model task settings for {task_type}: {', '.join(unsupported_fields)}"
             )
 
-        target = raw_binding.get("target")
+        if "target" not in raw_binding:
+            continue
+        target = raw_binding["target"]
         if not isinstance(target, str) or not target.strip():
             raise StorageError(f"Model task target for {task_type} must be a non-empty string")
 

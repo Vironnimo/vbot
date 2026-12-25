@@ -20,7 +20,7 @@ from typing import Any, Literal, TypedDict
 
 from core.debug import DebugContext
 from core.model_tasks._live_wire import TurnUsage
-from core.model_tasks.embeddings_providers import EmbeddingUsage
+from core.model_tasks.embeddings_providers import EmbeddingUsage, parse_embedding_usage
 from core.model_tasks.model_tasks import (
     TaskModelBinding,
     TaskModelError,
@@ -214,13 +214,15 @@ class TaskUsage:
         result_usage = (
             result.get("usage") if isinstance(result, Mapping) else getattr(result, "usage", None)
         )
+        if self._kind == "text_embedding" and result_usage is None:
+            # Failed HTTP attempts and rejected vectors have no parsed result,
+            # but the wire may still report the same counters and charge.
+            result_usage = parse_embedding_usage(usage)
         # Subscription image results distinguish the image Model from the
         # Responses carrier. These are separate Models, never additive fields.
         if isinstance(result_usage, Mapping) and isinstance(result_usage.get("image_gen"), Mapping):
             result_usage = result_usage["image_gen"]
         normalized.update(task_usage(result_usage))
-        if self._kind == "text_embedding" and "input_tokens" in normalized:
-            normalized["output_tokens"] = 0
         await self._recorder.finish(call_id, normalized or None, status=status, failure=failure)
 
     async def update(self, call_id: str, usage: Mapping[str, Any] | None) -> None:

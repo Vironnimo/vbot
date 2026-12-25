@@ -610,8 +610,7 @@
     <Panel
       {active}
       {settings}
-      onCommit={(next) =>
-        commitSettings(next, ['recall', 'model_tasks.text_embedding'])}
+      onCommit={(next, section) => commitSettings(next, [section])}
       onError={(message) => reportSettingsError(message)}
       {modelsRefreshToken}
       {recallIndexStatus}

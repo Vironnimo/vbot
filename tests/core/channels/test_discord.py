@@ -285,7 +285,10 @@ async def test_group_reply_only_addresses_the_referenced_bot(
 
 
 @pytest.mark.asyncio
-async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_sibling", [False, True])
+async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(
+    tmp_path: Path, with_sibling: bool
+) -> None:
     target = FakeChannel(100, guild=None)
     store = AttachmentStore(tmp_path)
     h = make_adapter(tmp_path, target=target, allowed_chat_ids=[100], attachment_store=store)
@@ -299,19 +302,23 @@ async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(tmp_
                 message_id=200,
                 author_id=50,
                 content="Please review these",
-                attachments=[oversized, accepted],
+                attachments=[oversized, accepted] if with_sibling else [oversized],
             )
         )
         await h.drain()
 
         oversized.read.assert_not_awaited()
-        accepted.read.assert_awaited_once()
         h.trigger.assert_awaited_once()
         assert h.trigger.await_args is not None
-        caption, attachment = h.trigger.await_args.args[1]
+        caption, *attachments = h.trigger.await_args.args[1]
         assert caption == TextBlock(type="text", text="Please review these")
-        assert isinstance(attachment, MediaBlock)
-        assert attachment.filename == "accepted.png"
+        if with_sibling:
+            accepted.read.assert_awaited_once()
+            (attachment,) = attachments
+            assert isinstance(attachment, MediaBlock)
+            assert attachment.filename == "accepted.png"
+        else:
+            assert not attachments
         assert len(target.sent) == 2
         assert target.sent[-1]["content"] == "ok"
     finally:

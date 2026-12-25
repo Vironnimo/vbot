@@ -17,6 +17,9 @@ The rows of every domain's Agent-facing text table cite these codes for the fail
 
 | Text | Reason |
 |---|---|
+| `This Tool call did not run.` | Conflicting structured arguments in a Chat Completions stream prevent this call from running. Siblings can already have run (F4). |
+| `It arrived with conflicting arguments.` | Explains why choosing either set of arguments could change the wrong target (F3). |
+| `Send it again with one JSON object.` | Requests one replacement for the rejected call without repeating siblings (F5). |
 | `Unknown Tool: <name>. Call one of the available Tools instead: <names>.` | Names the Tools the caller may use, under their Model names, so the next call picks a real one (F5). |
 | `Unknown Tool: <name>. Nothing was run: <app> does not offer this action now. Find its current actions with load_tools: {"query": "<app>"}.` | An action name of an accessible app that is not registered (removed by the server, or known only from an earlier Session). The list of other Tools made the Agent give up on the app. Code Mode names `tools.call`. |
 | `Unknown Tool: <name>. These arguments fit <tool>; call <tool> with them.` | When the arguments fit exactly one offered Tool, naming it saves a choice from the list; the Tool is never run, because the name did not say which Tool was meant. Swarm Sessions, 2026-10-12: 4 of 9 unknown-Tool Calls, such as `pash` with a `command` and `swagger_placeholder` with a Wiki read, fit exactly one offered Tool. |

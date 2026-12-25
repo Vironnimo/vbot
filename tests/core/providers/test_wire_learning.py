@@ -690,21 +690,21 @@ def _near_window_ceiling_adapter() -> Any:
 
 
 @pytest.mark.parametrize(
-    ("path", "rejection", "budget", "expected"),
+    ("path", "rejections", "budget", "expected"),
     [
         pytest.param(
             replace(paths.CHAT, adapter=_near_window_ceiling_adapter),
-            _GATEWAY_REJECTION,
+            (_GATEWAY_REJECTION, "Unsupported parameter: 'temperature'"),
             RequestInput.measured(79000),
-            [120000, 90000],
-            id="gateway-counts-more-than-usage",
+            [120000, 90000, 90000],
+            id="parameter-repair-keeps-gateway-room",
         ),
         pytest.param(
             replace(paths.CHAT, adapter=_near_window_ceiling_adapter).streaming(paths.chat_sse),
-            _GATEWAY_REJECTION,
+            (_GATEWAY_REJECTION, "Unsupported parameter: 'stream_options'"),
             RequestInput.measured(79000),
-            [120000, 90000],
-            id="gateway-counts-more-than-usage-stream",
+            [120000, 90000, 90000],
+            id="stream-shape-repair-keeps-gateway-room",
         ),
         pytest.param(
             replace(
@@ -713,7 +713,7 @@ def _near_window_ceiling_adapter() -> Any:
                     model=anthropic.claude_model(reasoning=False, max_output_tokens=32000)
                 ),
             ),
-            "input length and `max_tokens` exceed context limit: 180000 + 21000 > 200000",
+            ("input length and `max_tokens` exceed context limit: 180000 + 21000 > 200000",),
             RequestInput.measured(179000),
             [21000, 20000],
             id="messages-sum",
@@ -723,18 +723,28 @@ def _near_window_ceiling_adapter() -> Any:
 @pytest.mark.asyncio
 async def test_a_rejected_output_allowance_goes_out_again_within_the_stated_room(
     path: paths.RequestPath,
-    rejection: str,
+    rejections: tuple[str, ...],
     budget: RequestInput,
     expected: list[int],
 ) -> None:
     """A gateway checks ``input + output`` with its own count; measured input stays measured."""
-    adapter = path.adapter()
-    with respx.mock, caller_owns_retries():
-        route = respx.post(path.url).mock(side_effect=[_rejection(400, rejection), path.success()])
-        with request_input_budget(path.model_id, budget):
+    async with path.adapter() as adapter:
+        with respx.mock, caller_owns_retries(), request_input_budget(path.model_id, budget):
+            route = respx.post(path.url).mock(
+                side_effect=[
+                    *(_rejection(400, reason) for reason in rejections),
+                    path.success(),
+                    path.success(),
+                ]
+            )
+            await paths.request(adapter, path, {})
             await paths.request(adapter, path, {})
 
-    assert [_sent(call.request, ("max_tokens",)) for call in route.calls] == expected
+    # The next independent request has its own input count and allowance.
+    assert [_sent(call.request, ("max_tokens",)) for call in route.calls] == [
+        *expected,
+        expected[0],
+    ]
 
 
 @pytest.mark.parametrize("streaming", [False, True])

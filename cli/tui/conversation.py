@@ -767,7 +767,7 @@ class ConversationController:
                     collected.append((label, row))
                 cursors[index] = response.get("next_cursor")
             first_page = False
-            collected.sort(key=lambda entry: entry[1].get("updated_at", ""), reverse=True)
+            collected.sort(key=lambda entry: entry[1].get("last_active_at", ""), reverse=True)
             choices = collected + ([("Load older Sessions…", "older")] if any(cursors) else [])
             row = await self.app.push_screen_wait(
                 Picker("Sessions · search title, Agent or Project", choices)

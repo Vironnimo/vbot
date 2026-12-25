@@ -244,14 +244,16 @@ class TerminalClient:
         try:
             multipart = await files.run(prepare)
 
-            async def chunks() -> AsyncIterator[bytes]:
-                # HTTPX's multipart async iterator reads its file synchronously.
-                parts = iter(cast(httpx.SyncByteStream, multipart.stream))
-                while (part := await files.run(next, parts, None)) is not None:
-                    yield part
+            class UploadBody:
+                # ServerAuth can repeat the request after a token change. Each
+                # iteration rewinds the same multipart file on the file worker.
+                async def __aiter__(self) -> AsyncIterator[bytes]:
+                    parts = iter(cast(httpx.SyncByteStream, multipart.stream))
+                    while (part := await files.run(next, parts, None)) is not None:
+                        yield part
 
             response = await self.http.post(
-                "/api/upload", headers=multipart.headers, content=chunks()
+                "/api/upload", headers=multipart.headers, content=UploadBody()
             )
             await self._check_access(response)
             response.raise_for_status()

@@ -1168,6 +1168,9 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
     "project.clear_override": _REVIEWED_RULES,
     "chat.send": dict(_CHAT_RPC_ONLY_FIELDS),
     "chat.stream": dict(_CHAT_RPC_ONLY_FIELDS),
+    "chat.stop_all": {
+        "expected_generation_id": "Binds an Accessor's Stop all to the Session the user opened."
+    },
     "session.create": {
         "ssh_directory": "Only the operator may select an SSH working directory.",
         "execution": (

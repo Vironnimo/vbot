@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.attachments import AttachmentTooLargeError
+from core.attachments import AttachmentStore, AttachmentTooLargeError
 from core.channels.adapter import FileData, ReplyPlanFacts
 from core.channels.config import ChannelError, ExpiredMediaError
 
@@ -65,14 +65,24 @@ async def test_start_requires_installed_support_and_stops_cleanly(tmp_path: Path
 async def test_sends_only_to_the_self_chat_with_media(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
+    adapter = make_adapter(
+        tmp_path,
+        "whatsapp",
+        connected=False,
+        attachment_store=AttachmentStore(tmp_path, max_size_bytes=4),
+    ).adapter
     bridge = FakeBridge()
     listener = await start_bridge(adapter, bridge, monkeypatch)
     try:
         with pytest.raises(ChannelError):
             await adapter.send("hello", "123@s.whatsapp.net")
+        valid = FileData("note.txt", "text/plain", b"test")
+        oversized = FileData("large.txt", "text/plain", b"large")
+        with pytest.raises(ChannelError) as error:
+            await adapter.send("hello", "self", files=[valid, oversized])
+        assert not error.value.possibly_delivered and not error.value.retryable
         assert bridge.requests == []
-        await adapter.send("hello", "self", files=[FileData("note.txt", "text/plain", b"test")])
+        await adapter.send("hello", "self", files=[valid])
         assert bridge.requests == [
             {
                 "action": "send",

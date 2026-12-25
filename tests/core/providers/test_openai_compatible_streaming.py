@@ -569,6 +569,20 @@ async def test_empty_idless_tool_attempt_is_kept_for_rejection(name) -> None:
         ),
         pytest.param(
             [
+                {"index": 0, "id": "call_a", "function": {"name": "first", "arguments": {"a": 1}}},
+                {"index": 0, "id": "call_b", "function": {"name": "second", "arguments": {}}},
+                {"index": 0, "id": "call_a", "function": {"arguments": {"a": 1}}},
+                {"index": 0, "id": "call_b", "function": {"arguments": '{"b":2}'}},
+                {"index": 0, "id": "call_b", "function": {"arguments": {"b": 3}}},
+            ],
+            [
+                {"id": "call_a", "name": "first", "arguments": {"a": 1}},
+                {"id": "call_b", "name": "second", "arguments": {"b": 2}},
+            ],
+            id="structured-arguments-fill-only-slots-without-json-fragments",
+        ),
+        pytest.param(
+            [
                 {"index": 0, "id": "call_a", "function": {"name": "first", "arguments": "{}"}},
                 {"index": 0, "id": "call_b", "function": {"name": "second", "arguments": "{}"}},
                 {
@@ -606,6 +620,35 @@ async def test_reused_wire_index_is_redirected_by_tool_call_id(fragments, expect
     fields = await _accumulate(sse(*_tool_chunks(*fragments), _finish_chunk("tool_calls")))
 
     assert fields.tool_calls == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_conflicting_structured_arguments_reject_only_their_call() -> None:
+    def call(call_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {"index": 0, "id": call_id, "function": {"name": "write", "arguments": arguments}}
+
+    body = sse(
+        *_tool_chunks(
+            call("a", {"a": 1}),
+            call("b", {"path": "b", "data": {"x": 1, "y": 2}}),
+            call("a", {"a": 2}),
+            call("b", {"data": {"y": 2, "x": 1}, "path": "b"}),
+        ),
+        _finish_chunk("tool_calls"),
+    )
+    accumulator = StreamingAccumulator()
+    for delta in await stream_chunks(body):
+        accumulator.add_delta(delta)
+        if delta["type"] != "finish":
+            assert not accumulator.take_completed_tool_calls()
+    rejected, valid = accumulator.take_completed_tool_calls()
+    assert rejected["id"] == "a"
+    assert rejected["rejection"]["code"] == "malformed_tool_arguments"
+    assert valid == {
+        "id": "b",
+        "name": "write",
+        "arguments": {"path": "b", "data": {"x": 1, "y": 2}},
+    }
 
 
 @pytest.mark.asyncio

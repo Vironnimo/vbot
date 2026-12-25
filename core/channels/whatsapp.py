@@ -410,14 +410,19 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
     ) -> None:
         self.check_send(message, files, buttons)
         self._send_target(platform_target, thread_id)
+        if self._attachment_store is not None:
+            # Refuse an oversized batch before even its caption reaches the bridge.
+            for file in files or []:
+                try:
+                    self._attachment_store.ensure_within_limit(len(file.data))
+                except AttachmentTooLargeError as error:
+                    raise ChannelError(str(error)) from error
         self.remember(self.self_facts())
         with DeliveryProgress() as progress:
             for chunk in self.message_chunks(message):
                 await self.call_bridge({"action": "send", "target": "self", "text": chunk})
                 progress.delivered()
             for file in files or []:
-                if self._attachment_store:
-                    self._attachment_store.ensure_within_limit(len(file.data))
                 await self.call_bridge(
                     {
                         "action": "send",

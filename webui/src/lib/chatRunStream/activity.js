@@ -3,6 +3,7 @@ import {
   ensureSessionState,
   isRunActive,
   sessionKey,
+  TERMINAL_RUN_STATUSES,
 } from '../chatState/sessionState.js';
 import { isReflectionRunKind } from '../chatTimelinePresentation.js';
 import { isPlainObject } from '../values.js';
@@ -220,9 +221,11 @@ export function createRunActivityProjection({
     );
     const existing = sourceState.reflectionTasks[event.run_id] ?? {};
     const terminalStatus = REFLECTION_TERMINAL_STATUSES[event.type];
-    const finished =
-      Boolean(terminalStatus) &&
-      (!existing.status || existing.status === 'running');
+    // History may already have delivered the outcome before socket replay.
+    // Ordinary progress neither restarts the clock nor revives a finished row.
+    if (TERMINAL_RUN_STATUSES.has(existing.status)) return;
+    if (existing.startedAt && !terminalStatus && event.type !== 'run_started')
+      return;
     sourceState.reflectionTasks = {
       ...sourceState.reflectionTasks,
       [event.run_id]: {
@@ -240,7 +243,7 @@ export function createRunActivityProjection({
           : {}),
       },
     };
-    if (finished) {
+    if (terminalStatus) {
       onReflectionFinished(sourceState);
     }
   }
@@ -323,6 +326,8 @@ export function createRunActivityProjection({
         agentAddress,
         activeRun.source_session_id,
       );
+      if (TERMINAL_RUN_STATUSES.has(sourceState.reflectionTasks[runId]?.status))
+        continue;
       sourceState.reflectionTasks = {
         ...sourceState.reflectionTasks,
         [runId]: {

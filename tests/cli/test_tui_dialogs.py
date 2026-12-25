@@ -17,7 +17,7 @@ from textual.widgets import Button, Checkbox, DirectoryTree, Input, Select, Sele
 from cli.tui.app import ConversationApp
 from cli.tui.dialogs import ExtensionDialog, PathDialog, Picker
 from cli.tui.transport import ClientError, TerminalClient
-from tests.cli.cli_test_support import make_instance
+from tests.cli.cli_test_support import make_instance, start_local_token
 from tests.cli.test_tui import Server
 
 type JsonObject = dict[str, Any]
@@ -603,27 +603,42 @@ async def test_file_transport_uploads_bytes_and_preserves_existing_downloads(
     tmp_path: Path,
 ) -> None:
     requests: list[httpx.Request] = []
+    uploads: list[bytes] = []
+    target = make_instance(tmp_path)
+    start_local_token(target.data_dir, target.port)
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        if request.url.path == "/api/upload":
-            return httpx.Response(
-                200,
-                json={"attachment_id": "one", "filename": "source.txt", "media_type": "text/plain"},
-            )
-        if request.url.path == "/api/files/file-token":
-            return httpx.Response(200, content=b"original file")
-        assert request.url.path == "/api/attachments/one"
-        return httpx.Response(200, content=b"downloaded bytes")
+    class RestartedServer(httpx.AsyncBaseTransport):
+        @override
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if request.url.path == "/api/upload":
+                # MockTransport buffers the body, masking a consumed upload stream.
+                assert isinstance(request.stream, httpx.AsyncByteStream)
+                uploads.append(b"".join([chunk async for chunk in request.stream]))
+                if len(uploads) == 1:
+                    start_local_token(target.data_dir, target.port)
+                    return httpx.Response(401)
+                return httpx.Response(
+                    200,
+                    json={
+                        "attachment_id": "one",
+                        "filename": "source.txt",
+                        "media_type": "text/plain",
+                    },
+                )
+            if request.url.path == "/api/files/file-token":
+                return httpx.Response(200, content=b"original file")
+            assert request.url.path == "/api/attachments/one"
+            return httpx.Response(200, content=b"downloaded bytes")
 
-    target = make_instance(tmp_path, host="test.invalid")
-    async with TerminalClient(target, transport=httpx.MockTransport(respond)) as client:
+    async with TerminalClient(target, transport=RestartedServer()) as client:
         source = tmp_path / "source.txt"
         source.write_text("local bytes", encoding="utf-8")
         assert (await client.upload(source))["attachment_id"] == "one"
         assert requests[0].method == "POST"
-        assert b'filename="source.txt"' in requests[0].content
-        assert b"local bytes" in requests[0].content
+        assert len(uploads) == 2 and uploads[0] == uploads[1]
+        assert b'filename="source.txt"' in uploads[0]
+        assert b"local bytes" in uploads[0]
         destination = tmp_path / "download.txt"
         await client.download("/api/attachments/one", destination)
         assert destination.read_bytes() == b"downloaded bytes"

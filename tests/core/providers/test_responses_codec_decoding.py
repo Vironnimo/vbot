@@ -275,6 +275,32 @@ _SEARCH_CALL = {"id": "call_1", "name": "search", "arguments": {"q": "docs"}}
                 {
                     "type": "function_call",
                     "call_id": "call_1",
+                    "name": "search",
+                    "arguments": {"q": "docs"},
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "bad",
+                    "name": "search",
+                    "arguments": ["docs"],
+                },
+            ],
+            [
+                _SEARCH_CALL,
+                {
+                    "id": "bad",
+                    "name": "search",
+                    "arguments": {},
+                    "rejection": "malformed_tool_arguments",
+                },
+            ],
+            id="structured-arguments-and-malformed-sibling",
+        ),
+        pytest.param(
+            [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
                     "function": {"name": "search", "arguments": '{"q":"docs"}'},
                 }
             ],
@@ -344,6 +370,11 @@ def test_normalize_response_extracts_tool_calls(
     tool_calls = normalize_responses_response({"output": output})["tool_calls"]
 
     assert [_call_facts(call) for call in tool_calls] == expected_calls
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse([_completed({"output": output})]):
+        accumulator.add_delta(delta)
+    streamed = accumulator.finalize_assistant_fields().tool_calls or []
+    assert [_call_facts(call) for call in streamed] == expected_calls
 
 
 @pytest.mark.parametrize(
@@ -761,6 +792,29 @@ def _arguments(delta: str, **fields: Any) -> str:
                 _FINISH_TOOL_CALLS,
             ],
             id="first-delta-continues-a-partial-item-snapshot",
+        ),
+        pytest.param(
+            [
+                _added(_function_call("call_1", "search", "", id="fc_1"), output_index=0),
+                _arguments('{"q"', item_id="fc_1"),
+                sse_event(
+                    "response.function_call_arguments.done",
+                    {"item_id": "other", "output_index": 0, "arguments": '{"q":"wrong"}'},
+                ),
+                sse_event(
+                    "response.function_call_arguments.done",
+                    {"item_id": "fc_1", "output_index": 0, "arguments": '{"q":"docs"}'},
+                ),
+                _completed({"output": []}),
+            ],
+            [
+                _tool_delta("call_1", name="search"),
+                _tool_delta("call_1", arguments='{"q"'),
+                {**_tool_delta("call_1", arguments=':"docs"}'), "streamed": False},
+                {"type": "reasoning_meta", "reasoning_meta": {"response_output": [_DOCS_SEARCH]}},
+                _FINISH_TOOL_CALLS,
+            ],
+            id="argument-snapshot-fills-only-its-own-call-without-releasing-it",
         ),
         pytest.param(
             [
@@ -1514,12 +1568,20 @@ def test_argument_deltas_are_kept_verbatim_and_snapshots_never_append(
     snapshot_arguments = {"none": arguments, "identical": arguments, "respelled": respelled}[
         snapshot
     ]
-    # A complete snapshot arrives twice: as the finished item and in the
-    # terminal output. Spelled differently from the deltas (whitespace,
+    # A complete snapshot arrives with the finished arguments, the finished
+    # item and the terminal output. Spelled differently from the deltas (whitespace,
     # escaping), it restates the same arguments.
     done_item = {**item, "arguments": snapshot_arguments}
     snapshot_events = (
-        [] if snapshot == "none" else [sse_event("response.output_item.done", {"item": done_item})]
+        []
+        if snapshot == "none"
+        else [
+            sse_event(
+                "response.function_call_arguments.done",
+                {"item_id": "fc_1", "arguments": snapshot_arguments},
+            ),
+            sse_event("response.output_item.done", {"item": done_item}),
+        ]
     )
     lines = [
         _added(item, output_index=0),
@@ -1577,6 +1639,19 @@ def test_argument_deltas_are_kept_verbatim_and_snapshots_never_append(
             ProviderError,
             True,
             id="openai-platform-transient-server",
+        ),
+        pytest.param(
+            "response.failed",
+            {
+                "response": {
+                    "status": "failed",
+                    "status_code": 401,
+                    "error": {"message": "Authentication failed."},
+                },
+            },
+            ProviderAuthError,
+            False,
+            id="failure-status-keeps-http-status-code",
         ),
         pytest.param(
             "response.failed",

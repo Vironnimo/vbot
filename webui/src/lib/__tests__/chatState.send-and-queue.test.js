@@ -177,6 +177,16 @@ describe('send and edit admission', () => {
     'keeps changed input distinct and never retries slash Commands: %j',
     async (secretContent) => {
       const values = new Map();
+      values.set(
+        'vbot.pending-chat-inputs',
+        JSON.stringify([
+          {
+            scope: 'old',
+            request: JSON.stringify({ content: secretContent }),
+            inputId: 'old',
+          },
+        ]),
+      );
       vi.stubGlobal('sessionStorage', {
         getItem: (key) => values.get(key) ?? null,
         setItem: (key, value) => values.set(key, value),
@@ -286,6 +296,39 @@ describe('send and edit admission', () => {
       controller.destroy();
     }
     expect(values.size).toBe(0);
+  });
+
+  it('retires the shared retry identity in both an embed and Open in Chat', async () => {
+    const values = new Map();
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => values.delete(key),
+    });
+    const startChatRun = vi
+      .fn()
+      .mockRejectedValue(
+        new ApiClientError('network_error', 'Acknowledgment lost'),
+      );
+    function sender(submissionScope) {
+      const { chatState, controller } = setupController({
+        submissionScope,
+        operationOverrides: { startChatRun },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'same');
+      session.historyGeneration = 'gen';
+      session.ownedInput = { writable: true, generation_id: 'gen' };
+      return () => controller.sendMessage(session, 'Continue');
+    }
+    const embed = sender('embed');
+    const main = sender('main');
+    expect(await embed()).toMatchObject({ kind: 'failed' });
+    const first = startChatRun.mock.lastCall[0];
+    startChatRun.mockResolvedValue({ accepted: true, session_available: true });
+    expect(await main()).toMatchObject({ kind: 'accepted' });
+    expect(startChatRun.mock.lastCall[0]).toEqual(first);
+    expect(await embed()).toMatchObject({ kind: 'accepted' });
+    expect(startChatRun.mock.lastCall[0].input_id).not.toBe(first.input_id);
   });
 
   it('reconciles a retained acceptance from History and Queue without attaching an old Run', async () => {

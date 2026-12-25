@@ -641,6 +641,16 @@ async def _finalize_interrupted_partial(
     text the user already saw streaming, not a late result.
     """
     partial_fields = accumulator.finalize_partial_fields()
+    if (
+        partial_fields.content is None
+        and partial_fields.reasoning is None
+        and partial_fields.reasoning_meta is None
+        and not partial_fields.tool_calls
+    ):
+        # A loop of opaque Reasoning alone leaves no fields after trimming.
+        # Keep its Usage and cause on the same valid, non-replayed boundary
+        # as a readable loop with an empty prefix.
+        partial_fields = replace(partial_fields, reasoning="")
     assistant_message = _assistant_message_from_response(
         public_model,
         partial_fields.to_response_dict(),

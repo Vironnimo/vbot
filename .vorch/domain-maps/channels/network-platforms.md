@@ -16,7 +16,7 @@ Slack and Mattermost WebSocket connections accept redirects only within the orig
 
 ## Slack
 
-Only a boolean `ok` confirms acceptance or refusal. A malformed receipt after a write leaves delivery uncertain.
+Only a boolean `ok` confirms acceptance or refusal. A malformed receipt after a write leaves delivery uncertain. Slack file bytes wait for both a usable upload address and a file id. An incomplete allocation preserves any earlier delivery of the caption.
 
 Repeated sends to a Slack destination reuse its last outbound lookup while the adapter retains it. An inbound message carries different sender and thread facts and triggers a fresh destination lookup.
 
@@ -35,6 +35,8 @@ Each multipart request carries one file and must return one file ID before the a
 `server_url` is the operator-selected HTTP(S) server root, including any deployment subpath, without embedded credentials/query/fragment. The bot token comes from `token_env_var`. `/api/v4/users/me` establishes identity; the WebSocket authentication challenge must succeed within 15 seconds before `connected` becomes true. Posted events supply sender, channel type, mention IDs, root and file IDs. Bot/self/system posts are ignored. REST handles Channel metadata, bounded authenticated file download, multipart file upload and posts.
 
 ## WhatsApp self chat
+
+The adapter checks every outbound file against the attachment limit before writing the first message part to the bridge.
 
 The bridge caches up to 256 downloadable media messages. Plain text never evicts an attachment. A download's `media_expired` requests a resend; `media_too_large` from the bounded stream raises the same `AttachmentTooLargeError` as an oversized declared length. Embedded reply text or captions are JSON-quoted separately from the self-chat instruction, outside Command parsing. A reference alone never causes a lookup.
 

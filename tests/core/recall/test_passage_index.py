@@ -284,24 +284,37 @@ async def test_pinned_space_without_its_vector_table_is_damage(tmp_path: Path) -
     index.close()
 
 
-async def test_missing_vector_trigger_repairs_orphaned_and_reused_rows(tmp_path: Path) -> None:
+@pytest.mark.parametrize("damage", ["drop_vector", "queue_vector", "unqueue_vector", "queue"])
+async def test_missing_vector_objects_repair_orphaned_and_reused_rows(
+    tmp_path: Path, damage: str
+) -> None:
     with closing(PassageIndex(tmp_path)) as index:
-        await _index(
-            index, {"keep": [_passage("alpha")], "old": [_passage("beta"), _passage("delta")]}
-        )
+        await _index(index, {"keep": [_passage("alpha")]})
+        await _apply(index, _change("old", [_passage("beta"), _passage("delta")]))
+        if damage != "unqueue_vector":
+            await _embed_waiting(index)
         before = await index.read_header()
         assert before is not None
-        await index.write(
-            lambda connection: connection.execute("DROP TRIGGER passages_drop_vector")
-        )
+        if damage != "queue":
+            await index.write(
+                lambda connection: connection.execute(f"DROP TRIGGER passages_{damage}")
+            )
         await _apply(index, pruned=["old"])
-        # One stale vector now points at a queued Passage. The other has no Passage.
-        await _apply(index, _change("new", [_passage("gamma")]))
+        # A missing unqueue trigger leaves orphaned queue entries blocking rowid reuse.
+        if damage != "unqueue_vector":
+            await _apply(index, _change("new", [_passage("gamma")]))
+        if damage == "queue":
+            await index.write(lambda connection: connection.execute("DROP TABLE pending_vectors"))
 
     with closing(PassageIndex(tmp_path)) as reopened:
         after = await reopened.read_header()
         assert after is not None and after == before
-        assert after.generation != before.generation
+        if damage == "drop_vector":
+            assert after.generation != before.generation
+        if damage == "unqueue_vector":
+            assert (await reopened.counts()).waiting == 0
+            await _apply(reopened, _change("new", [_passage("gamma")]))
+        assert (await reopened.counts()).waiting == 1
         assert await _nearest(reopened, VECTORS["beta"], _candidates("keep", "new")) == [
             ("keep", "alpha")
         ]
@@ -314,6 +327,33 @@ async def test_missing_vector_trigger_repairs_orphaned_and_reused_rows(tmp_path:
         await _apply(reopened, pruned=["copy"])
         await _apply(reopened, _change("last", [_passage("delta")]))
         assert await _embed_waiting(reopened) == ["delta"]
+
+
+async def test_missing_vector_and_queue_triggers_leave_no_proof_of_vector_identity(
+    tmp_path: Path,
+) -> None:
+    with closing(PassageIndex(tmp_path)) as index:
+        await _index(index, {"keep": [_passage("alpha")], "old": [_passage("beta")]})
+        before = await index.read_header()
+        assert before is not None
+        await index.record_skipped(HEADER, {text_hash("gamma"): "context_overflow"}, at=AT)
+        await index.write(
+            lambda connection: connection.execute("DROP TRIGGER passages_drop_vector")
+        )
+        await index.write(
+            lambda connection: connection.execute("DROP TRIGGER passages_queue_vector")
+        )
+        await _apply(index, pruned=["old"])
+        # The skipped text takes over beta's rowid without entering the queue.
+        await _apply(index, _change("new", [_passage("gamma")]))
+
+    with closing(PassageIndex(tmp_path)) as reopened:
+        after = await reopened.read_header()
+        assert after is not None and after.generation != before.generation
+        counts = await reopened.counts()
+        assert (counts.indexed, counts.waiting, counts.skipped) == (0, 1, 1)
+        assert await _nearest(reopened, VECTORS["beta"], _candidates("keep", "new")) == []
+        assert await _embed_waiting(reopened) == ["alpha"]
 
 
 # ---------------------------------------------------------------------------

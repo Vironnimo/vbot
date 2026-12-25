@@ -133,6 +133,7 @@ class Server(TerminalClient):
         self.release_send.set()
         self.fail_send = False
         self.active = False
+        self.generation = "one"
         self.items: list[JsonObject] = []
         self.secret_requests: list[JsonObject] = []
         self.queued = [
@@ -159,7 +160,7 @@ class Server(TerminalClient):
                 "session_id": params.get("session_id"),
                 "timeline_sequence": 0,
                 "has_more": False,
-                "history_generation": "one",
+                "history_generation": self.generation,
             }
             if self.active:
                 result["active_run"] = {
@@ -429,12 +430,25 @@ async def test_terminal_stop_uses_a_bounded_timeline_to_find_the_active_run() ->
         await pilot.pause()
         await pilot.press("ctrl+x")
         await pilot.pause()
+        await pilot.press("f10")
+        await pilot.pause()
+        server.generation = "replacement"
+        await pilot.press("ctrl+x")
+        await pilot.pause()
+        assert app.conversation is not None and not app.conversation.available
     lookup = (
         "chat.timeline",
         {"agent_id": "main", "session_id": "session-one", "limit": 1, "child_limit": 1},
     )
     cancel = ("chat.cancel", {"run_id": "run-one", "reason": "user"})
     assert server.calls.index(lookup) < server.calls.index(cancel)
+    assert [call for call in server.calls if call[0] in {"chat.cancel", "chat.stop_all"}] == [
+        cancel,
+        (
+            "chat.stop_all",
+            {"agent_id": "main", "session_id": "session-one", "expected_generation_id": "one"},
+        ),
+    ]
 
 
 @pytest.mark.asyncio

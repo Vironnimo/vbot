@@ -492,7 +492,8 @@ def apply_model_task_settings(
 ) -> dict[str, dict[str, Any]]:
     """Merge task-model bindings into an in-memory settings mapping."""
 
-    merged_model_tasks = normalize_model_task_settings(settings.get("model_tasks"))
+    stored = settings.get("model_tasks")
+    merged_model_tasks = normalize_model_task_settings(stored)
 
     for task_type, raw_binding in model_tasks.items():
         if task_type not in SUPPORTED_TASK_TYPES:
@@ -539,9 +540,13 @@ def apply_model_task_settings(
                 task_type, raw_binding.get("fallbacks", current_binding.get("fallbacks", []))
             )
 
-    # Removing one binding does not remove unknown sibling task bindings.
+    # Keep unedited inactive bindings on disk, including any future fields
+    # the document writer restores into their otherwise empty objects.
     if merged_model_tasks or "model_tasks" in settings:
-        settings["model_tasks"] = merged_model_tasks
+        settings["model_tasks"] = {
+            **{key: value for key, value in (stored or {}).items() if key not in model_tasks},
+            **merged_model_tasks,
+        }
 
     return normalize_model_task_settings(settings.get("model_tasks"))
 

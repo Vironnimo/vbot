@@ -1019,7 +1019,9 @@ async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
     assert ("Partial answer" in body) == (progression == "partial-answer")
 
 
-@pytest.mark.parametrize("ending", ["failed", "usage-limit", "rate-limit", "interrupted"])
+@pytest.mark.parametrize(
+    "ending", ["failed", "unprintable", "usage-limit", "rate-limit", "interrupted"]
+)
 async def test_failure_preserves_complete_answers_before_the_latest_partial(
     harness: SubAgentHarness, ending: str
 ) -> None:
@@ -1030,6 +1032,14 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
     partial = ChatMessage.assistant(
         model="fixture", content="Unfinished follow-up", interrupted=True
     )
+    if ending == "interrupted":
+        # Different saved Messages can have the same public id.
+        partial = replace(partial, id=main.id)
+
+    class UnprintableError(Exception):
+        @override
+        def __str__(self) -> str:
+            raise ValueError("cannot format exception")
 
     async def execute(run: Run) -> ChatMessage:
         session = (await harness.sessions.get_async(child)).for_run(run.id)
@@ -1051,6 +1061,8 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
             raise interruption
         if ending == "usage-limit":
             raise ProviderUsageLimitError("Limit reached; it resets at 18:00 UTC.")
+        if ending == "unprintable":
+            raise UnprintableError()
         raise RuntimeError("Provider unavailable")
 
     await harness.manager.start(child, execute, admission=RunAdmission(run_kind=RunKind.SYSTEM))
@@ -1060,13 +1072,15 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
     # as the point before which another message is useless.
     reason = {
         "failed": "Provider unavailable",
+        "unprintable": None,
         "usage-limit": "it resets at 18:00 UTC",
         "rate-limit": "was interrupted: Rate limited: 5-hour quota",
         "interrupted": "was interrupted.",
     }[ending]
-    assert reason in body.split("Main report")[0]
+    if reason is not None:
+        assert reason in body.split("Main report")[0]
     assert ("until the usage limit resets" in body) is (ending == "usage-limit")
-    assert body.count(main.id) == body.count(partial.id) == 1
+    assert body.count(main.id) == body.count(partial.id) == (2 if main.id == partial.id else 1)
     assert body.index("Main report") < body.index("Unfinished follow-up")
     assert "Working" not in body
     assert f"Partial answer {partial.id}" in body

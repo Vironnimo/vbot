@@ -186,8 +186,9 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
         previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
             storage.patch_settings, operations, validate_candidate=validate_candidate
         )
-        if changed_paths:
-            _LOGGER.info("Settings paths updated (paths=%s)", ",".join(changed_paths))
+        operational = [path for path in changed_paths if not path.startswith("appearance.")]
+        if operational:
+            _LOGGER.info("Settings paths updated (paths=%s)", ",".join(operational))
         await apply_saved_settings(
             state,
             previous,
@@ -277,6 +278,16 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
             )
         await SETTINGS_RPC_WORKERS.run(storage.update_settings_sections, settings_update, base=base)
         saved_settings = await SETTINGS_RPC_WORKERS.run(storage.load_settings)
+        changed_paths = await SETTINGS_RPC_WORKERS.run(
+            _changed_section_paths, previous_settings, saved_settings, settings_update.keys()
+        )
+        if changed_paths:
+            details = ""
+            if newly_enabled:
+                details += f" extensions_enabled={','.join(sorted(newly_enabled))}"
+            if newly_disabled:
+                details += f" extensions_disabled={','.join(sorted(newly_disabled))}"
+            _LOGGER.info("Settings updated (paths=%s%s)", ",".join(changed_paths), details)
         requested = {
             f"{section}.{field}" for section, fields in settings_update.items() for field in fields
         }
@@ -290,24 +301,22 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
-    changed_paths = [
-        path
-        for section in sorted(settings_update)
-        if section != "appearance"
-        for path in _changed_setting_paths(
-            section,
-            previous_settings.get(section, _MISSING),
-            saved_settings.get(section, _MISSING),
-        )
-    ]
-    if changed_paths:
-        details = ""
-        if newly_enabled:
-            details += f" extensions_enabled={','.join(sorted(newly_enabled))}"
-        if newly_disabled:
-            details += f" extensions_disabled={','.join(sorted(newly_disabled))}"
-        _LOGGER.info("Settings updated (paths=%s%s)", ",".join(changed_paths), details)
     return response
+
+
+def _changed_section_paths(
+    previous: JsonObject, saved: JsonObject, sections: Collection[str]
+) -> list[str]:
+    # The public server, skills and subagents sections have flat storage
+    # keys. Compare their public values, ignoring materialized defaults.
+    before = build_effective_settings(previous)
+    after = build_effective_settings(saved)
+    return [
+        path
+        for section in sorted(sections)
+        if section != "appearance"
+        for path in _changed_setting_paths(section, before[section], after[section])
+    ]
 
 
 def _changed_setting_paths(path: str, previous: Any, current: Any) -> list[str]:

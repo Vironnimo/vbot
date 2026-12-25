@@ -47,6 +47,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mappi
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from functools import partial
+from operator import ne
 from typing import Any, Literal
 
 from core.models.pricing import billing_details, nonnegative_amount
@@ -438,6 +439,10 @@ async def _wire_attempts(
     floor: int | None = None
     repacked_png = False
     substituted_webp = False
+    rejected_parameters: set[str] = set()
+    exclusive_groups: list[tuple[str, ...]] = []
+    rejected_allowance: int | None = None
+    output_room = 0
 
     def build() -> dict[str, Any]:
         nonlocal configured, floor, repacked_png, substituted_webp
@@ -451,6 +456,21 @@ async def _wire_attempts(
             compact_reads=plan.image_upload is not None,
         )
         repacked_png = plan.repack_png and payload is not original
+        # Every retry rebuilds from the original arguments, including shape
+        # repairs and local reloads. Keep this request's earlier corrections
+        # even when an explicit Model entry overrides a learned default.
+        for parameter in rejected_parameters:
+            _remove_parameter(payload, profile.protocol, parameter)
+        for group in exclusive_groups:
+            carried = [
+                parameter
+                for parameter in group
+                if _carries_parameter(payload, profile.protocol, parameter)
+            ]
+            for parameter in carried[1:]:
+                _remove_parameter(payload, profile.protocol, parameter)
+        if rejected_allowance is not None:
+            _lower_output_allowance(payload, rejected_allowance, output_room)
         options = payload.get("options")
         if (
             plan.local_load_floor
@@ -477,8 +497,6 @@ async def _wire_attempts(
     plan = replace(plan, build=build, body_limit=body_limit, image_upload=current_image_upload())
 
     request = await prepare_request(plan)
-    rejected_parameters: set[str] = set()
-    exclusive_groups: list[tuple[str, ...]] = []
     for attempt in range(_MAX_LESSONS + 1):
         if attempt:
             request_attempt_restarted()
@@ -553,6 +571,9 @@ async def _wire_attempts(
                 wire.observe_max_output_tokens(model_id, lesson.limit)
             elif lesson.kind == "context_window":
                 wire.observe_context_window(model_id, lesson.limit)
+                if lesson.shrinks_output:
+                    rejected_allowance = _output_allowance(request.payload)
+                    output_room = lesson.output_room
             elif lesson.kind == "parameter":
                 wire.observe_rejected_parameter(model_id, lesson.rejected[0])
                 rejected_parameters.add(lesson.rejected[0])
@@ -564,17 +585,7 @@ async def _wire_attempts(
             else:
                 wire.observe_rejected_effort(model_id, lesson.rejected[0])
             try:
-                revised = await revise_request(
-                    plan,
-                    _LessonRevision(
-                        request.payload,
-                        profile.protocol,
-                        tuple(rejected_parameters),
-                        tuple(exclusive_groups),
-                        lesson.shrinks_output,
-                        lesson.output_room,
-                    ),
-                )
+                revised = await revise_request(plan, partial(ne, request.payload))
             except ProviderError as rebuild_error:
                 # A learned smaller window may refuse this unchanged input
                 # locally. Preserve the remote rejection that proved it too
@@ -703,39 +714,6 @@ async def stream_learning_from_rejections(
                         yield usage
                     raise
                 repaired = True
-
-
-@dataclass(frozen=True, eq=False)
-class _LessonRevision:
-    """Apply a request's lessons to its rebuilt payload; decline an unchanged rebuild.
-
-    Runs on the request-body worker with the rebuild, so comparing the rebuild
-    with the payload that was sent takes no Event-Loop time.
-    """
-
-    sent: Mapping[str, Any]
-    protocol: str
-    rejected_parameters: tuple[str, ...]
-    exclusive_groups: tuple[tuple[str, ...], ...]
-    shrink_output: bool = False
-    """The rejected allowance must not go out again."""
-    output_room: int = 0
-    """What the rejection left free; without it a rebuild that kept the allowance sends half."""
-
-    def __call__(self, rebuilt: dict[str, Any]) -> bool:
-        for parameter in self.rejected_parameters:
-            _remove_parameter(rebuilt, self.protocol, parameter)
-        for group in self.exclusive_groups:
-            carried = [
-                parameter
-                for parameter in group
-                if _carries_parameter(rebuilt, self.protocol, parameter)
-            ]
-            for parameter in carried[1:]:
-                _remove_parameter(rebuilt, self.protocol, parameter)
-        if self.shrink_output:
-            _lower_output_allowance(rebuilt, self.sent, self.output_room)
-        return rebuilt != self.sent
 
 
 def _learn(
@@ -924,12 +902,11 @@ def _output_allowance(payload: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _lower_output_allowance(rebuilt: dict[str, Any], sent: Mapping[str, Any], room: int) -> None:
+def _lower_output_allowance(rebuilt: dict[str, Any], rejected: int, room: int) -> None:
     """Fit a rejected allowance into the stated room, else halve one the rebuild kept."""
 
-    rejected = _output_allowance(sent)
     kept = _output_allowance(rebuilt)
-    if rejected is None or kept is None or (not room and kept < rejected):
+    if kept is None or (not room and kept < rejected):
         return
     lowered = min(kept, room) if room else max(rejected // 2, 1)
     for path in _OUTPUT_LIMIT_FIELDS:

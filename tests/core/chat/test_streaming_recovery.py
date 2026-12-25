@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -69,9 +68,15 @@ async def test_iter_with_chunk_timeout_passes_every_chunk_through(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("deadline", "backoff_wait"), [(None, 61.0), (8.0, 8.0)])
+@pytest.mark.parametrize(
+    ("deadline", "delay", "backoff_wait"),
+    [(None, 60.0, 61.0), (8.0, 60.0, 8.0), (None, None, 1.0), (None, float("inf"), 1.0)],
+)
 async def test_provider_retry_extends_the_stall_windows_only_during_backoff(
-    monkeypatch: pytest.MonkeyPatch, deadline: float | None, backoff_wait: float
+    monkeypatch: pytest.MonkeyPatch,
+    deadline: float | None,
+    delay: float | None,
+    backoff_wait: float,
 ) -> None:
     _fake_clock(monkeypatch)
     waits = []
@@ -83,7 +88,7 @@ async def test_provider_retry_extends_the_stall_windows_only_during_backoff(
     monkeypatch.setattr(streaming_module._StreamReadTimer, "read", read)
 
     async def source() -> AsyncIterator[JsonObject]:
-        yield {"type": "provider_retry", "delay_seconds": 60.0}
+        yield {"type": "provider_retry", "delay_seconds": delay}
         yield {"type": "content_delta", "text": "recovered"}
 
     received = [
@@ -94,6 +99,7 @@ async def test_provider_retry_extends_the_stall_windows_only_during_backoff(
     ]
 
     assert [chunk["type"] for chunk in received] == ["provider_retry", "content_delta"]
+    assert ("delay_seconds" in received[0]) == (backoff_wait > 1.0)
     assert waits == [1.0, backoff_wait, 1.0]
 
 
@@ -197,14 +203,16 @@ async def test_heartbeats_keep_the_transport_alive_but_not_model_progress(
 
 
 @pytest.mark.asyncio
-async def test_recovery_deadline_stops_fresh_deltas_and_closes_the_stream() -> None:
+async def test_recovery_deadline_stops_fresh_deltas_and_closes_the_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _fake_clock(monkeypatch)
     closed = asyncio.Event()
 
     async def progressing() -> AsyncIterator[JsonObject]:
         try:
-            while True:
-                yield {"type": "content_delta", "text": "x"}
-                await asyncio.sleep(0.005)
+            yield {"type": "content_delta", "text": "first"}
+            yield {"type": "content_delta", "text": "buffered"}
         finally:
             closed.set()
 
@@ -214,10 +222,13 @@ async def test_recovery_deadline_stops_fresh_deltas_and_closes_the_stream() -> N
             progressing(),
             timeout_seconds=None,
             progress_timeout_seconds=None,
-            deadline=time.monotonic() + 0.1,
+            deadline=10.0,
         ):
             deltas.append(delta)
-    assert deltas
+            # The local stream must let other tasks run between buffered
+            # deltas even during recovery, when only the deadline is active.
+            asyncio.get_running_loop().call_soon(clock.__setitem__, 0, 10.0)
+    assert deltas == [{"type": "content_delta", "text": "first"}]
     assert closed.is_set()
 
 

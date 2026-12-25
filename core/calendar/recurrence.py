@@ -124,6 +124,13 @@ def normalize_rrule(
         raise CalendarValidationError(f"rrule must not exceed {MAX_RRULE_LENGTH} characters")
     parts = _rule_parts(text)
     _check_parts(parts, all_day=zone is None)
+    if new_rule:
+        # dateutil parses these lists with int(), silently joining 1_2 into 12.
+        for name in ("BYHOUR", "BYMINUTE", "BYSETPOS"):
+            if "_" in parts.get(name, ""):
+                raise CalendarValidationError(
+                    f"rrule is not valid: invalid '{name}': {parts[name]}"
+                )
     if (
         new_rule
         and "BYSETPOS" in parts

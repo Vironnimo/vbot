@@ -87,11 +87,25 @@ async def test_status_row_follows_the_server_reported_session_activity(
 
 
 @pytest.mark.asyncio
-async def test_session_picker_marks_working_waiting_and_unread_only_when_idle() -> None:
+async def test_session_picker_orders_batches_by_activity_and_marks_unread_only_when_idle() -> None:
     class ActivityServer(Server):
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "agent.list":
+                return {"agents": [{"id": "main"}, *({"id": f"a{i}"} for i in range(100))]}
             if method == "session.list":
+                assert params is not None
+                if "a99" in params["agent_ids"]:
+                    return {
+                        "sessions": [
+                            {
+                                "id": "recent",
+                                "agent_address": "a99",
+                                "title": "Recent",
+                                "last_active_at": "2026-10-21T10:00:00.000000Z",
+                            }
+                        ]
+                    }
                 rows: list[tuple[str, JsonObject]] = [
                     ("working", {"activity_state": "working", "local_unread_count": 1}),
                     ("waiting", {"activity_state": "waiting", "has_active_run": False}),
@@ -102,7 +116,13 @@ async def test_session_picker_marks_working_waiting_and_unread_only_when_idle() 
                 ]
                 return {
                     "sessions": [
-                        {"id": name, "agent_address": "main", "title": name, **fields}
+                        {
+                            "id": name,
+                            "agent_address": "main",
+                            "title": name,
+                            "last_active_at": "2026-10-20T10:00:00.000000Z",
+                            **fields,
+                        }
                         for name, fields in rows
                     ]
                 }
@@ -117,7 +137,9 @@ async def test_session_picker_marks_working_waiting_and_unread_only_when_idle() 
         labels = {value["id"]: label for label, value in app.screen.choices}
         await pilot.press("escape")
 
+    assert next(iter(labels)) == "recent"
     assert labels == {
+        "recent": "Recent · a99",
         "working": "● working · main",
         "waiting": "○ waiting · main",
         "idle-unread": "• idle-unread · main",

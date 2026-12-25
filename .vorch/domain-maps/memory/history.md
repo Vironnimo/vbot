@@ -18,6 +18,8 @@ The per-owner Memory revision log and revert (`core/memory/_history.py`, revert 
 
 ## Pending reverts
 
+Undo targets must already exist before the preflight records outside edits. Two changes in a revision cannot undo the same occurrence twice. A conflict leaves the Memory files intact.
+
 On retry, a scope counts as complete only when an active revert records exactly that scope's selected revisions. A subset still undergoes ordinary conflict checks. Strict conflict checks apply to the full selection.
 
 Before changing a Memory file, the backend writes `memory-revert.json` beside the owner's History. It records the original writer, checked revision ids, the number of readable history rows and last id at admission, Workspace identity and the exact starting bytes and file identity for each changed scope. File paths are derived from the current owner and scope at retry. Initial publication is exclusive. The pending operation follows Agent rename or archive/restore with its owner. When witness identities change, an unfinished file write is refused and preserves outside content. A phase containing only settled file effects can still record its original History, and subsequent observation records any intervening outside edit separately.

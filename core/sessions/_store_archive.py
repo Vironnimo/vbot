@@ -64,8 +64,12 @@ _MEMBER_REVIEW_FORK = (
     "ON pm.session_key = p.session_key AND pm.entry_key = m.entry_key "
     f"WHERE {_store_values._review_fork_of('s', 'p')})"
 )
+# Agent and Project payloads name their scope even when recovery found no
+# Sessions and therefore recorded no Session scope. Keep page() in sync.
 _ENTRY_COLUMNS = (
-    "e.entry_key, e.entry_id, e.kind, e.state, e.subject_id, e.project_id, e.agent_id, "
+    "e.entry_key, e.entry_id, e.kind, e.state, e.subject_id, "
+    f"CASE WHEN e.kind = '{ARCHIVE_KIND_PROJECT}' THEN e.subject_id ELSE e.project_id END AS project_id, "
+    f"CASE WHEN e.kind = '{ARCHIVE_KIND_AGENT}' THEN e.subject_id ELSE e.agent_id END AS agent_id, "
     "e.owner_name, e.archived_at, e.retention_start, e.origin, e.cleanup_pending, e.facts_json, "
     f"CASE e.kind WHEN '{ARCHIVE_KIND_SESSION}' THEN ("
     "SELECT COALESCE(NULLIF(s.title, ''), s.auto_title) FROM archive_entry_sessions AS m "
@@ -906,12 +910,17 @@ def page(
         raise ValueError("invalid archive page limit")
     clauses: list[str] = []
     params: list[Any] = []
-    if filters.project_id is not None or filters.agent_id is not None:
-        clauses.append("e.project_id = ?")
-        params.append(filters.project_id or "")
-        if filters.agent_id is not None:
-            clauses.append("e.agent_id = ?")
-            params.append(filters.agent_id)
+    if filters.project_id is not None and filters.agent_id is not None:
+        clauses.append("e.project_id = ? AND e.agent_id = ?")
+        params.extend((filters.project_id, filters.agent_id))
+    elif filters.project_id is not None:
+        clauses.append("(e.project_id = ? OR (e.kind = ? AND e.subject_id = ?))")
+        params.extend((filters.project_id, ARCHIVE_KIND_PROJECT, filters.project_id))
+    elif filters.agent_id is not None:
+        clauses.append(
+            "((e.project_id = '' AND e.agent_id = ?) OR (e.kind = ? AND e.subject_id = ?))"
+        )
+        params.extend((filters.agent_id, ARCHIVE_KIND_AGENT, filters.agent_id))
     if filters.kind is not None:
         clauses.append("e.kind = ?")
         params.append(filters.kind)

@@ -72,6 +72,8 @@ Its `last_usage` preserves the newest public Assistant Usage before child window
 
 ## Queue and work
 
+An Accessor can bind `chat.stop_all` to the Session the user opened with `expected_generation_id`. The server holds a Session admission preparation from the generation check through Goal pause and tree stop. A mismatch leaves the replacement Session untouched. Calls without this field retain address-based behavior.
+
 `chat.queue_update` accepts an optional `reply_surface` when an accessor edits queued input. Omission preserves the original surface; an explicit client surface replaces it with the edited input. Listing or selecting a Steer does not change the captured surface.
 
 A Queue edit snapshots file mentions from the replacement text. The optional `expected_file_root` guard works as for `chat.send` (Chat submission target above). A refusal leaves the Queue item unchanged. Chat records the file read stamps against the Queue item's Session generation after the edit succeeds.

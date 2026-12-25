@@ -1044,7 +1044,7 @@ class CronService:
 
     def projection(self) -> CronProjection:
         """Detach scheduled jobs and their bound event records from the live owner."""
-        self._ensure_jobs_loaded(allow_degraded=True)
+        incomplete = self.catalog_incomplete
         jobs = tuple(
             self._clone_job(job)
             for job in self._jobs.values()
@@ -1053,7 +1053,6 @@ class CronService:
             and job.schedule_type not in {"task", "startup"}
         )
         events = []
-        incomplete = self._storage_load_error is not None
         for job in jobs:
             if job.schedule_type != "event" or job.status != "active":
                 continue
@@ -2305,7 +2304,9 @@ class CronService:
             return
         self._check_active_capacity(1, system_owned=candidate.system_owned)
 
-    def _check_active_capacity(self, additional: int, *, system_owned: bool) -> None:
+    def _check_active_capacity(
+        self, additional: int, *, system_owned: bool, event: CalendarEvent | None = None
+    ) -> None:
         active = [
             job
             for job in self._jobs.values()
@@ -2314,7 +2315,13 @@ class CronService:
         if len(active) + additional <= MAX_ACTIVE_CRON_JOBS:
             return
         now = _timing._utc_now()
-        if sum(self.can_fire(job, now=now) for job in active) + additional > MAX_ACTIVE_CRON_JOBS:
+        occupied = sum(
+            self._event_binding._event_job_can_fire(job, event, now)
+            if event is not None and job.event_id == event.id
+            else self.can_fire(job, now=now)
+            for job in active
+        )
+        if occupied + additional > MAX_ACTIVE_CRON_JOBS:
             raise CronJobValidationError(
                 f"At most {MAX_ACTIVE_CRON_JOBS} cron jobs may be active at once"
             )
