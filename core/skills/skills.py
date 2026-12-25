@@ -38,7 +38,7 @@ from core.skills.skill_validator import (
     parse_skill_front_matter,
     split_skill_document,
 )
-from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status
+from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
@@ -976,18 +976,21 @@ def scan_skill_resources(skill_dir: Path, *, unreadable: list[str] | None = None
                 if relative == SKILL_FILENAME or excluded(relative):
                     continue
                 try:
-                    status = path.lstat()
+                    status = stat_or_none(path, follow_symlinks=False)
                 except OSError:
                     if unreadable is not None:
                         unreadable.append(relative)
                     continue
-                if is_link_status(status):
+                if status is None or is_link_status(status):
                     continue
                 if stat.S_ISDIR(status.st_mode):
                     pending.append(path)
                 elif stat.S_ISREG(status.st_mode):
                     resources.append(relative)
-        except OSError:
+        except OSError as error:
+            # Package replacement can remove a subdirectory queued earlier in this scan.
+            if directory != skill_dir and isinstance(error, FileNotFoundError | NotADirectoryError):
+                continue
             if unreadable is not None:
                 unreadable.append(directory.relative_to(skill_dir).as_posix())
     order = {directory: index for index, directory in enumerate(RESOURCE_DIRECTORIES)}

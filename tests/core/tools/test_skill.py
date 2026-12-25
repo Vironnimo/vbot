@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,23 @@ def test_partial_resource_lists_keep_readable_files_and_recover_on_retry(
     empty: dict[str, object] = {**load, "file_path": "empty"}
     healthy = tool.call(load)
     empty_result = tool.call(empty)
+    old_file, old_folder = directory / "old.md", directory / "gone"
+    old_file.touch()
+    old_folder.mkdir()
+    iterdir = Path.iterdir
+
+    def during_replacement(path: Path) -> Iterator[Path]:
+        for entry in iterdir(path):
+            if entry == old_file:
+                entry.unlink()  # Listed but gone before the file check.
+            yield entry
+            if entry == old_folder:
+                entry.rmdir()  # Queued but gone before traversal.
+
+    with monkeypatch.context() as race:
+        race.setattr(Path, "iterdir", during_replacement)
+        assert tool.call(load) == healthy
+
     deny_access(directory / "references")
     recorder = ActivationRecorder()
     partial = tool.call(load, activation_hook=recorder)
