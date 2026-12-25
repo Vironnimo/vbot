@@ -190,38 +190,55 @@ describe('Queue projection', () => {
     expect(sessionState.queue).toEqual([second]);
   });
 
-  it('does not resurrect delivered steering input from an older Queue response', async () => {
-    const queued = {
-      id: 'queue-steer',
-      content: 'Correction',
-      steerable: true,
-    };
-    const { chatState, controller } = setupController({
-      operationOverrides: {
-        startChatRun: vi.fn().mockResolvedValue({ queued: true, item: queued }),
-        listQueue: vi
-          .fn()
-          .mockResolvedValueOnce({ items: [queued] })
-          .mockResolvedValue({
-            items: [queued, { id: 'queue-later', content: 'Later' }],
-          }),
-      },
-    });
-    const sessionState = ensureSessionState(chatState, 'alpha', 'session-one');
-    await controller.sendMessage(sessionState, queued.content);
-    appendRunEvent(sessionState, {
-      type: 'user_message_persisted',
-      sequence: 2,
-      payload: {
-        queue_item_id: queued.id,
-        message: { id: 'steered-user', role: 'user', content: queued.content },
-      },
-    });
-    expect(sessionState.queue).toEqual([]);
+  it.each(['run_started', 'user_message_persisted'])(
+    'does not restore a consumed item when a Queue response arrives after %s',
+    async (type) => {
+      const queued = {
+        id: 'queue-steer',
+        content: 'Correction',
+        steerable: true,
+      };
+      const { chatState, controller } = setupController({
+        operationOverrides: {
+          startChatRun: vi
+            .fn()
+            .mockResolvedValue({ queued: true, item: queued }),
+          listQueue: vi
+            .fn()
+            .mockResolvedValueOnce({ items: [queued] })
+            .mockResolvedValue({
+              items: [queued, { id: 'queue-later', content: 'Later' }],
+            }),
+        },
+      });
+      const sessionState = ensureSessionState(
+        chatState,
+        'alpha',
+        'session-one',
+      );
+      await controller.sendMessage(sessionState, queued.content);
+      const pending = controller.syncSessionQueue(sessionState);
+      appendRunEvent(sessionState, {
+        type,
+        run_id: 'run',
+        sequence: 2,
+        payload: {
+          queue_item_id: queued.id,
+          message: {
+            id: 'steered-user',
+            role: 'user',
+            content: queued.content,
+          },
+        },
+      });
+      expect(sessionState.queue).toEqual([]);
 
-    await controller.syncSessionQueue(sessionState);
-    expect(sessionState.queue.map((item) => item.id)).toEqual(['queue-later']);
-  });
+      await pending;
+      expect(sessionState.queue.map((item) => item.id)).toEqual([
+        'queue-later',
+      ]);
+    },
+  );
 
   it('loads history without losing the visible queue', async () => {
     const { chatState, controller } = setupController();

@@ -11,6 +11,8 @@ import {
   CHAT_STATUS_CANCELLED,
   CHAT_STATUS_INTERRUPTED,
   applyRunContextUsage,
+  consumedQueueItemId,
+  removeQueuedMessage,
 } from './sessionState.js';
 import { t } from '../i18n.js';
 import { qualifyAgentAddress } from '../agentAddress.js';
@@ -134,14 +136,8 @@ export function appendRunEvent(sessionState, event, snapshotReplay = false) {
       );
     }
   }
-  if (
-    ['user_message_persisted', 'run_started'].includes(normalizedEvent.type) &&
-    normalizedEvent.payload?.queue_item_id
-  ) {
-    sessionState.queue = sessionState.queue.filter(
-      (item) => item.id !== normalizedEvent.payload.queue_item_id,
-    );
-  }
+  const consumed = consumedQueueItemId(normalizedEvent);
+  if (consumed) removeQueuedMessage(sessionState, consumed);
   if (isTerminalRunEvent(normalizedEvent.type)) {
     finishRun(sessionState, normalizedEvent);
   }

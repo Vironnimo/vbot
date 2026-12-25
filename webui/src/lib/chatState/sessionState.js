@@ -656,12 +656,16 @@ function normalizeServerQueuedItem(item) {
   };
 }
 
+// An ordinary queued input leaves the Queue when its Run starts, a
+// Steer when its User message is persisted. Either can overtake a list read.
+export function consumedQueueItemId(event) {
+  if (event.type === 'run_started' || event.type === 'user_message_persisted')
+    return event.payload?.queue_item_id;
+}
+
 export function syncQueueFromServer(sessionState, serverItems) {
   const consumed = new Set(
-    (sessionState.runEvents ?? [])
-      .filter((event) => event.type === 'user_message_persisted')
-      .map((event) => event.payload?.queue_item_id)
-      .filter(Boolean),
+    (sessionState.runEvents ?? []).map(consumedQueueItemId).filter(Boolean),
   );
   const normalizedItems = Array.isArray(serverItems)
     ? serverItems
