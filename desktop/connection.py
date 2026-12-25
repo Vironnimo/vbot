@@ -235,30 +235,27 @@ class ConnectionController:
 
         return servers.add_server(host, port, label, settings_file=self._settings_file)
 
-    def is_remembered(self, host: Any, port: Any) -> bool:
-        """Whether ``host:port`` (or an ``https://`` address) is a remembered server."""
-
-        try:
-            key = servers.ServerEntry.for_address(parse_server_address(host, port)).key
-        except ValueError:
-            # Match only the exact legacy key accepted by servers.remove_server.
-            if not isinstance(host, str) or type(port) is not int:
-                return False
-            key = ("http", host, port)
-        return any(entry.key == key for entry in self.list_servers())
-
-    def remove_server(self, host: str, port: Any) -> bool:
+    def remove_server(
+        self,
+        host: str,
+        port: Any,
+        *,
+        guard: Callable[[servers.ServerEntry], AbstractContextManager[None]] | None = None,
+    ) -> bool:
         """Forget a remembered server, its sharing grants and its stored sign-in."""
 
-        if not servers.remove_server(host, port, settings_file=self._settings_file):
+        target = servers.removal_target(host, port, settings_file=self._settings_file)
+        if target is None:
             return False
-        try:
-            address = parse_server_address(host, port)
-        except ValueError:
-            # A removed legacy row never had a sign-in origin.
+        with guard(target) if guard else nullcontext():
+            if not servers.remove_server(
+                host, port, settings_file=self._settings_file, expected=target
+            ):
+                return False
+            address = target.validated_address
+            if address is not None:
+                self.forget_sign_in(address.bridge_host, address.port)
             return True
-        self.forget_sign_in(address.bridge_host, address.port)
-        return True
 
     def forget_sign_in(self, host: str, port: Any) -> bool:
         """Forget the stored sign-in of a server; reports whether one was stored.

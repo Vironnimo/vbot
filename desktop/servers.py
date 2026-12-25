@@ -49,6 +49,16 @@ class ServerEntry:
 
         return (self.scheme, self.host, self.port)
 
+    @property
+    def validated_address(self) -> ServerAddress | None:
+        """A legacy host may parse as a *different* server. Never revoke its grants."""
+        address = self.address
+        try:
+            parsed = parse_server_address(address.bridge_host, self.port)
+        except ValueError:
+            return None
+        return address if address == parsed else None
+
     def to_storage(self) -> dict[str, Any]:
         """Render the entry as a settings ``servers`` dict (scheme only for HTTPS)."""
 
@@ -136,33 +146,68 @@ def add_server(
     return entry
 
 
+def removal_target(
+    host: str, port: Any, *, settings_file: Path | None = None
+) -> ServerEntry | None:
+    """Resolve the listed row to present for removal, before the settings transaction."""
+    entries = [ServerEntry.from_storage(raw) for raw in read_servers(settings_file, strict=True)]
+    return _listed_entry(entries, host, port)
+
+
+def _listed_entry(entries: list[ServerEntry], host: str, port: Any) -> ServerEntry | None:
+    """Match exactly the host and port that listServers returned, not a connection alias."""
+    if not isinstance(host, str):
+        return None
+    # A caller omitting the port must identify a valid HTTPS entry, not a legacy HTTP host.
+    implied = None
+    if port is None:
+        try:
+            implied = parse_server_address(host, None)
+        except ValueError:
+            return None
+        port = implied.port
+    elif isinstance(port, str):
+        try:
+            port = int(port)
+        except ValueError:
+            return None
+    if type(port) is not int:
+        return None
+    matches = [
+        entry for entry in entries if entry.port == port and entry.address.bridge_host == host
+    ]
+    if len(matches) != 1 or (implied is not None and matches[0].address != implied):
+        return None
+    return matches[0]
+
+
 def remove_server(
     host: str,
     port: Any,
     *,
     settings_file: Path | None = None,
+    expected: ServerEntry | None = None,
 ) -> bool:
-    """Remove a remembered server by its address (as :func:`add_server` takes it).
+    """Remove one listed server, rechecking its identity after any user confirmation.
 
     Returns whether an entry was removed. Clear its sharing grants and a
     matching last-used reference in the same settings write.
     """
 
-    try:
-        address = parse_server_address(host, port)
-    except ValueError:
-        # A legacy entry that does not parse has no origin or native grants.
-        target_key = ("http", host, port)
-        origin = None
-    else:
-        target_key = ServerEntry.for_address(address).key
-        origin = address.origin
+    target = expected or removal_target(host, port, settings_file=settings_file)
+    if target is None:
+        return False
+    address = target.validated_address
 
     def remove(servers: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-        retained = [raw for raw in servers if ServerEntry.from_storage(raw).key != target_key]
-        return retained if len(retained) != len(servers) else None
+        entries = [ServerEntry.from_storage(raw) for raw in servers]
+        current = _listed_entry(entries, host, port)
+        if current is None or current.key != target.key:
+            return None
+        del servers[entries.index(current)]
+        return servers
 
-    return update_servers(remove, settings_file, forget_origin=origin)
+    return update_servers(remove, settings_file, forget_origin=address.origin if address else None)
 
 
 def select_server(

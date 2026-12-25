@@ -1057,7 +1057,12 @@ def test_removing_a_server_forgets_its_sign_in(rig: SignInRig) -> None:
     assert rig.controller.remove_server(CLOUD_HOST, 443) is False
     assert rig.store.get(CLOUD.origin) is not None
 
-    rig.controller.add_server(CLOUD_HOST, 443)
+    # A legacy HTTP host containing a URL is not the HTTPS server it would connect to.
+    legacy = {"host": CLOUD_HOST, "port": 9000}
+    _settings(rig.settings_file.parent, {"servers": [legacy, CLOUD_ENTRY]})
+    assert rig.controller.remove_server(CLOUD_HOST, 9000) is True
+    assert rig.store.get(CLOUD.origin) is not None
+    assert _stored(rig.settings_file)["servers"] == [CLOUD_ENTRY]
 
     assert rig.controller.remove_server(CLOUD_HOST, 443) is True
 
