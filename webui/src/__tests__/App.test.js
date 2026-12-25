@@ -1324,14 +1324,17 @@ describe('App', () => {
       .mockReturnValueOnce(first.promise);
     window.pywebview = {
       api: {
-        getDesktopCapabilities: vi.fn().mockResolvedValue({ quickChat: true }),
+        getDesktopCapabilities: vi
+          .fn()
+          .mockResolvedValue({ quickChat: true, quickChatRenameGuard: true }),
         renameQuickChatAgent,
       },
     };
     const connection = mountApp();
-    const rename = (old_agent_id, new_agent_id) =>
+    const rename = (old_agent_id, new_agent_id, sequence) =>
       connection.onEvent({
         type: 'resource_changed',
+        sequence,
         payload: { kind: 'agents', scope: { old_agent_id, new_agent_id } },
       });
     await rename('alpha', 'beta');
@@ -1345,6 +1348,17 @@ describe('App', () => {
     first.resolve(null);
     await waitForCondition(() =>
       expect(renameQuickChatAgent).toHaveBeenLastCalledWith('beta', 'gamma'),
+    );
+    await connection.onEvent({
+      type: 'connection_ready',
+      last_sequence: 9,
+      active_runs: [{ agent_id: 'gamma', session_id: 'other', run_id: 'run' }],
+    });
+    await rename('gamma', 'delta', 9);
+    await waitForCondition(() =>
+      expect(renameQuickChatAgent).toHaveBeenLastCalledWith('gamma', 'delta', [
+        'other',
+      ]),
     );
   });
 

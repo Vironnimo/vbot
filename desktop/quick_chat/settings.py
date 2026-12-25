@@ -206,22 +206,29 @@ class QuickChatSettings:
         *,
         expected_origin: str,
         authorize: Callable[[str], None],
+        retained_sessions: frozenset[str] = frozenset(),
     ) -> dict[str, Any] | None:
         """Follow an Identity Agent rename without changing the open conversation."""
         if any(not is_session_link_part(value) or "@" in value for value in (previous, current)):
             raise QuickChatSettingsError
-        if previous == current or self.status(expected_origin=expected_origin)["agent"] != previous:
+
+        def follows(profile: dict[str, Any]) -> bool:
+            return (
+                profile.get("agent") == previous and profile.get("session") not in retained_sessions
+            )
+
+        if previous == current or not follows(self.status(expected_origin=expected_origin)):
             return None
         # A native prompt can outlive a settings edit or a server switch.
         authorize(expected_origin)
         with self._lock:
             self._require_origin(expected_origin)
-            if self._profile["agent"] != previous:
+            if not follows(self._profile):
                 return None
 
             def save(section: dict[str, Any]) -> dict[str, Any]:
                 profile = section.get(expected_origin)
-                if not isinstance(profile, dict) or profile.get("agent") != previous:
+                if not isinstance(profile, dict) or not follows(profile):
                     raise QuickChatSettingsError
                 profile["agent"] = current
                 return section

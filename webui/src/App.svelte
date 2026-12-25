@@ -753,7 +753,7 @@
       appChats.renameAgent(...change);
       renameWidgetStatesAgent(...change);
       speechAudio.renameAgent(...change);
-      desktop.renameAgent(oldAgentId, newAgentId);
+      desktop.renameAgent(...change);
       // Re-key the place Chat reported along with the areas' Sessions so
       // the remapped place reads as already shown.
       selection.remapIdentityAgentId(

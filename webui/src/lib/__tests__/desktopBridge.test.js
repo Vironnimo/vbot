@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { identityAgentRename } from '../agentAddress.js';
 
 import {
   isDesktopAccessor,
@@ -12,6 +13,7 @@ import {
   listDesktopServers,
   addDesktopServer,
   removeDesktopServer,
+  renameDesktopQuickChatAgent,
   selectDesktopServer,
   disabledDesktopCapabilities,
   supportsDesktopVoice,
@@ -58,6 +60,7 @@ const DISABLED_CAPABILITIES = {
   audioDucking: false,
   dictation: false,
   quickChat: false,
+  quickChatRenameGuard: false,
   zoom: false,
   taskbarBadge: false,
   restart: false,
@@ -194,6 +197,35 @@ describe('waitForDesktopBridge', () => {
   });
 });
 
+it('checks a reused Agent’s fixed Session before renaming on an older Desktop', async () => {
+  const renameQuickChatAgent = vi.fn().mockResolvedValue(null);
+  const profile = {
+    agent: 'alpha',
+    mode: 'fixed',
+    session: 'other',
+    key: 'KeyQ',
+  };
+  desktopWindow({
+    getDesktopCapabilities: () => ({ quickChat: true }),
+    getQuickChat: () => profile,
+    renameQuickChatAgent,
+  });
+  const rename = identityAgentRename(
+    'alpha',
+    'gamma',
+    [],
+    [{ id: 'alpha', current_session_id: 'other' }, { id: 'gamma' }],
+  );
+  await renameDesktopQuickChatAgent(rename);
+  expect(renameQuickChatAgent).not.toHaveBeenCalled();
+  profile.session = 'original';
+  await renameDesktopQuickChatAgent(rename);
+  expect(renameQuickChatAgent).toHaveBeenCalledExactlyOnceWith(
+    'alpha',
+    'gamma',
+  );
+});
+
 describe('getDesktopCapabilities', () => {
   it('normalizes the capabilities and caches them per bridge', async () => {
     const reportCapabilities = vi.fn(() => ({
@@ -233,6 +265,7 @@ describe('getDesktopCapabilities', () => {
       dictation: true,
       quickChat: true,
       zoom: true,
+      quickChatRenameGuard: false,
       taskbarBadge: true,
       restart: true,
       computerSharing: true,

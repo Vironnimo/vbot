@@ -239,6 +239,7 @@ class DesktopBridge:
             "liveHotkey": self._live_hotkey is not None and self._live_hotkey.supported,
             "dictation": self._dictation is not None and self._dictation.supported,
             "quickChat": self._quick_chat is not None and self._quick_chat.supported,
+            "quickChatRenameGuard": True,
             "zoom": self._zoom is not None and self._zoom.supported,
             "taskbarBadge": self._taskbar_badge is not None and self._taskbar_badge.supported,
             "secureOrigins": [origin] if origin in self._secure_origins else [],
@@ -500,13 +501,19 @@ class DesktopBridge:
         return settings.update(changes, expected_origin=origin)
 
     def renameQuickChatAgent(  # noqa: N802
-        self, previous: str, current: str
+        self, previous: str, current: str, retained_sessions: list[str] | None = None
     ) -> dict[str, Any] | None:
         """Follow a rename only when the affected Agent is this server's Quick Chat target."""
         settings, origin = self._quick_chat_profile()
+        if retained_sessions is not None and (
+            not isinstance(retained_sessions, list)
+            or not all(isinstance(item, str) and item for item in retained_sessions)
+        ):
+            raise BridgeError("quick_chat_config_invalid")
         return settings.rename_agent(
             previous,
             current,
+            retained_sessions=frozenset(retained_sessions or ()),
             expected_origin=origin,
             authorize=self._permissions.configure_quick_chat,
         )

@@ -407,6 +407,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
         "liveHotkey": available,
         "dictation": available,
         "quickChat": available,
+        "quickChatRenameGuard": True,
         "zoom": available,
         "taskbarBadge": available,
         "secureOrigins": ["http://pi.lan:9000"],
@@ -930,16 +931,23 @@ def test_quick_chat_rename_confirms_only_the_affected_agent_and_keeps_fixed_sess
     def confirm(_title: str, _message: str) -> bool:
         nonlocal prompts
         prompts += 1
+        if prompts == 2:
+            settings.update({"session": "other"}, expected_origin=remote)
         return prompts > 1
 
     bridge, _ = _bridge(permissions=_page_permissions(lambda: remote, confirm), quick_chat=settings)
     assert bridge.renameQuickChatAgent("unrelated", "new") is None
+    assert bridge.renameQuickChatAgent("alex", "sam", ["home"]) is None
+    assert prompts == 0
     with pytest.raises(BridgeError, match="^declined$"):
         bridge.renameQuickChatAgent("alex", "sam")
     assert bridge.getQuickChat() == baseline
+    assert bridge.renameQuickChatAgent("alex", "sam", ["other"]) is None
+    assert bridge.getQuickChat() == {**baseline, "session": "other"}
+    settings.update({"session": "home"}, expected_origin=remote)
     assert bridge.renameQuickChatAgent("alex", "sam") == {**baseline, "agent": "sam"}
     assert bridge.renameQuickChatAgent("alex", "sam") is None
-    assert prompts == 2
+    assert prompts == 3
     settings.set_server_url(OWN_SERVER)
     settings.set_server_url(remote)
     assert bridge.getQuickChat() == {**baseline, "agent": "sam"}

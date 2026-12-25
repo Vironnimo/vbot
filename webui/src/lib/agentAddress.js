@@ -114,5 +114,16 @@ export function identityAgentRename(
     Object.fromEntries(
       Object.entries(entries).map(([id, entry]) => [key(id), entry]),
     );
-  return { fromAgent, toAgent, moves, movesSelection, hasBoth, key, keys };
+  return {
+    fromAgent,
+    toAgent,
+    moves,
+    movesSelection,
+    hasBoth,
+    key,
+    keys,
+    get retainedSessions() {
+      return [...retained];
+    },
+  };
 }
