@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import sys
-from collections.abc import Callable
-from copy import deepcopy
 from pathlib import Path
 
 import httpx
@@ -31,14 +28,16 @@ def _outside_foreign_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_sign_ins(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolated_sign_ins(_test_environment: pytest.MonkeyPatch) -> None:
     """Keep the CLI's Device sign-ins in the test's own home, never the user's file.
 
     On Windows the real file follows ``LOCALAPPDATA``, which the shared home
     isolation leaves alone.
     """
 
-    monkeypatch.setattr(sign_ins, "default_path", lambda: Path.home() / "vbot" / "sign-ins.json")
+    _test_environment.setattr(
+        sign_ins, "default_path", lambda: Path.home() / "vbot" / "sign-ins.json"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -74,31 +73,19 @@ def rpc(monkeypatch: pytest.MonkeyPatch) -> FakeRpc:
     return fake
 
 
+@pytest.fixture(autouse=True)
+def _cli_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Keep argparse diagnostics in English. Even C.UTF-8 makes gettext
+    # search the filesystem for a translation on every parser construction.
+    monkeypatch.setenv("LANGUAGE", "C")
+
+
 @pytest.fixture
-def cli_parser(
-    monkeypatch: pytest.MonkeyPatch,
-    _cli_parser_template: Callable[[], argparse.ArgumentParser],
-) -> argparse.ArgumentParser:
-    """Reuse a parser for comparisons of valid commands within one test."""
-    tree = deepcopy(_cli_parser_template())
+def cli_parser(monkeypatch: pytest.MonkeyPatch) -> argparse.ArgumentParser:
+    """Reuse a fresh grammar for comparisons of valid commands within one test."""
+    tree = parser.build_parser()
     monkeypatch.setattr(parser, "_build_parser", lambda area: tree)
     return tree
-
-
-@pytest.fixture(scope="session")
-def _cli_parser_template() -> Callable[[], argparse.ArgumentParser]:
-    build_parser = parser.build_parser
-    # Keep one pristine grammar per help color mode. Callers parse with a copy
-    # so error diagnostics and mutable defaults stay local to the command.
-    templates: dict[bool, argparse.ArgumentParser] = {}
-
-    def template() -> argparse.ArgumentParser:
-        colored = sys.stdout is not None and parser.color_enabled(sys.stdout)
-        if colored not in templates:
-            templates[colored] = build_parser()
-        return templates[colored]
-
-    return template
 
 
 @pytest.fixture

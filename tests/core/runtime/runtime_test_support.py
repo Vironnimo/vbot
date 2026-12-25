@@ -5,15 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from inspect import isawaitable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from core.chat import CommandExecutionContext, ReplySurface
 from core.permissions import PermissionBoundary
 from core.runtime.runtime import Runtime
+from core.skills.skills import SkillRegistry
 from core.tools import ToolContext
+from core.utils.config import Config
 
 CAPABILITY_EXT_SOURCE = (
     "from core.tools import tool_success\n"
@@ -89,6 +93,19 @@ def dispatch_workflow_command(runtime: Runtime) -> str:
     )
     assert outcome.feedback is not None
     return outcome.feedback.text
+
+
+@pytest.fixture(name="runtime")
+def skill_runtime(initialized_runtime_config: Config) -> Iterator[Runtime]:
+    """Skill resolution needs no Extensions or producers."""
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
+    runtime.start()
+    yield runtime
+    runtime.stop()
+
+
+def skill_names(registry: SkillRegistry) -> set[str]:
+    return {skill.name for skill in registry.list_all()}
 
 
 def write_skill(skill_root: Path, name: str, description: str) -> Path:

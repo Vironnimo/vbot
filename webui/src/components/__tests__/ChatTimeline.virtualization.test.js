@@ -593,7 +593,8 @@ describe('ChatTimeline virtualization', () => {
         ),
         onLoadOlder,
       });
-      await scrollInSteps(-400, () => layout.scrollTop() === 0);
+      layout.scrollTo(0);
+      await layout.settle();
       layout.scrollTo(top);
       await layout.settle();
       const anchorId = layout.firstVisibleRowId();
@@ -662,7 +663,8 @@ describe('ChatTimeline virtualization', () => {
         ...historyTurns(20),
       ]),
     });
-    await scrollInSteps(-900, () => layout.scrollTop() === 0);
+    layout.scrollTo(0);
+    await layout.settle();
     const toolRow = () =>
       mountedRow('history-run-assistant-glob')?.querySelector(
         '.run-tool-event',
@@ -671,12 +673,11 @@ describe('ChatTimeline virtualization', () => {
     toolRow().dispatchEvent(new Event('toggle'));
     flushSync();
 
-    await scrollInSteps(
-      900,
-      () => layout.scrollTop() === layout.maxScrollTop(),
-    );
+    layout.scrollTo(layout.maxScrollTop());
+    await layout.settle();
     expect(toolRow()).toBeUndefined();
-    await scrollInSteps(-900, () => layout.scrollTop() === 0);
+    layout.scrollTo(0);
+    await layout.settle();
 
     expect(toolRow().open).toBe(true);
   });
@@ -751,10 +752,6 @@ describe('ChatTimeline virtualization', () => {
       vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     }
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     function control(row, key) {
       return row.querySelector(`[aria-label="${t(key)}"]`);
     }
@@ -812,15 +809,14 @@ describe('ChatTimeline virtualization', () => {
         await mountWithLayout({
           sessionState: sessionWithHistory('session-held', editableHistory()),
         });
-        await scrollInSteps(-900, () => layout.scrollTop() === 0);
+        layout.scrollTo(0);
+        await layout.settle();
         const row = mountedRow(rowId);
         const end = begin(row);
         flushSync();
 
-        await scrollInSteps(
-          900,
-          () => layout.scrollTop() === layout.maxScrollTop(),
-        );
+        layout.scrollTo(layout.maxScrollTop());
+        await layout.settle();
         expect(mountedRow(rowId)).toBe(row);
         expect(mountedRow('user-0')).toBeNull();
 

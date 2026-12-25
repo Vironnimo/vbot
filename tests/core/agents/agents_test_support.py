@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from core.agents import Agent, AgentStore
-from core.database import write_bootstrap_marker
+from tests.session_store_support import prepare_session_store
 
 # The agent domain seeds only SOUL.md; USER.md/MEMORY.md are the memory system's and
 # are created lazily on first write, never by workspace seeding.
@@ -26,8 +26,7 @@ def template_dir(tmp_path: Path) -> Path:
 @pytest.fixture
 def store(tmp_path: Path, template_dir: Path) -> AgentStore:
     data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    write_bootstrap_marker(data_dir)
+    prepare_session_store(data_dir)
     return AgentStore(data_dir, template_dir=template_dir)
 
 

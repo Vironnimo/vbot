@@ -19,11 +19,7 @@ from core.sessions import ChatSessionManager, _search_postings, _store_fts
 from core.sessions._store_schema import session_database_spec
 from core.sessions.errors import SessionStoreCorruptError
 
-
-@pytest.fixture(autouse=True)
-def deterministic_projection(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Each test chooses the exact point a background commit would settle.
-    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda self: None)
+pytestmark = pytest.mark.usefixtures("controlled_index")
 
 
 def _search(manager: ChatSessionManager, text: str):

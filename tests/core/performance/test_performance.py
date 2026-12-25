@@ -571,37 +571,41 @@ async def test_heap_census_counts_types_by_generation_and_reports_growth(
     service = _service(tmp_path)
     monkeypatch.setattr(CensusProbe, "__module__", "census_probe.sample.fixture")
     probe = f"{CensusProbe.__module__}.CensusProbe"
-    list_objects = gc.get_objects
+    generations: list[list[Any]] = [[CensusProbe()], [], [CensusProbe(), []]]
 
-    def list_while_other_threads_allocate(generation: int | None = None) -> list[Any]:
-        objects = list_objects(generation)
-        # Another thread's allocations start a collection whenever automatic
-        # collection is enabled; it moves young objects to an older generation.
-        if gc.isenabled():
-            gc.collect(0)
-        return objects
+    def list_generation(generation: int) -> list[Any]:
+        # A collection between listings could move a probe into a generation
+        # still to be counted. Observe the pause on every listing directly.
+        assert not gc.isenabled()
+        return generations[generation].copy()
 
-    monkeypatch.setattr(gc, "get_objects", list_while_other_threads_allocate)
+    enabled = gc.isenabled()
+    monkeypatch.setattr(gc, "get_objects", list_generation)
+    monkeypatch.setattr("core.performance._heap._COUNT_SLICE", 2)
     try:
-        kept = [CensusProbe() for _ in range(30_000)]
         first = await service.heap_census(top=100)
-        kept.extend(CensusProbe() for _ in range(30_000))
+        assert gc.isenabled() == enabled
+        generations[0].extend([CensusProbe(), CensusProbe()])
         second = await service.heap_census(top=100)
+        assert gc.isenabled() == enabled
         with pytest.raises(ValueError, match="top"):
             await service.heap_census(top=0)
     finally:
+        if enabled:
+            gc.enable()
+        else:
+            gc.disable()
         await service.aclose()
 
     assert first["previous_taken_at"] is None and first["growth"] == []
     assert all(row["change"] is None for row in first["types"] + first["modules"])
     assert second["previous_taken_at"] == first["taken_at"]
-    assert len(second["generations"]) == 3
-    assert second["tracked"] == sum(entry["objects"] for entry in second["generations"])
+    assert [entry["objects"] for entry in second["generations"]] == [3, 0, 2]
+    assert second["tracked"] == 5
     assert {"objects", "collections", "collected", "uncollectable"} <= set(second["generations"][0])
     grown = {row["name"]: row for row in second["growth"]}
     # Each tracked object is counted exactly once.
-    assert grown[probe]["count"] == 60_000 and grown[probe]["change"] == 30_000
+    assert grown[probe] == {"name": probe, "count": 4, "change": 2}
     # Modules group types by their first two package segments.
     modules = {row["name"]: row for row in second["modules"]}
-    assert modules["census_probe.sample"]["change"] == 30_000
-    assert len(kept) == 60_000
+    assert modules["census_probe.sample"]["change"] == 2

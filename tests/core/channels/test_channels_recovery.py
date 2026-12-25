@@ -32,7 +32,7 @@ from tests.core.channels.channels_test_support import (
     wait_until,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 
 class CrashingAdapter(ChannelAdapter):
@@ -88,7 +88,6 @@ def _record_restart_delays(service: ChannelService, monkeypatch: pytest.MonkeyPa
     return delays
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("deferred", [False, True], ids=["startup", "extension-startup"])
 @pytest.mark.parametrize("failure", [RuntimeError, ImportError, SystemExit, asyncio.CancelledError])
 async def test_platform_factory_failure_is_supervised_without_blocking_other_channels(
@@ -135,7 +134,6 @@ async def test_platform_factory_failure_is_supervised_without_blocking_other_cha
         await service.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome", ["returned", "cancelled", "exit", "account", "deferred-account"]
 )
@@ -192,7 +190,6 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failures", "expected_delays", "failed_while_retrying", "warnings"),
     [
@@ -288,7 +285,6 @@ async def test_a_crashing_adapter_restarts_with_capped_backoff_until_it_recovers
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("uptime_seconds", "delay_after_the_run"),
     [(300.0, 1.0), (299.0, 30.0)],
@@ -339,7 +335,6 @@ async def test_a_crash_after_a_healthy_run_starts_a_fresh_backoff_cycle(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_channel_service_ignores_stale_adapter_task_done_callback(
     tmp_path: Path,
 ) -> None:
@@ -365,7 +360,6 @@ async def test_channel_service_ignores_stale_adapter_task_done_callback(
     service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["create", "update", "enable"])
 async def test_a_failed_adapter_start_rolls_back_the_enabling_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -403,7 +397,6 @@ async def test_a_failed_adapter_start_rolls_back_the_enabling_change(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("rollback_start_fails", [False, True])
 async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter(
     tmp_path: Path,
@@ -457,7 +450,6 @@ async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_a_failed_channel_removal_resumes_the_saved_adapter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -486,7 +478,6 @@ async def test_a_failed_channel_removal_resumes_the_saved_adapter(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["update", "restart"])
 @pytest.mark.parametrize("ending", ["resume", "channel-stop", "service-stop"])
 async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
@@ -562,7 +553,6 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_service_close_waits_for_a_cancelled_restarts_config_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -610,7 +600,6 @@ async def test_service_close_waits_for_a_cancelled_restarts_config_read(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("fail_initial_construction", [False, True])
 async def test_construction_failure_does_not_end_automatic_recovery(
     tmp_path: Path,
@@ -657,7 +646,6 @@ async def test_construction_failure_does_not_end_automatic_recovery(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_automatic_recovery_refreshes_a_config_after_a_failed_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -689,7 +677,6 @@ async def test_automatic_recovery_refreshes_a_config_after_a_failed_read(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_queued_construction_failure_recovers_after_old_adapter_stops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -724,7 +711,6 @@ async def test_queued_construction_failure_recovers_after_old_adapter_stops(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["disable", "service-stop"])
 async def test_ending_a_channel_ends_its_construction_failure_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str

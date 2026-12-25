@@ -57,6 +57,7 @@ from tests.core.tools.shell_test_support import (
 from tests.core.tools.shell_test_support import (
     shell_fixture as shell_fixture,
 )
+from tests.core.tools.terminal_manager_helpers import eventually
 from tests.core.tools.tools_test_support import dispatch_as_executor
 
 
@@ -215,9 +216,10 @@ async def test_detached_program_outlives_the_manager_without_a_completion(tmp_pa
     directory = tmp_path / "app"
     directory.mkdir()
     (directory / "app.py").write_text(
-        "import os, time, pathlib\n"
+        "import os, time\n"
         "assert 'VBOT_UPDATE_HANDOFF' not in os.environ\n"
-        "pathlib.Path(os.environ['MARKER']).write_text(str(os.getpid()))\n"
+        "with open('starting', 'w', encoding='ascii') as marker: marker.write(str(os.getpid()))\n"
+        "os.replace('starting', os.environ['MARKER'])\n"
         "time.sleep(15)\n",  # Bounded even when the test fails before cleanup.
         encoding="utf-8",
     )
@@ -233,7 +235,11 @@ async def test_detached_program_outlives_the_manager_without_a_completion(tmp_pa
                 }
             )
         )
-        pid = int((directory / "started").read_text(encoding="utf-8"))
+        # The shell confirms the launch before the program necessarily runs.
+        # Wait for the child to publish the complete PID, even under load.
+        marker = directory / "started"
+        await eventually(marker.exists, attempts=1000)
+        pid = int(marker.read_text(encoding="ascii"))
         process = psutil.Process(pid)
         parent = process.parent() if sys.platform == "win32" else None
         try:
@@ -419,27 +425,26 @@ async def test_powershell_prompts_fail_at_once(tmp_path: Path) -> None:
     ):
         result = await run_real(tmp_path, command)
 
-        assert (result["status"], result["exit_code"]) == ("exited", code)
+        assert result["status"] == "exited", (command, result)
+        assert result["exit_code"] == code, command
         # The hint names the parameter form instead of the prompt.
         assert "pass the value as a parameter" in result["hint"]
 
 
 @real_shell_only
 @pytest.mark.usefixtures("share_compiled_host_cache")
-@pytest.mark.parametrize("terminal", [True, False])
 @pytest.mark.asyncio
 async def test_a_command_that_asks_for_input_fails_with_the_non_interactive_hint(
-    tmp_path: Path, terminal: bool
+    tmp_path: Path,
 ) -> None:
     """User requirement: a program that asks for input fails at once, with the way out."""
-    tools = ("terminal",) if terminal else ()
-    result = await run_real(tmp_path, _program("-c \"input('Name: ')\""), tools=tools)
+    result = await run_real(tmp_path, _program("-c \"input('Name: ')\""), tools=("terminal",))
 
     assert result["status"] == "exited" and result["exit_code"] != 0
     assert "EOFError" in result["output"]
     assert result["hint"].startswith("The program asked for input, and commands get none.")
-    # terminal is named only when the Agent can call it.
-    assert ("terminal" in result["hint"]) is terminal
+    # test_shell_hints covers both variants of Tool availability.
+    assert "terminal" in result["hint"]
 
 
 @pytest.mark.asyncio

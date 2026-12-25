@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 
 from core.permissions import CommandChecker, PermissionBoundary
@@ -24,7 +25,9 @@ KNOWN_CREDENTIALS = frozenset({"OPENAI_API_KEY"})
 
 
 @pytest_asyncio.fixture
-async def manager(tmp_path: Path) -> AsyncIterator[tuple[TerminalManager, AdapterFactory]]:
+async def manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[TerminalManager, AdapterFactory]]:
     factory = AdapterFactory()
     manager = TerminalManager(
         adapter_factory=factory,
@@ -36,10 +39,19 @@ async def manager(tmp_path: Path) -> AsyncIterator[tuple[TerminalManager, Adapte
         sweep_interval_seconds=3600,
         activity_quiet_seconds=0.03,
         idle_seconds=0.06,
-        # A fake program that prints nothing ends start's wait for its first screen.
         start_wait_seconds=TEST_START_WAIT_SECONDS,
         credential_names=lambda: KNOWN_CREDENTIALS,
     )
+    # A silent fake emits nothing until the test gets the terminal id. Its
+    # startup wait can only expire. The clocked startup tests exercise that
+    # deadline, and fakes with initial output still wait for the real reader.
+    wait_for_startup = manager.wait_for_startup
+
+    async def wait_for_output(terminal_id: str) -> None:
+        if factory.initial_output is not None:
+            await wait_for_startup(terminal_id)
+
+    monkeypatch.setattr(manager, "wait_for_startup", wait_for_output)
     manager.start()
     try:
         yield manager, factory

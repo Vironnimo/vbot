@@ -36,7 +36,7 @@ from tests.core.channels.channels_test_support import (
 )
 from tests.core.channels.engine_test_support import make_conversation
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _CHANNEL = "tg-assistant"
 _BOT = 7001
@@ -136,7 +136,6 @@ async def _assert_reset(service: ChannelService) -> None:
     assert service._state.role_for(_CHANNEL, "-100", "51") == "member"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["platform", "agent"])
 async def test_a_platform_change_resets_channel_state_after_the_old_adapter_stopped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -199,7 +198,6 @@ async def test_a_platform_change_resets_channel_state_after_the_old_adapter_stop
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["platform", "agent", "cancelled-agent", "rename"])
 async def test_a_disabled_channel_changes_its_binding_without_an_adapter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -282,7 +280,6 @@ async def test_a_disabled_channel_changes_its_binding_without_an_adapter(
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change",
     [
@@ -306,7 +303,7 @@ async def test_returning_agent_resumes_only_its_original_conversation(
 ) -> None:
     config = make_config(enabled=False, allowed_chat_ids=["-100", "-200"])
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     agents = {"assistant", "other", "renamed"}
     service = make_service(tmp_path, known_agent_ids=agents, chat_sessions=sessions)
     chat = make_conversation(chat_id=-100, kind="group")
@@ -407,7 +404,6 @@ async def test_returning_agent_resumes_only_its_original_conversation(
         sessions.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["per_conversation", "per_peer", "per_account_channel_peer"])
 async def test_long_implicit_anchors_stay_with_their_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str
@@ -420,7 +416,7 @@ async def test_long_implicit_anchors_stay_with_their_agent(
         dm_scope=scope,
     )
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     service = make_service(tmp_path, known_agent_ids={"assistant", "other"}, chat_sessions=sessions)
     chat = replace(
         make_conversation(chat_id=-10000000000, kind="group")
@@ -448,7 +444,6 @@ async def test_long_implicit_anchors_stay_with_their_agent(
         sessions.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change", ["account", "agent-and-platform", "missing-agent", "offline-agent", "recreate"]
 )
@@ -463,7 +458,7 @@ async def test_switch_does_not_restore_another_owners_choice(
         monkeypatch.setenv(config.token_env_var, "first")
     storage = ChannelStorage(tmp_path)
     storage.save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     agents = {"assistant", "other"}
     service = make_service(tmp_path, known_agent_ids=agents, chat_sessions=sessions)
     try:
@@ -534,13 +529,12 @@ async def test_switch_does_not_restore_another_owners_choice(
         sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_upgrade_pins_existing_selections_before_the_first_message(
     tmp_path: Path,
 ) -> None:
     config = make_config(enabled=False)
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     # Before generation tracking, anchors had only Session metadata and
     # explicit navigation stored just a Session id, including a pending /new.
     anchor = "ch-tg-assistant-12345"
@@ -578,14 +572,13 @@ async def test_upgrade_pins_existing_selections_before_the_first_message(
         sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_interrupted_work_stays_with_its_channel_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = replace(make_config(enabled=False), platform="slack", app_token_env_var="SLACK_APP")
     monkeypatch.setenv(config.token_env_var, "first")
     ChannelStorage(tmp_path).save(config)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     service = make_service(tmp_path, chat_sessions=sessions)
     try:
         chat = replace(make_conversation(kind="group"), platform="slack")
@@ -620,7 +613,6 @@ async def test_interrupted_work_stays_with_its_channel_account(
         sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_agent_rename_preserves_routes_when_adapter_credentials_are_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -647,7 +639,6 @@ async def test_agent_rename_preserves_routes_when_adapter_credentials_are_unavai
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_token_and_bot_changes_keep_channel_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -686,7 +677,6 @@ async def test_token_and_bot_changes_keep_channel_state(
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_a_failed_platform_change_binds_the_state_back_to_the_previous_platform(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -730,7 +720,6 @@ async def test_a_failed_platform_change_binds_the_state_back_to_the_previous_pla
         service.close()
 
 
-@pytest.mark.asyncio
 async def test_startup_resets_state_recorded_for_another_platform(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

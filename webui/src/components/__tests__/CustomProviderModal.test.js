@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { waitForCondition } from './render.support.js';
 
 import { ApiClientError } from '../../lib/api/transport.js';
 import { init } from '../../lib/i18n.js';
@@ -276,16 +277,4 @@ function button(text) {
   return [...document.querySelectorAll('button')].find(
     (element) => element.textContent.trim() === text,
   );
-}
-
-async function waitForCondition(check, attempts = 20) {
-  for (let index = 0; index < attempts; index += 1) {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-    if (check()) {
-      return;
-    }
-  }
-  throw new Error('Timed out waiting for condition.');
 }

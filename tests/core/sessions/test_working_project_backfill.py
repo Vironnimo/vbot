@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import shutil
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -34,18 +33,15 @@ def _rerun_migration(data_dir: Path) -> dict[str, str | None]:
     """Run the migration again on the next open; return each Session's stored Project."""
     with sqlite3.connect(data_dir / "sessions.db") as connection:
         connection.execute("DELETE FROM kernel_migrations WHERE name = ?", (_MIGRATION,))
-    ChatSessionManager(data_dir).close()
+    ChatSessionManager(data_dir, maintain_search=False).close()
     with sqlite3.connect(data_dir / "sessions.db") as connection:
         rows = connection.execute("SELECT session_id, working_project_id FROM sessions")
         return dict(rows.fetchall())
 
 
 def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
-    tmp_path: Path, current_session_store_template: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, manager: ChatSessionManager, caplog: pytest.LogCaptureFixture
 ) -> None:
-    for name in ("data-store.json", "sessions.db"):
-        shutil.copy2(current_session_store_template / name, tmp_path)
-    manager = ChatSessionManager(tmp_path)
     for agent_id, session_id in (
         ("coder", "coder-live"),
         ("coder", "coder-archived"),
@@ -182,14 +178,11 @@ def test_sessions_of_rooted_agents_keep_working_in_their_root_project(
 )
 def test_working_project_migration_retries_after_a_configuration_read_failure(
     tmp_path: Path,
-    current_session_store_template: Path,
+    manager: ChatSessionManager,
     deny_access: Callable[[Path], None],
     monkeypatch: pytest.MonkeyPatch,
     unavailable: str | bytes,
 ) -> None:
-    for name in ("data-store.json", "sessions.db"):
-        shutil.copy2(current_session_store_template / name, tmp_path)
-    manager = ChatSessionManager(tmp_path, maintain_search=False)
     address = manager.create("coder", session_id="existing", working_project_id=None).address
     # The control sorts first so a later Project read failure must roll its update back.
     control = manager.create("alice", session_id="other", working_project_id=None).address

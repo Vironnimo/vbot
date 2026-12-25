@@ -14,6 +14,7 @@ import {
   setInputValue,
   flushSync,
   waitForCondition,
+  settle,
   setupChatViewTestSuite,
   testChatStateRefs,
 } from './ChatView.support.js';
@@ -945,14 +946,6 @@ describe('ChatWorkspace', () => {
         .find((element) => element.textContent.trim() === 'Delete')
         .click();
       flushSync();
-    }
-
-    // Lets any (unwanted) History load triggered by the last action start.
-    async function settle(ticks = 10) {
-      for (let tick = 0; tick < ticks; tick += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        flushSync();
-      }
     }
 
     const deletedHistoryReads = () =>

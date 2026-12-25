@@ -30,7 +30,7 @@ from .telegram_test_support import (
     make_callback_update,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _ALREADY_HANDLED = "This action was already handled."
 _UNAVAILABLE = "This action is no longer available."
@@ -53,7 +53,6 @@ class _RecordingDispatcher:
 # --- Outbound buttons -----------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("entry", ["send", "reply", "unreferenced_reply"])
 async def test_buttons_ride_on_the_last_chunk_of_a_split_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
@@ -91,7 +90,6 @@ async def test_buttons_ride_on_the_last_chunk_of_a_split_message(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_buttons_cannot_be_combined_with_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -115,7 +113,6 @@ async def test_buttons_cannot_be_combined_with_files(
 # --- Checklist and extension taps -----------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -286,7 +283,6 @@ async def test_a_checklist_tap_flips_only_that_item_without_a_run_or_extension(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("hold", ["request", "response", "removal"])
 async def test_replacing_a_checklist_waits_for_an_inflight_tap_on_that_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: str
@@ -342,7 +338,6 @@ async def test_replacing_a_checklist_waits_for_an_inflight_tap_on_that_message(
         await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_dispatcher_answer_and_edit_reach_the_tapped_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -394,7 +389,6 @@ async def test_a_dispatcher_answer_and_edit_reach_the_tapped_message(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("chat_id", "data"),
     [(99999, "poll:yes"), (12345, "")],
@@ -423,7 +417,6 @@ async def test_an_undeliverable_tap_is_acknowledged_silently(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "dispatcher", [_RecordingDispatcher(answer=False), None], ids=["unanswered", "no-dispatcher"]
 )
@@ -460,7 +453,6 @@ def _save_binding(tmp_path: Path, binding_id: str, *, consumed: bool) -> None:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("chat_id", "data", "access_registry", "answer", "keyboard_closed", "runs"),
     [

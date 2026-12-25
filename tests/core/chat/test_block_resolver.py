@@ -33,8 +33,6 @@ from tests.core.chat.block_resolver_test_support import (
     resolve,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
-
 
 def _png_bytes() -> bytes:
     stream = io.BytesIO()

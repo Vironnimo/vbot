@@ -41,7 +41,7 @@ from tests.core.channels.channels_test_support import (
     wait_until,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = pytest.mark.usefixtures("channel_data_directory")
 
 
 class DeniedAwareAdapter(BlockingAdapter):

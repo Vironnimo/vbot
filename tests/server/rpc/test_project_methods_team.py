@@ -309,9 +309,11 @@ _OVERRIDE = {"project_id": "vbot", "agent_id": "builder"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "params", "code", "named"),
-    [
+async def test_a_refused_override_request_stores_nothing(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    state = await _vbot_state(tmp_path)
+    cases: list[tuple[str, JsonObject, str, str]] = [
         (
             "project.set_override",
             {"project_id": "vbot", "agent_id": "typo", "field": "temperature", "value": 0.4},
@@ -373,15 +375,11 @@ _OVERRIDE = {"project_id": "vbot", "agent_id": "builder"}
             "project_not_found",
             "",
         ),
-    ],
-)
-async def test_a_refused_override_request_stores_nothing(
-    tmp_path: Path, method: str, params: JsonObject, code: str, named: str
-) -> None:
-    state = await _vbot_state(tmp_path)
-
-    error = await rpc_error(state, method, **params)
-
-    assert error["code"] == code
-    assert named in error["message"]
-    assert state.runtime.projects.get("vbot").overrides == {}
+    ]
+    for method, params, code, named in cases:
+        with subtests.test(method=method, params=params):
+            error = await rpc_error(state, method, **params)
+            assert error["code"] == code
+            if named:
+                assert named in error["message"]
+            assert state.runtime.projects.get("vbot").overrides == {}

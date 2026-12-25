@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, create_autospec
+from unittest.mock import AsyncMock
 
 import pytest
 import telegram
@@ -21,11 +21,14 @@ from core.channels.adapter import FileData
 from core.channels.config import ChannelConfigError, ChannelError
 from core.extensions import InteractionButton
 
+from .telegram_test_support import TelegramBotStub
 
-@pytest.mark.asyncio
+pytestmark = pytest.mark.asyncio
+
+
 @pytest.mark.parametrize("timeout", [False, True])
 async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     bot.send_message.return_value = SimpleNamespace(
         message_id=214, is_topic_message=True, message_thread_id=42
     )
@@ -98,7 +101,6 @@ async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) 
     assert isinstance(video, telegram.InputMediaVideo) and video.caption is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("operation", "field", "method", "limit"),
     [
@@ -111,8 +113,9 @@ async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) 
 async def test_html_limits_apply_to_parsed_text(
     operation: TelegramActionName, field: str, method: str, limit: int
 ) -> None:
-    call = AsyncMock(return_value=SimpleNamespace(message_id=10))
-    bot = SimpleNamespace(**{method: call})
+    bot = TelegramBotStub()
+    call = getattr(bot, method)
+    call.return_value = SimpleNamespace(message_id=10)
     transport = TelegramTransport("telegram", lambda: bot, None)
     files = (
         (FileData("x", "application/pdf", b"x"),)
@@ -145,9 +148,8 @@ async def test_html_limits_apply_to_parsed_text(
     assert call.await_args.kwargs[field] == "<unknown>" + value
 
 
-@pytest.mark.asyncio
 async def test_explicit_reply_refusal_does_not_resend_without_the_reply() -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     bot.send_message.side_effect = BadRequest("Message to be replied not found")
     transport = TelegramTransport("telegram", lambda: bot, None)
 
@@ -163,7 +165,6 @@ async def test_explicit_reply_refusal_does_not_resend_without_the_reply() -> Non
     assert not raised.value.possibly_delivered
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("filename", "mime", "media_type", "method_name", "field"),
     [
@@ -176,7 +177,7 @@ async def test_explicit_reply_refusal_does_not_resend_without_the_reply() -> Non
 async def test_single_upload_uses_the_requested_media_delivery(
     filename: str, mime: str, media_type: TelegramMediaType | None, method_name: str, field: str
 ) -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     method = getattr(bot, method_name)
     method.return_value = SimpleNamespace(message_id=55)
     transport = TelegramTransport("telegram", lambda: bot, None)
@@ -198,7 +199,6 @@ async def test_single_upload_uses_the_requested_media_delivery(
     assert (receipt.message_ids, receipt.topic_id) == ((55,), None)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("options", "correct"),
     [((), (2, 0)), (("Yes", "No"), ()), (("Yes", "No", "Sometimes"), (2, 0))],
@@ -207,7 +207,7 @@ async def test_poll_validates_before_dispatch_and_uses_quiz_answer_indices(
     options: tuple[str, ...],
     correct: tuple[int, ...],
 ) -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     bot.send_poll.return_value = SimpleNamespace(message_id=71)
     transport = TelegramTransport("telegram", lambda: bot, None)
     action = TelegramAction(
@@ -239,7 +239,6 @@ async def test_poll_validates_before_dispatch_and_uses_quiz_answer_indices(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("action", "method_name", "topic_id", "wire_parameters"),
     [
@@ -251,7 +250,7 @@ async def test_poll_validates_before_dispatch_and_uses_quiz_answer_indices(
 async def test_topic_mutations_target_only_the_requested_topic(
     action: TelegramActionName, method_name: str, topic_id: int, wire_parameters: dict[str, object]
 ) -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     method = getattr(bot, method_name)
     method.return_value = True
     transport = TelegramTransport("telegram", lambda: bot, None)
@@ -267,9 +266,8 @@ async def test_topic_mutations_target_only_the_requested_topic(
     assert receipt.topic_id == topic_id
 
 
-@pytest.mark.asyncio
 async def test_create_topic_reports_telegram_assigned_topic_id() -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     bot.create_forum_topic.return_value = telegram.ForumTopic(91, "Work", 0)
     transport = TelegramTransport("telegram", lambda: bot, None)
 
@@ -281,9 +279,8 @@ async def test_create_topic_reports_telegram_assigned_topic_id() -> None:
     assert receipt.topic_id == 91
 
 
-@pytest.mark.asyncio
 async def test_failed_confirmation_callback_stops_delivery_and_keeps_wire_ids() -> None:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     transport = TelegramTransport("telegram", lambda: bot, None)
     seen_parts: list[TelegramReceipt] = []
 

@@ -116,13 +116,14 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
     assert fork.load_active() == [assistant, tool]
 
 
+@pytest.mark.usefixtures("current_format_data_directory")
 def test_legacy_rows_are_readable_and_offline_conversion_is_bounded_and_repeatable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database = tmp_path / "sessions.db"
     with (
         monkeypatch.context() as patched,
-        closing(ChatSessionManager(tmp_path)) as manager,
+        closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager,
     ):
         patched.setattr(_store_codec, "pack_payload", lambda text, **_kw: (text, None))
         session = manager.create("coder")
@@ -156,7 +157,7 @@ def test_legacy_rows_are_readable_and_offline_conversion_is_bounded_and_repeatab
             (_MIGRATION, "sessions.0030_external_search_index"),
         )
         connection.commit()
-    with closing(ChatSessionManager(tmp_path)) as manager:
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager:
         before = manager.get(address).load()
         assert before[0] == assistant and before[1].reasoning == ""
         with closing(sqlite3.connect(database)) as connection:
@@ -189,7 +190,7 @@ def test_legacy_rows_are_readable_and_offline_conversion_is_bounded_and_repeatab
         ).fetchone() == (_LARGE, None)
     assert convert() == 1
     assert convert() == 0
-    with closing(ChatSessionManager(tmp_path)) as manager:
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager:
         assert manager.get(address).load() == before
     spec = session_database_spec(database)
     old = replace(

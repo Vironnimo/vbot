@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,10 +80,9 @@ class PeerHarness:
 
 @pytest_asyncio.fixture
 async def peer_harness(
-    tmp_path: Path, current_session_store_template: Path
+    tmp_path: Path, current_format_data_directory: None
 ) -> AsyncIterator[PeerHarness]:
-    for name in ("data-store.json", "sessions.db"):
-        shutil.copy2(current_session_store_template / name, tmp_path)
+    del current_format_data_directory
     sessions = ChatSessionManager(tmp_path, maintain_search=False)
     runs = ChatRunManager(persistence=sessions)
     activity = PeerActivity()

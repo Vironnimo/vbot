@@ -579,7 +579,12 @@ def provider_runtime_for(runtime: Any) -> ProviderRuntime:
 
 class StubRuntime:
     def __init__(
-        self, tmp_path: Path, adapter: StubAdapter, *, initial_agent: StubAgent | None = None
+        self,
+        tmp_path: Path,
+        adapter: StubAdapter,
+        *,
+        initial_agent: StubAgent | None = None,
+        compaction_service: Any | None = None,
     ) -> None:
         self._started = True
         self._startup_id = "stub-startup"
@@ -634,7 +639,7 @@ class StubRuntime:
             report=lambda _issue: None,
             observations=self.wire_observations,
         )
-        self.chat_runs: ChatRunManager | None = None
+        self.chat_runs = ChatRunManager(persistence=self.chat_sessions)
         self.extensions: Any = None
         self.extension_services = ExtensionServiceCatalog()
         self.terminal_manager = StubTerminalManager()
@@ -655,7 +660,6 @@ class StubRuntime:
         self.embeddings: Any = SimpleNamespace(local_activities=list)
         self.statistics_index: Any = StubStatisticsIndex()
         self.usage_recorder: Any = None
-        self.trigger_service: Any = None
         self.session_activity = StubSessionActivity()
         self.recall_reload_count = 0
         self.recall: Any = StubRecall()
@@ -664,7 +668,9 @@ class StubRuntime:
         self.model_catalog_changed_callbacks: list[Callable[[], None]] = []
         self.external_status_changed_callbacks: list[Callable[[], None]] = []
         self.extension_disabled_changes: list[set[str]] = []
-        self.chat_loop = build_chat_loop(cast(Any, self))
+        self.chat_loop = build_chat_loop(self, compaction_service=compaction_service)
+        self.trigger_service = TriggerService(self.chat_loop, self.chat_runs, cast(Any, self))
+        self.reflection = ReflectionService(cast(Any, self))
         self.command_dispatcher = CommandDispatcher(
             self.chat_run_manager,
             agent_resolver=cast(Any, self.agent_resolver),
@@ -672,7 +678,9 @@ class StubRuntime:
             models=cast(Any, self.models),
             projects=cast(Any, self.projects),
             agents=cast(Any, self.agents),
-            storage=cast(Any, self.storage),
+            trigger_service=self.trigger_service,
+            reflection_service=self.reflection,
+            storage=self.storage,
             terminal_manager=cast(Any, self.terminal_manager),
             command_manager=self.command_manager,
             automation_references=self.automation_references,
@@ -680,8 +688,6 @@ class StubRuntime:
 
     @property
     def chat_run_manager(self) -> ChatRunManager:
-        if self.chat_runs is None:
-            self.chat_runs = ChatRunManager(persistence=self.chat_sessions)
         return self.chat_runs
 
     async def rename_agent(self, agent_id: str, new_agent_id: str) -> AgentRenameOutcome:
@@ -1036,29 +1042,15 @@ def make_state(
 ) -> SimpleNamespace:
     from core.runtime._setup import observe_setup
 
-    runtime: Any = StubRuntime(tmp_path, adapter, initial_agent=initial_agent)
-    observe_setup(runtime, actor="startup")
-    chat_runs = ChatRunManager(persistence=runtime.chat_sessions)
-    runtime.chat_runs = chat_runs
-    chat_loop = build_chat_loop(runtime, compaction_service=compaction_service)
-    runtime.chat_loop = chat_loop
-    runtime.trigger_service = TriggerService(chat_loop, chat_runs, cast(Any, runtime))
-    runtime.reflection = ReflectionService(cast(Any, runtime))
+    runtime = StubRuntime(
+        tmp_path, adapter, initial_agent=initial_agent, compaction_service=compaction_service
+    )
+    observe_setup(cast(Any, runtime), actor="startup")
     return SimpleNamespace(
         runtime=runtime,
-        chat_runs=chat_runs,
-        chat_loop=chat_loop,
-        command_dispatcher=CommandDispatcher(
-            chat_runs,
-            agent_resolver=cast(Any, runtime.agent_resolver),
-            sessions=runtime.chat_sessions,
-            models=cast(Any, runtime.models),
-            projects=cast(Any, runtime.projects),
-            agents=cast(Any, runtime.agents),
-            trigger_service=runtime.trigger_service,
-            reflection_service=runtime.reflection,
-            storage=cast(Any, runtime.storage),
-        ),
+        chat_runs=runtime.chat_runs,
+        chat_loop=runtime.chat_loop,
+        command_dispatcher=runtime.command_dispatcher,
         event_bus=ServerEventBus(),
         run_event_bridge_run_ids=OrderedDict(),
         file_delivery=FileDelivery(),

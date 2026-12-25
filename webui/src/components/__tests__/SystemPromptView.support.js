@@ -297,20 +297,6 @@ function isLoading() {
   return document.body.querySelector('.sp-blocklist-guide') === null;
 }
 
-async function waitForCondition(check, attempts = 20) {
-  for (let index = 0; index < attempts; index += 1) {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-
-    if (check()) {
-      return;
-    }
-  }
-
-  throw new Error('Timed out waiting for condition.');
-}
-
 function deferred() {
   let resolve;
   const promise = new Promise((resolvePromise) => {
@@ -381,10 +367,11 @@ export {
   agentOptionLabels,
   selectPromptScope,
   isLoading,
-  waitForCondition,
   deferred,
   clickTab,
   setupSystemPromptViewSuite,
 };
 
 export { flushSync, mount };
+
+export { waitForCondition } from './render.support.js';

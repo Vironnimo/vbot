@@ -24,7 +24,7 @@ from core.runs import WaitingWorkLimitError
 from .engine_test_support import channel_state
 from .network_test_support import event, make_adapter
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = pytest.mark.usefixtures("channel_data_directory")
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from core.recall import HybridRecallBackend, RecallBackendContext, VectorRecallBackend
-from core.sessions import ChatSessionManager
+from core.sessions import ChatSessionManager, _store_fts
 from tests.core.recall.recall_test_support import HybridBackendFactory, VectorBackendFactory
 
 
@@ -23,9 +23,10 @@ def sessions(tmp_path: Path, current_format_data_directory: None) -> Iterator[Ch
 
 @pytest.fixture
 def indexed_sessions(
-    tmp_path: Path, current_format_data_directory: None
+    tmp_path: Path, current_format_data_directory: None, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[ChatSessionManager]:
-    """Canonical history with the Session keyword index used by sqlite_fts."""
+    """Only catch_up_keyword_index advances the index, so the ranking cannot race."""
+    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda _index: None)
     with closing(ChatSessionManager(tmp_path)) as manager:
         yield manager
 

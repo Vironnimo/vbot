@@ -170,6 +170,12 @@ def test_allowed_resource_kinds_lock_the_documented_wire_contract() -> None:
 # -- replay and live delivery -------------------------------------------------
 
 
+async def _wait_for_subscriber(bus: ServerEventBus) -> None:
+    async with asyncio.timeout(1):
+        while bus.subscriber_count == 0:
+            await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
 async def test_subscribe_replays_events_after_the_cursor_then_follows_live_ones() -> None:
     bus = ServerEventBus()
@@ -186,9 +192,7 @@ async def test_subscribe_replays_events_after_the_cursor_then_follows_live_ones(
         replayed_newer = [await anext(newer) for _ in range(2)]
         # A cursor ahead of the bus replays nothing and waits live.
         first_ahead = asyncio.ensure_future(anext(ahead))
-        async with asyncio.timeout(1):
-            while bus.subscriber_count == 0:
-                await asyncio.sleep(0)
+        await _wait_for_subscriber(bus)
         bus.publish(APP_ERROR_EVENT, {"message": "live"})
         bus.publish(APP_ERROR_EVENT, {"message": "past the cursor"})
         live = [await anext(everything), await anext(newer), await first_ahead]
@@ -238,7 +242,7 @@ async def test_event_bus_evicts_lagging_live_subscriber() -> None:
 
     async with aclosing(bus.subscribe()) as gen:
         first_event_task = asyncio.create_task(gen.__anext__())
-        await asyncio.sleep(0)
+        await _wait_for_subscriber(bus)
 
         bus.publish(RUN_STARTED_SERVER_EVENT, {"id": "a"})
         first_event = await first_event_task
@@ -312,8 +316,7 @@ async def test_a_worker_thread_publish_wakes_the_waiting_subscriber_promptly() -
     with _foreign_loop_calls(asyncio.get_running_loop()) as foreign_calls:
         async with aclosing(bus.subscribe()) as events:
             consumer = asyncio.ensure_future(_collect(events, 1))
-            # Let the subscriber register and block on its live queue.
-            await asyncio.sleep(0.05)
+            await _wait_for_subscriber(bus)
             started = time.monotonic()
             threads, errors = _run_threads([publish])
             done, _pending = await asyncio.wait({consumer}, timeout=5)
@@ -348,7 +351,7 @@ async def test_concurrent_thread_and_loop_publishes_get_unique_contiguous_sequen
     with _foreign_loop_calls(asyncio.get_running_loop()) as foreign_calls:
         async with aclosing(bus.subscribe()) as events:
             consumer = asyncio.ensure_future(_collect(events, total))
-            await asyncio.sleep(0.05)
+            await _wait_for_subscriber(bus)
             threads, errors = _run_threads(
                 [lambda worker=worker: publish_batch(worker) for worker in range(workers)]
             )

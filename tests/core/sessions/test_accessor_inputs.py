@@ -58,7 +58,7 @@ async def test_acceptance_edits_and_removed_receipts_survive_restart(manager):
     assert not await manager.remove_accessor_input_async(session.address, "removed")
     await _accept(manager, session.address, "last")
     manager.close()
-    reopened = ChatSessionManager(manager.data_dir)
+    reopened = ChatSessionManager(manager.data_dir, maintain_search=False)
     try:
         assert [record.input_id for record in await reopened.queued_accessor_inputs_async()] == [
             "first",

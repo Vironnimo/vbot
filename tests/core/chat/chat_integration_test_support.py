@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, override
@@ -21,7 +21,7 @@ from core.utils.config import Config
 from tests.core.providers.adapter_test_support import response_deltas
 
 JsonObject = dict[str, Any]
-StartRuntime = Callable[..., AbstractContextManager[Runtime]]
+StartRuntime = Callable[..., AbstractAsyncContextManager[Runtime]]
 
 
 @dataclass(frozen=True)
@@ -91,16 +91,18 @@ def resources_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def start_runtime(
-    tmp_path: Path, resources_dir: Path, monkeypatch: pytest.MonkeyPatch
+    initialized_runtime_config: Config, resources_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> StartRuntime:
     """Start a real Runtime on the fake resources; its Model requests reach ``adapter``."""
 
-    @contextmanager
-    def start(adapter: ProviderAdapter | None = None) -> Iterator[Runtime]:
-        config = Config(data_dir=tmp_path / "data")
+    @asynccontextmanager
+    async def start(adapter: ProviderAdapter | None = None) -> AsyncIterator[Runtime]:
+        config = initialized_runtime_config
         config._data["RESOURCES_PATH"] = str(resources_dir)
         config._data["VBOT_VERSION"] = "test-version"
-        runtime = Runtime(config)
+        # Chat drives the Runs itself. Keep the real service graph without startup
+        # producers, sweepers or Extension discovery for these fake resources.
+        runtime = Runtime(config, safe_startup_mode="test", operational_producers="disabled")
         monkeypatch.setenv("FAKE_API_KEY", "test-key")
         if adapter is not None:
             monkeypatch.setattr(runtime, "get_adapter", lambda connection: adapter)
@@ -108,7 +110,7 @@ def start_runtime(
         try:
             yield runtime
         finally:
-            runtime.stop()
+            await runtime.aclose()
 
     return start
 

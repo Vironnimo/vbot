@@ -15,7 +15,7 @@ from core.channels.config import ChannelError
 
 from .network_test_support import HttpHandler, make_adapter
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 
 def _is_message_post(request: httpx.Request) -> bool:
@@ -27,7 +27,6 @@ def _message_text(request: httpx.Request) -> str:
     return str(payload.get("text", payload.get("message")))
 
 
-@pytest.mark.asyncio
 async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
     def slack(request: httpx.Request) -> None:
         if request.url.host == "files.slack.com":
@@ -58,7 +57,6 @@ async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("endpoint", "receipt"),
     [
@@ -104,7 +102,6 @@ async def test_mattermost_upload_and_thread(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("platform", "exhausted"),
     [("slack", False), ("mattermost", True)],
@@ -140,7 +137,6 @@ async def test_chunk_retry_never_replays_delivered_text(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("before", "after", "size"),
     [
@@ -202,7 +198,6 @@ async def test_mattermost_resolves_references_in_each_post(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_mattermost_keeps_later_links_after_an_oversized_reference(tmp_path: Path) -> None:
     h = make_adapter(tmp_path, "mattermost")
     message = "[![pic][small]][big] and [B][small].\n\n[big]: /" + "x" * 3500 + "\n[small]: /short"
@@ -215,7 +210,6 @@ async def test_mattermost_keeps_later_links_after_an_oversized_reference(tmp_pat
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("message", "starts", "keep_second_section"),
     [
@@ -292,7 +286,6 @@ async def test_mattermost_link_definitions_preserve_list_boundaries(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("intro", "last"),
     [
@@ -315,7 +308,6 @@ async def test_mattermost_keeps_numbers_in_paragraphs_and_new_lists(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("start", "continuation"),
     [
@@ -355,7 +347,6 @@ async def test_mattermost_keeps_ordered_list_numbers_across_posts(
         await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_long_markdown_is_split_without_breaking_code_fences(tmp_path: Path) -> None:
     h = make_adapter(tmp_path, "slack")
     code = "\n".join(f"print({index})" for index in range(600))
@@ -371,7 +362,6 @@ async def test_long_markdown_is_split_without_breaking_code_fences(tmp_path: Pat
     assert all(chunk.endswith("\n```") for chunk in delivered[:-1])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failing_step", "status", "uploads", "completions", "delivered"),
     [
@@ -449,7 +439,6 @@ def _pool_timeout(request: httpx.Request) -> httpx.Response:
     raise httpx.PoolTimeout("secret-url?token=credential", request=request)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("server", "method", "retryable", "retry_after", "possibly_delivered"),
     [

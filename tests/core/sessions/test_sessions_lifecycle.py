@@ -10,6 +10,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from functools import partial
 from typing import Any, cast
 
@@ -38,22 +39,16 @@ from tests.core.sessions.history_fixtures import admit_run, settle_run
 from tests.core.sessions.sessions_test_support import _address
 
 
-def test_committed_message_survives_a_fresh_runtime_open(tmp_path) -> None:
+def test_committed_message_survives_a_fresh_runtime_open(manager: ChatSessionManager) -> None:
     address = _address("agent", "restart")
-    sessions = ChatSessionManager(tmp_path)
-    try:
-        sessions.create("agent", session_id=address.session_id).append(ChatMessage.user("hello"))
-    finally:
-        sessions.close()
-
-    reopened = ChatSessionManager(tmp_path)
-    try:
+    manager.create("agent", session_id=address.session_id).append(ChatMessage.user("hello"))
+    manager.close()
+    with closing(ChatSessionManager(manager.data_dir, maintain_search=False)) as reopened:
         assert [message.content for message in reopened.get(address).load()] == ["hello"]
-    finally:
-        reopened.close()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
 async def test_takeover_journal_and_divider_commit_with_the_current_generation(tmp_path) -> None:
     address = _address("coder", "takeover")
     target = _address("writer", "takeover")
@@ -61,7 +56,7 @@ async def test_takeover_journal_and_divider_commit_with_the_current_generation(t
     takeover = SessionTakeover(
         "tko", address, target, None, (None, None, ""), "task", "webui", authority
     )
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     source = sessions.create(address.agent_id, session_id=address.session_id)
     moves: list[tuple[SessionAddress, SessionAddress]] = []
     sessions.add_moved_callback(lambda old, new: moves.append((old, new)))
@@ -88,7 +83,7 @@ async def test_takeover_journal_and_divider_commit_with_the_current_generation(t
         sessions.close()
 
     renamed = _address("editor", "takeover")
-    reopened = ChatSessionManager(tmp_path)
+    reopened = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         [pending] = await reopened.pending_takeovers()
         assert pending.at_destination

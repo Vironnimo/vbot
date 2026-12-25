@@ -147,103 +147,102 @@ def _paired_token(client: TestClient, kind: str = "cli") -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(
-    ("access", "headers", "url", "status"),
+    ("access", "requests"),
     [
-        # local: this computer only, never through a proxy.
-        (None, {"x-test-peer": "127.0.0.1"}, _PROTECTED, 404),
-        (None, {"x-test-peer": "::1"}, _PROTECTED, 404),
-        (None, {"x-test-peer": "192.168.1.5"}, _PROTECTED, 403),
-        (None, {"x-test-peer": "127.0.0.1", "X-Forwarded-For": "192.168.1.5"}, _PROTECTED, 403),
-        # lan: private networks and added ones; peer rules hold on exempt routes too.
-        (access_config("lan"), {"x-test-peer": "192.168.1.5"}, _PROTECTED, 404),
-        (access_config("lan"), {"x-test-peer": "10.1.2.3"}, _PROTECTED, 404),
-        (access_config("lan"), {"x-test-peer": "fd00::5"}, _PROTECTED, 404),
-        (access_config("lan"), {"x-test-peer": "fe80::1"}, _PROTECTED, 404),
-        (access_config("lan"), {"x-test-peer": "::ffff:192.168.1.5"}, _PROTECTED, 404),
-        (access_config("lan"), {"x-test-peer": "203.0.113.7"}, _PROTECTED, 403),
-        (access_config("lan"), {"x-test-peer": "::ffff:203.0.113.7"}, _PROTECTED, 403),
-        (access_config("lan"), {"x-test-peer": "203.0.113.7"}, "/health", 403),
-        (access_config("lan"), {"x-test-peer": "100.64.1.2"}, _PROTECTED, 403),
-        (
+        pytest.param(
+            None,
+            [
+                ({"x-test-peer": "127.0.0.1"}, _PROTECTED, 404),
+                ({"x-test-peer": "::1"}, _PROTECTED, 404),
+                ({"x-test-peer": "192.168.1.5"}, _PROTECTED, 403),
+                ({"x-test-peer": "127.0.0.1", "X-Forwarded-For": "192.168.1.5"}, _PROTECTED, 403),
+            ],
+            id="local",
+        ),
+        pytest.param(
+            access_config("lan"),
+            [
+                ({"x-test-peer": "192.168.1.5"}, _PROTECTED, 404),
+                ({"x-test-peer": "10.1.2.3"}, _PROTECTED, 404),
+                ({"x-test-peer": "fd00::5"}, _PROTECTED, 404),
+                ({"x-test-peer": "fe80::1"}, _PROTECTED, 404),
+                ({"x-test-peer": "::ffff:192.168.1.5"}, _PROTECTED, 404),
+                ({"x-test-peer": "203.0.113.7"}, _PROTECTED, 403),
+                ({"x-test-peer": "::ffff:203.0.113.7"}, _PROTECTED, 403),
+                ({"x-test-peer": "203.0.113.7"}, "/health", 403),
+                ({"x-test-peer": "100.64.1.2"}, _PROTECTED, 403),
+                ({"x-test-peer": "192.168.1.5", "Forwarded": "for=192.168.1.9"}, "/health", 403),
+                ({"x-test-peer": "192.168.1.5", "Via": "1.1 proxy"}, "/health", 403),
+                ({"x-test-peer": "192.168.1.5", "CF-Connecting-IP": "203.0.113.7"}, "/health", 403),
+            ],
+            id="lan",
+        ),
+        pytest.param(
             access_config("lan", allow_networks=["100.64.0.0/10"]),
-            {"x-test-peer": "100.64.1.2"},
-            _PROTECTED,
-            404,
+            [
+                ({"x-test-peer": "100.64.1.2"}, _PROTECTED, 404),
+            ],
+            id="extra-network",
         ),
-        (
-            access_config("lan"),
-            {"x-test-peer": "192.168.1.5", "Forwarded": "for=192.168.1.9"},
-            "/health",
-            403,
-        ),
-        (access_config("lan"), {"x-test-peer": "192.168.1.5", "Via": "1.1 proxy"}, "/health", 403),
-        (
-            access_config("lan"),
-            {"x-test-peer": "192.168.1.5", "CF-Connecting-IP": "203.0.113.7"},
-            "/health",
-            403,
-        ),
-        # authenticated: HTTPS from everyone but this computer, a credential everywhere.
-        (_authenticated(), {"x-test-peer": "127.0.0.1"}, _PROTECTED, 401),
-        (_authenticated(), {"x-test-peer": "127.0.0.1"}, "/health", 200),
-        (_authenticated(), {"x-test-peer": "203.0.113.7"}, "/health", 403),
-        (_authenticated(), {"x-test-peer": "203.0.113.7"}, f"https://testserver{_PROTECTED}", 401),
-        (_authenticated(), _INTERNET, _PROTECTED, 401),
-        (_authenticated(), _INTERNET, "/health", 200),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-Proto": "http"}, "/health", 403),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-Proto": "https, http"}, "/health", 403),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "not-an-address"}, "/health", 403),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "203.0.113.7:65536"}, "/health", 403),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "[2001:db8::7]:bad"}, "/health", 403),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "[2001:db8::7"}, "/health", 403),
-        (
+        pytest.param(
             _authenticated(),
-            {**_INTERNET, "X-Forwarded-For": "203.0.113.7:51234, [2001:db8::7]:54321"},
-            "/health",
-            200,
+            [
+                ({"x-test-peer": "127.0.0.1"}, _PROTECTED, 401),
+                ({"x-test-peer": "127.0.0.1"}, "/health", 200),
+                ({"x-test-peer": "203.0.113.7"}, "/health", 403),
+                ({"x-test-peer": "203.0.113.7"}, f"https://testserver{_PROTECTED}", 401),
+                (_INTERNET, _PROTECTED, 401),
+                (_INTERNET, "/health", 200),
+                ({**_INTERNET, "X-Forwarded-Proto": "http"}, "/health", 403),
+                ({**_INTERNET, "X-Forwarded-Proto": "https, http"}, "/health", 403),
+                ({**_INTERNET, "X-Forwarded-For": "not-an-address"}, "/health", 403),
+                ({**_INTERNET, "X-Forwarded-For": "203.0.113.7:65536"}, "/health", 403),
+                ({**_INTERNET, "X-Forwarded-For": "[2001:db8::7]:bad"}, "/health", 403),
+                ({**_INTERNET, "X-Forwarded-For": "[2001:db8::7"}, "/health", 403),
+                (
+                    {**_INTERNET, "X-Forwarded-For": "203.0.113.7:51234, [2001:db8::7]:54321"},
+                    "/health",
+                    200,
+                ),
+                ({"x-test-peer": _PROXY, "X-Forwarded-Proto": "https"}, "/health", 403),
+                ({**_INTERNET, "X-Forwarded-For": _PROXY}, "/health", 403),
+                ({"x-test-peer": "10.0.0.3", "X-Forwarded-For": "203.0.113.7"}, "/health", 403),
+            ],
+            id="authenticated",
         ),
-        (
-            _authenticated(),
-            {"x-test-peer": _PROXY, "X-Forwarded-Proto": "https"},
-            "/health",
-            403,
-        ),
-        (_authenticated(), {**_INTERNET, "X-Forwarded-For": _PROXY}, "/health", 403),
-        (
+        pytest.param(
             access_config("authenticated", public_url=_PUBLIC_URL, trusted_proxies=["10.0.0.0/24"]),
-            {**_INTERNET, "X-Forwarded-For": "10.0.0.8, 10.0.0.9"},
-            "/health",
-            403,
-        ),
-        (
-            access_config("authenticated", public_url=_PUBLIC_URL, trusted_proxies=["10.0.0.0/24"]),
-            {**_INTERNET, "X-Forwarded-For": "198.51.100.1, 203.0.113.7, 10.0.0.9"},
-            "/health",
-            200,
-        ),
-        (
-            _authenticated(),
-            {"x-test-peer": "10.0.0.3", "X-Forwarded-For": "203.0.113.7"},
-            "/health",
-            403,
+            [
+                ({**_INTERNET, "X-Forwarded-For": "10.0.0.8, 10.0.0.9"}, "/health", 403),
+                (
+                    {**_INTERNET, "X-Forwarded-For": "198.51.100.1, 203.0.113.7, 10.0.0.9"},
+                    "/health",
+                    200,
+                ),
+            ],
+            id="proxy-subnet",
         ),
     ],
 )
 def test_each_mode_admits_only_its_peers_and_transports(
-    served: Any, access: AccessConfig | None, headers: dict[str, str], url: str, status: int
+    served: Any,
+    subtests: pytest.Subtests,
+    access: AccessConfig | None,
+    requests: list[tuple[dict[str, str], str, int]],
 ) -> None:
     _app, client = served(access)
-
-    response = client.get(url, headers=headers)
-
-    assert response.status_code == status
-    if status in {401, 403}:
-        code = "auth_required" if status == 401 else "access_denied"
-        assert response.json() == {
-            "ok": False,
-            "error": {"code": code, "message": response.json()["error"]["message"]},
-        }
-        assert response.headers["cache-control"] == "no-store"
+    for headers, url, status in requests:
+        with subtests.test(headers=headers, url=url):
+            response = client.get(url, headers=headers)
+            assert response.status_code == status
+            if status in {401, 403}:
+                code = "auth_required" if status == 401 else "access_denied"
+                body = response.json()
+                assert body == {
+                    "ok": False,
+                    "error": {"code": code, "message": body["error"]["message"]},
+                }
+                assert response.headers["cache-control"] == "no-store"
 
 
 def test_every_route_but_the_exempt_ones_needs_a_principal_when_authenticated(

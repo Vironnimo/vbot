@@ -8,11 +8,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, create_autospec
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-import telegram
 from telegram.error import TimedOut
 
 from core.channels import ChannelConfigError, ChannelError, ChannelService
@@ -23,9 +22,9 @@ from core.extensions import InteractionButton
 from core.sessions import ChatSessionManager, SessionAddress
 
 from .channels_test_support import make_config, make_service, saved_run_button_ids, wait_until
-from .telegram_test_support import make_migration_update
+from .telegram_test_support import TelegramBotStub, make_migration_update
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _CHANNEL = "tg-assistant"
 _OWNER = "assistant"
@@ -46,7 +45,7 @@ class _Delivery:
 
 @pytest_asyncio.fixture
 async def delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Delivery]:
-    bot = create_autospec(telegram.Bot, instance=True)
+    bot = TelegramBotStub()
     bot.bot = SimpleNamespace(id=_BOT_ID, username="example_bot", full_name="Example Bot")
     polling = asyncio.Event()
 
@@ -57,7 +56,7 @@ async def delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     bot._post.side_effect = get_updates
     application = SimpleNamespace(bot=bot, initialize=AsyncMock(), shutdown=AsyncMock())
     monkeypatch.setattr(TelegramChannelAdapter, "_build_application", lambda *_: application)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     service = make_service(tmp_path, chat_sessions=sessions, known_agent_ids={_OWNER, _GUEST})
     config = replace(
         make_config(allowed_chat_ids=[_CHAT, _OTHER_CHAT]),
@@ -88,7 +87,6 @@ async def delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
         sessions.close()
 
 
-@pytest.mark.asyncio
 async def test_shared_bot_requires_a_granted_chat_and_the_agents_session(
     delivery: _Delivery,
 ) -> None:
@@ -113,7 +111,6 @@ async def test_shared_bot_requires_a_granted_chat_and_the_agents_session(
     assert delivery.bot.send_message.await_args.kwargs["chat_id"] == _CHAT
 
 
-@pytest.mark.asyncio
 async def test_shared_send_only_annotates_an_existing_main_conversation(
     delivery: _Delivery,
 ) -> None:
@@ -140,7 +137,6 @@ async def test_shared_send_only_annotates_an_existing_main_conversation(
     assert [entry.role for entry in session.load()] == ["note", "note"]
 
 
-@pytest.mark.asyncio
 async def test_a_live_group_migration_preserves_telegram_action_access(delivery: _Delivery) -> None:
     moved_chat = -100999
     service = delivery.service
@@ -171,7 +167,6 @@ async def test_a_live_group_migration_preserves_telegram_action_access(delivery:
         assert delivery.bot.send_message.await_args.kwargs["chat_id"] == chat_id
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("action_name", "method_name"), [("edit", "edit_message_text"), ("delete", "delete_message")]
 )
@@ -207,7 +202,6 @@ async def test_message_changes_require_tracking_for_the_sending_agent(
     assert method.await_args.kwargs["message_id"] == 43
 
 
-@pytest.mark.asyncio
 async def test_replacement_run_buttons_follow_the_original_message_topic(
     delivery: _Delivery,
 ) -> None:
@@ -247,7 +241,6 @@ async def test_replacement_run_buttons_follow_the_original_message_topic(
         state.finish_run_button_claim(_CHANNEL, parsed[0])
 
 
-@pytest.mark.asyncio
 async def test_shared_forward_requires_access_to_the_source_and_destination(
     delivery: _Delivery,
 ) -> None:
@@ -268,7 +261,6 @@ async def test_shared_forward_requires_access_to_the_source_and_destination(
     assert receipt.message_ids == (43,)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("action_name", "method_name"), [("pin", "pin_chat_message"), ("unpin", "unpin_chat_message")]
 )
@@ -289,7 +281,6 @@ async def test_only_the_main_agent_can_manage_pins(
     assert method.await_args.kwargs["message_id"] == 42
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("first_upload", [True, False])
 async def test_failed_upload_before_keyboard_discards_its_binding(
     delivery: _Delivery, first_upload: bool
@@ -326,7 +317,6 @@ async def test_failed_upload_before_keyboard_discards_its_binding(
     assert not saved_run_button_ids(delivery.service, _CHANNEL)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("requested", "topic"), [(17, "17"), (1, None)], ids=["topic", "general"])
 async def test_partial_delivery_keeps_message_and_run_button_origins(
     delivery: _Delivery, requested: int, topic: str | None
@@ -415,7 +405,6 @@ async def test_partial_delivery_keeps_message_and_run_button_origins(
         state.finish_run_button_claim(_CHANNEL, binding_id)
 
 
-@pytest.mark.asyncio
 async def test_recreated_session_cannot_use_the_previous_generation(delivery: _Delivery) -> None:
     address = SessionAddress(project_id=None, agent_id=_GUEST, session_id=delivery.guest.session_id)
     delivery.bot.send_message.return_value = SimpleNamespace(message_id=42)
@@ -448,7 +437,6 @@ async def test_recreated_session_cannot_use_the_previous_generation(delivery: _D
     delivery.bot.send_message.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_revoke_while_preparing_a_shared_send_prevents_dispatch(
     delivery: _Delivery, monkeypatch: pytest.MonkeyPatch
 ) -> None:

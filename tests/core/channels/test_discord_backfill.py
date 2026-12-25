@@ -25,7 +25,7 @@ from .discord_test_support import (
 )
 from .engine_test_support import HeldRuns, assert_member_trigger
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 SESSION_ID = "ch-dc-assistant-100"
 
@@ -65,7 +65,6 @@ def record_notes_at_trigger(h: DiscordHarness) -> list[str]:
     return observed
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("observe", [False, True], ids=["backfill", "live"])
 async def test_mention_receives_earlier_posts_in_order(tmp_path: Path, observe: bool) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
@@ -130,7 +129,6 @@ async def test_mention_receives_earlier_posts_in_order(tmp_path: Path, observe: 
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_history_failure_still_processes_triggering_message(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
 
@@ -147,7 +145,6 @@ async def test_history_failure_still_processes_triggering_message(tmp_path: Path
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("observe_unaddressed", "notes"),
     [
@@ -183,7 +180,6 @@ async def test_unaddressed_group_message_never_backfills_history(
     await h.adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("with_attachment", [False, True], ids=["text", "attachment"])
 async def test_turn_refused_while_busy_keeps_its_history_for_the_retry(
     tmp_path: Path, with_attachment: bool
@@ -222,7 +218,6 @@ async def test_turn_refused_while_busy_keeps_its_history_for_the_retry(
         await waiting.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("finish", ["release", "stop"])
 async def test_pending_turns_store_shared_history_once(tmp_path: Path, finish: str) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))

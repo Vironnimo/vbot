@@ -416,9 +416,11 @@ async def test_delayed_activity_allocation_leaves_other_starts_and_answers_avail
     with _busy_writer():
         first = await harness.spawn("first")
         second = await harness.spawn("second")
-        await harness.until(lambda: len(harness.triggers.to(harness.parent)) == 2)
         assert all("activity_note" not in child for child in (first, second))
-        assert {notice.target for notice in harness.triggers.notices} == {harness.parent}
+        for turn in harness.loop.turns:
+            await harness.answer_for(turn)
+        assert len(harness.triggers.notices) == 2
+        assert all(notice.target == harness.parent for notice in harness.triggers.notices)
     path = await asyncio.wait_for(abandoned, 3)
     await activity_module._WRITER.drain()  # noqa: SLF001
     assert path not in harness.storage.temporary_files._active  # noqa: SLF001

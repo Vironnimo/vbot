@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -35,7 +35,16 @@ from core.secrets.store import SecretStore, SecretStoreUnavailableError
 from core.sessions import SessionAddress, SessionNotFoundError
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def sessions(tmp_path: Path, current_format_data_directory: None) -> Iterator[ChatSessionManager]:
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
+    try:
+        yield manager
+    finally:
+        manager.close()
 
 
 class _CompletionChatLoop:
@@ -170,9 +179,8 @@ async def _active_origin(manager: ChatRunManager) -> tuple[Run, asyncio.Event]:
 
 
 def _completion_service(
-    tmp_path: Path, manager: ChatRunManager
+    sessions: ChatSessionManager, manager: ChatRunManager
 ) -> tuple[TriggerService, _CompletionChatLoop, ChatSession]:
-    sessions = ChatSessionManager(tmp_path)
     session = sessions.create("coder", session_id="session-one")
     loop = _CompletionChatLoop(manager)
     return TriggerService(cast(Any, loop), manager, Mock(), sessions=sessions), loop, session
@@ -200,15 +208,12 @@ _LIVE_OWNER = RunExecutionOwner("swarm", "group", "peer", "generation", "epoch")
 
 @pytest.mark.parametrize("origin_user_cancelled", [False, True])
 async def test_owned_completion_for_an_inadmissible_owner_is_rejected_at_submission(
-    tmp_path: Path, origin_user_cancelled: bool
+    sessions: ChatSessionManager, origin_user_cancelled: bool
 ) -> None:
     # A user-cancelled origin would persist the result without a Run, bypassing
     # Run admission; the submission check rejects it before any state is kept.
     manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("coder", session_id="session-one")
-    loop = _CompletionChatLoop(manager)
-    service = TriggerService(cast(Any, loop), manager, Mock(), sessions=sessions)
+    service, loop, session = _completion_service(sessions, manager)
     admission = _OwnerAdmission(_LIVE_OWNER)
     stale_owner = RunExecutionOwner("swarm", "group", "peer", "generation", "closed-epoch")
     started: list[str] = []
@@ -234,18 +239,14 @@ async def test_owned_completion_for_an_inadmissible_owner_is_rejected_at_submiss
     assert loop.messages == []
     await service.aclose()
     await manager.aclose()
-    sessions.close()
 
 
 @pytest.mark.parametrize("origin_user_cancelled", [False, True])
 async def test_owned_completion_for_a_live_owner_is_delivered(
-    tmp_path: Path, origin_user_cancelled: bool
+    sessions: ChatSessionManager, origin_user_cancelled: bool
 ) -> None:
     manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("coder", session_id="session-one")
-    loop = _CompletionChatLoop(manager)
-    service = TriggerService(cast(Any, loop), manager, Mock(), sessions=sessions)
+    service, loop, session = _completion_service(sessions, manager)
     admission = _OwnerAdmission(_LIVE_OWNER)
     started: list[str] = []
     service.set_owned_completion_starter(_owned_starter(manager, started))
@@ -275,12 +276,11 @@ async def test_owned_completion_for_a_live_owner_is_delivered(
     assert loop.messages == []
     await service.aclose()
     await manager.aclose()
-    sessions.close()
 
 
 @pytest.mark.parametrize("origin_user_cancelled", [False, True])
 async def test_owned_completion_whose_owner_goes_stale_is_not_written_to_the_session(
-    tmp_path: Path, origin_user_cancelled: bool
+    sessions: ChatSessionManager, origin_user_cancelled: bool
 ) -> None:
     # Admitted while live, but the owner goes stale before delivery. Its follow-up
     # Run admission fails terminally instead of retrying a Run that can never be
@@ -294,10 +294,7 @@ async def test_owned_completion_whose_owner_goes_stale_is_not_written_to_the_ses
             admission(address, run_admission.owner)
 
     manager = ChatRunManager(admission_validator=validate_run_admission)
-    sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("coder", session_id="session-one")
-    loop = _CompletionChatLoop(manager)
-    service = TriggerService(cast(Any, loop), manager, Mock(), sessions=sessions)
+    service, loop, session = _completion_service(sessions, manager)
     started: list[str] = []
     service.set_owned_completion_starter(_owned_starter(manager, started))
     service.set_owned_completion_validator(admission)
@@ -319,16 +316,13 @@ async def test_owned_completion_whose_owner_goes_stale_is_not_written_to_the_ses
     assert service.has_execution_work(_LIVE_OWNER) is False
     await service.aclose()
     await manager.aclose()
-    sessions.close()
 
 
-async def test_closing_execution_groups_leaves_no_per_group_state(tmp_path: Path) -> None:
+async def test_closing_execution_groups_leaves_no_per_group_state(
+    sessions: ChatSessionManager,
+) -> None:
     manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    sessions.create("coder", session_id="session-one")
-    service = TriggerService(
-        cast(Any, _CompletionChatLoop(manager)), manager, Mock(), sessions=sessions
-    )
+    service, _loop, _session = _completion_service(sessions, manager)
     owners = [
         RunExecutionOwner("swarm", f"group-{index}", "peer", "generation", f"epoch-{index}")
         for index in range(3)
@@ -370,15 +364,11 @@ async def test_closing_execution_groups_leaves_no_per_group_state(tmp_path: Path
     assert not any(service.has_execution_work(owner) for owner in owners)
     await service.aclose()
     await manager.aclose()
-    sessions.close()
 
 
-async def test_owned_completion_close_discards_only_matching_notice(tmp_path):
+async def test_owned_completion_close_discards_only_matching_notice(sessions: ChatSessionManager):
     manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    sessions.create("coder", session_id="session-one")
-    loop = _CompletionChatLoop(manager)
-    service = TriggerService(loop, manager, Mock(), sessions=sessions)
+    service, loop, _session = _completion_service(sessions, manager)
     owner = RunExecutionOwner("swarm", "group", "peer", "generation", "epoch")
     admission = _OwnerAdmission(owner)
     service.set_owned_completion_validator(admission)
@@ -414,15 +404,13 @@ async def test_owned_completion_close_discards_only_matching_notice(tmp_path):
     assert [checked for _address, checked in admission.checked] == [owner, owner]
     await service.aclose()
     await manager.aclose()
-    sessions.close()
 
 
-async def test_owned_completion_admission_failure_cannot_fallback_to_session_write(tmp_path):
+async def test_owned_completion_admission_failure_cannot_fallback_to_session_write(
+    sessions: ChatSessionManager,
+):
     manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("coder", session_id="session-one")
-    loop = _CompletionChatLoop(manager)
-    service = TriggerService(loop, manager, Mock(), sessions=sessions)
+    service, loop, session = _completion_service(sessions, manager)
     owner = RunExecutionOwner("swarm", "group", "peer", "generation", "epoch")
     service.set_owned_completion_validator(_OwnerAdmission(owner))
     service.set_owned_completion_starter(AsyncMock(side_effect=ValueError("fixture rejection")))
@@ -439,15 +427,13 @@ async def test_owned_completion_admission_failure_cannot_fallback_to_session_wri
     assert loop.messages == []
     await service.aclose()
     await manager.aclose()
-    sessions.close()
 
 
 async def test_idle_completion_relays_through_latest_channel_surface(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("coder", session_id="session-one")
+    trigger_service, completion_loop, session = _completion_service(sessions, run_manager)
     surface = ReplySurface.channel(
         platform="telegram",
         platform_display_name="Telegram",
@@ -472,17 +458,13 @@ async def test_idle_completion_relays_through_latest_channel_surface(
         "load",
         Mock(side_effect=AssertionError("completion delivery must read only the latest note")),
     )
-    completion_loop = _CompletionChatLoop(run_manager)
-    trigger_service = TriggerService(
-        cast(Any, completion_loop),
-        run_manager,
-        cast(Any, Mock()),
-        sessions=sessions,
-    )
+
+    relayed = asyncio.Event()
 
     async def relay(run: Run, reply_surface: ReplySurface) -> None:
         assert reply_surface == surface
         await run.wait()
+        relayed.set()
 
     relay_mock = AsyncMock(side_effect=relay)
     trigger_service.set_completion_run_relay(relay_mock)
@@ -494,32 +476,22 @@ async def test_idle_completion_relays_through_latest_channel_surface(
         body="terminal finished",
     )
     await asyncio.wait_for(delivered, timeout=1)
-    for _ in range(10):
-        if relay_mock.await_count:
-            break
-        await asyncio.sleep(0)
+    await asyncio.wait_for(relayed.wait(), timeout=1)
 
     assert attempts == 2
     backoff.assert_awaited_once()
     assert completion_loop.reply_surfaces == [surface]
     relay_mock.assert_awaited_once()
     await trigger_service.aclose()
+    await run_manager.aclose()
 
 
 async def test_idle_completion_does_not_send_webui_surface_to_channel_relay(
-    tmp_path: Path,
+    sessions: ChatSessionManager,
 ) -> None:
     run_manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
-    session = sessions.create("coder", session_id="session-one")
+    trigger_service, completion_loop, session = _completion_service(sessions, run_manager)
     session.add_note(ReplySurface.webui().to_note_content())
-    completion_loop = _CompletionChatLoop(run_manager)
-    trigger_service = TriggerService(
-        cast(Any, completion_loop),
-        run_manager,
-        cast(Any, Mock()),
-        sessions=sessions,
-    )
     relay_mock = AsyncMock()
     trigger_service.set_completion_run_relay(relay_mock)
 
@@ -534,11 +506,12 @@ async def test_idle_completion_does_not_send_webui_surface_to_channel_relay(
     relay_mock.assert_not_awaited()
     assert completion_loop.reply_surfaces == [ReplySurface.webui()]
     await trigger_service.aclose()
+    await run_manager.aclose()
 
 
 @pytest.mark.parametrize("waiting_for", ["active_run", "blocked_admission", "renamed"])
 async def test_completion_delivery_aclose_persists_pending_results_and_rejects_later_ones(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waiting_for: str
+    sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch, waiting_for: str
 ) -> None:
     # A server stop, an update's included, closes completion delivery: a result
     # still waiting at shutdown must survive the restart as a System Reminder.
@@ -559,7 +532,6 @@ async def test_completion_delivery_aclose_persists_pending_results_and_rejects_l
         origin_run, origin_release = await _active_origin(run_manager)
     else:
         await guards.enter_async_context(run_manager.session_admission_guard(_ADDRESS))
-    sessions = ChatSessionManager(tmp_path)
     session = sessions.create("coder", session_id="session-one")
     completion_loop = _CompletionChatLoop(run_manager)
     trigger_service = TriggerService(
@@ -617,16 +589,15 @@ async def test_completion_delivery_aclose_persists_pending_results_and_rejects_l
     origin_release.set()
     await guards.aclose()
     await run_manager.aclose()
-    sessions.close()
 
 
 async def test_blocked_completion_admission_backs_off_until_admission_reopens(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A Run Admission Guard blocks new Runs and announces no end, so a blocked
     # follow-up retries with a bounded backoff instead of spinning.
     manager = ChatRunManager()
-    service, loop, _session = _completion_service(tmp_path, manager)
+    service, loop, _session = _completion_service(sessions, manager)
     delays: list[float] = []
     guards = AsyncExitStack()
 
@@ -651,12 +622,12 @@ async def test_blocked_completion_admission_backs_off_until_admission_reopens(
 
 
 async def test_closing_during_a_reminder_write_persists_it_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Closing cancels the delivery worker mid-append; the append still lands and
     # counts as delivered, so closing does not write the same results again.
     manager = ChatRunManager()
-    service, _loop, session = _completion_service(tmp_path, manager)
+    service, _loop, session = _completion_service(sessions, manager)
     origin = await _user_cancelled_origin(manager)
     entered = threading.Event()
     release = threading.Event()
@@ -696,13 +667,13 @@ async def test_closing_during_a_reminder_write_persists_it_once(
 )
 async def test_completion_start_failure_persists_system_reminder_without_run(
     tmp_path: Path,
+    sessions: ChatSessionManager,
     failure_stage: str,
     stale_generation: str | None,
     cancel_waiter: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
     sessions.create("coder", session_id="session-one")
 
     async def fail_before_input(*_args: Any, **_kwargs: Any) -> Run:
@@ -792,9 +763,8 @@ async def test_completion_start_failure_persists_system_reminder_without_run(
 
 
 async def test_completion_capture_failure_keeps_output_pending_until_it_can_be_protected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sessions = ChatSessionManager(tmp_path)
     sessions.create("coder", "session-one")
     runs = ChatRunManager()
     store = SecretStore(tmp_path)
@@ -831,7 +801,6 @@ async def test_completion_capture_failure_keeps_output_pending_until_it_can_be_p
         release.set()
         await service.aclose()
         await runs.aclose()
-        sessions.close()
 
 
 @pytest.mark.parametrize("boundary", ["followup", "read", "append", "capture"])
@@ -944,13 +913,10 @@ async def test_completion_keeps_its_session_across_a_concurrent_lifecycle_transi
 
 
 async def test_a_moved_unread_completion_uses_the_receiving_runs_request_counter(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager = ChatRunManager()
-    canonical = ChatSessionManager(tmp_path)
-    session = canonical.create("coder", session_id="session-one")
-    loop = _CompletionChatLoop(manager)
-    service = TriggerService(cast(Any, loop), manager, cast(Any, Mock()), sessions=canonical)
+    service, loop, session = _completion_service(sessions, manager)
     origin, origin_release = await _active_origin(manager)
     origin.iteration_count = 3
     result = service.submit_completion(
@@ -981,7 +947,7 @@ async def test_a_moved_unread_completion_uses_the_receiving_runs_request_counter
     origin_release.set()
     await origin.wait()
     await asyncio.wait_for(entered.wait(), timeout=1)
-    await canonical.run_async(canonical.retarget_identity_agent_sessions, "coder", "renamed")
+    await sessions.run_async(sessions.retarget_identity_agent_sessions, "coder", "renamed")
     target_release = asyncio.Event()
 
     async def receiving(run: Run) -> None:
@@ -995,20 +961,18 @@ async def test_a_moved_unread_completion_uses_the_receiving_runs_request_counter
     await receiver.wait()
     await asyncio.wait_for(consumed.wait(), timeout=1)
     assert start.await_count == 1
-    assert len(_notes(canonical.get(target))) == 1
+    assert len(_notes(sessions.get(target))) == 1
     await service.aclose()
     await manager.aclose()
-    canonical.close()
 
 
 @pytest.mark.parametrize("failure_boundary", ["read", "append", "generation"])
 async def test_completion_fallback_retries_transient_persistence_failure(
-    tmp_path: Path,
+    sessions: ChatSessionManager,
     monkeypatch: pytest.MonkeyPatch,
     failure_boundary: str,
 ) -> None:
     run_manager = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
     session = sessions.create("coder", session_id="session-one")
     completion_loop = SimpleNamespace(
         start_run=AsyncMock(side_effect=RuntimeError("provider unavailable"))
@@ -1081,11 +1045,11 @@ async def test_completion_fallback_retries_transient_persistence_failure(
 
 
 async def test_results_ready_at_run_end_coalesce_and_later_ones_get_a_new_delivery(
-    tmp_path: Path,
+    sessions: ChatSessionManager,
 ) -> None:
     manager = ChatRunManager()
     origin, release = await _active_origin(manager)
-    service, loop, _session = _completion_service(tmp_path, manager)
+    service, loop, _session = _completion_service(sessions, manager)
 
     first = _submit(service, "bash:one", "### Bash process — completed\nfirst", origin.id)
     second = _submit(service, "subagent:one", "### Sub-Agent worker — completed\nsecond", origin.id)
@@ -1112,7 +1076,7 @@ async def test_results_ready_at_run_end_coalesce_and_later_ones_get_a_new_delive
 @pytest.mark.parametrize("deferred", [False, True])
 @pytest.mark.parametrize("first_append_fails", [False, True])
 async def test_completion_delivery_joins_active_run_at_next_request_boundary(
-    tmp_path: Path,
+    sessions: ChatSessionManager,
     ending: str,
     follow_up: bool,
     deferred: bool,
@@ -1130,7 +1094,7 @@ async def test_completion_delivery_joins_active_run_at_next_request_boundary(
         return "parent complete"
 
     origin = await manager.start(_ADDRESS, executor)
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     # What Session activity counts at each announced change.
     wakes: list[tuple[SessionAddress, int]] = []
     service.add_completion_changed_callback(
@@ -1197,10 +1161,10 @@ _SUBAGENT_MESSAGE = SubAgentMessage(
 
 @pytest.mark.parametrize("path", ["follow_up_run", "request_boundary", "reminder"])
 async def test_pending_completion_uses_the_body_permitted_at_delivery(
-    tmp_path: Path, path: str
+    sessions: ChatSessionManager, path: str
 ) -> None:
     manager = ChatRunManager()
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     origin: Run | None = None
     release: asyncio.Event | None = None
     if path == "request_boundary":
@@ -1233,10 +1197,10 @@ async def test_pending_completion_uses_the_body_permitted_at_delivery(
 
 @pytest.mark.parametrize("path", ["follow_up_run", "request_boundary", "reminder"])
 async def test_a_subagent_message_record_rides_on_the_note_that_delivers_it(
-    tmp_path: Path, path: str
+    sessions: ChatSessionManager, path: str
 ) -> None:
     manager = ChatRunManager()
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     origin: Run | None = None
     if path == "request_boundary":
         origin, release = await _active_origin(manager)
@@ -1269,11 +1233,11 @@ async def test_a_subagent_message_record_rides_on_the_note_that_delivers_it(
 
 
 async def test_cancelled_pending_notice_does_not_start_empty_follow_up(
-    tmp_path: Path,
+    sessions: ChatSessionManager,
 ) -> None:
     manager = ChatRunManager()
     origin, release = await _active_origin(manager)
-    service, loop, _session = _completion_service(tmp_path, manager)
+    service, loop, _session = _completion_service(sessions, manager)
 
     delivery = _submit(service, "bash:manually-fetched", "already delivered manually", origin.id)
     assert service.cancel_completion(
@@ -1292,12 +1256,12 @@ async def test_cancelled_pending_notice_does_not_start_empty_follow_up(
     "delivery", ["follow_up_run", "reminder", "request_boundary", "cancelled_request_boundary"]
 )
 async def test_a_result_its_delivery_claimed_cannot_be_withdrawn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery: str
+    sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch, delivery: str
 ) -> None:
     # Once a delivery builds the message carrying a result, a withdrawal could
     # no longer keep it from the Agent: it is refused, and the result arrives once.
     manager = ChatRunManager()
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     entered = asyncio.Event()
     release = asyncio.Event()
     request_delivery: asyncio.Task[ChatMessage | None] | None = None
@@ -1369,10 +1333,12 @@ async def test_a_result_its_delivery_claimed_cannot_be_withdrawn(
 
 @pytest.mark.parametrize("user_finishes_before_preflight", [False, True])
 async def test_a_claimed_follow_up_is_not_delivered_by_a_concurrent_user_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_finishes_before_preflight: bool
+    sessions: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+    user_finishes_before_preflight: bool,
 ) -> None:
     manager = ChatRunManager()
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     entered, release, blocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
     start_run = loop.start_run
 
@@ -1434,10 +1400,10 @@ async def test_a_claimed_follow_up_is_not_delivered_by_a_concurrent_user_run(
     ],
 )
 async def test_stopped_pending_wakes_keep_results_without_starting_a_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+    tmp_path: Path, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch, boundary: str
 ) -> None:
     manager = ChatRunManager()
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     entered, release = asyncio.Event(), asyncio.Event()
     capture_release = threading.Event()
     start_run = loop.start_run
@@ -1536,11 +1502,11 @@ async def test_stopped_pending_wakes_keep_results_without_starting_a_run(
 
 
 async def test_user_cancelled_origin_gets_its_completions_as_notes_without_a_run(
-    tmp_path: Path,
+    sessions: ChatSessionManager,
 ) -> None:
     manager = ChatRunManager()
     origin, _release = await _active_origin(manager)
-    service, loop, session = _completion_service(tmp_path, manager)
+    service, loop, session = _completion_service(sessions, manager)
     pending = _submit(service, "bash:cancelled-parent", "completed before cancellation", origin.id)
 
     await manager.cancel(origin.id, reason="user")
@@ -1559,10 +1525,9 @@ async def test_user_cancelled_origin_gets_its_completions_as_notes_without_a_run
     "overrides", [None, AgentOverrides(model="openai/gpt-mini", thinking_effort="low")]
 )
 async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_source(
-    tmp_path, overrides
+    sessions: ChatSessionManager, overrides
 ):
     runs = ChatRunManager()
-    sessions = ChatSessionManager(tmp_path)
     session = sessions.create(_ADDRESS.agent_id, session_id=_ADDRESS.session_id)
     session.add_note(
         ReplySurface.channel(
@@ -1612,7 +1577,6 @@ async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_sourc
     finally:
         await trigger.aclose()
         await runs.aclose()
-        sessions.close()
 
 
 @pytest.mark.parametrize("child_completion", [False, True])

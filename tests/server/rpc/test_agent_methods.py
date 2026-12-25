@@ -15,7 +15,6 @@ import pytest
 
 from core.agents.agents import AgentStore
 from core.computers.ssh import SshDirectory
-from core.database import write_bootstrap_marker
 from core.models import Capabilities, Model, ReasoningCapabilities
 from core.permissions import BUILTIN_PERMISSION_PROFILES, PermissionRules, permission_rules_to_dict
 from core.projects.resolver import AgentResolver, ModelConfigurationChecker
@@ -41,6 +40,7 @@ from tests.server.rpc_test_support import (
     rpc_error,
     rpc_result,
 )
+from tests.session_store_support import prepare_session_store
 
 __all__ = ["_no_models_dev_fetch"]
 
@@ -336,16 +336,17 @@ def _real_agent_state(tmp_path: Path, defaults: JsonObject) -> SimpleNamespace:
     for filename in ("SOUL.md", "USER.md", "MEMORY.md"):
         (template_dir / filename).write_text(f"# {filename}\n", encoding="utf-8")
     data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    write_bootstrap_marker(data_dir)
-    sessions = ChatSessionManager(data_dir)
+    prepare_session_store(data_dir)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     agents = AgentStore(
         data_dir, template_dir=template_dir, defaults_provider=lambda: defaults, sessions=sessions
     )
     checker = ModelConfigurationChecker(
         _CheckerModels(), _CheckerProviders(), _CheckerCredentials()
     )
-    resolver = AgentResolver(agents, ProjectStore(data_dir), checker, lambda: defaults)
+    resolver = AgentResolver(
+        agents, ProjectStore(data_dir, sessions=sessions), checker, lambda: defaults
+    )
     return SimpleNamespace(
         runtime=SimpleNamespace(
             agents=agents,
@@ -696,9 +697,12 @@ async def test_workspace_is_set_by_update_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "params", "named"),
-    [
+async def test_malformed_agent_payloads_are_rejected(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    before = state.runtime.agents.list()
+    cases: list[tuple[str, JsonObject, str]] = [
         ("agent.create", {"id": "writer", "allowed_tools": ["read_file"]}, "allowed_tools"),
         ("agent.create", {"id": "writer", "connection": "openai:api-key"}, "connection"),
         ("agent.update", {"id": "coder", "fallback_connection": ""}, "fallback_connection"),
@@ -759,18 +763,15 @@ async def test_workspace_is_set_by_update_only(tmp_path: Path) -> None:
             "an Agent can change only files it can read",
         ),
         ("agent.reorder", {"agent_ids": ["coder", "coder"], "expected_revision": 1}, ""),
-    ],
-)
-async def test_malformed_agent_payloads_are_rejected(
-    tmp_path: Path, method: str, params: JsonObject, named: str
-) -> None:
-    state = make_state(tmp_path, StubAdapter())
-
-    error = await rpc_error(state, method, **params)
-
-    assert error["code"] == "invalid_request"
-    assert named in error["message"]
-    assert [agent.id for agent in state.runtime.agents.list()] == ["coder"]
+    ]
+    for method, params, named in cases:
+        with subtests.test(method=method, params=params):
+            error = await rpc_error(state, method, **params)
+            assert error["code"] == "invalid_request"
+            if named:
+                assert named in error["message"]
+            assert state.runtime.agents.list() == before
+            assert resource_changes(state) == []
 
 
 @pytest.mark.asyncio

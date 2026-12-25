@@ -76,9 +76,13 @@ def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
     return messages
 
 
-@pytest.mark.parametrize(
-    ("query", "match_mode", "expected"),
-    [
+async def test_message_search_matches_conversation_text(
+    tmp_path: Path, sessions: ChatSessionManager
+) -> None:
+    messages = _searchable_history(sessions.create("coder", session_id="history"))
+    await catch_up_keyword_index(sessions)
+    recall = backend(tmp_path, sessions)
+    queries = [
         ("alpha beta", "phrase", ["phrase"]),
         ("ab cd", "phrase", ["short_phrase"]),
         ("missing gamma", "any_term", ["term"]),
@@ -94,37 +98,14 @@ def _searchable_history(session: ChatSession) -> dict[str, ChatMessage]:
         ("contract pdf", "all_terms", ["blocks"]),
         ("private clue", "all_terms", []),
         ("indexed argument", "all_terms", []),
-    ],
-    ids=[
-        "phrase",
-        "short-phrase",
-        "any-term",
-        "symbol-alternative",
-        "substring",
-        "short-token",
-        "phrase-whitespace",
-        "unicode-terms",
-        "quoted-term",
-        "file-block",
-        "reasoning",
-        "tool-args",
-    ],
-)
-async def test_message_search_matches_conversation_text(
-    tmp_path: Path,
-    sessions: ChatSessionManager,
-    query: str,
-    match_mode: str,
-    expected: list[str],
-) -> None:
-    messages = _searchable_history(sessions.create("coder", session_id="history"))
-    await catch_up_keyword_index(sessions)
-
-    page = await backend(tmp_path, sessions).search_page(
-        request(query, match_mode=match_mode, roles=ALL_ROLES, order="newest")
-    )
-
-    assert [hit.message_id for hit in page.hits] == [messages[name].id for name in expected]
+    ]
+    for query, match_mode, expected in queries:
+        page = await recall.search_page(
+            request(query, match_mode=match_mode, roles=ALL_ROLES, order="newest")
+        )
+        assert [hit.message_id for hit in page.hits] == [messages[name].id for name in expected], (
+            query
+        )
 
 
 async def test_message_search_sees_appended_messages(
@@ -134,11 +115,13 @@ async def test_message_search_sees_appended_messages(
     session.append(ChatMessage.user("Initial release notes", timestamp=timestamp(1)))
     recall = backend(tmp_path, sessions)
 
+    await catch_up_keyword_index(sessions)
     first = await recall.search_page(request("release"))
     session.append(ChatMessage.user("SQLite recall needle", timestamp=timestamp(2)))
     second = await recall.search_page(request("sqlite recall"))
 
-    assert len(first.hits) == 1
+    assert len(first.hits) == 1 and not first.degraded
+    assert second.degraded
     assert [hit.text for hit in second.hits] == ["SQLite recall needle"]
 
 
@@ -203,9 +186,8 @@ async def test_candidate_budget_keeps_the_latest_equally_ranked_matches(
     assert not page.degraded
 
 
-@pytest.mark.parametrize("query", ["needle", "DB needle"])
 async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
-    tmp_path: Path, sessions: ChatSessionManager, query: str
+    tmp_path: Path, sessions: ChatSessionManager
 ) -> None:
     session = sessions.create("coder", session_id="history")
     # Short older Messages outrank the longer newer ones.
@@ -219,19 +201,20 @@ async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
     await catch_up_keyword_index(sessions)
     recall = backend(tmp_path, sessions)
 
-    newest_page = await recall.search_page(
-        request(query, roles=("user", "assistant"), limit=3, order="newest")
-    )
-    oldest_page = await recall.search_page(
-        request(query, roles=("user", "assistant"), limit=3, order="oldest")
-    )
+    for query in ["needle", "DB needle"]:
+        newest_page = await recall.search_page(
+            request(query, roles=("user", "assistant"), limit=3, order="newest")
+        )
+        oldest_page = await recall.search_page(
+            request(query, roles=("user", "assistant"), limit=3, order="oldest")
+        )
 
-    assert [hit.message_id for hit in newest_page.hits] == [
-        message.id for message in reversed(newer[-3:])
-    ]
-    assert [hit.message_id for hit in oldest_page.hits] == [message.id for message in older[:3]]
-    assert newest_page.ranking == "message_time_newest"
-    assert newest_page.has_more and oldest_page.has_more
+        assert [hit.message_id for hit in newest_page.hits] == [
+            message.id for message in reversed(newer[-3:])
+        ]
+        assert [hit.message_id for hit in oldest_page.hits] == [message.id for message in older[:3]]
+        assert newest_page.ranking == "message_time_newest"
+        assert newest_page.has_more and oldest_page.has_more
 
 
 # ---------------------------------------------------------------------------
@@ -239,9 +222,8 @@ async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("query", ["needle", "ee"])
 async def test_tool_inclusive_substring_search_uses_complete_bounded_fallback(
-    tmp_path: Path, sessions: ChatSessionManager, query: str
+    tmp_path: Path, sessions: ChatSessionManager
 ) -> None:
     target = ChatMessage.tool(
         tool_call_id="call-target",
@@ -252,14 +234,16 @@ async def test_tool_inclusive_substring_search_uses_complete_bounded_fallback(
     append_tool_fixture(sessions.create("coder", session_id="tool-substring"), target)
     await catch_up_keyword_index(sessions)
 
-    page = await backend(tmp_path, sessions).search_page(request(query, roles=("tool",)))
+    recall = backend(tmp_path, sessions)
+    for query in ["needle", "ee"]:
+        page = await recall.search_page(request(query, roles=("tool",)))
 
-    assert [hit.message_id for hit in page.hits] == [target.id]
-    hit = page.hits[0]
-    assert hit.text[hit.match_start : hit.match_end] == query
-    assert page.ranking == "substring_scan_newest"
-    assert page.degraded is False
-    assert page.degradation_reason is None
+        assert [hit.message_id for hit in page.hits] == [target.id]
+        hit = page.hits[0]
+        assert hit.text[hit.match_start : hit.match_end] == query
+        assert page.ranking == "substring_scan_newest"
+        assert page.degraded is False
+        assert page.degradation_reason is None
 
 
 async def test_large_canonical_fallback_reports_partial_instead_of_false_empty(

@@ -450,14 +450,6 @@ async def test_periodic_sweep_and_async_close(
     assert not lease.path.exists()
 
 
-async def _wait_for(event: threading.Event) -> None:
-    for _ in range(500):
-        if event.is_set():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("worker never reached the blocking filesystem call")
-
-
 @pytest.mark.asyncio
 async def test_background_sweep_keeps_the_event_loop_responsive(
     tmp_path: Path,
@@ -471,36 +463,35 @@ async def test_background_sweep_keeps_the_event_loop_responsive(
     lease.finish()
     _age(lease.path, seconds=60)
     category_dir = lease.path.parent
-    entered = threading.Event()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    completed = asyncio.Event()
     release = threading.Event()
     original_scandir = os.scandir
+    sweep = temp_files_module._SWEEP_WORKERS.run
 
     def slow_scandir(path: Any = ".") -> Any:
         if path == category_dir:
-            entered.set()
-            release.wait(timeout=5)
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=5)
         return original_scandir(path)
 
-    monkeypatch.setattr(os, "scandir", slow_scandir)
+    async def observed_sweep(*args: Any) -> None:
+        await sweep(*args)
+        completed.set()
 
+    monkeypatch.setattr(os, "scandir", slow_scandir)
+    monkeypatch.setattr(temp_files_module._SWEEP_WORKERS, "run", observed_sweep)
     manager.start()
     try:
-        await _wait_for(entered)
-        # The directory listing is still blocked, yet the loop keeps ticking.
-        loop = asyncio.get_running_loop()
-        ticked_at = loop.time()
-        for _ in range(5):
-            await asyncio.sleep(0.01)
-        assert loop.time() - ticked_at < 1
-        assert not release.is_set()
+        # Only a responsive loop can release the listing while it is blocked.
+        await asyncio.wait_for(entered.wait(), timeout=5)
         assert lease.path.exists()
+        release.set()
+        await asyncio.wait_for(completed.wait(), timeout=5)
     finally:
         release.set()
-    for _ in range(500):
-        if not lease.path.exists():
-            break
-        await asyncio.sleep(0.01)
-    await manager.aclose()
+        await manager.aclose()
 
     assert not lease.path.exists()
 
@@ -520,22 +511,23 @@ async def test_aclose_awaits_an_in_flight_sweep_that_stops_between_files(
     for lease in leases:
         lease.finish()
         _age(lease.path, seconds=60)
-    entered = threading.Event()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
     release = threading.Event()
     unlinked: list[Path] = []
     original_unlink = Path.unlink
 
     def slow_unlink(path: Path, missing_ok: bool = False) -> None:
         if not unlinked:
-            entered.set()
-            release.wait(timeout=5)
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=5)
         unlinked.append(path)
         original_unlink(path, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", slow_unlink)
 
     manager.start()
-    await _wait_for(entered)
+    await asyncio.wait_for(entered.wait(), timeout=5)
     if stopped_first:
         manager.stop()
     closing = asyncio.create_task(manager.aclose())

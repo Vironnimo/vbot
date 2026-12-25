@@ -44,20 +44,9 @@ from tests.core.runtime.runtime_test_support import (
     write_project_skill,
     write_skill,
 )
+from tests.core.runtime.runtime_test_support import skill_names as _names
+from tests.core.runtime.runtime_test_support import skill_runtime as skill_runtime
 from tests.directory_links import link_directory
-
-
-@pytest.fixture
-def runtime(initialized_runtime_config: Config) -> Iterator[Runtime]:
-    """A started test-mode Runtime: Skill resolution needs no Extensions or producers."""
-    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
-    runtime.start()
-    yield runtime
-    runtime.stop()
-
-
-def _names(registry: SkillRegistry) -> set[str]:
-    return {skill.name for skill in registry.list_all()}
 
 
 def _allowed(registry: SkillRegistry, allowlist: list[str]) -> list[str]:

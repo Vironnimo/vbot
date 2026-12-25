@@ -33,10 +33,11 @@ from .engine_test_support import (
     make_engine,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 _ADDRESS = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["text", "caption", "companion", "context", "command"])
 async def test_group_key_is_refused_before_admission(tmp_path: Path, source: str) -> None:
     key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
@@ -79,7 +80,6 @@ def _observed_notes(chat_sessions: Any) -> list[str]:
     ]
 
 
-@pytest.mark.asyncio
 async def test_member_runs_carry_the_sender_and_keep_member_tool_access(tmp_path: Path) -> None:
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="ok"))
     access = MemoryChannelAccessRegistry()
@@ -111,7 +111,6 @@ async def test_member_runs_carry_the_sender_and_keep_member_tool_access(tmp_path
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_revoke_before_next_tool_call_limits_active_admin_run(
     tmp_path: Path,
 ) -> None:
@@ -150,7 +149,6 @@ async def test_revoke_before_next_tool_call_limits_active_admin_run(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_group_sender_role_follows_the_user_id_and_names_fall_back_to_it(
     tmp_path: Path,
 ) -> None:
@@ -177,7 +175,6 @@ async def test_group_sender_role_follows_the_user_id_and_names_fall_back_to_it(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_direct_message_triggers_without_sender_even_in_mention_mode(
     tmp_path: Path,
 ) -> None:
@@ -204,7 +201,6 @@ async def test_direct_message_triggers_without_sender_even_in_mention_mode(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_group_participants_live_in_channel_state_not_session_metadata(
     tmp_path: Path,
 ) -> None:
@@ -232,7 +228,6 @@ async def test_group_participants_live_in_channel_state_not_session_metadata(
     assert not {"participants", "conversation_kind", "active_session_id"} & metadata.keys()
 
 
-@pytest.mark.asyncio
 async def test_an_observed_message_on_a_known_conversation_writes_only_its_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -265,7 +260,6 @@ async def test_an_observed_message_on_a_known_conversation_writes_only_its_note(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("match_timed_out", [False, True])
 async def test_group_unaddressed_text_is_dropped_in_mention_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, match_timed_out: bool
@@ -290,7 +284,6 @@ async def test_group_unaddressed_text_is_dropped_in_mention_mode(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_group_unaddressed_text_is_observed_as_a_sanitized_note(tmp_path: Path) -> None:
     command_dispatcher = make_command_dispatcher()
     engine, chat_sessions, trigger_mock, transport = make_engine(
@@ -317,7 +310,6 @@ async def test_group_unaddressed_text_is_observed_as_a_sanitized_note(tmp_path: 
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mentioned_bot", "is_reply_to_bot", "text"),
     [
@@ -354,7 +346,6 @@ async def test_addressed_group_text_triggers_a_run_in_mention_mode(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "admin_user_ids", "response_mode", "dispatched"),
     [
@@ -396,7 +387,6 @@ async def test_group_commands_require_an_admin_sender(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["none", "selected", "all"])
 async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
     tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch
@@ -495,7 +485,6 @@ async def test_member_tool_policy_freezes_at_ingress_and_rechecks_live(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_admitted_group_work_follows_revocations_after_scope_migration(
     tmp_path: Path,
 ) -> None:

@@ -25,8 +25,6 @@ from tests.core.chat.block_resolver_test_support import (
     resolve,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
-
 WAV_BYTES = b"RIFF\x24\x00\x00\x00WAVEfmt wav-payload"
 OGG_BYTES = b"OggS\x00\x02voice-payload"
 NATIVE = "<native audio>"

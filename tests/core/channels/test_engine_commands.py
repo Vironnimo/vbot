@@ -37,6 +37,8 @@ from .engine_test_support import (
     stored_telegram_update,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 
 def _workflow_dispatcher(handler, **options) -> CommandDispatcher:  # type: ignore[no-untyped-def]
     dispatcher = CommandDispatcher(ChatRunManager())
@@ -50,7 +52,6 @@ def _workflow_dispatcher(handler, **options) -> CommandDispatcher:  # type: igno
     return dispatcher
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("execution_mode", ["immediate", "serialized"])
 async def test_commands_execute_through_chat_and_reply_without_a_run(
     tmp_path: Path, execution_mode: str
@@ -88,7 +89,6 @@ async def test_commands_execute_through_chat_and_reply_without_a_run(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_command_unavailable_on_channels_is_refused_by_name(tmp_path: Path) -> None:
     handler = AsyncMock()
     engine, _sessions, trigger_mock, transport = make_engine(
@@ -106,7 +106,6 @@ async def test_a_command_unavailable_on_channels_is_refused_by_name(tmp_path: Pa
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_extension_page_navigation_preserves_channel_anchor(tmp_path: Path) -> None:
     dispatcher = _workflow_dispatcher(
         lambda _context, _argument: CommandOutcome(
@@ -133,7 +132,6 @@ async def test_extension_page_navigation_preserves_channel_anchor(tmp_path: Path
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_extension_command_relays_follow_up_run(tmp_path: Path) -> None:
     follow_up = make_completed_run(output_text="Workflow result.")
     dispatcher = _workflow_dispatcher(
@@ -154,7 +152,6 @@ async def test_extension_command_relays_follow_up_run(tmp_path: Path) -> None:
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_primary_compaction_run_relays_completed_feedback(tmp_path: Path) -> None:
     compaction_run = Run(run_id="run-compact", agent_id="assistant", session_id=SESSION_ID)
     compaction_run.emit(COMPACTION_COMPLETED_EVENT, {})
@@ -176,7 +173,6 @@ async def test_primary_compaction_run_relays_completed_feedback(tmp_path: Path) 
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_extension_command_handler_failure_isolated_through_channel(
     tmp_path: Path,
 ) -> None:
@@ -194,7 +190,6 @@ async def test_extension_command_handler_failure_isolated_through_channel(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_command_execution_failure_is_logged_and_replies_generically(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -217,7 +212,6 @@ async def test_command_execution_failure_is_logged_and_replies_generically(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_queued_extension_command_removed_before_execution_is_stale(
     tmp_path: Path,
 ) -> None:
@@ -245,7 +239,6 @@ async def test_queued_extension_command_removed_before_execution_is_stale(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_handoff_follow_up_is_one_shot_and_keeps_channel_anchor(tmp_path: Path) -> None:
     follow_up = make_completed_run(session_id="review-session", output_text="review reply")
     dispatcher = make_command_dispatcher(
@@ -277,7 +270,6 @@ async def test_handoff_follow_up_is_one_shot_and_keeps_channel_anchor(tmp_path: 
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_new_starts_a_fresh_session_for_its_chat_only(tmp_path: Path) -> None:
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="ok"))
     engine, chat_sessions, _trigger, transport = make_engine(
@@ -341,7 +333,6 @@ async def test_new_starts_a_fresh_session_for_its_chat_only(tmp_path: Path) -> N
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_refused_new_keeps_the_anchor(tmp_path: Path) -> None:
     command_dispatcher = make_command_dispatcher(
         result=command_outcome(
@@ -361,7 +352,6 @@ async def test_a_refused_new_keeps_the_anchor(tmp_path: Path) -> None:
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_stop_is_dispatched_at_once_past_a_busy_worker_and_a_full_queue(
     tmp_path: Path,
 ) -> None:
@@ -391,7 +381,6 @@ async def test_stop_is_dispatched_at_once_past_a_busy_worker_and_a_full_queue(
         await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "can_delete", "reply"),
     [

@@ -11,6 +11,7 @@ import {
   settle,
   fill,
   openSwarm,
+  openTab,
   fixtureState,
 } from './SwarmPage.support.js';
 import { t } from '../../lib/i18n.js';
@@ -144,14 +145,13 @@ function wikiBridge() {
 
 async function openWikiTab(fixture) {
   await openSwarm(fixture.bridge);
-  await vi.waitFor(() => expect(button(WIKI)).toBeDefined());
-  button(WIKI).click();
+  await openTab(button(WIKI));
 }
 async function openWiki(fixture) {
   await openWikiTab(fixture);
-  await vi.waitFor(() => expect(button('Shared research')).toBeDefined());
   button('Shared research').click();
-  await vi.waitFor(() => expect(button(EDIT)).toBeDefined());
+  await settle();
+  expect(button(EDIT)).toBeDefined();
 }
 const wikiContent = () => document.querySelector('.wiki-content').textContent;
 const wikiCalls = (fixture, action) =>
@@ -692,26 +692,26 @@ describe('Swarm Wiki drafts and refresh', () => {
           : fallback(),
     });
     await openSwarm(bridge);
-    button(WIKI).click();
-    await vi.waitFor(() => expect(finishList).toBeTypeOf('function'));
+    await openTab(button(WIKI));
+    expect(finishList).toBeTypeOf('function');
+    vi.useFakeTimers();
     for (let i = 0; i < 90; i++) bridge.invalidate();
-    await settle(150);
+    await vi.advanceTimersByTimeAsync(100);
     expect(callsTo(operation, 'wiki')).toHaveLength(1);
     finishList({
       entries: [
         { page_id: 'wpg-ready', title: 'Loaded under load', revision: 1 },
       ],
     });
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('Loaded under load'),
-    );
-    await vi.waitFor(() => expect(callsTo(operation, 'wiki')).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(document.body.textContent).toContain('Loaded under load');
+    expect(callsTo(operation, 'wiki')).toHaveLength(2);
     expect(callsTo(operation, 'swarms.usage')).toHaveLength(0);
     expect(callsTo(operation, 'swarms.events')).toHaveLength(0);
     const calls = operation.mock.calls.length;
     fixtureState.mounted = await unmount(fixtureState.mounted);
     finishList({ entries: [] });
-    await settle(150);
+    await vi.advanceTimersByTimeAsync(100);
     expect(operation.mock.calls).toHaveLength(calls);
   });
 });

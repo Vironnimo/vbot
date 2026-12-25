@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -36,22 +35,11 @@ from tests.core.runtime.runtime_test_support import (
     write_settings,
     write_skill,
 )
+from tests.core.runtime.runtime_test_support import skill_names as _names
+from tests.core.runtime.runtime_test_support import skill_runtime as skill_runtime
 
 BUNDLED_SKILLS_ROOT = Path(__file__).resolve().parents[3] / "resources" / "skills"
 RELOADED_SKILL_NAME = "runtime-reloaded-skill"
-
-
-@pytest.fixture
-def runtime(initialized_runtime_config: Config) -> Iterator[Runtime]:
-    """A started test-mode Runtime: Skill resolution needs no Extensions or producers."""
-    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
-    runtime.start()
-    yield runtime
-    runtime.stop()
-
-
-def _names(registry: SkillRegistry) -> set[str]:
-    return {skill.name for skill in registry.list_all()}
 
 
 def _bundled_names(runtime: Runtime) -> list[str]:

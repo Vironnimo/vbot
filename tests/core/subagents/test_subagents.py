@@ -143,7 +143,7 @@ async def test_run_starts_a_linked_subagent_in_the_background(
     assert created.get("ephemeral", False) is parent_ephemeral
     [turn] = harness.loop.turns
     assert (turn.content, turn.parent_agent_input) == ("review", True)
-    await harness.until(lambda: turn.run is not None)
+    await turn.input_persisted.wait()
     assert turn.run is not None
     assert turn.run.run_kind is RunKind.SUBAGENT
     assert turn.run.work_id == data["id"]
@@ -881,7 +881,9 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     child = harness.subagent_session(data["id"])
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
-        await harness.until(lambda: not harness.manager.active_runs())
+        original_run = harness.loop.turns[0].run
+        assert original_run is not None
+        await original_run.wait_settled()
         [old_state] = await harness.coordinator.subagents(harness.parent)
         assert old_state.activity_file is not None
         original_session = harness.sessions.get(child)
@@ -905,8 +907,6 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     await harness.settle()
 
     assert harness.triggers.notices == []
-    original_run = harness.loop.turns[0].run
-    assert original_run is not None
     with pytest.raises(SessionNotFoundError):
         await original_session.load_run_messages_async(original_run.id)
     [unstarted] = await harness.coordinator.subagents(other_parent)
@@ -1179,10 +1179,9 @@ async def test_answer_names_the_parents_other_subagents_whose_answers_are_still_
             [ChatMessage.user("Continue here")], subagent_reply_target="user"
         )
     await harness.spawn("fast")
-    await harness.until(lambda: len(harness.triggers.to(harness.parent)) == 1)
-
-    first = harness.triggers.to(harness.parent)[0].body
-    assert slow["id"] in first and "Do slow" in first
+    first = await harness.answer_for(harness.loop.turns[-1])
+    assert harness.triggers.to(harness.parent) == [first]
+    assert slow["id"] in first.body and "Do slow" in first.body
 
     gate.set()
     await harness.settle()
@@ -2275,9 +2274,8 @@ async def test_user_input_keeps_the_complete_subagent_tree_controllable(
     tests = await _background_command(commands, harness.subagent_session(deep["id"]), "Test")
     harness.loop.hold("user work")
     user_run = await harness.start_turn(child, "user work", kind=RunKind.USER)
-    await harness.until(
-        lambda: harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
-    )
+    await harness.loop.turns[-1].input_persisted.wait()
+    assert harness.sessions.metadata_value(child, SUBAGENT_REPLY_TARGET_META_KEY) == "user"
 
     listed = (await harness.background_tasks({"action": "list"}))["data"]["tasks"]
     assert {row["id"] for row in listed} == {data["id"], deep["id"], serve, tests}

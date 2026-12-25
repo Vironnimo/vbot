@@ -239,6 +239,8 @@ async def test_voice_input_persists_with_its_transcription(
 ) -> None:
     # Speech-to-text runs before a voice message persists, whether it starts the
     # Run or steers it, so history, accessors and every request carry what was said.
+    prepared = asyncio.Event()
+
     class Transcriber:
         def __init__(self) -> None:
             self.calls: list[str] = []
@@ -246,6 +248,7 @@ async def test_voice_input_persists_with_its_transcription(
         async def transcribe(self, audio: bytes, *, filename: str, media_type: str) -> object:
             self.calls.append(filename)
             if filename == "b.ogg":
+                prepared.set()
                 assert not runtime.chat_sessions.write_lock(
                     session_address("coder", "one")
                 ).locked()
@@ -288,6 +291,9 @@ async def test_voice_input_persists_with_its_transcription(
     async with AsyncExitStack() as pauses:
         if preselected:
             # A successor must take even an unsuccessful preparation exactly once.
+            # Keep the active Run paused at the adapter until the transcription has
+            # run, so its own final write cannot race the lock assertion above.
+            await asyncio.wait_for(prepared.wait(), 5)
             await pauses.enter_async_context(
                 runtime.chat_run_manager.pause_queue(session_address("coder", "one"))
             )

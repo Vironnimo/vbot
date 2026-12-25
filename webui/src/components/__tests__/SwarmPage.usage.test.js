@@ -13,6 +13,7 @@ import {
   settle,
   render,
   openSwarm,
+  openTab,
 } from './SwarmPage.support.js';
 import { t } from '../../lib/i18n.js';
 
@@ -40,10 +41,8 @@ const cells = (row) => {
 
 async function openUsage(bridge) {
   await openSwarm(bridge);
-  await settle();
-  button(USAGE).click();
-  await vi.waitFor(() => expect(tableRows().length).toBeGreaterThan(0));
-  await tick();
+  await openTab(button(USAGE));
+  expect(tableRows().length).toBeGreaterThan(0);
 }
 // Adjusts each fixture Usage reply before the page receives it.
 function editUsage(operation, edit) {
@@ -192,20 +191,19 @@ describe('Swarm Usage refresh', () => {
         }),
     });
     await openSwarm(bridge);
-    button(USAGE).click();
-    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    await openTab(button(USAGE));
+    expect(finish).toBeTypeOf('function');
     expect(document.querySelector('[role="status"]')).toBeNull();
     button(t('swarm.tabs.board')).click();
     await tick();
     button(USAGE).click();
+    vi.useFakeTimers();
     bridge.invalidate();
-    await settle(150);
+    await vi.advanceTimersByTimeAsync(100);
     expect(callsTo(operation, 'swarms.usage')).toHaveLength(1);
     finish();
-    await vi.waitFor(() =>
-      expect(document.querySelector('.usage-summary')).not.toBeNull(),
-    );
-    await tick();
+    await settle();
+    expect(document.querySelector('.usage-summary')).not.toBeNull();
     expect(document.querySelector('[role="status"]')).toBeNull();
   });
 

@@ -84,7 +84,7 @@ def close_test_stores() -> None:
 
 def make_sessions(data_dir: Path) -> ChatSessionManager:
     """Build Sessions owned by the Channel test's store-cleanup fixture."""
-    sessions = ChatSessionManager(data_dir)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     _STORE_CLEANUP.callback(sessions.close)
     return sessions
 
@@ -500,8 +500,6 @@ def make_engine(
     ``channel_state(tmp_path)`` returns the same store, for reading and
     arranging conversation pointers or Run-button bindings.
     """
-    if not (tmp_path / "data-store.json").exists():
-        write_bootstrap_marker(tmp_path)
     chat_sessions = make_sessions(tmp_path)
     trigger_mock = trigger_run or AsyncMock()
     trigger_service = make_trigger_service(

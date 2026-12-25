@@ -6,6 +6,7 @@
 
 import { expect, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { waitForCondition } from './render.support.js';
 
 import { init } from '../../lib/i18n.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
@@ -1170,16 +1171,4 @@ export function refreshResult() {
   };
 }
 
-export async function waitForCondition(check, attempts = 20, delayMs = 0) {
-  for (let index = 0; index < attempts; index += 1) {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    flushSync();
-
-    if (check()) {
-      return;
-    }
-  }
-
-  throw new Error('Timed out waiting for condition.');
-}
+export { waitForCondition } from './render.support.js';

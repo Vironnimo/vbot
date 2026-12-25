@@ -44,7 +44,7 @@ from .telegram_test_support import (
     telegram_file,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
 
 _GROUP_SESSION = "ch-tg-assistant--10001"
 _UNSUPPORTED_REPLY = "Sorry, this message type isn't supported yet."
@@ -61,7 +61,6 @@ def _run_texts(trigger: AsyncMock) -> list[Any]:
 # --- Allowlist and routing ------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("update", "kind", "display_name"),
     [
@@ -107,7 +106,6 @@ async def test_denied_chats_are_recorded_for_status_without_logging_them(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "handler",
     [
@@ -139,7 +137,6 @@ async def test_every_message_handler_refuses_chats_outside_the_allowlist(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_forum_topic_shares_its_groups_session_and_access_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -176,7 +173,6 @@ async def test_a_forum_topic_shares_its_groups_session_and_access_scope(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_outbound_sessions_are_routed_by_the_target_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,7 +217,6 @@ async def test_outbound_sessions_are_routed_by_the_target_chat(
 # --- Group addressing -----------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("update", "addressed"),
     [
@@ -276,7 +271,6 @@ async def test_group_messages_are_addressed_by_the_bot_identity(
 # --- Commands and /start --------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "run_text", "reply"),
     [
@@ -310,7 +304,6 @@ async def test_a_command_suffix_addresses_only_this_bot(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,7 +330,6 @@ async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_command_skips_the_settle_window_after_releasing_held_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -363,7 +355,6 @@ async def test_a_command_skips_the_settle_window_after_releasing_held_text(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("chat_id", "text", "start_payload"),
     [
@@ -414,7 +405,6 @@ async def test_start_in_a_direct_chat_asks_the_agent_to_greet(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_handlers_return_once_their_work_is_queued_behind_a_busy_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -479,7 +469,6 @@ def _quiz(*correct: int, closed: bool = True) -> telegram.Poll:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content", "rendered"),
     [
@@ -614,7 +603,6 @@ async def test_structured_messages_reach_the_agent_as_text(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("update", "reply"),
     [
@@ -657,7 +645,6 @@ async def test_unsupported_message_types_get_a_polite_reply_when_addressed(
 # --- Group to supergroup migration ---------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_migration_moves_the_allowance_and_conversation_to_the_new_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -722,7 +709,6 @@ async def test_a_migration_moves_the_allowance_and_conversation_to_the_new_chat(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "announcements",
     [
@@ -759,7 +745,6 @@ async def test_a_migration_announced_in_both_chats_is_applied_once(
     await adapter.stop()
 
 
-@pytest.mark.asyncio
 async def test_a_migration_of_a_chat_outside_the_allowlist_is_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from pathlib import PurePosixPath, PureWindowsPath
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -37,3 +38,15 @@ def test_invalid_shard_setting_is_a_usage_error(
 
     with pytest.raises(pytest.UsageError):
         _selected_shard()
+
+
+def test_undo_keeps_the_test_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    home = Path.home()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert Path.home() == tmp_path
+
+    monkeypatch.undo()
+
+    assert Path.home() == home
+    assert os.environ["HOME"] == os.environ["USERPROFILE"] == str(home)

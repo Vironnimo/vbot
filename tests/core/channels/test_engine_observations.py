@@ -32,10 +32,11 @@ from .engine_test_support import (
     stored_telegram_update,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 _ADDRESS = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("media", [False, True], ids=["text", "media"])
 async def test_stopping_during_context_admission_keeps_the_addressed_turn_owed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, media: bool
@@ -99,7 +100,6 @@ async def _held_session(sessions: ChatSessionManager) -> AsyncIterator[None]:
         await holder
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("queued", [False, True])
 @pytest.mark.parametrize("change", ["restart", "delete", "reassign"])
 async def test_stopping_preserves_observed_batches_without_waiting_for_the_session_lock(
@@ -151,7 +151,6 @@ async def test_stopping_preserves_observed_batches_without_waiting_for_the_sessi
     assert await inbox.ids() == []
 
 
-@pytest.mark.asyncio
 async def test_recovery_deduplicates_a_committed_batch_after_acknowledgement_failed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -181,7 +180,6 @@ async def test_recovery_deduplicates_a_committed_batch_after_acknowledgement_fai
     assert await inbox.ids() == []
 
 
-@pytest.mark.asyncio
 async def test_observed_context_follows_a_preceding_new_command(tmp_path: Path) -> None:
     runs = HeldRuns()
     engine, sessions, _, _ = make_engine(
@@ -209,7 +207,6 @@ async def test_observed_context_follows_a_preceding_new_command(tmp_path: Path) 
         await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_service_start_recovers_context_of_a_removed_channel(tmp_path: Path) -> None:
     engine, sessions, _, _ = make_engine(tmp_path, observe_unaddressed=True)
     await engine.ensure_channel_session(make_conversation(kind="group"))
@@ -227,7 +224,6 @@ async def test_service_start_recovers_context_of_a_removed_channel(tmp_path: Pat
         service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["ids", "_get"])
 async def test_failed_observation_recovery_leaves_old_context_and_allows_new_ingress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
@@ -263,7 +259,6 @@ async def test_failed_observation_recovery_leaves_old_context_and_allows_new_ing
         await manager.aclose()
 
 
-@pytest.mark.asyncio
 async def test_deleted_session_generation_is_never_recreated_for_old_context(
     tmp_path: Path,
 ) -> None:

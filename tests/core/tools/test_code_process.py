@@ -147,26 +147,18 @@ except KeyError as error:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "packaged",
-    [
-        False,
-        pytest.param(
-            True, marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows host")
-        ),
-    ],
-)
 async def test_python_runs_like_a_main_script(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packaged: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def invoke(name: str, arguments: JsonObject, _positional: list[Any]) -> JsonObject:
         if name == "refused":
             return tool_failure("permission_denied", "Test-owned refusal")
         return tool_success(arguments)
 
-    if packaged:
-        # Model a native Server host while retaining the real bridge and child.
-        # The disposable runtime maps its CPython binary to the test interpreter.
+    if sys.platform == "win32":
+        # The other bridge cases already launch the development interpreter.
+        # Check the packaged host's selection here, then run the same CPython
+        # child once for the two multiprocessing APIs.
         runtime = tmp_path / "runtime"
         monkeypatch.setattr(
             python_process,
@@ -185,7 +177,7 @@ async def test_python_runs_like_a_main_script(
 
     tmp_path.joinpath("helper.py").write_text("", encoding="utf-8")
     result = await run_python(
-        """import importlib.util, os, multiprocessing, threading, time
+        """import importlib.util, os, multiprocessing, threading
 from concurrent.futures import ProcessPoolExecutor
 from vbot_tools import tools, echo, ToolError
 import helper  # the working directory's own modules import
@@ -216,7 +208,9 @@ if __name__ == "__main__":
         assert pool.map(square, [1, 2, 3]) == results
     print([item["value"] for item in results])
     def late():
-        time.sleep(0.2)
+        # Only interpreter shutdown releases the main thread's join.
+        threading.main_thread().join(timeout=2)
+        assert not threading.main_thread().is_alive()
         print("thread finished")
     threading.Thread(target=late).start()
 """,

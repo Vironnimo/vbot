@@ -54,9 +54,16 @@ EXPECTED_SSE_EVENT_NAMES = [
 
 @pytest.mark.parametrize("compact_deltas", [False, True])
 def test_chat_stream_returns_sse_url_and_endpoint_replays_visible_timeline(
-    tmp_path: Path, compact_deltas: bool
+    tmp_path: Path, compact_deltas: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime, workspace = _read_tool_runtime(tmp_path)
+
+    # Exercise SSE with a real path display even when a loaded worker would
+    # miss Chat's optional display deadline. ToolRegistry tests cover that fallback.
+    async def display_for_chat(name: str, arguments: Any, **kwargs: Any) -> dict[str, Any]:
+        return await asyncio.to_thread(runtime.tools.display_for_call, name, arguments, **kwargs)
+
+    monkeypatch.setattr(runtime.tools, "display_for_chat", display_for_chat)
     app = create_app(runtime=cast(Any, runtime))
     cast(_GatedStubAdapter, runtime.adapter).gate = lambda: _until_sse_follows(app)
 

@@ -73,52 +73,29 @@ def test_generated_ids_are_lowercase_path_safe_and_type_distinguishable():
         assert ids.is_safe_id(value)
 
 
-@pytest.mark.parametrize(
-    "value", [None, 12, "", "../a", "a/b", "a\\b", "a:stream", "a.", "a\n", "a" * 129]
-)
-def test_opaque_file_ids_reject_unsafe_paths(value):
-    assert not ids.is_safe_id(value)
+def test_opaque_file_ids_reject_unsafe_paths():
+    for value in (None, 12, "", "../a", "a/b", "a\\b", "a:stream", "a.", "a\n", "a" * 129):
+        assert not ids.is_safe_id(value), repr(value)
 
 
-@pytest.mark.parametrize(
-    "value", ["att_0123456789ab", "00000000-0000-4000-8000-000000000001", "a" * 32]
-)
-def test_opaque_file_ids_do_not_require_a_generation_format(value):
-    assert ids.is_safe_id(value)
+def test_opaque_file_ids_do_not_require_a_generation_format():
+    for value in ("att_0123456789ab", "00000000-0000-4000-8000-000000000001", "a" * 32, "a" * 128):
+        assert ids.is_safe_id(value), value
 
 
-@pytest.mark.parametrize(
-    "value", ["con", "prn", "aux", "nul", "com0", "com1", "com9", "lpt0", "lpt1", "lpt9"]
-)
-def test_file_ids_reject_windows_devices_even_with_a_sidecar_extension(value):
-    assert not ids.is_safe_id(value)
+def test_file_ids_reject_windows_devices_even_with_a_sidecar_extension():
+    for value in ("con", "prn", "aux", "nul", "com0", "com1", "com9", "lpt0", "lpt1", "lpt9"):
+        assert not ids.is_safe_id(value), value
+        assert ids.is_reserved_name(f"{value}.json"), value
 
 
-@pytest.mark.parametrize(
-    ("name", "reserved"),
-    [
-        ("con", True),
-        ("Aux.json", True),
-        ("nul .txt", True),
-        ("COM0", True),
-        ("lpt\u00b9.log", True),
-        ("CONIN$", True),
-        ("a:b", True),
-        ("a/b", True),
-        ("a\\b", True),
-        ("name.", True),
-        ("name ", True),
-        ("a|b", True),
-        ("a\x01", True),
-        ("console", False),
-        ("con-default.json", False),
-        ("com10", False),
-        (".", False),
-        ("..", False),
-    ],
-)
-def test_reserved_names_are_the_names_windows_cannot_store(name, reserved):
-    assert ids.is_reserved_name(name) is reserved
+def test_reserved_names_are_the_names_windows_cannot_store():
+    devices = ("con", "Aux.json", "nul .txt", "COM0", "lpt\u00b9.log", "CONIN$")
+    invalid_characters = ("a:b", "a/b", "a\\b", "name.", "name ", "a|b", "a\x01")
+    for name in (*devices, *invalid_characters):
+        assert ids.is_reserved_name(name), repr(name)
+    for name in ("console", "con-default.json", "com10", ".", ".."):
+        assert not ids.is_reserved_name(name), name
 
 
 def test_reserved_name_message_names_the_reason_and_the_way_out():

@@ -19,7 +19,9 @@ INSTALL_SH = PROJECT_ROOT / "scripts" / "install.sh"
 # the script at $Source, so a harness can exercise them without running the
 # installer.
 _LOAD_INSTALLER_FUNCTIONS = r"""
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($Source, [ref]$null, [ref]$null)
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Source, [ref]$null, [ref]$errors)
+if ($errors.Count) { throw ($errors.Message -join [Environment]::NewLine) }
 foreach ($name in $Functions) {
     $node = $ast.FindAll({
         param($item)
@@ -51,21 +53,6 @@ def _run_powershell(tmp_path: Path, script: str, *arguments: str) -> Any:
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.strip().splitlines()[-1])
-
-
-def test_public_windows_installer_parses() -> None:
-    command = (
-        "$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("
-        f"'{INSTALL_PS1}', [ref]$null, [ref]$errors) | Out-Null; "
-        "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
-    )
-    parsed = subprocess.run(
-        [_powershell(), "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert parsed.returncode == 0, parsed.stderr
 
 
 def test_public_linux_installer_parses_and_help_is_side_effect_free() -> None:
@@ -407,9 +394,9 @@ ConvertTo-Json -InputObject $urls -Compress
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell installer")
-@pytest.mark.parametrize(
-    ("arguments", "message"),
-    [
+def test_windows_installer_failure_returns_to_a_script_block_caller(tmp_path: Path) -> None:
+    # One caller, a fresh script scope and a separate log directory per invocation.
+    cases = [
         ("-Desktop -DesktopClient", "-Desktop and -DesktopClient are mutually exclusive."),
         (
             "-Main -Version 1.2.3",
@@ -418,16 +405,18 @@ ConvertTo-Json -InputObject $urls -Compress
         # The tag becomes part of the release download URL.
         ("-Version 1.2.3/../x", "-Version needs a release version such as 0.2.0 or v0.2.0."),
         ("-Version v1.2.3-main", "-Version needs a release version such as 0.2.0 or v0.2.0."),
-    ],
-)
-def test_windows_installer_failure_returns_to_a_script_block_caller(
-    tmp_path: Path, arguments: str, message: str
-) -> None:
+    ]
     command = (
-        "try { & ([scriptblock]::Create((Get-Content -Raw -Encoding UTF8 "
-        f"-LiteralPath $env:VBOT_TEST_INSTALLER))) {arguments} }} "
-        "catch { 'caught: ' + $_.Exception.Message }; 'caller still running'"
+        "$installer = [scriptblock]::Create((Get-Content -Raw -Encoding UTF8 "
+        "-LiteralPath $env:VBOT_TEST_INSTALLER)); "
     )
+    for index, (arguments, _) in enumerate(cases):
+        (tmp_path / str(index)).mkdir()
+        command += (
+            f"$env:TMP = $env:TEMP = Join-Path $env:VBOT_TEST_ROOT {index}; "
+            f"try {{ & $installer {arguments} }} catch {{ 'caught: ' + $_.Exception.Message }}; "
+        )
+    command += "'caller still running'"
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         capture_output=True,
@@ -435,18 +424,22 @@ def test_windows_installer_failure_returns_to_a_script_block_caller(
         timeout=30,
         env={
             **os.environ,
-            "TEMP": str(tmp_path),
-            "TMP": str(tmp_path),
+            "VBOT_TEST_ROOT": str(tmp_path),
             "VBOT_TEST_INSTALLER": str(INSTALL_PS1),
         },
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [f"caught: {message}", "caller still running"]
-    assert f"[ERROR] vBot installation failed: {message}" in result.stderr
-    (log,) = tmp_path.glob("vbot-install-*.log")
-    assert f"Error: {message}" in log.read_text(encoding="utf-8")
+    assert result.stdout.splitlines() == [
+        *(f"caught: {message}" for _, message in cases),
+        "caller still running",
+    ]
+    errors = [line for line in result.stderr.splitlines() if line.startswith("[ERROR]")]
+    assert errors == [f"[ERROR] vBot installation failed: {message}" for _, message in cases]
+    for index, (arguments, message) in enumerate(cases):
+        (log,) = (tmp_path / str(index)).glob("vbot-install-*.log")
+        assert f"Error: {message}" in log.read_text(encoding="utf-8"), arguments
 
 
 @pytest.mark.parametrize("doc_name", ["README.md", "USAGE.md"])

@@ -152,7 +152,6 @@ def test_cmd_merge_requires_primary_checkout_on_main(tmp_path, monkeypatch):
 def test_cmd_merge_refuses_dirty_checkout(real_repo, monkeypatch, dirty):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _commit_file(real_repo, "shared.txt", "base\n", "base file")
     task = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(task, "feature.txt", "done\n", "completed part")
     _git(real_repo, "config", "status.showUntrackedFiles", "no")
@@ -172,7 +171,6 @@ def test_cmd_merge_refuses_dirty_checkout(real_repo, monkeypatch, dirty):
 def test_cmd_merge_merges_removes_worktree_and_branch(real_repo, monkeypatch, capsys, owned):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _commit_file(real_repo, "shared.txt", "base\n", "base file")
     worktree_a = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(worktree_a, "feature-a.txt", "a\n", "add feature a")
     # Tags with the same spelling must not divert a merge or its cleanup.
@@ -211,7 +209,6 @@ def test_cmd_merge_merges_removes_worktree_and_branch(real_repo, monkeypatch, ca
 def test_cmd_merge_reports_conflict_hints_and_keeps_main_intact(capfd, real_repo, monkeypatch):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _commit_file(real_repo, "shared.txt", "one\n", "base file")
     worktree_a = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(worktree_a, "shared.txt", "from-a\n", "a edit")
     worktree_b = _create_task_worktree(module, real_repo, "task-b")
@@ -274,7 +271,6 @@ LOCKED_AFTER = '{"packages": {"node_modules/vite": {"version": "8.0.3"}}}\n'
 
 def _branch_with_webui_change(module, repo, path):
     """Give main installed WebUI packages and a task branch that changes *path*."""
-    _commit_file(repo, ".gitignore", ".worktrees/\nnode_modules/\n", "ignore packages")
     _commit_file(repo, "webui/package-lock.json", LOCKED_BEFORE, "lock packages")
     (repo / "webui" / "node_modules").mkdir()
     # npm's record of what it installed: main's packages match main's lock.
@@ -501,23 +497,23 @@ def test_merge_removes_landing_checkouts_of_merges_that_ended(real_repo, monkeyp
     assert "landing-task-y-running" in registered
 
 
-def test_cmd_merge_rolls_back_an_unfinished_merge_left_in_main(real_repo, monkeypatch):
+@pytest.fixture
+def unfinished_merge(real_repo, monkeypatch):
+    """An interrupted merge has staged task-b in main while task-a is ready."""
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _commit_file(real_repo, "shared.txt", "one\n", "base file")
     worktree_a = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(worktree_a, "other-a.txt", "a\n", "a file")
     worktree_b = _create_task_worktree(module, real_repo, "task-b")
     _commit_file(worktree_b, "other-b.txt", "b\n", "b file")
 
-    # A killed merge of an older version of this script leaves its merge staged in main.
-    subprocess.run(
-        ["git", "-C", str(real_repo), "merge", "task-b", "--no-commit", "--no-ff"],
-        check=False,
-        capture_output=True,
-    )
+    _git(real_repo, "merge", "task-b", "--no-commit", "--no-ff")
     assert (real_repo / ".git" / "MERGE_HEAD").exists()
+    return module, worktree_a
 
+
+def test_cmd_merge_rolls_back_an_unfinished_merge_left_in_main(real_repo, unfinished_merge):
+    module, _ = unfinished_merge
     result = module.merges.merge(argparse.Namespace(name="task-a", message=None, wait_timeout=60))
 
     assert result == 0
@@ -536,20 +532,9 @@ def test_cmd_merge_rolls_back_an_unfinished_merge_left_in_main(real_repo, monkey
 
 @pytest.mark.parametrize("edited", ["other files", "a merged file"])
 def test_cmd_merge_keeps_work_done_since_an_unfinished_merge(
-    capsys, real_repo, monkeypatch, edited
+    capsys, real_repo, unfinished_merge, edited
 ):
-    module = _worktree_manager()
-    _patch_repo_globals(monkeypatch, module, real_repo)
-    _commit_file(real_repo, "shared.txt", "one\n", "base file")
-    worktree_a = _create_task_worktree(module, real_repo, "task-a")
-    _commit_file(worktree_a, "other-a.txt", "a\n", "a file")
-    worktree_b = _create_task_worktree(module, real_repo, "task-b")
-    _commit_file(worktree_b, "other-b.txt", "b\n", "b file")
-    subprocess.run(
-        ["git", "-C", str(real_repo), "merge", "task-b", "--no-commit", "--no-ff"],
-        check=False,
-        capture_output=True,
-    )
+    module, worktree_a = unfinished_merge
     # Other sessions work in main meanwhile.
     if edited == "other files":
         (real_repo / "session.txt").write_text("staged\n", encoding="utf-8")
@@ -580,17 +565,9 @@ def test_cmd_merge_keeps_work_done_since_an_unfinished_merge(
         assert (real_repo / "other-b.txt").read_text(encoding="utf-8") == "edited\n"
 
 
-def _poll_the_merge_lock_quickly(monkeypatch):
-    # A waiting merger retries every 0.4-1.2 s; these tests wait for less than that.
-    monkeypatch.setattr(worktree_lock, "MERGE_LOCK_POLL_MIN_SECONDS", 0.01)
-    monkeypatch.setattr(worktree_lock, "MERGE_LOCK_POLL_MAX_SECONDS", 0.02)
-
-
 def test_merge_lock_blocks_second_merger_until_release(real_repo, monkeypatch, capsys):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _poll_the_merge_lock_quickly(monkeypatch)
-    _commit_file(real_repo, "shared.txt", "base\n", "base file")
     worktree_b = _create_task_worktree(module, real_repo, "task-b")
     _commit_file(worktree_b, "feature-b.txt", "b\n", "b file")
     lock_path = module.merges._merge_lock_paths()[0]
@@ -602,7 +579,7 @@ def test_merge_lock_blocks_second_merger_until_release(real_repo, monkeypatch, c
         (real_repo / "other.txt").write_text("other\n", encoding="utf-8")
         _git_output(real_repo, "add", "other.txt")
         blocked = module.merges.merge(
-            argparse.Namespace(name="task-b", message=None, wait_timeout=0.3)
+            argparse.Namespace(name="task-b", message=None, wait_timeout=0)
         )
         _git_output(real_repo, "commit", "-m", "other merge")
         worktree_lock._release_file_lock(handle)
@@ -645,14 +622,7 @@ def test_keeper_hold_releases_on_signal(tmp_path, monkeypatch):
         tmp_path, monkeypatch, time.time() + 30
     )
 
-    opened = False
-    for _ in range(200):
-        if worktree_lock._own_repair_window_is_active(holder_path, "task-a"):
-            opened = True
-            break
-        time.sleep(0.02)
-    assert opened
-
+    assert _wait_until(lambda: worktree_lock._own_repair_window_is_active(holder_path, "task-a"))
     release_path.write_text("release\n", encoding="utf-8")
     keeper.join(timeout=10)
 
@@ -676,13 +646,21 @@ def test_keeper_hold_expires_at_deadline(tmp_path, monkeypatch):
     assert args.release_path.exists()
     assert not args.holder_path.exists()
 
-    deadline = time.time() + 0.5
-    keeper, lock_path, holder_path, release_path = _start_keeper(tmp_path, monkeypatch, deadline)
-
-    keeper.join(timeout=15)
+    # Once the keeper has actually published its window, take it past expiry.
+    clock = _Clock()
+    monkeypatch.setattr(worktree_lock, "time", clock)
+    keeper, lock_path, holder_path, release_path = _start_keeper(
+        tmp_path, monkeypatch, clock.time() + 30
+    )
+    try:
+        assert _wait_until(
+            lambda: worktree_lock._own_repair_window_is_active(holder_path, "task-a")
+        )
+    finally:
+        clock.now += 31
+        keeper.join(timeout=1)
 
     assert not keeper.is_alive()
-    assert time.time() >= deadline
     assert not holder_path.exists()
     assert worktree_lock._probe_lock_is_busy(lock_path) is False
     assert not release_path.exists()
@@ -693,7 +671,6 @@ def test_merge_takes_the_lock_when_its_window_ended_before_the_landing(
 ):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _poll_the_merge_lock_quickly(monkeypatch)
     worktree = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(worktree, "feature.txt", "a\n", "a file")
     keeper, lock_path, holder_path, release_path = _start_keeper(
@@ -715,7 +692,7 @@ def test_merge_takes_the_lock_when_its_window_ended_before_the_landing(
     )
     try:
         result = module.merges.merge(
-            argparse.Namespace(name="task-a", message=None, wait_timeout=0.3)
+            argparse.Namespace(name="task-a", message=None, wait_timeout=0)
         )
     finally:
         worktree_lock._release_file_lock(other_merge)
@@ -814,7 +791,6 @@ def test_a_repair_window_protects_its_merge_until_main_has_it(
 def test_repair_finish_closes_window_for_other_tasks(real_repo, monkeypatch):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
-    _commit_file(real_repo, "shared.txt", "base\n", "base file")
     _create_task_worktree(module, real_repo, "task-a")
     worktree_b = _create_task_worktree(module, real_repo, "task-b")
     _commit_file(worktree_b, "feature-b.txt", "b\n", "b file")

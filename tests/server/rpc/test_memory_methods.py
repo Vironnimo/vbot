@@ -570,9 +570,10 @@ async def test_memory_revert_announces_changed_files_without_a_recorded_revision
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "params", "code", "named"),
-    [
+async def test_memory_refusals_write_and_publish_nothing(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    cases: list[tuple[str, dict[str, object], str, str]] = [
         ("memory.list", {}, "invalid_request", "exactly one"),
         (
             "memory.add",
@@ -641,26 +642,23 @@ async def test_memory_revert_announces_changed_files_without_a_recorded_revision
             "agent_not_found",
             "",
         ),
-    ],
-)
-async def test_memory_refusals_write_and_publish_nothing(
-    tmp_path: Path, method: str, params: dict[str, object], code: str, named: str
-) -> None:
+    ]
     state = make_state(tmp_path, StubAdapter())
     agents = AgentStore(tmp_path, sessions=state.runtime.chat_sessions)
     state.runtime.agents = agents
     try:
         workspace = Path(agents.create("coder").workspace)
-
-        error = await rpc_error(state, method, **params)
+        for method, params, code, named in cases:
+            with subtests.test(method=method, params=params):
+                error = await rpc_error(state, method, **params)
+                assert error["code"] == code
+                if named:
+                    assert named in error["message"]
+                assert not (workspace / "MEMORY.md").exists()
+                assert not (workspace / "USER.md").exists()
+                assert resource_changes(state) == []
     finally:
         agents.close()
-
-    assert error["code"] == code
-    assert named in error["message"]
-    assert not (workspace / "MEMORY.md").exists()
-    assert not (workspace / "USER.md").exists()
-    assert resource_changes(state) == []
 
 
 @pytest.mark.asyncio

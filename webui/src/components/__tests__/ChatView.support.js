@@ -15,6 +15,7 @@ import {
 } from '../../lib/tooltip.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
 import { messageItem } from './timelineItems.support.js';
+import { waitForCondition as waitForRender } from './render.support.js';
 
 export const rpcMock = vi.fn();
 export const subscribeServerEventsMock = vi.fn(() => ({ close: vi.fn() }));
@@ -836,18 +837,8 @@ export function sendComposerMessage(content) {
   flushSync();
 }
 
-export async function waitForCondition(check, attempts = 100) {
-  for (let index = 0; index < attempts; index += 1) {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-
-    if (check()) {
-      return;
-    }
-  }
-
-  throw new Error('Timed out waiting for condition.');
+export function waitForCondition(check, attempts = 100) {
+  return waitForRender(check, attempts);
 }
 
 export function waitForText(text, root = document.body) {

@@ -32,6 +32,8 @@ from .engine_test_support import (
     settle_replies,
 )
 
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("channel_data_directory")]
+
 
 def _recovered_run() -> Run:
     run = Run(run_id="run-recovered", agent_id="assistant", session_id=SESSION_ID)
@@ -74,7 +76,6 @@ def _cancelled_after(*messages: dict[str, Any]) -> Callable[[], Run]:
     return _ended_after("cancelled", *messages)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("make_run", "reply"),
     [
@@ -189,7 +190,6 @@ async def test_each_run_outcome_becomes_one_reply(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_at", ["routing", "trigger"])
 async def test_processing_exception_sends_failure_without_leaking_internals(
     tmp_path: Path,
@@ -214,7 +214,6 @@ async def test_processing_exception_sends_failure_without_leaking_internals(
     assert channel_state(tmp_path).take_pending_replies(engine.config.id, "next") == ([], 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "reply_target"), [("group", "777"), ("direct", None)])
 async def test_only_group_replies_reference_the_triggering_message(
     tmp_path: Path, kind: str, reply_target: str | None
@@ -232,7 +231,6 @@ async def test_only_group_replies_reference_the_triggering_message(
     await engine.stop()
 
 
-@pytest.mark.asyncio
 async def test_topic_message_reply_carries_thread_everywhere(tmp_path: Path) -> None:
     trigger_mock = AsyncMock(return_value=make_completed_run(output_text="ok"))
     engine, chat_sessions, _trigger, transport = make_engine(
@@ -263,7 +261,6 @@ async def test_topic_message_reply_carries_thread_everywhere(tmp_path: Path) -> 
     await engine.stop()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("send_errors", "attempts", "logged"),
     [

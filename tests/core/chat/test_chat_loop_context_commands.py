@@ -240,13 +240,12 @@ async def test_a_stop_before_the_note_ends_the_commands_and_leaves_them_to_the_n
     session = runtime.chat_sessions.create("coder", session_id="source")
     loop = build_chat_loop(runtime)
 
-    run = await loop.start_run("coder", "Work", session_id=session.id)
+    persisted = asyncio.Event()
+    run = await loop.start_run(
+        "coder", "Work", session_id=session.id, input_persisted_hook=persisted.set
+    )
     await started.wait()
-    # The Run persists its input while the commands run; the Stop comes after it.
-    for _ in range(500):
-        if any(message.role == "user" for message in session.load_active()):
-            break
-        await asyncio.sleep(0.01)
+    await persisted.wait()
     run.request_cancel(reason="user")
     with pytest.raises(RunCancelledError):
         await run.wait()

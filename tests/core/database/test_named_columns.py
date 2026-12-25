@@ -87,10 +87,15 @@ def sources() -> list[_Source]:
     for package in sorted(set(_RUNTIME_PACKAGES) | set(_WRITING_PACKAGES)):
         for source_path in sorted((_REPO_ROOT / package).rglob("*.py")):
             text = source_path.read_text(encoding="utf-8")
+            # Skip the whole-file regex scans for plain ASCII sources without either
+            # required keyword. Keep Unicode case matching with the regex engine.
+            if text.isascii():
+                upper = text.upper()
+                if "SELECT" not in upper and "INTO" not in upper:
+                    continue
             reads = package in _RUNTIME_PACKAGES and _SQL.search(text)
             # An INSERT names its target after INTO, so a file without INTO holds none.
-            writes = _WRITE.search(text) and _INTO.search(text)
-            if not (reads or writes):
+            if not reads and not (_INTO.search(text) and _WRITE.search(text)):
                 continue
             relative = source_path.relative_to(_REPO_ROOT).as_posix()
             literals = _literals(ast.parse(text, filename=relative))

@@ -46,6 +46,7 @@ from core.sessions._types import SessionRunCompletion
 from core.subagents.links import link_session
 from core.utils.timestamps import format_canonical_timestamp
 from tests.core.automation.cron_test_support import FakeChats, make_service, secret_store
+from tests.session_store_support import prepare_session_store
 
 
 def _ts(offset_seconds: float = 0.0) -> str:
@@ -53,9 +54,7 @@ def _ts(offset_seconds: float = 0.0) -> str:
 
 
 def _make_sessions(tmp_path: Path) -> ChatSessionManager:
-    from core.database import write_bootstrap_marker
-
-    write_bootstrap_marker(tmp_path)
+    prepare_session_store(tmp_path)
     return ChatSessionManager(tmp_path, maintain_search=False)
 
 

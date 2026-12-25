@@ -62,7 +62,7 @@ def recorder(tmp_path: Path):
 async def test_unreadable_historical_usage_keeps_evidence_and_admits_other_calls(
     recorder, damaged, unreadable
 ):
-    sessions = ChatSessionManager(recorder.database.path.parent)
+    sessions = ChatSessionManager(recorder.database.path.parent, maintain_search=False)
     try:
         session = sessions.create("agent")
         original = await recorder.start(model="p/m", kind="chat")
@@ -618,7 +618,7 @@ async def test_cancelled_writes_settle_before_repeated_cancellation(recorder, mo
 
 @pytest.mark.asyncio
 async def test_history_import_deduplicates_calls_and_retains_archive_and_fork_spend(recorder):
-    sessions = ChatSessionManager(recorder.database.path.parent)
+    sessions = ChatSessionManager(recorder.database.path.parent, maintain_search=False)
     try:
         origin = sessions.create("agent")
         old = ChatMessage.assistant(model="p/m", content="private", usage={"input_tokens": 10})
@@ -659,7 +659,7 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
     recorder, monkeypatch
 ):
     root = recorder.database.path.parent
-    sessions = ChatSessionManager(root)
+    sessions = ChatSessionManager(root, maintain_search=False)
     try:
         session = sessions.create("agent")
         seed_history(
@@ -675,7 +675,7 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
         sessions.close()
     path, ledger_id = recorder.database.path, recorder.ledger_id
     recorder.close()
-    reopened, sessions = UsageRecorder(path), ChatSessionManager(root)
+    reopened, sessions = UsageRecorder(path), ChatSessionManager(root, maintain_search=False)
     try:
         assert reopened.ledger_id == ledger_id
         reads: list[int] = []
@@ -701,6 +701,7 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sample", ["charged", "estimated", "timed-chat", "provider-window"])
+@pytest.mark.usefixtures("current_format_data_directory")
 async def test_upgrading_revisits_history_for_provider_estimates_or_chat_speed(
     tmp_path, monkeypatch, sample
 ):
@@ -710,7 +711,6 @@ async def test_upgrading_revisits_history_for_provider_estimates_or_chat_speed(
     timed = sample == "timed-chat"
     native = sample == "provider-window"
 
-    write_bootstrap_marker(tmp_path)
     spec = owner.usage_database_spec
     monkeypatch.setattr(
         owner,
@@ -729,7 +729,7 @@ async def test_upgrading_revisits_history_for_provider_estimates_or_chat_speed(
             ),
         ),
     )
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     path = tmp_path / "model-usage.db"
     recorder = UsageRecorder(path)
     try:
@@ -806,7 +806,7 @@ async def test_usage_restore_recovers_existing_call_from_newer_session(
     recorder, snapshot_status, interrupted, unknown_charge
 ):
     root = recorder.database.path.parent
-    sessions = ChatSessionManager(root)
+    sessions = ChatSessionManager(root, maintain_search=False)
     recovered = None
     try:
         session = sessions.create("agent")
@@ -899,7 +899,7 @@ SPEED = {
 async def test_history_import_retains_stronger_measurements_cost_and_outcome(
     recorder, status, provider_field
 ):
-    sessions = ChatSessionManager(recorder.database.path.parent)
+    sessions = ChatSessionManager(recorder.database.path.parent, maintain_search=False)
     try:
         provider_cost = {"amount_usd": 0.7, "source": "provider"}
         archive_cost = {"reported_cost_usd": 0.1}
@@ -979,7 +979,7 @@ def test_session_restore_replays_reused_entry_keys_and_resets_empty_cursor(
     recorder, new_message_count
 ):
     root = recorder.database.path.parent
-    sessions = ChatSessionManager(root)
+    sessions = ChatSessionManager(root, maintain_search=False)
     try:
         session = sessions.create("agent")
         address = session.address
@@ -998,7 +998,7 @@ def test_session_restore_replays_reused_entry_keys_and_resets_empty_cursor(
         recorder.import_session_history(sessions)
         sessions.close()
         restore_data_snapshot(root, snapshot, names=("sessions",))
-        sessions = ChatSessionManager(root)
+        sessions = ChatSessionManager(root, maintain_search=False)
         restored = sessions.get(address)
         assert restored is not None
         seed_history(
@@ -1034,7 +1034,7 @@ def test_session_restore_replays_reused_entry_keys_and_resets_empty_cursor(
 
 
 def test_legacy_import_counts_compaction_and_distinct_entries_with_same_message_id(recorder):
-    sessions = ChatSessionManager(recorder.database.path.parent)
+    sessions = ChatSessionManager(recorder.database.path.parent, maintain_search=False)
     try:
         session = sessions.create("agent")
         answer = ChatMessage.assistant(model="p/m", content="a", usage={"input_tokens": 3})

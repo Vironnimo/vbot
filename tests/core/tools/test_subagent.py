@@ -410,7 +410,7 @@ async def test_calls_that_list_check_or_stop_run_as_background_tasks(
         assert [row["id"] for row in result["data"]["tasks"]] == [child["id"]]
     else:
         assert (result["data"]["id"], result["data"]["status"]) == (child["id"], status)
-    await harness.settle()
+    await harness.finished(BRIEF)
 
 
 @pytest.mark.parametrize(

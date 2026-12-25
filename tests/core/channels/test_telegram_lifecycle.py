@@ -46,7 +46,7 @@ from .telegram_test_support import (
     sent_texts,
 )
 
-pytestmark = pytest.mark.usefixtures("current_format_data_directory")
+pytestmark = pytest.mark.usefixtures("channel_data_directory")
 
 _BOT = 7001
 _OTHER_BOT = 7002

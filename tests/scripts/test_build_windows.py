@@ -766,6 +766,24 @@ def test_compile_host_constructs_msvc_abi_commands(
         assert "/SUBSYSTEM:CONSOLE" in commands[2]
 
 
+@pytest.fixture(scope="module")
+def native_stdlib() -> bytes:
+    """One uncompressed python.zip per worker instead of copying Lib for each host."""
+    import sysconfig
+
+    lib = Path(sysconfig.get_path("stdlib"))
+    omitted = {"__pycache__", "site-packages", "test", "tests", "ensurepip", "idlelib", "tkinter"}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for folder, directories, files in lib.walk():
+            directories[:] = [name for name in directories if name not in omitted]
+            for name in files:
+                if name.endswith(".py"):
+                    path = folder / name
+                    archive.writestr(path.relative_to(lib).as_posix(), path.read_bytes())
+    return buffer.getvalue()
+
+
 @pytest.mark.skipif(
     sys.platform != "win32" or not shutil.which("clang-cl") or not shutil.which("llvm-rc"),
     reason="Windows native compiler required",
@@ -774,10 +792,10 @@ def test_compile_host_constructs_msvc_abi_commands(
     "role, stable",
     [("host", True), ("update", False), ("gui", True), ("server", False), ("desktop", False)],
 )
-def test_native_host_reports_a_missing_runtime_and_runs_the_private_one(tmp_path, role, stable):
+def test_native_host_reports_a_missing_runtime_and_runs_the_private_one(
+    tmp_path, role, stable, native_stdlib
+):
     # One compiled host per role serves every phase; compiling costs about a second.
-    import sysconfig
-
     root = tmp_path / "native-host"
     runtime = root / "versions" / "rel_test" / "runtime"
     runtime.mkdir(parents=True)
@@ -814,16 +832,13 @@ def test_native_host_reports_a_missing_runtime_and_runs_the_private_one(tmp_path
     shutil.copy2(python_root / dll_name, runtime / dll_name)
     for dependency in python_root.glob("vcruntime*.dll"):
         shutil.copy2(dependency, runtime / dependency.name)
-    shutil.copytree(
-        Path(sysconfig.get_path("stdlib")),
-        runtime / "Lib",
-        ignore=shutil.ignore_patterns(
-            "__pycache__", "site-packages", "test", "tests", "ensurepip", "idlelib", "tkinter"
-        ),
-    )
+    (runtime / "python.zip").write_bytes(native_stdlib)
+    # Keep checking the launcher's private Lib search path as well.
+    (runtime / "Lib").mkdir()
+    (runtime / "Lib" / "host_probe.py").write_text("import sys\nprint(sys.flags.utf8_mode)\n")
     expected = "caf\u00e9 \u2014 \u65e5\u672c"
     result = subprocess.run(
-        [str(output), "-c", f"import sys; print(sys.flags.utf8_mode); print({expected!r})"],
+        [str(output), "-c", f"import host_probe; print({expected!r})"],
         capture_output=True,
         creationflags=subprocess.CREATE_NO_WINDOW,
         timeout=15,

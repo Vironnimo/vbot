@@ -83,22 +83,19 @@ _SELECTION_CHANGES: dict[str, dict[str, Any]] = {
 
 
 @pytest.mark.parametrize(
-    ("backend_name", "changed"),
+    ("backend_name", "fields"),
     [
-        *(
-            pytest.param("canonical_scan", change, id=f"canonical_scan-{field}")
-            for field, change in _SELECTION_CHANGES.items()
-        ),
-        pytest.param("sqlite_fts", _SELECTION_CHANGES["roles"], id="sqlite_fts-roles"),
-        pytest.param("vector", _SELECTION_CHANGES["session"], id="vector-session"),
-        pytest.param("hybrid", _SELECTION_CHANGES["subagents"], id="hybrid-subagents"),
+        ("canonical_scan", tuple(_SELECTION_CHANGES)),
+        ("sqlite_fts", ("roles",)),
+        ("vector", ("session",)),
+        ("hybrid", ("subagents",)),
     ],
 )
 async def test_changed_selection_rejects_continuation(
     sessions: ChatSessionManager,
     open_backend: OpenBackend,
     backend_name: str,
-    changed: dict[str, Any],
+    fields: tuple[str, ...],
 ) -> None:
     session = sessions.create("coder", session_id="one")
     for day in (1, 2):
@@ -111,9 +108,11 @@ async def test_changed_selection_rejects_continuation(
     # Offset and page size may change within one selection.
     continued = await recall.search_page(continuation)
     assert continued.snapshot_id == first.snapshot_id
-    with pytest.raises(RecallSearchError) as error:
-        await recall.search_page(replace(continuation, **changed))
-    assert error.value.code == "stale_cursor"
+    for field in fields:
+        changed = replace(continuation, **_SELECTION_CHANGES[field])
+        with pytest.raises(RecallSearchError) as error:
+            await recall.search_page(changed)
+        assert error.value.code == "stale_cursor", field
 
 
 @pytest.mark.parametrize("backend_name", ["canonical_scan", "sqlite_fts"])

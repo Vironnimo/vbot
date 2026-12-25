@@ -108,17 +108,7 @@ export function targetsFor(taskType, targets) {
   }));
 }
 
-export async function waitForCondition(check, attempts = 20, delayMs = 0) {
-  for (let index = 0; index < attempts; index += 1) {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    flushSync();
-    if (check()) {
-      return;
-    }
-  }
-  throw new Error('Timed out waiting for condition.');
-}
+export { waitForCondition } from './render.support.js';
 
 export async function settle() {
   for (let index = 0; index < 20; index += 1) {

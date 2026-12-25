@@ -20,17 +20,12 @@ from core.sessions import ChatSessionManager, SessionAddress, _store_fts, _store
 from core.sessions.schema import FTS_TABLE
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture, seed_history
 
+pytestmark = pytest.mark.usefixtures("controlled_index")
+
 
 @pytest.fixture
 def manager(indexed_manager: ChatSessionManager) -> ChatSessionManager:
     return indexed_manager
-
-
-@pytest.fixture(autouse=True)
-def _control_index_catchup(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Test the indexed path after a synchronous catch-up, and deliberately hold
-    # it behind canonical writes when testing the fallback or a damaged file.
-    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda _index: None)
 
 
 def _ready(manager: ChatSessionManager) -> None:
@@ -65,27 +60,23 @@ def test_search_without_trigram_support_keeps_word_and_substring_semantics(
     assert manager.fts_health().state == "healthy"
 
 
-@pytest.mark.parametrize(
-    ("query", "method"), [("needle alternative", "fts"), ("needle an", "scan")]
-)
-def test_timeline_any_term_keeps_matches_of_each_alternative(
-    manager: ChatSessionManager, query: str, method: str
-) -> None:
+def test_timeline_any_term_keeps_matches_of_each_alternative(manager: ChatSessionManager) -> None:
     session = manager.create("agent", session_id="timeline")
     session.append_many([ChatMessage.user("needle"), ChatMessage.user("an alternative")])
     _ready(manager)
 
-    result = manager.search_messages(
-        query,
-        project_id=None,
-        agent_id="agent",
-        session_id=session.id,
-        match_mode="any_term",
-        timeline_only=True,
-        roles=("user", "assistant"),
-    )
-    assert {hit.text for hit in result.hits} == {"needle", "an alternative"}
-    assert result.method == method
+    for query, method in (("needle alternative", "fts"), ("needle an", "scan")):
+        result = manager.search_messages(
+            query,
+            project_id=None,
+            agent_id="agent",
+            session_id=session.id,
+            match_mode="any_term",
+            timeline_only=True,
+            roles=("user", "assistant"),
+        )
+        assert {hit.text for hit in result.hits} == {"needle", "an alternative"}
+        assert result.method == method
 
 
 @pytest.mark.parametrize(("query", "method"), [("alpha beta", "fts"), ("ab cd", "scan")])
@@ -178,21 +169,7 @@ def test_fts_and_canonical_search_apply_explicit_result_bounds(
     assert len(result.hits) == 7
 
 
-@pytest.mark.parametrize(
-    ("query", "mode", "method", "expected"),
-    [
-        ("DB", "all_terms", "fts", {"mixed", "short"}),
-        ("DB migration", "all_terms", "fts", {"mixed"}),
-        ("DB migration", "any_term", "fts", {"mixed", "short", "long"}),
-        ("db STRASS", "all_terms", "fts", {"short"}),
-        ("#", "all_terms", "scan", {"short", "symbol"}),
-        ("DB #", "all_terms", "fts", {"short"}),
-        ("DB #", "any_term", "scan", {"mixed", "short", "symbol"}),
-    ],
-)
-def test_short_fts_terms_keep_their_own_word_boundaries(
-    manager: ChatSessionManager, query: str, mode: str, method: str, expected: set[str]
-) -> None:
+def test_short_fts_terms_keep_their_own_word_boundaries(manager: ChatSessionManager) -> None:
     for owner, text in (
         ("mixed", "DB migrations"),
         ("short", "DB Straße#"),
@@ -202,17 +179,29 @@ def test_short_fts_terms_keep_their_own_word_boundaries(
     ):
         manager.create("agent", session_id=owner).append(ChatMessage.user(text))
 
-    def search():
-        return manager.search_messages(
-            query, match_mode=mode, roles=("user", "assistant"), project_id=None, agent_id="agent"
-        )
-
-    before = search()
-    _ready(manager)
-    after = search()
-    assert (before.method, after.method) == ("scan", method)
-    for result in (before, after):
-        assert {hit.address.session_id for hit in result.hits} == expected
+    queries = [
+        ("DB", "all_terms", "fts", {"mixed", "short"}),
+        ("DB migration", "all_terms", "fts", {"mixed"}),
+        ("DB migration", "any_term", "fts", {"mixed", "short", "long"}),
+        ("db STRASS", "all_terms", "fts", {"short"}),
+        ("#", "all_terms", "scan", {"short", "symbol"}),
+        ("DB #", "all_terms", "fts", {"short"}),
+        ("DB #", "any_term", "scan", {"mixed", "short", "symbol"}),
+    ]
+    for indexed in (False, True):
+        if indexed:
+            _ready(manager)
+        for query, mode, method, expected in queries:
+            result = manager.search_messages(
+                query,
+                match_mode=mode,
+                roles=("user", "assistant"),
+                project_id=None,
+                agent_id="agent",
+            )
+            case = (query, mode, indexed)
+            assert result.method == (method if indexed else "scan"), case
+            assert {hit.address.session_id for hit in result.hits} == expected, case
 
 
 def test_healthy_fts_null_result_does_not_fall_back_to_canonical_scan(
@@ -234,10 +223,7 @@ def test_healthy_fts_null_result_does_not_fall_back_to_canonical_scan(
     assert (result.hits, result.complete, result.method) == ((), True, "fts")
 
 
-@pytest.mark.parametrize("roles", [("user",), ("error",), ("user", "error")])
-def test_fts_candidate_filters_apply_before_the_result_limit(
-    manager: ChatSessionManager, roles: tuple[str, ...]
-) -> None:
+def test_fts_candidate_filters_apply_before_the_result_limit(manager: ChatSessionManager) -> None:
     excluded = manager.create("agent", session_id="excluded")
     included = manager.create("agent", session_id="included")
     excluded.append(ChatMessage.assistant(model="model", content="needle needle needle"))
@@ -246,21 +232,22 @@ def test_fts_candidate_filters_apply_before_the_result_limit(
     included.append_many([included_message, included_error])
     _ready(manager)
 
-    result = manager.search_messages(
-        "needle",
-        project_id=None,
-        agent_id="agent",
-        roles=roles,
-        excluded_session_ids=("excluded",),
-        limit=len(roles),
-    )
-    expected = {
-        ("included", message.id)
-        for message in (included_message, included_error)
-        if message.role in roles
-    }
-    assert result.method == "fts"
-    assert {(row.address.session_id, row.message_id) for row in result.hits} == expected
+    for roles in (("user",), ("error",), ("user", "error")):
+        result = manager.search_messages(
+            "needle",
+            project_id=None,
+            agent_id="agent",
+            roles=roles,
+            excluded_session_ids=("excluded",),
+            limit=len(roles),
+        )
+        expected = {
+            ("included", message.id)
+            for message in (included_message, included_error)
+            if message.role in roles
+        }
+        assert result.method == "fts"
+        assert {(row.address.session_id, row.message_id) for row in result.hits} == expected, roles
 
 
 def test_history_edit_and_fork_search_use_the_current_view(manager: ChatSessionManager) -> None:
@@ -471,16 +458,16 @@ def test_time_filters_compare_exact_instants_across_timestamp_encodings(
         assert {hit.timestamp for hit in result.hits} == {"2026-05-01T12:00:00.250000Z"}
 
 
-@pytest.mark.parametrize("query", ["Straße", "STRASSE"])
-def test_fts_query_folds_index_and_query_together(manager: ChatSessionManager, query: str) -> None:
+def test_fts_query_folds_index_and_query_together(manager: ChatSessionManager) -> None:
     message = ChatMessage.user("Die Straße ist lang")
     manager.create("agent", session_id="unicode").append(message)
     _ready(manager)
-    result = manager.search_messages(
-        query, project_id=None, agent_id="agent", session_id="unicode", roles=("user",)
-    )
-    assert result.method == "fts"
-    assert [hit.message_id for hit in result.hits] == [message.id]
+    for query in ("Straße", "STRASSE"):
+        result = manager.search_messages(
+            query, project_id=None, agent_id="agent", session_id="unicode", roles=("user",)
+        )
+        assert result.method == "fts"
+        assert [hit.message_id for hit in result.hits] == [message.id], query
 
 
 @pytest.mark.parametrize("use_fts", [True, False])
@@ -530,12 +517,11 @@ def test_search_admits_only_recall_visible_sessions(
         searched(timeline_only=True)
 
 
-@pytest.mark.parametrize("use_fts", [True, False])
 @pytest.mark.parametrize(
     "activity", ["recall-result", "programmatic-tool", "programmatic-assistant"]
 )
 def test_search_skips_persisted_nonconversation_activity(
-    manager: ChatSessionManager, use_fts: bool, activity: str
+    manager: ChatSessionManager, activity: str
 ) -> None:
     session = manager.create("agent", session_id="tools")
     if activity == "programmatic-assistant":
@@ -559,12 +545,13 @@ def test_search_skips_persisted_nonconversation_activity(
         )
         append_tool_fixture(session, artifact)
         append_tool_fixture(session, ordinary)
-    if use_fts:
-        _ready(manager)
-    result = manager.search_messages(
-        "needle", project_id=None, agent_id="agent", roles=(ordinary.role,), use_fts=use_fts
-    )
-    assert result.method == ("fts" if use_fts else "scan")
-    assert [hit.message_id for hit in result.hits] == [ordinary.id]
-    assert result.hits[0].text == ordinary.content
     assert artifact in session.load()
+    for use_fts in (False, True):
+        if use_fts:
+            _ready(manager)
+        result = manager.search_messages(
+            "needle", project_id=None, agent_id="agent", roles=(ordinary.role,), use_fts=use_fts
+        )
+        assert result.method == ("fts" if use_fts else "scan")
+        assert [hit.message_id for hit in result.hits] == [ordinary.id]
+        assert result.hits[0].text == ordinary.content

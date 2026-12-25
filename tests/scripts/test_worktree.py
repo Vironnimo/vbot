@@ -26,7 +26,7 @@ from scripts import _worktree_records as worktree_records
 from scripts import _worktree_removal as worktree_removal
 from scripts import _worktree_seed as worktree_seed
 from scripts import worktree as worktree_entry
-from tests.scripts.worktree_helpers import MODULE_PATH, PROJECT_ROOT, _worktree_manager
+from tests.scripts.worktree_helpers import PROJECT_ROOT, _worktree_manager
 
 
 def _patch_create_environment(monkeypatch, module, tmp_path: Path) -> None:
@@ -43,14 +43,6 @@ def _patch_create_environment(monkeypatch, module, tmp_path: Path) -> None:
     monkeypatch.setattr(module.context, "data_root", tmp_path / "data")
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-
-
-def test_worktree_source_uses_canonical_initializer_without_local_template() -> None:
-    source = MODULE_PATH.read_text(encoding="utf-8")
-
-    assert "initialize_data_directory" in source
-    assert ".data-dir-base" not in source
-    assert "OPENAI_API_KEY" not in source
 
 
 @pytest.mark.parametrize("settings_port", [8455, True, False, 0, -1, 65_536])
@@ -357,6 +349,12 @@ def test_cmd_create_initializes_canonical_data_dir_without_agent(tmp_path, monke
     data_dir = tmp_path / "data" / name
 
     _patch_create_environment(monkeypatch, module, tmp_path)
+
+    # Neither inherited credentials nor files in the old local template may be copied.
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-key")
+    template = tmp_path / ".data-dir-base"
+    template.mkdir()
+    (template / "secrets.json").write_text("{}", encoding="utf-8")
 
     def fake_run_command(command, *, cwd=None):
         if command[:3] == ["git", "worktree", "add"]:

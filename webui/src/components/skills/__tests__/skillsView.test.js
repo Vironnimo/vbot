@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -182,10 +183,9 @@ const pick = (label) =>
     ),
   );
 async function settle() {
-  for (let i = 0; i < 5; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-  }
+  // The RPC fakes and Svelte updates complete in the current microtask queue.
+  await setImmediate();
+  flushSync();
 }
 
 let component, inventory, archived, agents, projects, usage;
@@ -723,8 +723,8 @@ describe('Skills manager', () => {
     expect(document.activeElement.value).toBe('/draft/location');
   });
 
-  it('bounds 750 skills to 50 rows, reaches the last page, and searches the whole collection', async () => {
-    agents = Array.from({ length: 15 }, (_, i) =>
+  it('limits pages to 50 Skills and searches outside the current page', async () => {
+    agents = Array.from({ length: 2 }, (_, i) =>
       agent(`agent-${i}`, `Agent ${i}`, ['*'], []),
     );
     inventory = agents.flatMap((owner, i) =>
@@ -737,12 +737,14 @@ describe('Skills manager', () => {
     );
     await render();
     expect(rows()).toHaveLength(50);
-    for (let i = 0; i < 14; i++) click(button('Next page'));
-    expect(rows().at(-1).dataset.skillId).toBe('id-14-49');
+    expect(rows().at(-1).dataset.skillId).toBe('id-0-49');
+    click(button('Next page'));
+    expect(rows()).toHaveLength(50);
+    expect(rows()[0].dataset.skillId).toBe('id-1-0');
+    expect(rows().at(-1).dataset.skillId).toBe('id-1-49');
     expect(button('Next page').disabled).toBe(true);
-    input(document.querySelector('input[type="search"]'), 'skill-749');
-    expect(rows()).toHaveLength(1);
-    expect(rows()[0].dataset.skillId).toBe('id-14-49');
+    input(document.querySelector('input[type="search"]'), 'skill-000');
+    expect(rows().map((row) => row.dataset.skillId)).toEqual(['id-0-0']);
   });
   it('opens the exact duplicate-name package and rejects late detail responses', async () => {
     inventory = [

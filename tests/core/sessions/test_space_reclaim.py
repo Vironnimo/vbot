@@ -35,6 +35,8 @@ from core.sessions._space_reclaim import (
 from core.utils.server_control import server_control_claim
 from core.utils.timestamps import utc_now_timestamp
 
+pytestmark = pytest.mark.usefixtures("fresh_data_directory")
+
 
 def test_update_compaction_status_stays_readable_and_scoped_at_the_byte_limit(
     tmp_path: Path,
@@ -248,7 +250,7 @@ def test_offline_compaction_can_adopt_a_session_from_an_old_archive(tmp_path: Pa
     spec = session_database_spec(tmp_path / "sessions.db")
     with closing(open_database(replace(spec, incremental_vacuum=False))):
         pass
-    with closing(ChatSessionManager(tmp_path)) as manager:
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager:
         manager.create("coder", "old-archive").append(ChatMessage.user("saved history"))
     with closing(sqlite3.connect(spec.path)) as connection, connection:
         connection.execute(
