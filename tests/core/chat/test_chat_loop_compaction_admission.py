@@ -15,7 +15,7 @@ from core.chat import ChatMessage, ToolCall, compaction_host
 from core.compaction import CompactionService
 from core.providers.errors import ProviderContextOverflowError, ProviderError
 from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR, LOCAL_CONTEXT_DEFAULT_CAP
-from core.runs import COMPACTION_STARTED_EVENT, Run
+from core.runs import COMPACTION_ABORTED_EVENT, COMPACTION_STARTED_EVENT, Run
 from core.sessions.history import _skill_context_note_content
 from core.tools import tool_success
 from core.utils.tokens import estimate_request_input_tokens
@@ -102,7 +102,7 @@ async def test_automatic_compaction_needs_an_enabled_policy_a_trigger_and_new_co
     evaluated: bool,
     context_checks: int,
 ) -> None:
-    runtime = compaction_runtime(tmp_path, settings=settings)
+    runtime = compaction_runtime(tmp_path, settings=settings, context_window=100)
     monkeypatch.setattr(runtime.adapter, "minimum_output_tokens", lambda *_args: reservation)
     session = runtime.chat_sessions.create("coder", session_id="session-one")
     session.append(ChatMessage.user("Hi"))
@@ -182,7 +182,7 @@ async def test_trigger_counts_this_runs_measurement_or_the_selected_wire_estimat
 ) -> None:
     # A measurement from this Run anchors the trigger even when the selected wire
     # estimates more; a new Run never reuses an older step's measurement.
-    runtime = compaction_runtime(tmp_path, adapter=WireEstimateAdapter(95))
+    runtime = compaction_runtime(tmp_path, adapter=WireEstimateAdapter(95), context_window=100)
     agent = runtime.agents.get("coder")
     session = runtime.chat_sessions.create("coder", session_id="session-one")
     session.append(ChatMessage.user("Earlier"))
@@ -282,10 +282,26 @@ async def test_trigger_uses_the_window_of_the_selected_route(
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_records_both_context_sizes_with_the_selected_wire_estimator(
+@pytest.mark.parametrize(
+    ("after", "limit", "reservation", "fits"),
+    [(37, 37, 0, True), (100, None, 0, False), (38, 37, 0, False), (91, None, 10, False)],
+)
+async def test_checkpoint_must_fit_the_selected_wire_after_projection(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    after: int,
+    limit: int | None,
+    reservation: int,
+    fits: bool,
 ) -> None:
-    runtime = compaction_runtime(tmp_path, adapter=WireEstimateAdapter(95, 37))
+    # Even a large reclaim is insufficient if the complete rebuilt request
+    # still cannot be sent. An exact input-limit fit is allowed.
+    before = 50_000
+    runtime = compaction_runtime(
+        tmp_path, adapter=WireEstimateAdapter(before, after), context_window=100
+    )
+    monkeypatch.setattr(runtime.adapter, "input_token_limit", lambda _model: limit)
+    monkeypatch.setattr(runtime.adapter, "minimum_output_tokens", lambda *_args: reservation)
     session = runtime.chat_sessions.create("coder", session_id="session-one")
     session.append(ChatMessage.user("Head"))
     checkpoint = ChatMessage.compaction_checkpoint(
@@ -302,19 +318,24 @@ async def test_checkpoint_records_both_context_sizes_with_the_selected_wire_esti
         usage=None,
     )
 
+    if not fits:
+        assert probe.rebuilt == probe.request
+        assert [entry.role for entry in session.load()] == ["user"]
+        assert any(event.type == COMPACTION_ABORTED_EVENT for event in probe.run.events)
+        return
     persisted = session.load()[-1]
     assert persisted.role == "compaction_checkpoint"
     assert persisted.usage is not None
     assert (persisted.usage["context_tokens_before"], persisted.usage["context_tokens_after"]) == (
-        95,
-        37,
+        before,
+        after,
     )
     started = next(event for event in probe.run.events if event.type == COMPACTION_STARTED_EVENT)
-    assert started.payload["context_tokens_before"] == 95
+    assert started.payload["context_tokens_before"] == before
     assert started.payload["context_usage"] == {
-        "tokens": 95,
+        "tokens": before,
         "estimated": True,
-        "context_window": 100,
+        "context_window": limit,
     }
 
 
