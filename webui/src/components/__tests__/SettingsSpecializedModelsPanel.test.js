@@ -169,8 +169,21 @@ describe('SettingsSpecializedModelsPanel', () => {
     }
     edit(seed(), '900719925474099');
     expect(coordinator.hasPending()).toBe(true);
+    const badInput = vi
+      .spyOn(seed().validity, 'badInput', 'get')
+      .mockReturnValue(true);
+    edit(seed(), '');
+    badInput.mockRestore();
+    expect(seed().getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain(
+      t('settings.specializedModels.numberSyntax'),
+    );
+    expect(coordinator.hasPending()).toBe(false);
     edit(seed(), '9007199254740993');
     expect(seed().getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain(
+      t('settings.specializedModels.numberInvalid'),
+    );
     expect(coordinator.hasPending()).toBe(false);
     edit(extra, '');
     expect(coordinator.hasPending()).toBe(true);
