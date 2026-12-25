@@ -95,7 +95,8 @@ Session preferences and message search:
 | `The server returned incomplete or invalid Session usage.` | A missing Session or absent token counters cannot establish zero consumption. |
 | `Repeat the read and check that the CLI and server versions match.` | A mismatched response format needs another read with compatible versions. |
 | `The server did not report whether performance history is complete.` | A remote server can omit the completeness flag, leaving an empty response inconclusive. |
-| `Incomplete performance history`, UTC days and retry guidance | A failed read must not imply that no measurements exist. The affected files can contain missing windows. |
+| `Incomplete performance history` and affected UTC days | A failed read must not imply that no measurements exist. |
+| `The server could not read all files or skipped damaged records.` | The server reports both causes as gaps. A permissions check cannot recover a torn record. |
 | `clock moved back from` | A point window after a clock correction still holds measurements collected since the indicated opening. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |
 | `--at ... does not occur locally` and the unsupported local range refusal | An absent clock time during the spring change silently resolved to a different hour. An old local date could instead surface an operating-system error. Offering an explicit offset lets the caller supply the intended instant. |
@@ -184,7 +185,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `references/cron.md`: `--model ... and --thinking-effort ... override only this automation's Runs ...` through `changing one leaves the other unchanged.` | Teaches Run scope, supported effort values, inheritance and per-field clearing without making an Agent alter the user's Session settings or resend unrelated overrides. |
 | Agent `--project-memory`: `Use shared Memory from enabled Projects; independent of workspace Memory` | The Agent switch controls a separate scope, so selecting it with personal Memory off must remain understandable. |
 | Project `--memory`: `Allow Agents to use this Project's shared Memory.` and its omit rule | The Project switch gates Agent access while preserving entries and user editing; omission keeps defaults on create or the current switch on update. |
-| `Memory was saved. Reload the list before making another change.` and a same-target list command | A failed refresh after a saved edit must not lead to repeating a deletion at a shifted position. |
+| `Memory was saved. Reload the list before making another change.` and a same-target list command | A failed refresh after a saved edit or external import calls for a fresh list of that owner's entries, not another write using stale positions. |
 | `Merged memory entry ... with an existing entry` | The following line shows the surviving entry's new position. It may have taken the removed entry's number. |
 | Memory target: `Identity Agent id, or Project id with --project` / `Select shared Project Memory for this id; the scope is project` | The same positional grammar supports all revision commands without confusing Project ids with Identity Agent ids. |
 | `Project Memory needs --project and scope project; personal Memory uses scope agent or user without --project. Nothing was changed.` | A conflicting owner/scope must be repaired before any RPC mutation rather than silently writing to another owner's Memory. |

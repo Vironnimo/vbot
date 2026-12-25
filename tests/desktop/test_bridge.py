@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import json
 import logging
 import re
 import threading
@@ -406,6 +407,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
         "liveHotkey": available,
         "dictation": available,
         "quickChat": available,
+        "quickChatRenameGuard": True,
         "zoom": available,
         "taskbarBadge": available,
         "secureOrigins": ["http://pi.lan:9000"],
@@ -929,16 +931,23 @@ def test_quick_chat_rename_confirms_only_the_affected_agent_and_keeps_fixed_sess
     def confirm(_title: str, _message: str) -> bool:
         nonlocal prompts
         prompts += 1
+        if prompts == 2:
+            settings.update({"session": "other"}, expected_origin=remote)
         return prompts > 1
 
     bridge, _ = _bridge(permissions=_page_permissions(lambda: remote, confirm), quick_chat=settings)
     assert bridge.renameQuickChatAgent("unrelated", "new") is None
+    assert bridge.renameQuickChatAgent("alex", "sam", ["home"]) is None
+    assert prompts == 0
     with pytest.raises(BridgeError, match="^declined$"):
         bridge.renameQuickChatAgent("alex", "sam")
     assert bridge.getQuickChat() == baseline
+    assert bridge.renameQuickChatAgent("alex", "sam", ["other"]) is None
+    assert bridge.getQuickChat() == {**baseline, "session": "other"}
+    settings.update({"session": "home"}, expected_origin=remote)
     assert bridge.renameQuickChatAgent("alex", "sam") == {**baseline, "agent": "sam"}
     assert bridge.renameQuickChatAgent("alex", "sam") is None
-    assert prompts == 2
+    assert prompts == 3
     settings.set_server_url(OWN_SERVER)
     settings.set_server_url(remote)
     assert bridge.getQuickChat() == {**baseline, "agent": "sam"}
@@ -1343,6 +1352,29 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
     assert bridge.removeServer("pi.lan", 9000) == {"removed": True}
     assert sharing.status()["capabilities"]["terminal"] is False
     assert probed == [("pi.lan", 9000)]
+
+
+def test_removing_an_unparseable_remembered_server_still_requires_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = "bad host\n" + "x" * 80 + ".lan"
+    legacy = {"host": host, "port": 9000}
+    other = {"host": "pi.lan", "port": 9000}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"servers": [legacy, other], "last_used": legacy}))
+    confirm = ScriptedConfirm(False, True)
+    bridge, _, controller = _server_bridge(
+        tmp_path,
+        monkeypatch,
+        permissions=_page_permissions(lambda: "https://other.example", confirm),
+    )
+    assert bridge.removeServer(host, 9001) == {"removed": False}
+    with pytest.raises(BridgeError, match="^declined$"):
+        bridge.removeServer(host, 9000)
+    assert repr(f"{host}:9000") in confirm.questions[0][1]
+    assert [entry.host for entry in controller.list_servers()] == [host, "pi.lan"]
+    assert bridge.removeServer(host, 9000) == {"removed": True}
+    assert json.loads(path.read_text()) == {"servers": [other]}
 
 
 def test_optional_services_raise_without_their_owner() -> None:

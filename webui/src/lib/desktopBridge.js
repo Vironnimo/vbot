@@ -33,6 +33,7 @@ const DISABLED_DESKTOP_CAPABILITIES = Object.freeze({
   audioDucking: false,
   dictation: false,
   quickChat: false,
+  quickChatRenameGuard: false,
   zoom: false,
   taskbarBadge: false,
   restart: false,
@@ -212,6 +213,7 @@ export async function getDesktopCapabilities() {
     audioDucking: Boolean(caps?.audioDucking),
     dictation: Boolean(caps?.dictation),
     quickChat: caps?.quickChat === true,
+    quickChatRenameGuard: caps?.quickChatRenameGuard === true,
     zoom: Boolean(caps?.zoom),
     taskbarBadge: Boolean(caps?.taskbarBadge),
     restart: Boolean(caps?.restart),
@@ -832,8 +834,19 @@ export async function setDesktopQuickChat(changes) {
   return normalizeQuickChat(await callBridge('setQuickChat', changes));
 }
 
-export async function renameDesktopQuickChatAgent(previous, current) {
-  const status = await callBridge('renameQuickChatAgent', previous, current);
+export async function renameDesktopQuickChatAgent(rename) {
+  const args = [rename.fromAgent, rename.toAgent];
+  const retained = rename.retainedSessions;
+  if (retained.length) {
+    if ((await getDesktopCapabilities()).quickChatRenameGuard) {
+      args.push(retained);
+    } else {
+      // Older Desktops only accept the two Agent ids.
+      const profile = await getDesktopQuickChat();
+      if (!rename.moves(profile.agent, profile.session)) return null;
+    }
+  }
+  const status = await callBridge('renameQuickChatAgent', ...args);
   return status === null ? null : normalizeQuickChat(status);
 }
 

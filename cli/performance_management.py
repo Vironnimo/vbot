@@ -292,7 +292,10 @@ def _format_history(
         lines.append("The server did not report whether performance history is complete.")
     elif not complete:
         missing = f" (UTC days: {', '.join(days)})" if days else ""
-        lines.append(f"Incomplete performance history{missing}. Retry after checking read access.")
+        lines.append(
+            f"Incomplete performance history{missing}. "
+            "The server could not read all files or skipped damaged records."
+        )
     if not windows:
         return lines[0] if lines else "no performance history stored for this period"
     lines.append(

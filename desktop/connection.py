@@ -241,7 +241,10 @@ class ConnectionController:
         try:
             key = servers.ServerEntry.for_address(parse_server_address(host, port)).key
         except ValueError:
-            return False
+            # Match only the exact legacy key accepted by servers.remove_server.
+            if not isinstance(host, str) or type(port) is not int:
+                return False
+            key = ("http", host, port)
         return any(entry.key == key for entry in self.list_servers())
 
     def remove_server(self, host: str, port: Any) -> bool:
@@ -249,7 +252,11 @@ class ConnectionController:
 
         if not servers.remove_server(host, port, settings_file=self._settings_file):
             return False
-        address = parse_server_address(host, port)
+        try:
+            address = parse_server_address(host, port)
+        except ValueError:
+            # A removed legacy row never had a sign-in origin.
+            return True
         self.forget_sign_in(address.bridge_host, address.port)
         return True
 

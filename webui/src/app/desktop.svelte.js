@@ -1,5 +1,6 @@
 import { createToastState, dismissToast, addToast } from '$lib/toastState.js';
 import { SvelteMap } from 'svelte/reactivity';
+import { identityAgentRename } from '$lib/agentAddress.js';
 import { CONNECTION_STATUS_DISCONNECTED } from '$lib/connectionState.js';
 import {
   desktopErrorCode,
@@ -326,12 +327,18 @@ export function createAppDesktop(context) {
   });
   let quickChatRevision = $state(0);
   let cancelled = false;
-  function renameAgent(previous, current) {
+  function renameAgent(previous, current, replayActiveRuns, roster) {
     if (!isDesktopAccessor()) return;
+    const rename = identityAgentRename(
+      previous,
+      current,
+      replayActiveRuns,
+      roster,
+    );
     renames = renames.then(async () => {
       if (cancelled || !desktopCapabilities?.quickChat) return;
       try {
-        const status = await renameDesktopQuickChatAgent(previous, current);
+        const status = await renameDesktopQuickChatAgent(rename);
         if (status && !cancelled) quickChatRevision++;
       } catch (error) {
         if (!cancelled && !isDesktopDeclined(error))

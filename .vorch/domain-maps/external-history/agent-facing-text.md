@@ -34,6 +34,10 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Distinguish what the source records ...` | Historical test results and decisions are not freshly verified vBot state. |
 | `If the source is unreadable ...` | Makes incompleteness visible instead of filling gaps. |
 | `Incomplete source scan: ... readable matches ...` | An unreadable export can hide a duplicate or the only matching Session. |
+| `skipped a Session with an empty or invalid id.` | A readable row without a usable id cannot be selected. Retrying a text decode will not recover it. |
+| `skipped Sessions with a duplicate id.` | No row sharing an id is safe to select, including the first. |
+| `Session id ... is not unique in this ... database.` | Distinguishes an ambiguous lookup from an unsupported SQLite schema. |
+| `Use a JSON or JSONL export of the intended conversation alone.` | A separate export avoids picking a database row by guesswork. |
 | `Pass the exact source file path or retry ...` / `First problem: ...` | Identifies the failed candidate and both ways to establish the intended import without guessing. |
 | `Historical Tool calls, outputs ...` | Establishes the retrieved material's source authority. |
 | `Use vBot's current Tool definitions ...` | Prevents replaying foreign actions or treating source text as permission grants. |

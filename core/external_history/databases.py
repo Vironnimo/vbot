@@ -83,10 +83,16 @@ def list_database(source: str, path: Path, problems: list[str]) -> list[dict[str
             row = dict(item)
             key = row["session_id" if source == "openclaw" else "id"]
             if not isinstance(key, (str, int)) or key == "":
-                problems.append(f"{path.as_posix()}: skipped a Session with unreadable metadata.")
+                problems.append(
+                    f"{path.as_posix()}: skipped a Session with an empty or invalid id."
+                )
                 continue
             identity = str(key)
-            if identity in result or any(
+            if identity in result:
+                result[identity] = None
+                problems.append(f"{path.as_posix()}: skipped Sessions with a duplicate id.")
+                continue
+            if any(
                 isinstance(value, str) and replace_lone_surrogates(value) != value
                 for value in row.values()
             ):
@@ -128,7 +134,10 @@ def _session_row(
         {"id": session_id},
     ).fetchmany(2)
     if len(matches) > 1:
-        raise _unsupported_schema(source)
+        raise ExternalHistoryError(
+            f"Session id {session_id!r} is not unique in this {source} database. "
+            "Use a JSON or JSONL export of the intended conversation alone."
+        )
     if not matches or not session_id or not isinstance(matches[0][identity], (str, int)):
         return None
     return matches[0]
