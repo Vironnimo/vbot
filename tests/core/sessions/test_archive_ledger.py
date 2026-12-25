@@ -194,6 +194,26 @@ async def test_each_archived_session_belongs_to_exactly_one_entry(
     ]
     assert ledger.newest_entry_id(ARCHIVE_KIND_PROJECT, "app") == project.entry_id
 
+    # Recovered payloads have a subject but no member Sessions. Include them
+    # in their own scope without matching the address of a Project Agent.
+    for kind, subject in ((ARCHIVE_KIND_PROJECT, "app"), (ARCHIVE_KIND_AGENT, "coder")):
+        ledger.adopt_payload(
+            f"arc_{kind}",
+            kind,
+            subject_id=subject,
+            archived_at="2020-01-01T00:00:00.000000Z",
+            trees=[ArchiveTree(f"archive/entries/arc_{kind}/{kind}", kind)],
+        )
+    project_page = ledger.page(ArchiveEntryFilter(project_id="app"), cursor=page.next_cursor)
+    assert [item.entry_id for item in project_page.entries] == [
+        rest.entries[0].entry_id,
+        "arc_project",
+    ]
+    assert project_page.entries[-1].project_id == "app"
+    [agent] = ledger.page(ArchiveEntryFilter(agent_id="coder")).entries
+    assert (agent.entry_id, agent.agent_id) == ("arc_agent", "coder")
+    assert ledger.page(ArchiveEntryFilter(project_id="app", agent_id="coder")).entries == (entry,)
+
 
 @pytest.mark.asyncio
 async def test_entry_transitions_are_compare_and_set(manager: ChatSessionManager) -> None:
