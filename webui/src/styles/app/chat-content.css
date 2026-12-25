@@ -563,7 +563,8 @@ button.msg-timestamp {
   border-left: 1px solid var(--border-2);
 }
 
-.tool-event[open] .tool-event-body {
+/* An open Code Mode row must not open its nested Tools' bodies. */
+.tool-event[open] > .tool-event-body {
   display: flex;
   flex-direction: column;
   gap: 10px;

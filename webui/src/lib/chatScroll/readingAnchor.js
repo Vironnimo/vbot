@@ -5,6 +5,10 @@
 const BLOCKS =
   'p, pre, li, td, th, h1, h2, h3, h4, h5, h6, summary, img, video, audio, .msg-body-text';
 const CONTENT_SELECTOR = '[data-timeline-content-id]';
+// A closed disclosure keeps its summary visible. Measuring its retained
+// body can force layout in Chromium and return full-sized invisible boxes,
+// even for an open Tool inside a closed Working group.
+const FOLDED_BODY = 'details:not([open]) > :not(summary)';
 
 function elementPath(root, element) {
   const path = [];
@@ -82,6 +86,7 @@ export function captureReadingAnchor(row, bounds) {
   if (!row.querySelectorAll || !row.ownerDocument) return null;
   let fallback = null;
   for (const element of row.querySelectorAll(BLOCKS)) {
+    if (element.closest(FOLDED_BODY)) continue;
     const rect = element.getBoundingClientRect();
     if (
       rect.height <= 0 ||
@@ -135,7 +140,7 @@ export function readingAnchorTop(row, saved) {
           (element) => element.dataset.timelineContentId === saved.scopeId,
         );
   const block = elementAt(scope, saved.path);
-  if (!block) return null;
+  if (!block || block.closest(FOLDED_BODY)) return null;
   if (saved.offset === undefined) {
     const rect = block.getBoundingClientRect();
     return rect.height > 0 ? rect.top - saved.delta : null;

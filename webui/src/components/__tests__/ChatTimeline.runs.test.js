@@ -1045,6 +1045,35 @@ describe('ChatTimeline Runs', () => {
     expect(firstTool.open).toBe(true);
   });
 
+  it('keeps folded Working and nested Tool bodies out of layout after opening', () => {
+    appendAppStyles();
+    const session = timelineSession();
+    session.timelineItems = [
+      assistantRun('nested', [
+        toolItem({ id: 'program', name: 'code_mode' }),
+        toolItem({
+          id: 'read',
+          parentToolCallId: 'program',
+          programmatic: true,
+        }),
+        toolItem({ id: 'next' }),
+      ]),
+    ];
+    timeline.render(session, { chatWorkingMode: 'compact' });
+    openDisclosures('.working-block');
+    openDisclosures('.working-block__body > .tool-event:first-of-type');
+    openDisclosures('.tool-code-calls');
+    openDisclosures('.programmatic-tool .tool-event');
+    const work = document.querySelector('.working-block');
+    const call = work.querySelector('.programmatic-tool .tool-event');
+    for (const disclosure of [call, work]) {
+      const body = disclosure.querySelector(':scope > .collapse-host');
+      expect(getComputedStyle(body).display).not.toBe('none');
+      disclosure.open = false;
+      expect(getComputedStyle(body).display).toBe('none');
+    }
+  });
+
   it('renders a stable-sized Thinking chevron and only rotates it when expanded', () => {
     appendAppStyles();
     const sessionState = timelineSession();

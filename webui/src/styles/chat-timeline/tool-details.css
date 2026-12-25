@@ -37,7 +37,7 @@
   border-left: 1px solid var(--border-2);
 }
 
-.tool-event[open] .tool-event-body.tool-event-details {
+.tool-event[open] > .tool-event-body.tool-event-details {
   gap: var(--teb-gap);
 }
 

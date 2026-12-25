@@ -617,7 +617,10 @@ describe('ChatTimeline scrolling', () => {
     Object.defineProperty(box, 'scrollHeight', { get: () => nestedHeight });
     Object.defineProperty(box, 'clientHeight', { get: () => 300 });
     box.scrollTop = 200;
-    view.container.querySelector('.msg').append(box);
+    const group = document.createElement('details');
+    group.open = true;
+    group.append(document.createElement('summary'), box);
+    view.container.querySelector('.msg').append(group);
 
     box.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
     view.geometry.setScrollHeight(2400);
@@ -651,7 +654,8 @@ describe('ChatTimeline scrolling', () => {
       height,
     });
     row.getBoundingClientRect = () => rect(0, 1600);
-    box.getBoundingClientRect = () => rect(600, 300);
+    let boxTop = 600;
+    box.getBoundingClientRect = () => rect(boxTop, 300);
     for (const element of [match, excerpt]) {
       element.getBoundingClientRect = () => rect(700 - box.scrollTop, 400);
     }
@@ -674,6 +678,25 @@ describe('ChatTimeline scrolling', () => {
       expect(view.geometry.currentScrollTop()).toBe(600);
       expect(box.scrollTop).toBe(280);
     }
+
+    // Edge can still report a full box inside a closed Working group.
+    // Its old reading point no longer moves the timeline on resize.
+    group.open = false;
+    boxTop -= 90;
+    timeline.notifyContentResize();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(view.geometry.currentScrollTop()).toBe(600);
+
+    // While continuing down, anchor to the visible text past the group
+    // even if the hidden matches still overlap the viewport.
+    const visible = document.createElement('p');
+    group.after(visible);
+    let textTop = 750;
+    visible.getBoundingClientRect = () => rect(textTop, 200);
+    scrollAsUser(view.container, view.geometry, 720);
+    textTop += 40;
+    timeline.notifyContentResize();
+    await waitForCondition(() => view.geometry.currentScrollTop() === 760);
   });
 
   it('resumes following when the user returns to the bottom', async () => {
