@@ -172,9 +172,7 @@ async def _run_action(app: ConversationApp, view: Conversation, action: tuple) -
         return
     controls = active.get("controls") or {}
     if operation == "compact" and run_id is None:
-        result = await app.client.rpc(
-            "chat.stream", {**view.params(), "content": "/compact", "reply_surface": "tui"}
-        )
+        result = await app.client.rpc("chat.stream", view.submission("/compact", attachments=False))
         if _current(app, view, key) and result.get("command_handled"):
             await app.submissions.command_result(view, result)
     elif operation == "compact" and controls.get("compaction") == "idle":

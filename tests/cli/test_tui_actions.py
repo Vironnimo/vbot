@@ -156,7 +156,12 @@ async def test_session_actions_use_the_selected_address_and_keep_its_draft(opera
             {"run_id": "run-one", "tool_call_id": "call-one", "action": "background_tool"},
         ),
         ("compact", True, "chat.control_run", {"run_id": "run-one", "action": "compact"}),
-        ("compact", False, "chat.stream", {"content": "/compact", "reply_surface": "tui"}),
+        (
+            "compact",
+            False,
+            "chat.stream",
+            {"content": "/compact", "reply_surface": "tui", "expected_generation_id": "one"},
+        ),
     ],
 )
 async def test_run_actions_follow_the_current_server_controls(
@@ -167,6 +172,8 @@ async def test_run_actions_follow_the_current_server_controls(
     app = ConversationApp(server, agent_id="main")
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.pause()
+        assert app.conversation is not None
+        app.conversation.attachments.append({"attachment_id": "one", "filename": "draft.txt"})
         worker = await open_actions(app, pilot)
         action = (
             operation,
