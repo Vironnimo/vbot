@@ -207,7 +207,7 @@ def _write_settings_unlocked(settings: dict[str, Any], resolved_path: Path) -> N
             raise
 
 
-def read_servers(path: Path | None = None) -> list[dict[str, Any]]:
+def read_servers(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
     """Return the remembered-servers list, ignoring malformed entries.
 
     Each kept entry is a dict with a string ``host`` and an integer ``port``; an
@@ -216,6 +216,11 @@ def read_servers(path: Path | None = None) -> list[dict[str, Any]]:
     one bad entry still yields the usable ones.
     """
 
+    if strict:
+        # A removal lookup must not mistake a failed read for an absent target.
+        resolved_path = _resolve_settings_path(path)
+        with _settings_lock(resolved_path):
+            return _normalized_servers(_read_settings_unlocked(resolved_path))
     return _normalized_servers(read_settings(path))
 
 

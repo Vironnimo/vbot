@@ -1035,9 +1035,6 @@ class FakeSignInConnection:
     def is_screen(self, key: Any) -> bool:
         return isinstance(key, str) and key == self.SCREEN
 
-    def is_remembered(self, host: Any, port: Any) -> bool:
-        return True
-
     def prepare_connect(
         self,
         host: str,
@@ -1354,27 +1351,73 @@ def test_servers_are_remembered_listed_with_the_active_one_and_forgotten(
     assert probed == [("pi.lan", 9000)]
 
 
-def test_removing_an_unparseable_remembered_server_still_requires_consent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("legacy", "display"),
+    [
+        (
+            {"host": "bad host\n" + "x" * 80 + ".lan", "port": 9000},
+            "bad host\n" + "x" * 80 + ".lan:9000",
+        ),
+        ({"scheme": "https", "host": "bad host", "port": 9000}, "https://bad host:9000"),
+        ({"host": " pi.lan", "port": 9000}, " pi.lan:9000"),
+    ],
+    ids=["controls", "https", "leading-space"],
+)
+def test_removing_a_legacy_server_requires_consent_for_the_exact_listed_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: dict[str, Any], display: str
 ) -> None:
-    host = "bad host\n" + "x" * 80 + ".lan"
-    legacy = {"host": host, "port": 9000}
     other = {"host": "pi.lan", "port": 9000}
+    sharing = {"servers": {"http://pi.lan:9000": {"terminal": True}}}
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"servers": [legacy, other], "last_used": legacy}))
-    confirm = ScriptedConfirm(False, True)
-    bridge, _, controller = _server_bridge(
+    saved = {"servers": [legacy, other], "last_used": legacy, "computer_sharing": sharing}
+    path.write_text(json.dumps(saved))
+    confirm = ScriptedConfirm(True, False, True)
+    bridge, _, _ = _server_bridge(
         tmp_path,
         monkeypatch,
         permissions=_page_permissions(lambda: "https://other.example", confirm),
     )
+    row = bridge.listServers()[0]
+    host, port = row["host"], row["port"]
     assert bridge.removeServer(host, 9001) == {"removed": False}
     with pytest.raises(BridgeError, match="^declined$"):
-        bridge.removeServer(host, 9000)
-    assert repr(f"{host}:9000") in confirm.questions[0][1]
-    assert [entry.host for entry in controller.list_servers()] == [host, "pi.lan"]
-    assert bridge.removeServer(host, 9000) == {"removed": True}
-    assert json.loads(path.read_text()) == {"servers": [other]}
+        bridge.removeServer(host, port)
+    assert repr(display) in confirm.questions[1][1]
+    assert json.loads(path.read_text()) == saved
+    assert bridge.removeServer(host, port) == {"removed": True}
+    assert json.loads(path.read_text()) == {"servers": [other], "computer_sharing": sharing}
+    # A stale click must not fall back to a different row through normalization.
+    assert bridge.removeServer(host, port) == {"removed": False}
+
+
+def test_removal_refuses_ambiguous_or_replaced_rows_even_after_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    https = {"scheme": "https", "host": "bad host", "port": 9000}
+    host = "https://bad host:9000"
+    http = {"host": host, "port": 9000}
+    ambiguous = {"servers": [https, http], "last_used": http}
+    path.write_text(json.dumps(ambiguous))
+    prompts = []
+
+    def replace_during_consent(title: str, _message: str) -> bool:
+        prompts.append(title)
+        path.write_text(json.dumps({"servers": [http]}))
+        return True
+
+    bridge, _, _ = _server_bridge(
+        tmp_path,
+        monkeypatch,
+        permissions=_page_permissions(lambda: "https://other.example", replace_during_consent),
+    )
+    assert bridge.removeServer(host, 9000) == {"removed": False}
+    assert prompts == []
+    assert json.loads(path.read_text()) == ambiguous
+    path.write_text(json.dumps({"servers": [https]}))
+    assert bridge.removeServer(host, 9000) == {"removed": False}
+    assert len(prompts) == 1
+    assert json.loads(path.read_text()) == {"servers": [http]}
 
 
 def test_optional_services_raise_without_their_owner() -> None:

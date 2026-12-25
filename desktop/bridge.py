@@ -27,7 +27,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
 from desktop.page_permissions import CONNECTION_SCREEN_ONLY, PageActionDeclined, PagePermissions
@@ -148,14 +148,13 @@ class ConnectionDelegate(Protocol):
     def add_server(self, host: str, port: Any, label: str | None = ...) -> ServerEntry:
         """Remember a server without connecting."""
 
-    def remove_server(self, host: str, port: Any) -> bool:
+    def remove_server(
+        self, host: str, port: Any, *, guard: Callable[[ServerEntry], AbstractContextManager[None]]
+    ) -> bool:
         """Forget a remembered server and its sign-in, reporting whether one was removed."""
 
     def describe_servers(self) -> list[dict[str, Any]]:
         """Return the remembered servers with their ``active`` and ``signed_in`` marks."""
-
-    def is_remembered(self, host: Any, port: Any) -> bool:
-        """Whether the address is a remembered server."""
 
     def is_screen(self, key: Any) -> bool:
         """Whether a call carries the connection screen's key."""
@@ -642,23 +641,25 @@ class DesktopBridge:
         Another server's page asks the user first (``declined`` otherwise).
         """
         controller = self._require_connection()
-        port = _coerce_port(port)
-        try:
-            address = parse_server_address(host, port)
-        except ValueError:
-            # A legacy entry can still be listed but has no valid origin.
-            address = None
+
+        def guard(entry: ServerEntry) -> AbstractContextManager[None]:
+            address = entry.validated_address
+            if address is None:
+                # Quote even printable whitespace so a legacy row stays distinguishable.
+                display = (
+                    entry.address.bridge_host
+                    if entry.scheme == "https"
+                    else f"{entry.host}:{entry.port}"
+                )
+                self._permissions.remove_server(repr(display))
+                return nullcontext()
+            self._permissions.remove_server(address.display)
+            if self._computer_sharing is None:
+                return nullcontext()
+            return self._computer_sharing.removing_server(address.origin, self._confirm)
+
         with self._connection_lock:
-            if not controller.is_remembered(host, port):
-                return {"removed": False}
-            self._permissions.remove_server(address.display if address else f"{host}:{port}")
-            guard = (
-                self._computer_sharing.removing_server(address.origin, self._confirm)
-                if address is not None and self._computer_sharing is not None
-                else nullcontext()
-            )
-            with guard:
-                removed = controller.remove_server(host, port)
+            removed = controller.remove_server(host, port, guard=guard)
         return {"removed": removed}
 
     def selectServer(self, host: str, port: Any) -> dict[str, Any]:  # noqa: N802

@@ -88,6 +88,9 @@ def test_transient_read_failure_never_replaces_remembered_servers(
     monkeypatch.setattr(desktop_settings, "_read_settings_unlocked", fail_once)
     with pytest.raises(OSError):
         desktop_servers.add_server("new.lan", 8420, settings_file=settings_file)
+    monkeypatch.setattr(desktop_settings, "_read_settings_unlocked", fail_once)
+    with pytest.raises(OSError):
+        desktop_servers.remove_server("pi.lan", 9000, settings_file=settings_file)
     assert _stored(settings_file) == saved
     desktop_servers.add_server("new.lan", 8420, settings_file=settings_file)
     assert _stored(settings_file)["servers"] == [
