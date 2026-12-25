@@ -14,7 +14,7 @@ How the Attachment Store reserves ids, writes and reads blobs, publishes Session
 
 ## Session copies
 
-`get_for_session(id, generation_id)` (`_session_files.py`): the delivery folder is the receiving Session's immutable generation for restricted Runs and `full-<scope>` for full-access Runs. Sessions in the same Project and Agent scope share that full-access folder through forks; an independent generation gets its own. Each attachment is copied atomically under `artifacts/session-attachments/<folder>/<blob name>` into real directories. Rebuilding structured history recreates missing copies. Restricted Runs receive only the read grant for their own generation. Attachment deletion and orphan collection also remove published copies.
+`get_for_session(id, generation_id)` (`_session_files.py`): the delivery folder is the receiving Session's immutable generation for restricted Runs and `full-<scope>` for full-access Runs. Sessions in the same Project and Agent scope share that full-access folder through forks; an independent generation gets its own. Each attachment is copied atomically under `artifacts/session-attachments/<folder>/<blob name>` into real directories. Rebuilding structured history repairs missing or changed copies, including same-size changes to either file. A bounded process cache remembers the byte comparison by both file paths and revisions. Restricted Runs receive only the read grant for their own generation. Attachment deletion and orphan collection also remove published copies.
 
 ## Prepared images
 
