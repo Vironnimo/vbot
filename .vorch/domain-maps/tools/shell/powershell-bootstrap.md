@@ -44,6 +44,7 @@ Failed locations and writes:
 
 - Explicit empty `-Path` values of the location and listing cmdlets, and an empty literal location, stop the command with PowerShell's binding message.
 - An unhandled failed location change, `Set-Content`, `Out-File`, file redirection or `Copy-Item` stops the script. Implicit `Continue` becomes `Stop`; an explicit `-ErrorAction` or a non-default preference keeps its meaning, a typed `catch` gets the original exception, and a pipeline's own `&&`/`||` or a directly following test or save of `$?` stays in control. An outer check never covers earlier writes inside `(...)`, `$(...)` or `@(...)`; only PowerShell 7 passes the last pipeline's status through them.
+- Direct write argument binding can fail before `BeginProcessing`. Only an `ErrorAction` PowerShell actually bound on this invocation counts then, never a previous visit to the same command or text the binder did not reach.
 - A native exit code, native stderr or an upstream read error does not establish a failed write. With several file redirects on one expression, PowerShell 7 can mask an open error, which the host restores; Windows PowerShell 5.1 can crash there.
 - No guard reverses a partial write or an earlier effect.
 

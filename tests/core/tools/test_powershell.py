@@ -395,6 +395,8 @@ async def test_explicit_write_status_checks_keep_control(tmp_path: Path) -> None
         "$status = $(Copy-Item missing.txt x.txt; if ($false -eq $?) { 'copy-failed' }); $status\n"
         "$result = @(Copy-Item missing.txt x.txt); if (!$?) { 'nested-copy-failed' }\n"
         "'value' | Out-File missing/file.txt -ErrorAction Continue\n"
+        "Set-Content -Value x -ErrorAction SilentlyContinue\n"
+        "Copy-Item -ea Continue\n"
         "'end-of-script'",
     )
     assert code == 0, output

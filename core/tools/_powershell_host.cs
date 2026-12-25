@@ -200,7 +200,10 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
             }
             if (type == typeof(VBotSetContent) || type == typeof(VBotOutFile) ||
                 type == typeof(VBotCopyItem)) {
-                if (binding == null && VBotGuard.ContinuesOnError(invocation)) return;
+                // Direct binding errors carry the live arguments, before GuardWrite
+                // can refresh the decision for this visit to the same command.
+                if (binding != null ? VBotGuard.BoundToContinue(invocation) :
+                    VBotGuard.ContinuesOnError(invocation)) return;
             } else if (!RedirectionFailure(error)) return;
             var preference = Variables.GetValue("ErrorActionPreference");
             if (preference != null &&
@@ -724,12 +727,15 @@ public static class VBotGuard {
     internal static bool ContinuesOnError(InvocationInfo invocation) {
         return optedOut != null && optedOut.Contains(Position.GetValue(invocation, null));
     }
+    internal static bool BoundToContinue(InvocationInfo invocation) {
+        object action;
+        return invocation.BoundParameters.TryGetValue("ErrorAction", out action) &&
+            LanguagePrimitives.ConvertTo<ActionPreference>(action) != ActionPreference.Stop;
+    }
     internal static void GuardWrite(PSCmdlet cmdlet) {
         try {
             var invocation = cmdlet.MyInvocation;
-            object action;
-            var allow = invocation.BoundParameters.TryGetValue("ErrorAction", out action) &&
-                LanguagePrimitives.ConvertTo<ActionPreference>(action) != ActionPreference.Stop;
+            var allow = BoundToContinue(invocation);
             if (Position != null && (allow || optedOut != null)) {
                 var key = Position.GetValue(invocation, null);
                 if (allow) {
