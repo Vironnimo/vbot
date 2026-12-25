@@ -871,14 +871,21 @@ class ConversationApp(App[int]):
         if view is None:
             return
         key = view.key
+        generation = view.expected_generation_id
         if all_work:
-            await self.client.rpc("chat.stop_all", view.params())
+            params = view.params()
+            if generation:
+                params["expected_generation_id"] = generation
+            await self.client.rpc("chat.stop_all", params)
             self._notice("Stop all requested. This Session's queued messages remain queued.")
         else:
             current = await self.client.rpc(
                 "chat.timeline", {**view.params(), "limit": 1, "child_limit": 1}
             )
             if self.conversation is not view or view.key != key or not view.available:
+                return
+            if generation and current.get("history_generation") != generation:
+                await self.navigation.refresh(view)
                 return
             run = current.get("active_run") or {}
             run_id = run.get("run_id", run.get("id"))
