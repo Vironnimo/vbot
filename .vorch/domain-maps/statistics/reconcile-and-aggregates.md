@@ -6,6 +6,8 @@ How `StatisticsIndex` ingests its two canonical sources into fact tables and mai
 
 Session generation/revision cursors ingest validated new own-audit tails and revised Tool invocations and prune removed scopes; they hold for one Session history (`ChatSessionManager.history_id`, Session database identity plus its latest restore, kept in `stat_session_state`), and another one (a restore of `sessions.db`) discards every Session projection and recomputes its request associations, including on scoped reads, so each listed Session is rebuilt from its whole history; the recorder's `ledger_id` (Usage database identity plus its latest restore, `usage.md`) and revision cursor replace changed request facts without pruning them with Sessions, reading the ledger in bounded pages. A restart continues from the projected revision; a new `ledger_id` (a restore) rebuilds the accounting projection, so a restored snapshot that has already caught up to the old revision cannot preserve stale calls, and an observed revision rewind also rebuilds it. Fork inheritance never contributes another call.
 
+Admission and running file-change updates leave the history revision unchanged. For Sessions at the indexed revision, Statistics also compares current running Run records (`sessions/runs.md` -> Run reads) with their indexed rows by exact generation, revision and Run id. Only changed records need a write. A Run missing from this read may have just finished. Its terminal summary advances the history revision, so the ordinary history refresh reconciles it.
+
 ## Index failures
 
 Index failures are classified with the kernel's `projection_failure`: busy or locked raises `StatisticsUnavailableError` and never discards; damage (corruption, a missing table, a violated constraint) discards and rebuilds the file once per failure (`DisposableDatabase.discard_for`): when the same failure returns after its rebuild, a defect a rebuild cannot cure, reads fail with it and log an ERROR for the rest of the process instead of rebuilding again; an unavailable file (for example an unwritable directory) or another failure after the rebuild computes the read from a transient in-memory index with the same code, which loads every listed Session. A closed `StatisticsIndex` (Runtime shutdown awaits `aclose()`, which waits for a running read on the pool) is unavailable instead: reads and `run_async` raise `DatabaseUnavailableError`.
@@ -45,6 +47,8 @@ Run aggregation processes contiguous ranges of the `rollup_runs` primary key wit
 A Run's request totals come from ledger requests for its Session generation and Run id, failed attempts included; a Run without any uses the usage saved in its own records. `primary_model` has the most input tokens (ties by name); `models` is a JSON array ordered by first use. `first_visible_ms` runs from the Run start (record timing, else admission) to its first visible assistant text.
 
 ## Report reads
+
+When several execution groups share an accounting address and a proven Session generation without a live title source, report rows prefer a nonempty saved title from ordinary requests, then one from an execution group in owner and group id order. A live Session's title, even an empty one, always takes precedence for that generation.
 
 Time-window fact queries have `instant` indexes on records, Tool invocations, errors and cache breaks. Diagnostics ranks and limits cache-break incidents in SQL over the listed Sessions.
 

@@ -265,6 +265,24 @@ async def test_history_deduplicates_and_usage_survives_archive_delete_and_rebuil
 
 
 @pytest.mark.asyncio
+async def test_deleted_session_keeps_its_saved_title_across_execution_groups(accounting, index):
+    service, manager, recorder = accounting
+    session = manager.create("main")
+    manager.set_title(session.address, "Saved title")
+    call = await _call(recorder, {}, kind="decision", owner_name="swarm", address=session.address)
+    session.append(_assistant(model="legacy/m", at=BASE, usage={"input_tokens": 5}))
+    service.warm_index()
+    manager.delete(session.address)
+    # Updating the untitled group request reverses unit order on rebuild.
+    await recorder.update(call, {"input_tokens": 2})
+    indexed = _usage(service)
+    index.discard()
+    for report in (indexed, _usage(service)):
+        assert [row["session_title"] for row in report["top_sessions"]] == ["Saved title"]
+        assert {row["session_title"] for row in report["recent_calls"]} == {"Saved title"}
+
+
+@pytest.mark.asyncio
 async def test_cumulative_updates_replace_counters_and_unchanged_reads_do_not_write(
     accounting, index: StatisticsIndex
 ):
