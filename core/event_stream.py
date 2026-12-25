@@ -127,14 +127,18 @@ class ReplayEventStream[EventT]:
 
         if limit < 1:
             raise ValueError("limit must be positive")
-        retained = 0
-        for event, _size in reversed(self._events):
-            if retained >= limit or (retained and not keep(event)):
+        # Keep the short ending in a fresh deque. Popping the entire prefix in
+        # Python would leave the old deque's spare blocks on every settled Run.
+        retained: deque[tuple[EventT, int]] = deque()
+        retained_bytes = 0
+        for entry in reversed(self._events):
+            event, size = entry
+            if len(retained) >= limit or (retained and not keep(event)):
                 break
-            retained += 1
-        while len(self._events) > retained:
-            _old, old_size = self._events.popleft()
-            self._retained_bytes -= old_size
+            retained.appendleft(entry)
+            retained_bytes += size
+        self._retained_bytes = retained_bytes
+        self._events = retained
 
     @overload
     def subscribe(

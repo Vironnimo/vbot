@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from contextlib import aclosing, nullcontext
 from types import SimpleNamespace
 from typing import Any
@@ -329,6 +330,10 @@ async def test_completed_run_lookup_retention_is_bounded() -> None:
 
     with pytest.raises(RunNotFoundError):
         manager.get(first_run.id)
+    # Pruning must release an unreferenced Run without waiting for cyclic GC.
+    pruned = weakref.ref(first_run)
+    del first_run
+    assert pruned() is None
     assert manager.get(second_run.id) is second_run
     assert manager.get(third_run.id) is third_run
 

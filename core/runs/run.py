@@ -487,7 +487,8 @@ class Run:
             subscriber_queue_limit=subscriber_queue_limit,
             sequence_of=lambda event: event.sequence,
             terminal_when=lambda event: event.type in TERMINAL_EVENT_TYPES,
-            on_lagged=lambda: _LOGGER.warning("Evicted lagging run subscriber for run %s", self.id),
+            # Capturing self would keep every pruned Run and its result until cyclic GC.
+            on_lagged=lambda: _LOGGER.warning("Evicted lagging run subscriber for run %s", run_id),
         )
         self._done = asyncio.Event()
         self._approval_ids: dict[str, tuple[asyncio.Future[ApprovalAnswer], bool]] = {}
