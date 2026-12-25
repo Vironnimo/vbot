@@ -32,7 +32,7 @@ _MAX_COPY_BYTES = 20 * 1024 * 1024
 _WRITE_LOCK = threading.Lock()
 # Bump when validation, encoder choices or the binary layout change independently
 # of ImageTarget.cache_key or the codec packages.
-_REVISION = 3
+_REVISION = 4
 _ENTRY = re.compile(r"([a-z0-9][a-z0-9_-]{0,127})\.[0-9a-f]{64}\.vbi")
 _STAGING = re.compile(rf"\.{_ENTRY.pattern}\.[0-9a-f]{{32}}\.tmp")
 # A SHA-256 checksum covers the signature, output MIME, original and sent
