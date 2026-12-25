@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from itertools import chain
@@ -24,6 +25,7 @@ from core.providers._chat_completions_wire import (
     _openai_choice,
     _openai_transport_failure,
 )
+from core.providers.adapter import TOOL_CALL_REJECTION_FIELD, build_tool_call_rejection
 from core.providers.errors import (
     ProviderError,
     classify_in_band_provider_error,
@@ -72,6 +74,21 @@ def _normalize_openai_stream_chunk(
             )
             if transport_failure is not None:
                 raise transport_failure
+            # A structured argument is a whole value, never a fragment to
+            # append to streamed JSON. Only use it when this slot received
+            # no argument text. Wait for the terminal outcome before dispatch.
+            for slot, arguments in state.pop("argument_snapshots", {}).items():
+                if arguments is not None:
+                    normalized_deltas.append(
+                        {
+                            "type": "tool_call_delta",
+                            "slot": slot,
+                            "name_delta": "",
+                            "arguments_delta": arguments,
+                            "streamed": False,
+                            "defer_tool_calls": True,
+                        }
+                    )
             if state.get("has_typed_content") and state.get("content_chunks"):
                 normalized_deltas.append(
                     {
@@ -264,19 +281,48 @@ def _normalize_openai_tool_call_deltas(
         arguments_delta = function.get("arguments")
         if not isinstance(name_delta, str):
             name_delta = ""
-        if not isinstance(arguments_delta, str):
-            arguments_delta = ""
         name_delta = _unseen_tool_name_suffix(tool_call_index, name_delta, normalization_state)
         normalized_delta: dict[str, Any] = {
             "type": "tool_call_delta",
             "slot": tool_call_index,
             "name_delta": name_delta,
-            "arguments_delta": arguments_delta,
+            "arguments_delta": arguments_delta if isinstance(arguments_delta, str) else "",
         }
+        if normalization_state is not None and arguments_delta is not None:
+            _track_argument_snapshot(
+                tool_call_index, arguments_delta, normalization_state, normalized_delta
+            )
         if provider_id is not None:
             normalized_delta["id"] = provider_id
         normalized_deltas.append(normalized_delta)
     return normalized_deltas
+
+
+def _track_argument_snapshot(
+    slot: int, arguments: Any, state: dict[str, Any], delta: dict[str, Any]
+) -> None:
+    """Keep one unambiguous structured value per slot without duplicating JSON text."""
+    snapshots = state.setdefault("argument_snapshots", {})
+    if isinstance(arguments, str):
+        if arguments:
+            snapshots[slot] = None
+        return
+    if arguments == {}:
+        return  # An initial empty object can precede the actual arguments.
+    encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+    previous = snapshots.setdefault(slot, encoded)
+    if previous is None or previous == encoded:
+        return
+    snapshots[slot] = None
+    delta[TOOL_CALL_REJECTION_FIELD] = build_tool_call_rejection(
+        code="malformed_tool_arguments",
+        message=(
+            "This Tool call did not run. It arrived with conflicting arguments. "
+            "Send it again with one JSON object."
+        ),
+        name=state.get(_OPENAI_TOOL_CALL_NAMES_STATE_KEY, {}).get(slot),
+        arguments=[previous, encoded],
+    )
 
 
 def _unseen_tool_name_suffix(
@@ -307,7 +353,7 @@ def _unseen_tool_name_suffix(
 
 def _openai_tool_call_index(raw_tool_call: dict[str, Any], position: int) -> int:
     index = raw_tool_call.get("index")
-    return index if isinstance(index, int) else position
+    return index if type(index) is int and index >= 0 else position
 
 
 @dataclass

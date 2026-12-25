@@ -123,9 +123,11 @@ def _function_call_arguments(item: Mapping[str, Any]) -> Any:
     if _has_function_arguments(arguments):
         return arguments
     function = _function_mapping(item)
-    if function is None:
-        return None
-    return function.get("arguments")
+    if function is not None and "arguments" in function:
+        return function["arguments"]
+    # Keep malformed JSON values for the same correlated rejection as their
+    # encoded spelling. A missing or empty argument string still means {}.
+    return None if arguments == "" else arguments
 
 
 def _has_function_arguments(arguments: Any) -> bool:

@@ -32,6 +32,7 @@ from core.providers._responses_values import (
     _non_empty_string_or_none,
     _response_output_from_meta,
     _response_output_items,
+    _serialize_tool_arguments,
 )
 from core.providers._wire_learning import FailureUsageDelta
 from core.providers.adapter import (
@@ -364,6 +365,8 @@ def _stream_event_deltas(
         return []
     if event_type == "response.function_call_arguments.delta":
         return _function_arguments_delta(event_data, state)
+    if event_type == "response.function_call_arguments.done":
+        return _function_arguments_delta(event_data, state, snapshot=True)
     if event_type in {"response.output_item.added", "response.output_item.done"}:
         return _output_item_event_deltas(event_data, state, item_done=event_type.endswith(".done"))
     if event_type in {"response.completed", "response.done"}:
@@ -676,33 +679,52 @@ def _snapshot_reasoning_deltas(
 def _function_arguments_delta(
     event_data: Mapping[str, Any],
     state: ResponsesStreamState,
+    *,
+    snapshot: bool = False,
 ) -> list[dict[str, Any]]:
-    tool_call_id = _stream_tool_call_id(event_data, state)
-    delta = event_data.get("delta")
+    delta = event_data.get("arguments" if snapshot else "delta")
     if not isinstance(delta, str) or not delta:
         return []
-    # Only an initial item snapshot may overlap the first argument event.
-    # Subsequent delta events are fragments, even when their bytes happen to
-    # equal (or start with) everything accumulated so far.
     arguments_delta: str | None
-    if tool_call_id in state.started_tool_argument_deltas:
-        state.emitted_tool_arguments[tool_call_id].write(delta)
-        arguments_delta = delta
+    if snapshot:
+        # A completed argument string can fill a gap on an existing item.
+        # It neither declares a new Call nor authorizes dispatch on its own.
+        index = _output_index(event_data, state)
+        item = state.output_items_by_index.get(index) if index is not None else None
+        if not item or item.get("type") != "function_call":
+            return []
+        tool_call_id = _function_call_id(item)
+        if "item_id" in event_data and event_data["item_id"] != item.get("id"):
+            return []
+        if "call_id" in event_data and event_data["call_id"] != tool_call_id:
+            return []
+        arguments_delta = _record_tool_argument_snapshot(tool_call_id, delta, state)
+        if arguments_delta is None:
+            return []
     else:
-        arguments_delta = _first_tool_argument_delta(tool_call_id, delta, state)
-        state.started_tool_argument_deltas.add(tool_call_id)
+        tool_call_id = _stream_tool_call_id(event_data, state)
+        # Only an initial item snapshot may overlap the first argument event.
+        # Subsequent delta events are fragments, even when their bytes happen to
+        # equal (or start with) everything accumulated so far.
+        if tool_call_id in state.started_tool_argument_deltas:
+            state.emitted_tool_arguments[tool_call_id].write(delta)
+            arguments_delta = delta
+        else:
+            arguments_delta = _first_tool_argument_delta(tool_call_id, delta, state)
+            state.started_tool_argument_deltas.add(tool_call_id)
     # If no newer item snapshot arrives, replay uses these streamed arguments.
     state.pending_replay_arguments.add(tool_call_id)
     if arguments_delta is None:
         return []
-    return [
-        {
-            "type": "tool_call_delta",
-            "id": tool_call_id,
-            "name_delta": "",
-            "arguments_delta": arguments_delta,
-        }
-    ]
+    result: dict[str, Any] = {
+        "type": "tool_call_delta",
+        "id": tool_call_id,
+        "name_delta": "",
+        "arguments_delta": arguments_delta,
+    }
+    if snapshot:
+        result["streamed"] = False
+    return [result]
 
 
 def _output_item_event_deltas(
@@ -749,17 +771,18 @@ def _output_item_event_deltas(
         state.item_id_to_call_id[item_own_id] = tool_call_id
     deltas: list[dict[str, Any]] = []
     name = _function_call_name(item)
-    arguments = item.get("arguments")
+    arguments = _function_call_arguments(item)
     name_delta = ""
     arguments_delta: str | None = None
     if isinstance(name, str) and name and tool_call_id not in state.emitted_tool_names:
         name_delta = name
         state.emitted_tool_names[tool_call_id] = name
+    # A structured value is a whole snapshot. An initial {} can be a
+    # placeholder for text still to come, so wait for the final item.
+    if arguments is not None and not isinstance(arguments, str) and (item_done or backfill):
+        arguments = _serialize_tool_arguments(arguments)
     if isinstance(arguments, str) and arguments:
         arguments_delta = _record_tool_argument_snapshot(tool_call_id, arguments, state)
-    nested_arguments = _function_call_arguments(item)
-    if arguments_delta is None and isinstance(nested_arguments, str) and nested_arguments:
-        arguments_delta = _record_tool_argument_snapshot(tool_call_id, nested_arguments, state)
     if name_delta or arguments_delta:
         tool_delta: dict[str, Any] = {
             "type": "tool_call_delta",
@@ -1261,7 +1284,10 @@ def _responses_error_facts(
 
 
 def _error_status(payload: Mapping[str, Any]) -> int | None:
-    status = payload.get("status", payload.get("status_code"))
+    # A failed response's lifecycle status ("failed") is not its HTTP status.
+    status = payload.get("status")
+    if not _is_integer(status):
+        status = payload.get("status_code")
     return status if _is_integer(status) else None
 
 
