@@ -372,7 +372,7 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
     tmp_path, monkeypatch, programmatic
 ):
     target = "https://docs.example/Mai?sku=Ab#Pos_A"
-    body = f"[Plan]({target}) and [**Map**]({target})"
+    body = f"[Plan]({target}) and [**Map**]({target}) and <{target}> for **details**"
     install_http_get(
         monkeypatch,
         lambda url: make_result(text=body, headers={"content-type": "text/markdown"}, url=url),
@@ -380,10 +380,10 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
     tool = web_fetch_registry()
     context = replace(make_context(tmp_path), programmatic=programmatic)
     ref = (await tool.dispatch(context, {"url": "https://example.com/"}))["data"]["ref"]
-    for label in ("PLAN", "MAP"):
+    for query in ("[PLAN]({})", "[MAP]({})", "<{}>", "<{}> for details"):
         for part in ("https://docs.example", "Mai", "sku", "Ab", "Pos_A"):
             address = target.replace(part, part.swapcase())
-            result = await tool.dispatch(context, {"ref": ref, "find": f"[{label}]({address})"})
+            result = await tool.dispatch(context, {"ref": ref, "find": query.format(address)})
             assert result["ok"]
             assert ("shown" in result["data"]) == (part == "https://docs.example")
 
