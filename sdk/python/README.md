@@ -69,8 +69,9 @@ Recheck the caller's authority when executing a selected action.
 
 The parent's optional async `background_tasks(context, arguments)` callback
 participates in the shared `background_tasks` Tool. For `list`, return a
-successful Tool result with a `tasks` array in its data. For `read` or `stop`,
-return a Tool result for a visible ID owned by this catalog. Return `None`
+successful Tool result with a `tasks` array in its data. For `status`, `read`
+or `stop`, return a Tool result for a visible ID owned by this catalog. An ID
+without an action reaches the callback as `status`. Return `None`
 for other IDs so the host can check the next catalog.
 
 API 49 adds optional `zdr: true` to Model entries in `await host.catalog()`

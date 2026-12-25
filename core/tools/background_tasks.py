@@ -279,10 +279,6 @@ class BackgroundTasksTool:
         if task_id.startswith(TERMINAL_ID_PREFIX):
             return tool_failure("not_a_background_task", _terminal_refusal(task_id, action, names))
         notes: list[str] = []
-        if requested_page and action == "status" and task_id.startswith(COMMAND_ID_PREFIX):
-            notes.append(
-                "This is the usual status. Use offset and limit with read on the command log."
-            )
         if task_id.startswith(SESSION_ID_PREFIX):
             # A Session id from a result names the Sub-Agent working in it.
             working = tree.working_in(task_id)
@@ -292,7 +288,7 @@ class BackgroundTasksTool:
         if task_id.startswith(SUBAGENT_ID_PREFIX):
             data = await self._subagent_task(context, caller, task_id, action, tree)
         else:
-            data = await self._command_task(context, task_id, action, names, tree)
+            data = await self._command_task(context, task_id, action, names, tree, requested_page)
         if data.get("ok") is False:
             return data
         if arguments.get(ACTION_MISSING) is True:
@@ -481,6 +477,7 @@ class BackgroundTasksTool:
         action: str,
         names: ToolNames,
         tree: _Tree,
+        requested_page: bool,
     ) -> JsonObject:
         report = self._visible(task_id, tree) if task_id.startswith(COMMAND_ID_PREFIX) else None
         if report is None:
@@ -488,6 +485,18 @@ class BackgroundTasksTool:
         subagent = tree.sessions[report.owner]
         if action == "status":
             data = self._status(context, report, subagent, names)
+            if requested_page:
+                note = "For local commands, offset and limit have no effect on status."
+                if (
+                    report.log_path is not None
+                    and report.not_run is None
+                    and names("read")
+                    and (subagent is None or not context.permissions.restricted)
+                ):
+                    note += (
+                        " For specific lines, pass the log path, offset and limit to the read Tool."
+                    )
+                data.setdefault("notes", []).append(note)
             return await self._command_result(context, report, data, subagent)
         return await self._stop(context, report, subagent, names, tree)
 
@@ -569,18 +578,20 @@ class BackgroundTasksTool:
         notes: list[str] = []
         missing = [name for name in failed if context.can_call(name)]
         if missing:
+            problem = f"Task list incomplete: could not list all calls of {', '.join(missing)}."
+            context.add_display_notice("warning", problem)
             notes.append(
-                f"Task list incomplete: could not list all calls of {', '.join(missing)}. "
+                f"{problem} "
                 'Retry background_tasks {"action": "list"} or use status with a known id.'
             )
         elif not rows and not tree.sessions:
             notes.append("No Tool calls are running in this Session.")
-        if not rows and tree.sessions:
+        elif not rows:
             notes.append(
                 "You have no Sub-Agents, and no background commands ran in this Session or its "
                 "Sub-Agents in the last 30 minutes."
             )
-        elif rows:
+        if rows:
             if any(row.get("type") == "tool" for row in rows):
                 notes.append("Final Tool results arrive as messages in this Session.")
             if any(item.answer_pending for item in tree.subagents) or any(
@@ -1038,7 +1049,7 @@ def _message_refusal(subagent_id: str | None, content: str | None, *, can_send: 
     """*subagent_id*: the Sub-Agent the message was for, None when no id names one."""
     refusal = f"{BACKGROUND_TASKS_TOOL_NAME} sends no messages; nothing was sent."
     if not can_send:
-        return f"{refusal} Its actions are list, status and stop."
+        return f"{refusal} Its actions are: {', '.join(BACKGROUND_TASK_ACTIONS)}."
     if subagent_id is None:
         return (
             f"{refusal} To message a Sub-Agent, call {SUBAGENT_TOOL_NAME} with action send, the "
@@ -1128,7 +1139,7 @@ def background_tasks_detail_blocks(
     if isinstance(tasks, list):
         rows = [row for row in tasks if isinstance(row, dict)]
         if not rows:
-            return [display_notice("info", "No background tasks.")]
+            return [display_notice("info", "No background tasks listed.")]
         return [display_results([_shown_task(row) for row in rows])]
     if data.get("type") == "subagent":
         try:

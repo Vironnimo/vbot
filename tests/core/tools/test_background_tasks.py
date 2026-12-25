@@ -350,7 +350,10 @@ async def test_status_shows_a_running_command_with_its_newest_output(
     process.write("listening on 8000\n")
     await tasks.commands.advance(30, step=5)
 
-    result = await tasks.call({"action": "status", "id": command_id, "limit": 20})
+    result = await tasks.call(
+        {"action": "read", "id": command_id, "offset": 2, "limit": 20},
+        tools=(SHELL_TOOL_NAME, "read") if owner == OWNER else (SHELL_TOOL_NAME,),
+    )
     status = data(result)
 
     assert (status["status"], status["command_id"], status["output"]) == (
@@ -363,6 +366,7 @@ async def test_status_shows_a_running_command_with_its_newest_output(
     assert shown[0]["type"] == "results" and shown[0]["items"][0]["title"] == "serve"
     assert shown[1]["label"] == "output"
     own = owner == OWNER
+    assert ("read" in status["notes"][0]) is own
     assert status.get("subagent") == (None if own else "sub_child")
     # Its result goes to the Session that ran it; the Agent can stop it with the call named.
     assert ("sub_child" in status["next"]) is not own
@@ -1196,11 +1200,15 @@ async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_pr
         listing = data(await tasks.call({"action": "list"}, tools=("broken", *group)))
         assert [item["id"] for item in listing["tasks"]] == ["etr_active"]
         assert any("broken" in note for note in listing["notes"])
-        partial = data(await tasks.call({"action": "list"}, tools=("broken",), programmatic=True))
-        assert partial["tasks"] == []
-        [notice] = partial["notes"]
-        assert "broken" in notice and "private detail" not in notice
-        assert calls(notice) == [{"action": "list"}]
+        for visible_tools in (("broken",), ("broken", SHELL_TOOL_NAME)):
+            args = {"action": "list"}
+            result = await tasks.call(args, tools=visible_tools, owner=CHILD, programmatic=True)
+            partial = data(result)
+            assert partial["tasks"] == []
+            [notice] = partial["notes"]
+            assert "broken" in notice and "private detail" not in notice
+            assert calls(notice) == [{"action": "list"}]
+            assert any(block.get("level") == "warning" for block in tasks.shown(args, result))
     unknown = await tasks.call({"action": "read", "id": "etr_other"}, tools=("broken", *group))
     assert error(unknown)["code"] == "task_unavailable"
     assert "private detail" not in error(unknown)["message"]
