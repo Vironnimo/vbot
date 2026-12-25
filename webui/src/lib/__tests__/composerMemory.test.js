@@ -173,7 +173,7 @@ describe('composerMemory /secret text', () => {
 });
 
 describe('API keys in composer memory', () => {
-  it('purges previously stored keys during hydration', async () => {
+  it('purges previously stored keys and Secret arguments during hydration', async () => {
     const key = `ghp_${'a'.repeat(36)}`;
     localStorage.setItem(
       'vbot.composer.drafts.v1',
@@ -185,7 +185,7 @@ describe('API keys in composer memory', () => {
     localStorage.setItem(
       'vbot.composer.history.v1',
       JSON.stringify({
-        agent: [`use ${key}`, 'safe'],
+        agent: [`use ${key}`, '/secret name -- private', null, 'safe'],
       }),
     );
     vi.resetModules();
@@ -195,6 +195,9 @@ describe('API keys in composer memory', () => {
     expect(restored.getHistory('agent')).toEqual(['safe']);
     expect(localStorage.getItem('vbot.composer.drafts.v1')).not.toContain(key);
     expect(localStorage.getItem('vbot.composer.history.v1')).not.toContain(key);
+    expect(localStorage.getItem('vbot.composer.history.v1')).not.toContain(
+      'private',
+    );
   });
 
   it('does not retain a typed key or its candidate prefix in drafts and history', () => {

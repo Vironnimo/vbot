@@ -20,20 +20,22 @@ export function createChatSubmissions(send, storage = browserStorage()) {
   readPending(storage);
 
   function persist(entries) {
+    if (!storage) return false;
     try {
-      if (entries.length)
-        storage?.setItem(STORAGE_KEY, JSON.stringify(entries));
-      else storage?.removeItem(STORAGE_KEY);
+      if (entries.length) storage.setItem(STORAGE_KEY, JSON.stringify(entries));
+      else storage.removeItem(STORAGE_KEY);
+      return true;
     } catch {
       // A full or unavailable storage keeps the identities for this controller.
+      return false;
     }
   }
 
   function forget(record) {
     pending = pending.filter((entry) => entry.inputId !== record.inputId);
-    persist(
-      readPending(storage).filter((entry) => entry.inputId !== record.inputId),
-    );
+    const stored = readPending(storage);
+    if (stored?.some((entry) => entry.inputId === record.inputId))
+      persist(stored.filter((entry) => entry.inputId !== record.inputId));
   }
 
   return async function submit(scope, params) {
@@ -45,21 +47,29 @@ export function createChatSubmissions(send, storage = browserStorage()) {
     const request = JSON.stringify(params);
     const sensitive = containsPotentialKeyInValue(params);
     const intent = inputIdentity(request);
-    let record = [
-      ...pending,
-      ...(commandCandidate ? [] : readPending(storage)),
-    ].find(
-      (entry) =>
-        entry.scope === scope &&
-        (entry.request === request || inputIdentity(entry.request) === intent),
-    );
+    // An embed and Open in Chat share a receipt. Its successful retry in
+    // either retires the other controller's cached copy too. Keep local-only
+    // identities, and all identities while storage cannot be read.
+    const stored = commandCandidate ? null : readPending(storage);
+    if (stored) {
+      const ids = new Set(stored.map((entry) => entry.inputId));
+      pending = pending.filter(
+        (entry) => !entry.persisted || ids.has(entry.inputId),
+      );
+    }
+    const matches = (entry) =>
+      entry.scope === scope &&
+      (entry.request === request || inputIdentity(entry.request) === intent);
+    let record = pending.find(matches);
     if (!record) {
-      record = { scope, request, inputId: newInputId() };
-      pending = [...pending.slice(-(MAX_PENDING_INPUTS - 1)), record];
-      if (!commandCandidate && !sensitive) {
-        persist([...readPending(storage), record].slice(-MAX_PENDING_INPUTS));
-      }
-    } else if (!pending.some((entry) => entry.inputId === record.inputId)) {
+      const saved = stored?.find(matches);
+      const input = saved ?? { scope, request, inputId: newInputId() };
+      const persisted =
+        Boolean(saved) ||
+        (stored &&
+          !sensitive &&
+          persist([...stored, input].slice(-MAX_PENDING_INPUTS)));
+      record = { ...input, persisted };
       pending = [...pending.slice(-(MAX_PENDING_INPUTS - 1)), record];
     }
     const prepared = {
@@ -183,8 +193,9 @@ function browserStorage() {
 }
 
 function readPending(storage) {
+  if (!storage) return null;
   try {
-    const entries = JSON.parse(storage?.getItem(STORAGE_KEY) ?? '[]');
+    const entries = JSON.parse(storage.getItem(STORAGE_KEY) ?? '[]');
     if (!Array.isArray(entries)) return [];
     const safe = entries
       .filter(
@@ -198,12 +209,12 @@ function readPending(storage) {
       )
       .slice(-MAX_PENDING_INPUTS);
     if (safe.length !== entries.length) {
-      if (safe.length) storage?.setItem(STORAGE_KEY, JSON.stringify(safe));
-      else storage?.removeItem(STORAGE_KEY);
+      if (safe.length) storage.setItem(STORAGE_KEY, JSON.stringify(safe));
+      else storage.removeItem(STORAGE_KEY);
     }
     return safe;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -219,7 +230,10 @@ function containsPotentialKeyInValue(value) {
 
 function isSafeStoredRequest(request) {
   try {
-    return !containsPotentialKeyInValue(JSON.parse(request));
+    const params = JSON.parse(request);
+    return (
+      !slashCommandText(params.content) && !containsPotentialKeyInValue(params)
+    );
   } catch {
     return false;
   }

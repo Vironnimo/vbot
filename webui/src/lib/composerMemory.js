@@ -175,12 +175,7 @@ function cleanStoredText(storageKey, store) {
     return Object.fromEntries(
       Object.entries(store).map(([key, value]) => [
         key,
-        Array.isArray(value)
-          ? value.filter(
-              (item) =>
-                typeof item !== 'string' || !containsPotentialApiKey(item),
-            )
-          : value,
+        Array.isArray(value) ? value.filter(canKeepHistoryEntry) : [],
       ]),
     );
   }
@@ -629,12 +624,21 @@ export function getHistory(agentKey) {
   return Array.isArray(list) ? list : [];
 }
 
+function canKeepHistoryEntry(entry) {
+  return (
+    typeof entry === 'string' &&
+    entry.trim() !== '' &&
+    !holdsSecretArgument(entry) &&
+    !containsPotentialApiKey(entry)
+  );
+}
+
 export function pushHistory(agentKey, text) {
   if (!agentKey) {
     return;
   }
   const entry = typeof text === 'string' ? text.trim() : '';
-  if (!entry || holdsSecretArgument(entry) || containsPotentialApiKey(entry)) {
+  if (!canKeepHistoryEntry(entry)) {
     return;
   }
   const existing = histories[agentKey];
