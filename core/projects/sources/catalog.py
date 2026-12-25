@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from core.projects.paths import expand_local_path
 from core.projects.sources._reading import SourceError, is_dir_strict, is_file_strict
 from core.projects.sources.profile import AgentProfile, SourceSelection
-from core.utils.file_status import is_link_status
+from core.utils.file_status import is_link_status, stat_or_none
 
 if TYPE_CHECKING:
     from core.skills.skills import SkillScan
@@ -32,6 +32,16 @@ class SourceDefinition:
     ecosystem: str
     kind: SourceKind
     paths: tuple[str, ...]
+
+    def has_linked_parent(self, root: Path) -> bool:
+        """Check the directories above this Agent Source's files and discovery roots."""
+        parents = {p for name in self.paths for p in Path(name).parents if p.parts}
+        # A shorter prefix comes first, before any check would follow its link.
+        for parent in sorted(parents):
+            status = stat_or_none(root / parent, follow_symlinks=False)
+            if status is not None and is_link_status(status):
+                return True
+        return False
 
 
 SOURCE_DEFINITIONS = (
@@ -174,6 +184,8 @@ def detect_sources(
         skill_paths: list[str] = []
         peers = active_folders if definition.id in active_ids else skill_folders
         try:
+            if definition.kind == "agents" and definition.has_linked_parent(root):
+                raise SourceError("Linked source directories are not scanned.")
             for relative in definition.paths:
                 path = root / relative
                 if definition.kind == "skills":
