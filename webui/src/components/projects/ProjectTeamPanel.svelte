@@ -455,6 +455,12 @@
                               id={`project-override-model-${member.agent_id}`}
                               catalog={modelCatalog}
                               value={overrideDraft(member.agent_id).model}
+                              inheritedValue={memberFieldIsOverridden(
+                                member,
+                                'model',
+                              )
+                                ? ''
+                                : (member.effective?.model?.value ?? '')}
                               emptyOptionLabel={t(
                                 'projects.team.overrideModelPlaceholder',
                               )}

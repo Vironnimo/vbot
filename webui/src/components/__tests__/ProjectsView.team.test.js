@@ -187,11 +187,18 @@ describe('ProjectsView Team', () => {
     );
     mockCatalogs({
       models: [
-        { id: 'openai/gpt-5.2', name: 'GPT-5.2', capabilities: {} },
+        {
+          id: 'openai/gpt-5.2',
+          name: 'GPT-5.2',
+          provider_id: 'openai',
+          zdr: true,
+          capabilities: {},
+        },
         {
           id: 'openai/gpt-mini',
           name: 'GPT-mini',
           provider_id: 'openai',
+          zdr: true,
           capabilities: { tools: true },
           context_window: 128000,
         },
@@ -221,8 +228,19 @@ describe('ProjectsView Team', () => {
     await expandMember('builder');
 
     expect(setOverrideMock).not.toHaveBeenCalled();
-    inputById('project-override-model-builder').click();
-    flushSync();
+    function openAndInspectInheritance() {
+      inputById('project-override-model-builder').click();
+      flushSync();
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+      );
+      optionByText(t('projects.team.overrideModelPlaceholder')).focus();
+      return (
+        document.querySelector('#app-tooltip[data-floating-open="true"]')
+          ?.textContent ?? ''
+      );
+    }
+    expect(openAndInspectInheritance()).toContain(t('models.zdr'));
     const option = Array.from(
       document.querySelectorAll('[role="option"]'),
     ).find((node) => node.textContent.includes('gpt-mini'));
@@ -240,6 +258,8 @@ describe('ProjectsView Team', () => {
         '[data-testid="project-override-clear-model-builder"]',
       ),
     );
+    // Once an override wins, the scan no longer identifies the inherited route.
+    expect(openAndInspectInheritance()).not.toContain(t('models.zdr'));
   });
 
   it('clears an override through project.clear_override', async () => {
