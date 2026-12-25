@@ -11,7 +11,7 @@ only structured credentials and keys are checked.
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from urllib.parse import quote, unquote_plus, urlparse, urlunparse
 
 # Header/keyword fragments that trigger redaction when they appear as
 # a whole word inside a header name or query-param name:
@@ -82,14 +82,15 @@ def redact_url(url: str) -> str:
     if not parsed.query:
         return url
 
-    query_params = parse_qs(parsed.query, keep_blank_values=True)
-    redacted_params = {
-        name: [_REDACTED] * len(values) if _is_sensitive_key(name) else values
-        for name, values in query_params.items()
-    }
-
-    new_query = urlencode(redacted_params, doseq=True)
-    return urlunparse(parsed._replace(query=new_query))
+    # Decode only names for matching. Regrouping or re-encoding the query
+    # changes the wire order of repeated keys, bare flags and escaped bytes.
+    fields = parsed.query.split("&")
+    for index, field in enumerate(fields):
+        name = field.partition("=")[0]
+        if _is_sensitive_key(unquote_plus(name)):
+            fields[index] = f"{name}={quote(_REDACTED, safe='')}"
+    query = "&".join(fields)
+    return url if query == parsed.query else urlunparse(parsed._replace(query=query))
 
 
 # ---------------------------------------------------------------------------
