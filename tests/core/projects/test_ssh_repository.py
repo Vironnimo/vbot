@@ -17,6 +17,8 @@ from core.computers.ssh import SshDirectory
 from core.projects import _ssh_repository
 from core.projects._ssh_repository import SshProjectSources
 from core.projects.projects import SshProjectAccessError
+from core.projects.sources import SourceSelection
+from core.projects.sources.codex import CodexAdapter
 from core.projects.sources.opencode import OpenCodeAdapter
 from core.projects.store import ProjectStore
 from core.utils.ssh_authority import ssh_work_scope
@@ -40,14 +42,16 @@ async def test_snapshot_materializes_only_repo_inputs(
                 {
                     "agent": {
                         "a": {"prompt": "{file:~/.config/x}"},
-                        "b": {"prompt": "{file:src/good}"},
+                        "b": {"prompt": "  {file:src/good}  "},
                         "dot": {"prompt": "{file:src/good.}"},
                         "slash": {"prompt": r"{file:src\good}"},
                     }
                 }
             ).encode(),
             "src/good": b"read me",
-            ".codex/config.toml": b'[agents.mine]\nconfig_file="/elsewhere"',
+            ".codex/config.toml": b'\xef\xbb\xbf[agents.mine]\nconfig_file=" role.toml "',
+            ".codex/role.toml": b'developer_instructions="Review."',
+            "extra-skills/custom/skill.md": b"custom",
             ".agents/skills/x/SKILL.md".lower() if windows else ".agents/skills/x/SKILL.md": b"one",
         }
     )
@@ -77,7 +81,14 @@ async def test_snapshot_materializes_only_repo_inputs(
     alias = tmp_path / "alias"
     link_directory(alias, data)
     cache = SshProjectSources(alias)
-    root = cache.root(directory, ["outside"], [])
+    # A malformed auto_load entry naming a folder cannot hide that Skill Source.
+    additional = ["outside", "extra-skills"]
+    sources = [SourceSelection("folder:extra-skills")]
+    root = cache.root(directory, additional, sources)
+    assert (root / "extra-skills/custom/skill.md").read_bytes() == b"custom"
+    if windows:
+        [role] = CodexAdapter().scan(root)
+        assert role.agent_id == "mine" and role.body == "Review."
     assert root == root.resolve() and root.is_relative_to(data.resolve())
     assert (root / "CLAUDE.md").read_bytes() == b"hello"
     assert (root / "AGENTS.md").read_bytes() == b"hello"
@@ -129,8 +140,8 @@ async def test_snapshot_materializes_only_repo_inputs(
     # can still finish using its original immutable version.
     monkeypatch.setattr(_ssh_repository, "_MAX_FILE", 1)
     with pytest.raises(OSError, match="size limit"):
-        cache.root(directory, ["outside"], [], refresh=True)
-    assert cache.cached(directory, ["outside"], []) is None
+        cache.root(directory, additional, sources, refresh=True)
+    assert cache.cached(directory, additional, sources) is None
     assert (root / "AGENTS.md").read_bytes() == b"hello"
     cache.close()
 
