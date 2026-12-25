@@ -802,9 +802,9 @@ async def _turn_outcome(
     progression = [m for m in messages if m.role in {"user", "assistant", "tool", "error"}]
     if run.status == RunStatus.FAILED:
         # A Run recovered after a restart has only its persisted error message.
-        reason: object = run.error or next(
-            (m.content for m in reversed(progression) if m.role == "error"), None
-        )
+        reason: object = run.error
+        if reason is None:
+            reason = next((m.content for m in reversed(progression) if m.role == "error"), None)
         outcome = _with_reason(outcome, reason)
     # A dedicated /compact Run returns the checkpoint itself. Merely storing
     # one must not hide an ordinary turn's returned or persisted answer.
@@ -845,7 +845,9 @@ async def _turn_outcome(
     if (
         latest is not None
         and latest.subagent_reply_target == "parent"
-        and all(m.id != latest.id for m in answers)
+        # The saved complete answers and latest text come from the same read.
+        # Public Message ids can repeat even within a single Run.
+        and all(m is not latest for m in answers)
         and (_is_complete_answer(latest) or outcome != "completed")
     ):
         answers.append(latest)
@@ -920,7 +922,11 @@ def _run_address(run: Run) -> SessionAddress:
 
 
 def _with_reason(outcome: str, reason: object) -> str:
-    text = _single_line(str(reason or "")).rstrip(".")
+    try:
+        text = _single_line(str(reason or "")).rstrip(".")
+    except Exception, asyncio.CancelledError:
+        # An exception with a broken formatter cannot cost the Parent its answers.
+        return outcome
     return f"{outcome}: {text}" if text else outcome
 
 
