@@ -9,7 +9,6 @@ whole; it never deletes payload content.
 from __future__ import annotations
 
 import builtins
-import json
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -45,6 +44,7 @@ from core.agents._workspace import (
     _resolve_workspace,
     _workspace_for_storage,
 )
+from core.config_validation import decode_json_document
 from core.json_documents import JsonDocumentWriteError, document_version_state, write_json_document
 from core.settings import is_valid_agent_id
 from core.utils.atomic import atomic_write_bytes
@@ -138,7 +138,7 @@ def remove_delegation_grants(
             grants: builtins.list[Grant] = [
                 {
                     "agent_id": holder.id,
-                    "agent_created_at": holder.created_at,
+                    "agent_created_at": holder.incarnation,
                     "index": allowed.index(agent_id),
                     **_delegation.archived_binding(store, agent_id, holder),
                 }
@@ -160,7 +160,7 @@ def inspect_archived(store: AgentStore, source: Path) -> ArchivedAgentPayload:
     """Read an archived Agent payload, the directory holding its ``agent.json``."""
     path = source / "agent.json"
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = decode_json_document(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return ArchivedAgentPayload(None, "payload_missing")
     except OSError, ValueError, RecursionError:
@@ -284,7 +284,7 @@ def _restored_agent(
             owners = [
                 candidate
                 for candidate in store.list_with_order().require_complete().agents
-                if candidate.placement is None and candidate.created_at == placement.owner_binding
+                if candidate.placement is None and candidate.incarnation == placement.owner_binding
             ]
             if len(owners) == 1:
                 placement = replace(placement, owner_id=owners[0].id)

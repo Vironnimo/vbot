@@ -195,6 +195,7 @@ def test_delegation_grants_are_recorded_before_removal_and_return_at_their_posit
         ("legacy-missing", "holder_missing"),
         ("invalid-stamp", "holder_unproven"),
         ("holder-stamp-missing", "holder_unproven"),
+        ("unstamped-at-removal", "holder_unproven"),
         ("invalid-holder-config", "holder_unproven"),
         ("unavailable-holder-config", "holder_unproven"),
         ("target-proof-missing", None),
@@ -214,6 +215,11 @@ def test_delegation_grants_restore_only_the_recorded_identities(
     )
     store.create("coder")
     beta = store.create("beta", tools={"subagent": {"allowed_agents": ["a", "coder", "b"]}})
+    if holder_state == "unstamped-at-removal":
+        # A display timestamp must never transfer a grant to an unrelated holder.
+        other = store.create("other", tools={"subagent": {"allowed_agents": []}})
+        rewrite(store, "beta", "created_at")
+        monkeypatch.setattr("core.agents._config.utc_now_timestamp", lambda: other.created_at)
     recorded: list[Any] = []
     assert store.remove_delegation_grants("coder", recorded.extend) == ("beta",)
 
@@ -339,6 +345,11 @@ def test_restore_files_rewrites_the_payload_to_the_target_and_keeps_unknown_fiel
     [
         pytest.param(None, "payload_missing", id="missing"),
         pytest.param("{ not json", "payload_invalid", id="invalid"),
+        pytest.param(
+            '{"format_version":1,"format_version":99,"id":"coder"}',
+            "payload_invalid",
+            id="duplicate-version",
+        ),
         pytest.param({"id": "coder"}, "older_format", id="pre-generation-1"),
         pytest.param({"format_version": 99, "id": "coder"}, "newer_format", id="newer"),
     ],

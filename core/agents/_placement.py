@@ -56,7 +56,8 @@ def verified_owner(agent: Agent | None, find: Callable[[str], Agent | None]) -> 
         owner is not None
         and owner.builtin is None
         and owner.placement is None
-        and owner.created_at == placement.owner_binding
+        and placement.owner_binding is not None
+        and owner.incarnation == placement.owner_binding
     ):
         return owner
     return None
@@ -171,9 +172,8 @@ def transition(
         or owner.placement is not None
     ):
         raise AgentPlacementError("owner_invalid", "This Agent cannot be an owner")
-    stamp = _delegation._stamp(store, owner.id)
-    assert stamp is not None
-    return AgentPlacement("private", owner.id, stamp)
+    owner = _delegation.ensure_incarnation(store, owner)
+    return AgentPlacement("private", owner.id, owner.created_at)
 
 
 def reject_new_private_grants(store: AgentStore, agent: Agent, previous: Agent | None) -> None:

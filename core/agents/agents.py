@@ -1152,10 +1152,8 @@ class AgentStore:
         Call at explicit admission, never to infer the owner of existing work.
         """
         with self._change():
-            self._require_agent_path(agent_id)
-            identity = _delegation._stamp(self, agent_id)
-            assert identity is not None
-            return identity
+            agent = self._read_agent_config(self._require_agent_path(agent_id))
+            return _delegation.ensure_incarnation(self, agent).created_at
 
     def capture_delegation_bindings(self, tools: Mapping[str, Any]) -> dict[str, str | int]:
         """Bind a new temporary Agent's explicit Identity targets to their incarnations."""

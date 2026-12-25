@@ -809,6 +809,7 @@ def test_unknown_or_case_variant_agent_id_is_not_found(store: AgentStore, agent_
     for operation in (
         lambda: store.get(agent_id),
         lambda: store.get_raw(agent_id),
+        lambda: store.capture_creation_identity(agent_id),
         lambda: store.update(agent_id, name="Renamed"),
         lambda: store.rename(agent_id, "other"),
         lambda: store.archive_files(agent_id, store.data_dir / "payload").__enter__(),
@@ -837,10 +838,10 @@ def test_get_rejects_an_invalid_stored_agent(store: AgentStore, changes: dict[st
     rewrite(store, "coder", **changes)
 
     # The stored Agent is broken, not missing.
-    with pytest.raises(AgentError) as exc_info:
-        store.get("coder")
-
-    assert not isinstance(exc_info.value, AgentNotFoundError)
+    for operation in (store.get, store.capture_creation_identity):
+        with pytest.raises(AgentError) as exc_info:
+            operation("coder")
+        assert not isinstance(exc_info.value, AgentNotFoundError)
     assert store.exists("coder") is False
 
 
