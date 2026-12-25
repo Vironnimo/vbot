@@ -1570,12 +1570,14 @@ async def test_spreadsheet_cell_text_does_not_create_rows_or_columns(
         '<row><c t="str"><v>North&#9;South</v></c><c><v>17</v></c></row>'
         r'<row><c t="str"><v>North\nSouth</v></c><c><v>17</v></c></row>'
         '<row><c t="str"><v>North</v></c><c t="str"><v>South</v></c><c><v>17</v></c></row>'
+        '<row><c r="AAA7&#10;extra&#9;field"><v>South</v></c></row>'
     )
     path.write_bytes(xlsx_bytes(extra_rows=extra))
     context = replace(make_context(tmp_path), programmatic=programmatic)
     expected = [r"North\nSouth", r"North\tSouth", r"North\\nSouth", "North\tSouth"]
     result = await read(tmp_path, {"path": path.name, "pattern": "South"}, context=context)
     assert all(f"{name}\t17" in content(result) for name in expected)
+    assert r"AAA7\nextra\tfield=South" in content(result)
     for offset, name in enumerate(expected, 4):
         page = await read(
             tmp_path, {"path": path.name, "offset": offset, "limit": 1}, context=context

@@ -565,7 +565,9 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
             _render_row_cells(row, number, sheet, hidden_columns, shared_strings, output, invalid)
             for number, row in _worksheet_rows(root)
         )
-        header = f"# Sheet: {sheet.name}" + (f" [{sheet.hidden}]" if sheet.hidden else "")
+        header = f"# Sheet: {_sheet_field(sheet.name)}" + (
+            f" [{sheet.hidden}]" if sheet.hidden else ""
+        )
         output.consume(len(header.encode("utf-8")) + (3 if rendered_sheets else 1))
         rendered_sheets.append(f"{header}\n{body}")
 
@@ -583,6 +585,11 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
         warning = "Workbook extraction is partial (" + ", ".join(problems) + ")."
         warning += " Use an intact copy to check the missing content."
     return ExtractedDocument("\n\n".join(rendered_sheets), warning)
+
+
+def _sheet_field(text: str) -> str:
+    """Only the renderer's own tabs and line breaks separate columns and rows."""
+    return text.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
 
 
 def _spreadsheet_text(item: ElementTree.Element) -> str:
@@ -733,14 +740,7 @@ def _render_row_cells(
         if value is None:
             invalid.add(f"{sheet.name}!{address}")
             value = ""
-        # Rows and columns are separated by actual line breaks and tabs.
-        # Escape a literal backslash too, so "A\nB" and two lines stay distinct.
-        value = (
-            value.replace("\\", "\\\\")
-            .replace("\t", "\\t")
-            .replace("\r", "\\r")
-            .replace("\n", "\\n")
-        )
+        value = _sheet_field(value)
         if column == 1 and value.startswith(("[hidden ", "[veryHidden ")):
             # A literal first cell must not look like the row's visibility prefix.
             value = "\\" + value
@@ -750,6 +750,7 @@ def _render_row_cells(
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
             if value and address:
+                address = _sheet_field(address)
                 output.consume(len(address.encode("utf-8")) + 2)
                 outside.append(f"{address}={value}")
             continue
