@@ -817,6 +817,27 @@ async def test_moving_a_past_event_later_checks_the_target_of_the_job_it_revives
 
 
 @pytest.mark.asyncio
+async def test_resizing_an_event_can_reuse_a_slot_freed_by_another_binding(
+    services: _Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.automation import cron as cron_module
+
+    monkeypatch.setattr(cron_module, "MAX_ACTIVE_CRON_JOBS", 1)
+    event = services.calendar.create_event(
+        title="Workshop", start="2030-01-06T12:00", end="2030-01-06T16:00"
+    )
+    start = await _event_job(services, event.id, "start")
+    before_end = await _event_job(services, event.id, "end - 1h")
+    assert not services.cron.can_fire(start)
+    assert services.cron.can_fire(before_end)
+
+    # Both jobs were created at 13:00. Only the start is still ahead after this edit.
+    await services.calendar.update_event(event.id, start="2030-01-06T13:30", end="2030-01-06T13:45")
+    assert services.cron.can_fire(start)
+    assert not services.cron.can_fire(before_end)
+
+
+@pytest.mark.asyncio
 async def test_projection_shows_each_due_time_with_its_event_and_occurrence(
     services: _Services,
     tmp_path: Path,

@@ -15,7 +15,7 @@ Cron records optional `operator_approval`, a SHA-256 digest of the task configur
 
 The Automation catalog keeps the first valid job when records share an ID. Deletion of a conflicting ID requires manual repair, including deletion with a bound Calendar event. Generation, diagnostics and retention of the rejected records follow `../json-documents.md`.
 
-The active limit applies to new activations. Exhausted event jobs release their place; editing an event to revive an active job checks capacity again. Already active jobs in converted catalogs can still be edited. System-owned update continuations have their own active limit and their history does not consume the operator's catalog capacity.
+The active limit applies to new activations. Exhausted event jobs release their place. An edit that revives an active job checks capacity with all bindings evaluated against the proposed event, including those that expire in the same edit. Already active jobs in converted catalogs can still be edited. System-owned update continuations have their own active limit and their history does not consume the operator's catalog capacity.
 
 New automations receive a `cron_` id. Offline conversion keeps every existing id, including `boot_` and `in_` ids, together with their external credential namespaces. See `triggers.md`.
 
@@ -41,7 +41,7 @@ During a watch retry wait the first upcoming check is the later of the first unc
 
 Preview work is bounded to 8,192 recurrence steps overall and 1,024 per job: one Cron next-tick lookup or one Calendar occurrence iterator advance is a step, including pre-window budget counting and the lookahead needed to establish completeness. A projection reuses finite Cron ticks across windows, distinguishing both folds of repeated local times. Cache hits count as steps in every window. Once and interval jobs do not spend this work budget. Each job returns at most 500 rows by default. A reached work limit without proof of completion, or an additional row beyond the output cap, sets `incomplete`; a budget exhausted exactly at a limit is complete. Safe rows remain available, but unproven future rows are never added, so an incomplete preview can be empty. Event jobs stream candidates in occurrence-start order, then returned rows sort by due time; a partial preview need not contain the earliest due rows when end overrides change their order.
 
-An unreadable job catalog or an active event binding whose Calendar cannot be read also makes the preview incomplete. Available rows remain visible. The Calendar RPC and visible warning carry this status to the user (`../calendar.md`). These are preview limits only; scheduler admission, catch-up and persisted budgets are unchanged. Contract coverage: `tests/core/automation/test_cron_projection.py`.
+An unreadable job catalog, skipped records or an active event binding whose Calendar cannot be read also make the preview incomplete. Available rows remain visible. The Calendar RPC and visible warning carry this status to the user (`../calendar.md`). Preview limits leave scheduler admission, catch-up and persisted budgets unchanged. Contract coverage: `tests/core/automation/test_cron_projection.py`.
 
 ## Execution health
 

@@ -235,9 +235,11 @@ async def test_impossible_stored_cron_is_skipped_without_breaking_siblings(tmp_p
     reloaded, _ = make_service(tmp_path, tz="Europe/Berlin")
     assert [item.id for item in reloaded.list_jobs()] == [job.id]
     assert reloaded.next_fire_at(reloaded.get_job(job.id)) is not None
-    assert reloaded.project_occurrences(
+    preview = reloaded.project_occurrences(
         datetime(2026, 9, 10, tzinfo=UTC), datetime(2026, 9, 11, tzinfo=UTC)
-    ).occurrences
+    )
+    assert [item.job_id for item in preview.occurrences] == [job.id]
+    assert preview.incomplete
     await reloaded.update_job(job.id, name="changed")
     assert invalid in json.loads(path.read_text())["jobs"]
 
