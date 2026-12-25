@@ -363,8 +363,10 @@ class RunExecution:
                 user_content = request.content
                 if not internal and not request.input_already_persisted and user_content:
                     try:
-                        user_content = await self._requests.media.transcribe_user_audio(
-                            user_content
+                        user_content = (
+                            await request.preparing
+                            if request.preparing is not None
+                            else await self._requests.media.transcribe_user_audio(user_content)
                         )
                     except asyncio.CancelledError:
                         if not run.cancel_requested:

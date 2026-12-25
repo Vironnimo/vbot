@@ -238,20 +238,21 @@ async def test_pending_turns_store_shared_history_once(tmp_path: Path, finish: s
     try:
         await h.receive(mention(channel, 200))
         await runs.wait_started(SESSION_ID)
-        # The active Run keeps both later turns pending in the chat's queue.
-        channel.history_messages = context_messages(channel, 1, 2, 3)
-        second = mention(channel, 210)
-        await h.receive(second)
-        channel.history_messages.insert(0, second)
-        await h.receive(mention(channel, 211))
-        # One admission per pending turn: the history rides on the second turn's.
-        assert waiting.waiting_work_count() == 2
+        # Keep the history append pending, as during an open Tool cycle.
+        async with h.sessions.write_lock(session_address(channel.id)):
+            channel.history_messages = context_messages(channel, 1, 2, 3)
+            second = mention(channel, 210)
+            await h.receive(second)
+            channel.history_messages.insert(0, second)
+            await h.receive(mention(channel, 211))
+            # One admission per pending turn: the history rides on the second turn's.
+            assert waiting.waiting_work_count() == 2
 
-        if finish == "stop":
-            await h.adapter.stop()
-            assert waiting.waiting_work_count() == 0
-            runs.trigger.assert_awaited_once()
-        else:
+            if finish == "stop":
+                await h.adapter.stop()
+                assert waiting.waiting_work_count() == 0
+                runs.trigger.assert_awaited_once()
+        if finish == "release":
             runs.release()
             await h.drain()
             assert runs.trigger.await_count == 3

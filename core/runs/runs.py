@@ -1101,7 +1101,16 @@ class ChatRunManager:
                 run.raise_if_cancelled()
                 item.steering_in_flight = True
             try:
-                if await persist(item) is False:
+                try:
+                    persisted = await persist(item)
+                except RunAdmissionBlockedError as error:
+                    # A revoked origin rejects only that input, never the running
+                    # turn or a later input in the same selection.
+                    item.withdrawn = True
+                    if not item.future.done():
+                        item.future.set_exception(error)
+                    continue
+                if persisted is False:
                     if not item.steering and item in self._queues.get(address, ()):
                         self._notify_queue_changed(
                             address, by_owner=item.admission.reserve_start is not None

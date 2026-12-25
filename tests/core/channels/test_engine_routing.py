@@ -175,9 +175,11 @@ async def test_queued_telegram_reply_rechecks_the_exact_origin(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revoked", ["in_place", "by_replacement_engine"])
+@pytest.mark.parametrize(
+    "outcome", ["in_place", "by_replacement_engine", "authorized", "withdrawn", "stopped"]
+)
 async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queue(
-    tmp_path: Path, revoked: str
+    tmp_path: Path, outcome: str
 ) -> None:
     agent_id = "research"
     provider = BlockingStubAdapter()
@@ -198,7 +200,8 @@ async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queu
         tmp_path, config, trigger, sessions, current_engine=lambda: current[0]
     )
     current.append(engine)
-    connect(engine, FakeTransport())
+    transport = FakeTransport()
+    connect(engine, transport)
     queued = asyncio.Event()
     unsubscribe = runs.add_queue_changed_callback(lambda _address: queued.set())
     active = await trigger.trigger_run(agent_id, "first", session.id)
@@ -211,18 +214,36 @@ async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queu
         )
         assert await engine.handle_inbound_text(reply, "only while authorized")
         await asyncio.wait_for(queued.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
-        assert len(runs.list_queued(agent_id, session.id, project_id=None)) == 1
-        if revoked == "in_place":
+        assert len(runs.pending_steering(active)) == 1
+        if outcome == "in_place":
             config.telegram_grants.clear()
-        else:
+        elif outcome == "by_replacement_engine":
             # A configuration change replaced the engine that queued the Run.
             current[0] = make_channel_engine(
                 tmp_path, replace(config, telegram_grants={}), trigger, sessions
             )
+        elif outcome == "withdrawn":
+            assert await runs.clear_queued_async(agent_id, session.id, project_id=None) == 1
+        elif outcome == "stopped":
+            await engine.stop()
+            assert not runs.pending_steering(active)
         provider.release.set()
         await active.wait()
         await drain(engine, reply.chat_id)
-        assert len(provider.requests) == 1
+        if outcome == "authorized":
+            assert len(provider.requests) == 2
+            assert transport.sent_texts == ["Late"]
+            assert [
+                m.content
+                for m in await session.load_run_messages_async(active.id)
+                if m.role == "user"
+            ] == [
+                "first",
+                "only while authorized",
+            ]
+        else:
+            assert len(provider.requests) == 1
+            assert len(transport.sent) == (0 if outcome == "stopped" else 1)
         assert not runs.list_queued(agent_id, session.id, project_id=None)
     finally:
         unsubscribe()

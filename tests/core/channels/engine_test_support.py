@@ -386,6 +386,12 @@ def make_trigger_service(
             waiting_work_manager.release_waiting_work(admission)
         return await trigger_run(*args, **kwargs)
 
+    async def submit_channel_message(*args: Any, **kwargs: Any) -> asyncio.Future[Run]:
+        run = await trigger_with_admission(*args, run_kind=RunKind.CHANNEL, **kwargs)
+        delivery = asyncio.get_running_loop().create_future()
+        delivery.set_result(run)
+        return delivery
+
     admission_ids = count()
 
     def reserve_waiting_work(*, scope: str, scope_limit: int) -> WaitingWorkAdmission:
@@ -404,6 +410,7 @@ def make_trigger_service(
 
     return SimpleNamespace(
         trigger_run=trigger_with_admission,
+        submit_channel_message=submit_channel_message,
         reserve_waiting_work=Mock(side_effect=reserve_waiting_work),
         release_waiting_work=release_waiting_work,
         running_run=Mock(return_value=running_run),
@@ -542,6 +549,7 @@ async def drain(engine: ChannelConversationEngine, platform_target: int | str) -
     async def retired() -> None:
         while (worker := engine._chat_workers.get(str(platform_target))) is not None:
             await asyncio.wait({worker})
+        await engine._replies.wait_for_turns(str(platform_target))
         await asyncio.sleep(0)
 
     await asyncio.wait_for(retired(), timeout=QUEUE_DRAIN_TIMEOUT_SECONDS)
@@ -550,9 +558,8 @@ async def drain(engine: ChannelConversationEngine, platform_target: int | str) -
 class HeldRuns:
     """Trigger double whose first Run per Session stays active until released.
 
-    While a Session's first Run is held, the Channel worker keeps relaying it, so
-    later work for that conversation waits in its queue. Later Runs complete at
-    once without output.
+    Follow-up submissions are recorded immediately. This double has no Session
+    Queue, so each returns a separate completed Run without output.
     """
 
     def __init__(self) -> None:

@@ -30,6 +30,8 @@ When a once startup job fails, its terminal checkpoint includes the configured c
 
 ## Queued triggers
 
+`submit_channel_message` uses Chat's single `queue_run(steering=True)` admission for idle and busy Sessions. Its future identifies the Run that took the message. The Channel worker can admit further input before that future resolves (`channels/conversation-routing.md`).
+
 - Only busy Sessions queue triggers. Guarded or invalidated triggers fail at admission. A manual retry refuses a busy Session without queueing. The Queue shares the 32-item system limit and loses queued triggers on restart. Removing an item raises `RunCancelledError` for its producer. Producer-task cancellation still propagates. Recurring Cron jobs keep scheduling. A removed one-shot fails and releases its fire claim.
 - Queue transfer consumes a trigger's Waiting-Work Admission. Immediate starts, including fresh Sessions, failures and cancellations release it (`test_automation.py`).
 
