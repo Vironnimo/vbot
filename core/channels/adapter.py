@@ -446,8 +446,9 @@ class QuotedMessageFacts:
     """One replied-to platform message resolved for on-demand attachment ingestion.
 
     ``content=None`` means the platform exposed a reply reference but the original
-    message is no longer available. A non-empty content list belongs to the quoted
-    sender, never to the sender of the triggering message.
+    message is no longer available. An empty list means a resolved original with
+    no supported content. Blocks belong to the quoted sender, never to the sender
+    of the triggering message.
     """
 
     user_id: str | None
