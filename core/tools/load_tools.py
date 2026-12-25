@@ -205,6 +205,7 @@ async def _load_tools(
         if name not in loadable and name not in apps
     ]
     shown = listed.difference(loadable, apps, unavailable)
+    known = shown.union(loadable, unavailable)
     if not requested and not query:
         raise ToolContractError(
             _refusal(
@@ -226,7 +227,7 @@ async def _load_tools(
     elif query:
         names = _names(query)
         # The action in "mcp_docs read" can also name a built-in Tool.
-        if names and all(name in listed and name not in apps for name in names):
+        if names and set(names) <= known.union(map(display_name, known)):
             requested = [*requested, *names]
             # Plain words such as "read" or "memory" are just as likely the
             # action to find. Only text that can be nothing else is a selector.
@@ -255,7 +256,7 @@ async def _load_tools(
     # An empty page past the last match is no miss.
     nothing_found = _NO_MORE_MATCHES if offset and matches else _NO_MATCH
 
-    candidates = shown.union(loadable, unavailable, deferred)
+    candidates = known.union(deferred)
     resolved = [
         (raw, called_tool_name(raw, candidates, shell_name=shell_name)) for raw in requested
     ]
@@ -277,8 +278,7 @@ async def _load_tools(
             for name, definition in deferred.items()
             if live.get(name) is definition["registration"]
             and context.tool_denial(name) is None
-            and definition["group"] in live
-            and context.can_call(definition["group"])
+            and any(source in live and context.can_call(source) for source in definition["groups"])
         }
     definitions = {**loadable, **deferred}
     lines = [f"- {name}: {reason}" for name, reason in failures.items() if context.can_call(name)]
@@ -437,7 +437,7 @@ async def _search(
     shell_name: str | None,
 ) -> list[str]:
     """Rank the request's definitions, replacing connected catalogs with their actions."""
-    groups = {definition["group"] for definition in deferred.values()}
+    groups = {source for definition in deferred.values() for source in definition["groups"]}
     searchable: dict[str, JsonObject] = {
         name: {**definition, "name": model_tool_name(name, shell_name=shell_name)}
         for name, definition in loadable.items()
@@ -459,27 +459,32 @@ async def _deferred_definitions(
     """Expose ready, permitted actions behind entries in this request only."""
     tools = registry.list_tools(_catalog_access(context))
     summaries = {tool.name: tool.summary for tool in tools if tool.name in listed}
-    sources = {
-        tool.name: source
-        for tool in tools
-        if tool.deferred
-        and tool.activation == TOOL_ACTIVATION_FOLLOWS
-        and context.tool_denial(tool.name) is None
-        for source in activation_sources(tool)
-        if source in summaries
-    }
+    sources = {}
+    for tool in tools:
+        if not tool.deferred or tool.activation != TOOL_ACTIVATION_FOLLOWS:
+            continue
+        if context.tool_denial(tool.name) is not None:
+            continue
+        groups = {s: summaries[s] for s in activation_sources(tool) if s in summaries}
+        if groups:
+            sources[tool.name] = groups
     if scope is not None:
         # Unrelated catalogs must not compete for the readiness worker slots
         # or the deadline of the requested app.
         candidates = listed.union(sources)
         explicit = {called_tool_name(name, candidates) for name in requested}
-        sources = {
-            name: source for name, source in sources.items() if source in scope or name in explicit
-        }
+        for name, groups in list(sources.items()):
+            if name in explicit:
+                continue
+            if scope.isdisjoint(groups):
+                del sources[name]
+            else:
+                # A scoped search cannot fall back to an unrelated source if
+                # the Run revokes access while readiness or ranking is pending.
+                sources[name] = {s: summary for s, summary in groups.items() if s in scope}
     return {
         tool.name: {
-            "group": sources[tool.name],
-            "group_summary": summaries[sources[tool.name]],
+            "groups": sources[tool.name],
             "name": tool.summary or tool.name,
             "registration": tool,
             "search_kind": tool.search_kind,
@@ -495,7 +500,7 @@ def _section(name: str, definition: Mapping[str, Any]) -> str:
     """Return one loaded Tool's name, description and parameters."""
 
     schema = json.dumps(definition.get("parameters", {}), ensure_ascii=False, separators=(",", ":"))
-    if "group" in definition and definition["name"] != name:
+    if "groups" in definition and definition["name"] != name:
         label = definition.get("search_kind", "tool").capitalize()
         name = f"{name}\nServer {label}: {definition['name']}"
     return _SECTION.format(

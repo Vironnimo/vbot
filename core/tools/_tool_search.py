@@ -159,7 +159,9 @@ def search_tools(
     if exact := sorted(key for key in definitions if key.casefold() == lookup):
         return exact
     known = {
-        d["group"]: d.get("group_summary") or "" for d in definitions.values() if d.get("group")
+        group: summary or ""
+        for d in definitions.values()
+        for group, summary in d.get("groups", {}).items()
     }
     selected, terms, names = _scope(query, {**known, **(groups or {})})
     ranked = _rank(lookup, definitions, selected, terms, names)
@@ -184,8 +186,8 @@ def _written_names(
     }
     found: dict[str, int] = {}
     for key, definition in definitions.items():
-        group = definition.get("group")
-        if group and selected and group not in selected:
+        groups = definition.get("groups")
+        if groups and selected and selected.isdisjoint(groups):
             continue
         for name in (key, definition["name"]):
             if (position := written.get(name.casefold())) is not None:
@@ -206,9 +208,9 @@ def _rank(
         definitions = {
             key: d
             for key, d in definitions.items()
-            if d.get("group") in selected
+            if not selected.isdisjoint(d.get("groups", ()))
             or (
-                not d.get("group")
+                not d.get("groups")
                 and any(name and name <= _matches(name, d).keys() for name in names)
             )
         }
@@ -216,7 +218,7 @@ def _rank(
             return sorted(
                 definitions,
                 key=lambda key: (
-                    not definitions[key].get("group"),
+                    not definitions[key].get("groups"),
                     definitions[key].get("search_kind", "tool") != "tool",
                     key,
                 ),
@@ -229,7 +231,7 @@ def _rank(
     matches: dict[str, dict[str, float]] = {}
     counts: Counter[str] = Counter()
     for key, definition in definitions.items():
-        if definition.get("group") in selected:
+        if selected and definition.get("groups"):
             # The app's name is not enough: its action must match as well.
             if hits := _matches(terms, definition):
                 hits.update(dict.fromkeys(named, 1.5))
@@ -250,7 +252,7 @@ def _rank(
         key: math.fsum(
             idf[word] * min(weight, 1.0)
             for word, weight in hits.items()
-            if word not in named or definitions[key].get("group") not in selected
+            if word not in named or not definitions[key].get("groups")
         )
         for key, hits in matches.items()
     }

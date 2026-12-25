@@ -86,8 +86,7 @@ SUBAGENT_SEND_APP_LIMIT_MESSAGE_TEMPLATE = (
 # ``target`` is the address the Tool accepts; ``reason`` is the resolver's explanation.
 SUBAGENT_TARGET_UNAVAILABLE_MESSAGE_TEMPLATE = (
     "Nothing was started. Agent {target} cannot run: {reason}. Repeating this call fails "
-    "the same way until that is fixed. Delegate to another Agent you are allowed to use "
-    "instead, or tell the user that {target} cannot run and why."
+    "the same way until that is fixed. Tell the user why {target} is unavailable."
 )
 SUBAGENT_TARGET_CHOICES_TEMPLATE = (
     "Omit agent_id to use your own Agent, or use one of these Agent ids exactly: {targets}."

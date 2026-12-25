@@ -59,7 +59,7 @@ Review labels such as "Review B12" name the reviews of 2026-10-12: `tools/shell/
 | `subagent`: `Sub-Agents use their Agent's Tools and have no automatic file isolation.` | A Parent must supply context and split file ownership rather than expect inherited Tool choices or an automatic worktree. The coordinator starts a Session, not an isolated checkout. |
 | `subagent`: `Their final answers arrive automatically unless the user writes to them.` | The first call needs no waiting/polling operation. Recipient switches and restoration reach the Parent through event reminders. |
 | `action`: `run starts a new Sub-Agent in the background; send messages one you started, continuing its Session.` | Distinguishes a new delegation from a correction/follow-up and names the direct-child scope. |
-| `action`: `Omit for send when id and content are present, otherwise run.` | An omitted action with an existing id does not create a second child. |
+| `action`: `Omit for run without id or for send with id and content.` | An id alone does not start a second child or send an empty message. |
 | `content`: `For run, a self-contained task: goal, relevant context, scope, constraints and expected result.` | Briefs without context produced Sub-Agents that guessed. |
 | `content`: `For send, the message. Required for both.` | A follow-up can use the child's history, but neither action can run without content. |
 | `description`: `For run, a 3-5 word title the user sees. Required for run.` | Names the Session and forwarded answers; without it titles were truncated briefs. |

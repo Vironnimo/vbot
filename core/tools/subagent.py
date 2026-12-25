@@ -81,8 +81,7 @@ SUBAGENT_TOOL_PARAMETERS: JsonObject = {
             "enum": ["run", "send"],
             "description": (
                 "run starts a new Sub-Agent in the background; send messages one you started, "
-                "continuing its Session. Omit for send when id and content are present, "
-                "otherwise run."
+                "continuing its Session. Omit for run without id or for send with id and content."
             ),
         },
         "content": {

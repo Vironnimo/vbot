@@ -39,12 +39,12 @@ def test_search_groups_accepts_complete_ids_and_unique_labels_before_loading_cat
 
 
 def test_group_restricts_action_matches_even_when_another_app_has_the_requested_action() -> None:
-    definitions = {
-        "a": {"group": "mcp_work", "group_summary": "Godot", "name": "getScreenshot"},
-        "b": {"group": "mcp_blender", "name": "execute_blender_code"},
+    definitions: dict[str, dict[str, object]] = {
+        "a": {"groups": {"mcp_work": "Godot"}, "name": "getScreenshot"},
+        "b": {"groups": {"mcp_blender": ""}, "name": "execute_blender_code"},
         "c": {"name": "render_screenshot"},
-        "d": {"group": "mcp_scene", "name": "get_scene_info"},
-        "e": {"group": "mcp_blender", "name": "get_scene_info"},
+        "d": {"groups": {"mcp_scene": ""}, "name": "get_scene_info"},
+        "e": {"groups": {"mcp_blender": ""}, "name": "get_scene_info"},
     }
     assert search_tools("godot screenshot", definitions) == ["a"]
     assert search_tools("blender render", definitions) == []
@@ -58,10 +58,14 @@ def test_group_restricts_action_matches_even_when_another_app_has_the_requested_
 
 
 def test_an_app_named_like_a_common_word_does_not_hide_other_tools() -> None:
-    definitions = {
-        "save": {"group": "mcp_memory", "name": "create_entities", "description": "Save facts."},
-        "open": {"group": "mcp_memory", "name": "open_nodes"},
-        "other": {"group": "mcp_disk", "name": "save_memory"},
+    definitions: dict[str, dict[str, object]] = {
+        "save": {
+            "groups": {"mcp_memory": ""},
+            "name": "create_entities",
+            "description": "Save facts.",
+        },
+        "open": {"groups": {"mcp_memory": ""}, "name": "open_nodes"},
+        "other": {"groups": {"mcp_disk": ""}, "name": "save_memory"},
         "memory": {"name": "memory", "description": "Remember things for later."},
         "write": {"name": "write", "description": "Save a file."},
     }
@@ -72,7 +76,7 @@ def test_an_app_named_like_a_common_word_does_not_hide_other_tools() -> None:
 
 
 def test_app_search_prefers_task_tools_and_supports_explicit_catalog_kinds() -> None:
-    app = {"group": "mcp_editor"}
+    app = {"groups": {"mcp_editor": ""}}
     definitions = {
         "notes": {**app, "name": "release_notes", "search_kind": "prompt"},
         "complete": {**app, "name": "completion/complete", "search_kind": "operation"},

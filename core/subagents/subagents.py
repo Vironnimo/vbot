@@ -634,13 +634,13 @@ class SubAgentCoordinator:
                 try:
                     project = await sessions.run_async(runtime.projects.get, target_project_id)
                 except SshProjectAccessError:
-                    return _working_directory_refusal()
+                    return _start_location_refusal(target_address)
                 except ProjectNotFoundError:
                     return tool_failure(
                         "project_not_found", f"Project {target_project_id!r} was not found."
                     )
                 if project.ssh_directory != context.ssh_directory:
-                    return _working_directory_refusal()
+                    return _start_location_refusal(target_address)
             temporary_parent = await self._temporary_parent(
                 context, target_agent_id, target_project_id
             )
@@ -946,7 +946,7 @@ class SubAgentCoordinator:
                     runtime.agent_resolver.session_ssh_directory, address
                 )
             except SshProjectAccessError:
-                return _working_directory_refusal()
+                return _send_location_refusal(link.id)
             except SessionNotFoundError:
                 return _not_found(subagent_id, await sessions.run_async(children, sessions, caller))
             except WorkingProjectMissingError as error:
@@ -966,7 +966,7 @@ class SubAgentCoordinator:
                     retryable=False,
                 )
             if directory != context.ssh_directory:
-                return _working_directory_refusal()
+                return _send_location_refusal(link.id)
             if directory is not None:
                 context.permissions.require_ssh_access()
             failure = await _validate_continued_session(
@@ -1191,11 +1191,21 @@ def _implied_action(arguments: JsonObject, *, can_stop: bool) -> str | JsonObjec
     return "run"
 
 
-def _working_directory_refusal() -> JsonObject:
+def _start_location_refusal(target: str) -> JsonObject:
     return tool_failure(
         "computer_not_allowed",
-        "This Sub-Agent works in a different location. "
-        "Start a Sub-Agent in this Session's working directory.",
+        f"Nothing was started. This Session cannot use the working directory of Agent {target}. "
+        "Tell the user why. If your own Agent can serve the same purpose here, omit agent_id "
+        "and identify it as your Sub-Agent; otherwise ask the user.",
+        retryable=False,
+    )
+
+
+def _send_location_refusal(subagent_id: str) -> JsonObject:
+    return tool_failure(
+        "computer_not_allowed",
+        "Nothing was sent. This Session cannot use the working directory of "
+        f"Sub-Agent {subagent_id}. Tell the user the message did not reach it.",
         retryable=False,
     )
 
