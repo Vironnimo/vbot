@@ -243,8 +243,13 @@ describe('ChatComposer suggestions', () => {
         expect.stringContaining('anthropic/claude-sonnet-4'),
       ]);
 
+      // A failed refresh on reopening must leave the live choices usable.
+      typeInComposer('');
+      await settle();
+      onLoadModelCatalog.mockRejectedValueOnce(new Error('offline'));
       typeInComposer('/model ant');
       await settle();
+      expect(onLoadModelCatalog).toHaveBeenCalledTimes(2);
       expect(suggestionOptions('model')).toHaveLength(1);
 
       await chooseSuggestion('model');
