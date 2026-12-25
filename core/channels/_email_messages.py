@@ -474,7 +474,7 @@ def _part_text(part: Message) -> str:
 
 def _expand_table(table: Tag) -> bool:
     """Fill merged cells within each row group, bounding untrusted expansion."""
-    from bs4 import Tag
+    from bs4 import Comment, Tag
 
     budget = MAIL_TEXT_MAX_CHARS
     # Email templates often nest tables. A nested table has its own coordinates.
@@ -484,6 +484,7 @@ def _expand_table(table: Tag) -> bool:
     if not rows:
         return False
     occupied: dict[int, tuple[int, Tag]] = {}
+    layout: list[list[Tag]] = []
     group = None
     for index, row in enumerate(rows):
         if row.parent is not group:
@@ -493,7 +494,7 @@ def _expand_table(table: Tag) -> bool:
         if any(
             isinstance(c, Tag)
             and c.name not in ("td", "th")
-            or not isinstance(c, Tag)
+            or not isinstance(c, (Tag, Comment))
             and str(c).strip()
             for c in row.children
         ):
@@ -504,12 +505,17 @@ def _expand_table(table: Tag) -> bool:
             while column in occupied:
                 filled.append(copy.copy(occupied[column][1]))
                 column += 1
-            width = str(cell.attrs.pop("colspan", "1")).strip()
-            height = str(cell.attrs.pop("rowspan", "1")).strip()
+            width = str(cell.get("colspan", "1")).strip()
+            height = str(cell.get("rowspan", "1")).strip()
             if not all(re.fullmatch(r"[0-9]{1,5}", n) for n in (width, height)):
                 return False
             columns = max(1, int(width))
             end = min(len(rows), index + (int(height) or len(rows)))
+            if "colspan" in cell.attrs or "rowspan" in cell.attrs:
+                # Keep the source intact until every row has a valid layout.
+                cell = copy.copy(cell)
+                cell.attrs.pop("colspan", None)
+                cell.attrs.pop("rowspan", None)
             copies = columns * (end - index) - 1
             if copies:
                 budget -= copies * len(str(cell))
@@ -528,6 +534,8 @@ def _expand_table(table: Tag) -> bool:
         if any(pos >= column for pos in occupied):
             return False
         occupied = {pos: slot for pos, slot in occupied.items() if slot[0] > index + 1}
+        layout.append(filled)
+    for row, filled in zip(rows, layout, strict=True):
         row.clear()
         row.extend(filled)
     return True
@@ -556,8 +564,9 @@ def _html_text(html: str) -> tuple[str, str | None]:
     for table in reversed(tables.values()):
         if not _expand_table(table):
             for cell in table.find_all(["td", "th"]):
-                if isinstance(cell, Tag):
+                if isinstance(cell, Tag) and cell.find_parent("table") is table:
                     cell.attrs.pop("colspan", None)
+                    cell.attrs.pop("rowspan", None)
             table.insert_before("\n[Table layout unavailable: merged cells could not be mapped.]\n")
 
     def render() -> str:

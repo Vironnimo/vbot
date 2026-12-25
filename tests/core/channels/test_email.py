@@ -442,7 +442,8 @@ def test_html_mail_merged_cells_have_the_same_coordinates_as_explicit_cells(merg
     expanded = second.copy()
     expanded.insert(merged, first[merged])
     assert body(
-        plain.replace(f"<td>{first[merged]}", f'<td rowspan="2">{first[merged]}'),
+        "<!-- template -->"
+        + plain.replace(f"<td>{first[merged]}", f'<td rowspan="2">{first[merged]}'),
         "".join(f"<td>{name}</td>" for name in second),
     ) == body(plain, "".join(f"<td>{name}</td>" for name in expanded))
 
@@ -451,11 +452,13 @@ def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> No
     html = (
         '<ul><li><input type="checkbox" checked disabled>Done</li>'
         '<li><input type="checkbox" disabled>Open</li></ul>'
-        '<table><tr><td colspan="50000">Name</td></tr></table>'
+        '<table><tr><td colspan="2">Team</td><td rowspan="2">Lead</td></tr>'
+        '<tr><td colspan="50000">Name</td></tr></table>'
     )
     text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
     assert "[x] Done" in text and "[ ] Open" in text
     assert "[Table" in text and "Name" in text
+    assert text.count("Team") == text.count("Lead") == 1
 
 
 @pytest.mark.asyncio
