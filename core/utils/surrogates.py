@@ -12,6 +12,7 @@ same as the last guard before it writes.
 from __future__ import annotations
 
 import re
+from itertools import islice
 from typing import Any, cast
 
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
@@ -40,16 +41,27 @@ def _replaced(value: Any) -> Any:
     if isinstance(value, str):
         return replace_lone_surrogates(value)
     if isinstance(value, dict):
-        items = [(_replaced(key), _replaced(item)) for key, item in value.items()]
-        if all(
-            new_key is key and new_item is item
-            for (new_key, new_item), (key, item) in zip(items, value.items(), strict=True)
-        ):
-            return value
-        return dict(items)
+        updated = None
+        for index, (key, item) in enumerate(value.items()):
+            new_key, new_item = _replaced(key), _replaced(item)
+            if updated is None:
+                if new_key is key and new_item is item:
+                    continue
+                # Copy only the prefix so keys that become equal after
+                # replacement still resolve in their original order.
+                updated = dict(islice(value.items(), index))
+            updated[new_key] = new_item
+        return value if updated is None else updated
     if isinstance(value, list | tuple):
-        replaced = [_replaced(item) for item in value]
-        if all(new is old for new, old in zip(replaced, value, strict=True)):
+        replaced = None
+        for index, item in enumerate(value):
+            new_item = _replaced(item)
+            if replaced is None:
+                if new_item is item:
+                    continue
+                replaced = list(islice(value, index))
+            replaced.append(new_item)
+        if replaced is None:
             return value
         return replaced if isinstance(value, list) else tuple(replaced)
     return value
