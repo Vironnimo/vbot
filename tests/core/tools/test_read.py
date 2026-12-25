@@ -1047,6 +1047,7 @@ async def test_a_line_cut_at_the_byte_limit_continues_at_its_character(
 
     result = await read(tmp_path, arguments)
     first = content(result)
+    assert first == read_module.render_text_file(source.encode())
     match = re.search(r'Use offset="(1:\d+)" to continue', first)
     assert match is not None
     offset = result["data"]["next_offset"]
@@ -1061,6 +1062,10 @@ async def test_a_line_cut_at_the_byte_limit_continues_at_its_character(
     while True:
         result = await read(tmp_path, {**arguments, "offset": offset})
         continued = content(result)
+        memory_page = read_text_module.render_text_page(
+            source, 1, None, number=True, start_character=character
+        )
+        assert result["data"] == memory_page.data()
         next_match = re.search(r'Use offset="(1:\d+)" to continue', continued)
         if next_match is None:
             assert "next_offset" not in result["data"]

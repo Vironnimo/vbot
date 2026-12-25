@@ -32,7 +32,7 @@ The catalog records whether either edge cuts a word (`starts_inside_word`, `ends
 
 An Embedding space is the provider, configured model, binding fingerprint (`EmbeddingSpaceIdentity`), index policy and dimension that `store_header` pins. The model name the provider reports serving (`response_model_id`) is recorded but is not part of the space: a router such as OpenRouter answers one configured model from several hosts that report different names (seen live with `baai/bge-m3`), and treating each name as a new space wiped the index on every alternation.
 
-Every Passage insertion, deletion or FTS rebuild advances the shared literal FTS corpus revision. A missing FTS trigger requires rebuilding both tables because either can have missing or stale postings. A missing revision alone gets a new value on open. Both Passage keyword rankings bind this revision from the same read transaction as their hits, including a Vector keyword fallback.
+Every Passage insertion, deletion or FTS rebuild advances the shared literal FTS corpus revision. A missing FTS trigger requires rebuilding both tables because either can have missing or stale postings. A missing revision alone gets a new value on open. Both Passage keyword rankings bind this revision from the same read transaction as their hits, including a Vector keyword fallback. The ranking sort carries only keys and scores. The same transaction reads Passages in rank order until enough pass the literal check.
 
 When the vector deletion trigger is missing on open, Recall restores it and removes vectors whose Passage is gone or whose rowid now belongs to a queued Passage. Removing stale vectors advances the pin generation for pagination and preserves the other embeddings.
 

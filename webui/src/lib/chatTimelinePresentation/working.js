@@ -113,6 +113,9 @@ export function groupRunChildren(
 export function workingSpanStarts(run, mode) {
   const visible = mode === 'compact' ? new Set(visibleRunChildren(run)) : null;
   const starts = new Map();
+  // In normal mode only a program with nested calls can span rows.
+  if (!visible && !run.items?.some((child) => child.parentToolCallId))
+    return starts;
   let start = null;
   for (const row of codeModeRows(run.items ?? [])) {
     const { child, calls } = row;

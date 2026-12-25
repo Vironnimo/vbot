@@ -36,6 +36,8 @@ def count_line_breaks(text: str, start: int = 0, end: int | None = None) -> int:
     if end is not None and text.startswith("\r\n", end - 1):
         # A position between CR and LF still belongs to the line they terminate.
         end -= 1
+    if text.find("\r", start, end) == -1:
+        return text.count("\n", start, end)
     return (
         text.count("\n", start, end) + text.count("\r", start, end) - text.count("\r\n", start, end)
     )

@@ -147,7 +147,7 @@ def test_event_buffer_is_bounded_and_marks_truncation() -> None:
     assert recording.summary()["metrics"]["test.kept"]["count"] == 10
 
 
-def test_gauges_emit_counters_and_keep_window_maxima() -> None:
+def test_gauges_emit_counters_and_keep_window_maxima(tmp_path: Path) -> None:
     recording = _recording()
     recording.gauge("runs.active", 2, "runtime", 100.1)
     recording.gauge("runs.active", 5, "runtime", 100.2)
@@ -155,10 +155,12 @@ def test_gauges_emit_counters_and_keep_window_maxima() -> None:
     recording.counter("event_loop.lag", 3.5, "runtime", 100.4)
     recording.observe("rpc.chat.send", 12.0)
 
-    counters = [event for event in recording.events() if event[0] == "C"]
-    summary = recording.summary()
+    recording.close(101.0, "requested")
+    result = write_recording(recording, tmp_path, keep=20)
+    events = json.loads(Path(result["trace_path"]).read_bytes())["traceEvents"]
+    summary = result["summary"]
 
-    assert [_args(event)["value"] for event in counters] == [2, 5, 1, 3.5]
+    assert [event["args"]["value"] for event in events if event["ph"] == "C"] == [2, 5, 1, 3.5]
     assert summary["gauges_max"] == {"runs.active": 5}
     assert summary["metrics"]["rpc.chat.send"]["count"] == 1
     assert "event_loop.lag" not in summary["gauges_max"]

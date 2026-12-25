@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from itertools import chain
+from io import StringIO
 from typing import Any
 
 from core.providers._chat_completions_constants import (
@@ -57,12 +57,10 @@ def _normalize_openai_stream_chunk(
     if choice := _openai_choice(chunk):
         delta = choice.get("delta", {})
         if isinstance(delta, dict):
-            normalized_deltas.extend(
-                _normalize_openai_message_delta(
-                    delta,
-                    tool_call_slots,
-                    normalization_state=state,
-                )
+            normalized_deltas = _normalize_openai_message_delta(
+                delta,
+                tool_call_slots,
+                normalization_state=state,
             )
 
         finish_reason = choice.get("finish_reason")
@@ -128,38 +126,38 @@ def _normalize_openai_message_delta(
     content = delta.get("content")
     if isinstance(content, str) and content:
         normalized_deltas.append({"type": "content_delta", "text": content})
-        # Later typed blocks may need to replay this prefix exactly. Retain
-        # the fragment itself until we know it needs a wire dictionary.
-        state.setdefault("content_chunks", []).append(content)
+        # A later typed block may need to replay this prefix exactly.
+        _append_fragment(state.setdefault("content_chunks", []), "text", content)
     elif isinstance(content, list):
         state["has_typed_content"] = True
         chunks = state.setdefault("content_chunks", [])
         for item in content:
             if not isinstance(item, dict):
                 continue
-            chunks.append(dict(item))
-            chunk_type = item.get("type")
-            kind = (
-                {
-                    "text": "content_delta",
-                    "refusal": "content_delta",
-                    "thinking": "reasoning_delta",
-                }.get(chunk_type)
-                if isinstance(chunk_type, str)
-                else None
-            )
-            text = _chat_content_chunk_text(item)
-            if kind and text:
-                normalized_deltas.append({"type": kind, "text": text})
+            if fragment := _plain_content_fragment(item):
+                fragment_kind, text = fragment
+                _append_fragment(chunks, fragment_kind, text)
+            else:
+                chunks.append(dict(item))
+                text = _chat_content_chunk_text(item)
+            if text:
+                match item.get("type"):
+                    case "text" | "refusal":
+                        normalized_deltas.append({"type": "content_delta", "text": text})
+                    case "thinking":
+                        normalized_deltas.append({"type": "reasoning_delta", "text": text})
+
+    fields = state.get(_OPENAI_STREAM_REASONING_FIELDS_STATE_KEY, OPENAI_REASONING_KEYS)
+    # Most packets carry only content. A custom profile can read that field as Reasoning.
+    if content is not None and len(delta) == 1 and "content" not in fields:
+        return normalized_deltas
 
     refusal = delta.get("refusal")
     if isinstance(refusal, str) and refusal:
         normalized_deltas.append({"type": "content_delta", "text": refusal})
         state.setdefault("content_chunks", []).append({"type": "refusal", "refusal": refusal})
 
-    found = _find_openai_reasoning(
-        delta, state.get(_OPENAI_STREAM_REASONING_FIELDS_STATE_KEY, OPENAI_REASONING_KEYS)
-    )
+    found = _find_openai_reasoning(delta, fields)
     if found is not None:
         state.setdefault(_OPENAI_STREAM_REASONING_FIELD_SEEN_STATE_KEY, found[0])
         reasoning = {"type": "reasoning_delta", "text": found[1]}
@@ -180,14 +178,13 @@ def _normalize_openai_message_delta(
         if chunks and chunks[-1] is not None:
             chunks.append(None)
         normalized_deltas.extend(flush_reasoning_details(state))
-
-    normalized_deltas.extend(
-        _normalize_openai_tool_call_deltas(
-            delta,
-            tool_call_slots,
-            normalization_state=normalization_state,
+        normalized_deltas.extend(
+            _normalize_openai_tool_call_deltas(
+                delta,
+                tool_call_slots,
+                normalization_state=normalization_state,
+            )
         )
-    )
     return normalized_deltas
 
 
@@ -199,11 +196,7 @@ def _plain_text_fragment(chunk: Any) -> str | None:
     return None
 
 
-def _plain_content_fragment(chunk: dict[str, Any] | str | None) -> tuple[str, str] | None:
-    if isinstance(chunk, str):
-        return "text", chunk
-    if chunk is None:
-        return None
+def _plain_content_fragment(chunk: dict[str, Any]) -> tuple[str, str] | None:
     if chunk.get("type") == "thinking":
         if chunk.keys() == _PLAIN_THINKING_KEYS:
             kind = "thinking"
@@ -223,29 +216,39 @@ def _plain_content_fragment(chunk: dict[str, Any] | str | None) -> tuple[str, st
     return ("text", text) if text is not None else None
 
 
-def _replay_content_chunks(chunks: list[dict[str, Any] | str | None]) -> list[dict[str, Any]]:
-    """Join adjacent plain fragments. ``None`` marks a separate Tool-call delta."""
+@dataclass(slots=True)
+class _TextBuffer:
+    kind: str
+    text: StringIO = field(default_factory=StringIO)
+
+
+type _ContentChunk = dict[str, Any] | _TextBuffer | None
+
+
+def _append_fragment(chunks: list[_ContentChunk], kind: str, text: str) -> None:
+    """Join adjacent plain fragments without retaining a wire object per token."""
+    last = chunks[-1] if chunks else None
+    if not isinstance(last, _TextBuffer) or last.kind != kind:
+        last = _TextBuffer(kind)
+        chunks.append(last)
+    last.text.write(text)
+
+
+def _replay_content_chunks(chunks: list[_ContentChunk]) -> list[dict[str, Any]]:
+    """Snapshot the stream for replay. ``None`` marks a separate Tool-call delta."""
     replay: list[dict[str, Any]] = []
-    fragments: list[str] = []
-    previous_kind: str | None = None
-    for chunk in chain(chunks, (None,)):
-        fragment = _plain_content_fragment(chunk)
-        kind = fragment[0] if fragment is not None else None
-        if fragments and kind != previous_kind:
-            text = {"type": "text", "text": "".join(fragments)}
-            if previous_kind == "text":
+    for chunk in chunks:
+        if isinstance(chunk, _TextBuffer):
+            text = {"type": "text", "text": chunk.text.getvalue()}
+            if chunk.kind == "text":
                 replay.append(text)
             else:
                 thinking: dict[str, Any] = {"type": "thinking", "thinking": [text]}
-                if previous_kind == "closed_thinking":
+                if chunk.kind == "closed_thinking":
                     thinking["closed"] = True
                 replay.append(thinking)
-            fragments.clear()
-        if fragment is not None:
-            fragments.append(fragment[1])
         elif isinstance(chunk, dict):
             replay.append(dict(chunk))
-        previous_kind = kind
     return replay
 
 

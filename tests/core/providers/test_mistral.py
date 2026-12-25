@@ -674,6 +674,8 @@ async def test_stream_joins_only_adjacent_unsigned_text_for_replay(
     open_thought = {**think("Open."), "closed": False}
     refusal = {"type": "refusal", "refusal": "Cannot."}
     deltas = [
+        {"content": "Before\r"},
+        {"content": [text("\ntyping.")]},
         {"content": [think("Check ")]},
         {"content": [think("first."), signed, think("Second."), nested_metadata, think("Third.")]},
         {"content": [{**think("Closed "), "closed": True}]},
@@ -711,6 +713,8 @@ async def test_stream_joins_only_adjacent_unsigned_text_for_replay(
         "Next.",
     ]
     assert [delta["text"] for delta in result if delta["type"] == "content_delta"] == [
+        "Before\r",
+        "\ntyping.",
         "Partial ",
         "answer.",
         "After call.",
@@ -724,6 +728,7 @@ async def test_stream_joins_only_adjacent_unsigned_text_for_replay(
             "type": "reasoning_meta",
             "reasoning_meta": {
                 "content_chunks": [
+                    text("Before\r\ntyping."),
                     think("Check first."),
                     signed,
                     think("Second."),

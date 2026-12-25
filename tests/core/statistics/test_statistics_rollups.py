@@ -20,6 +20,7 @@ from core.models.pricing import TokenPricing
 from core.runs import Run, RunExecutionOwner
 from core.sessions import ChatSessionManager, SessionAddress, ToolResultFacts
 from core.statistics import _costs
+from core.statistics import _rollups as rollup_module
 from core.statistics import index as index_module
 from core.statistics._projection import datetime_instant
 from core.statistics.index import IndexView, StatisticsIndex, StatisticsScope
@@ -193,6 +194,7 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
             monkeypatch.context() as patch,
         ):
             patch.setattr(_costs, "_PRICING_BATCH", 1)
+            patch.setattr(rollup_module, "_RUN_BATCH", 1)
             incremental = _rollups(index, manager, ledger, prices)
         assert not [record for record in caplog.records if record.name == "vbot.statistics"]
         rebuilt = StatisticsIndex(tmp_path / f"rebuilt-{checks}")

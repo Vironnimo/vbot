@@ -291,18 +291,20 @@ def effective_compaction_messages(
     messages: list[_records.ChatMessage],
 ) -> list[_records.ChatMessage]:
     """Return Model context, excluding persisted programmatic Tool activity."""
-    messages = [message for message in messages if not message.programmatic]
-    checkpoint_index = next(
-        (
-            index
-            for index in range(len(messages) - 1, -1, -1)
-            if messages[index].role == "compaction_checkpoint"
-        ),
-        None,
-    )
-    if checkpoint_index is None:
-        return messages
-    checkpoint = messages[checkpoint_index]
+    newest_first = reversed(messages)
+    appended = []
+    checkpoint = None
+    for message in newest_first:
+        if message.programmatic:
+            continue
+        if message.role == "compaction_checkpoint":
+            checkpoint = message
+            break
+        appended.append(message)
+    appended.reverse()
+    if checkpoint is None:
+        return appended
+
     if checkpoint.projection is None:
         raise ChatMessageValidationError("compaction checkpoints require a projection")
     projection = [
@@ -310,8 +312,9 @@ def effective_compaction_messages(
         for entry in checkpoint.projection
         if not (message := _checkpoint_projection_message(entry)).programmatic
     ]
-    return project_compaction_messages(
-        messages[:checkpoint_index], projection, messages[checkpoint_index + 1 :]
+    # Continue from the checkpoint without copying the compacted history.
+    return _restore_unconsumed_batch(
+        (message for message in newest_first if not message.programmatic), projection, appended
     )
 
 
@@ -370,26 +373,30 @@ def project_compaction_messages(
     The checkpoint ended every Skill activation, so a restored Skill-loading
     Result becomes the same instruction-free digest a retained one gets.
     """
+    return _restore_unconsumed_batch(reversed(canonical_messages), projection, appended)
+
+
+def _restore_unconsumed_batch(
+    newest_first: Iterator[_records.ChatMessage],
+    projection: list[_records.ChatMessage],
+    appended: Sequence[_records.ChatMessage],
+) -> list[_records.ChatMessage]:
+    """Only the last Assistant and the Results after it can extend the Projection."""
     effective_messages = [*projection, *appended]
-    latest_assistant_index = next(
-        (
-            index
-            for index in range(len(canonical_messages) - 1, -1, -1)
-            if canonical_messages[index].role == "assistant"
-        ),
-        None,
-    )
-    if latest_assistant_index is None:
+    results_by_id: dict[str, deque[_records.ChatMessage]] = defaultdict(deque)
+    for message in newest_first:
+        if message.role == "assistant":
+            carrier = message
+            break
+        if message.role == "tool" and message.tool_call_id is not None:
+            # A repeated id still consumes Results in append order.
+            results_by_id[message.tool_call_id].appendleft(message)
+    else:
         return effective_messages
-    carrier = canonical_messages[latest_assistant_index]
     if not carrier.tool_calls:
         return effective_messages
 
     expected_ids = [tool_call.id for tool_call in carrier.tool_calls]
-    results_by_id: dict[str, deque[_records.ChatMessage]] = defaultdict(deque)
-    for message in canonical_messages[latest_assistant_index + 1 :]:
-        if message.role == "tool" and message.tool_call_id is not None:
-            results_by_id[message.tool_call_id].append(message)
     batch = [carrier]
     for call_id in expected_ids:
         if not (results := results_by_id.get(call_id)):

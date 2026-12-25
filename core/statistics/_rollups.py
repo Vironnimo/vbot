@@ -607,6 +607,8 @@ _RUN_MEASURES = (
     "unpriced_calls",
 )
 
+_RUN_BATCH = 500
+_RUN_RANGE = "(d.session_key, d.run_id) BETWEEN (?, ?) AND (?, ?)"
 _RUN_COLUMNS = (
     "session_key, run_id, origin, run_kind, status, completion_reason, start_instant, "
     "end_instant, duration_ms, iterations, model_steps, visible_messages, user_messages, "
@@ -617,7 +619,7 @@ _RUN_COLUMNS = (
 
 
 def _recompute_runs(connection: sqlite3.Connection) -> None:
-    runs = connection.execute(
+    cursor = connection.execute(
         f"""
         SELECT d.session_key, d.run_id, {run_origin_sql("s", "rr.run_kind")}, rr.run_kind,
             rr.status, rr.completion_reason, rr.start_instant, rr.end_instant, rr.duration_ms,
@@ -625,14 +627,21 @@ def _recompute_runs(connection: sqlite3.Connection) -> None:
         FROM temp.rollup_runs d
         CROSS JOIN stat_run_records rr ON rr.session_key = d.session_key AND rr.run_id = d.run_id
         CROSS JOIN stat_sessions s ON s.session_key = d.session_key
+        ORDER BY d.session_key, d.run_id
         """
-    ).fetchall()
-    if not runs:
-        return
+    )
+    while runs := cursor.fetchmany(_RUN_BATCH):
+        _write_run_batch(connection, runs)
+
+
+def _write_run_batch(connection: sqlite3.Connection, runs: list[tuple[Any, ...]]) -> None:
+    # The cursor follows rollup_runs' primary key. Restrict every grouped query
+    # to the same range so a rebuild holds just one batch of Run facts in memory.
+    bounds = (*runs[0][:2], *runs[-1][:2])
     steps = {
         (row[0], row[1]): row[2:]
         for row in connection.execute(
-            """
+            f"""
             SELECT d.session_key, d.run_id,
                 SUM(r.role = 'assistant'), COUNT(v.seq), MIN(v.instant),
                 SUM(r.role = 'user'), SUM(r.role = 'compaction_checkpoint'),
@@ -641,17 +650,22 @@ def _recompute_runs(connection: sqlite3.Connection) -> None:
             CROSS JOIN stat_records r ON r.session_key = d.session_key AND r.run_id = d.run_id
             LEFT JOIN stat_calls v ON v.session_key = r.session_key AND v.seq = r.seq
                 AND v.kind = 0 AND v.visible = 1
+            WHERE {_RUN_RANGE}
             GROUP BY d.session_key, d.run_id
-            """
+            """,
+            bounds,
         )
     }
+    # SQLite may otherwise scan all the Session's Tool invocations for each Run.
     tools = {
         (row[0], row[1]): row[2:]
         for row in connection.execute(
             "SELECT d.session_key, d.run_id, COUNT(t.invocation_key), SUM(t.outcome IS 0), "
             "COALESCE(SUM(t.duration_ms), 0) FROM temp.rollup_runs d "
-            "CROSS JOIN stat_tools t ON t.session_key = d.session_key AND t.run_id = d.run_id "
-            "GROUP BY d.session_key, d.run_id"
+            "CROSS JOIN stat_tools t INDEXED BY stat_tools_run "
+            "ON t.session_key = d.session_key AND t.run_id = d.run_id "
+            f"WHERE {_RUN_RANGE} GROUP BY d.session_key, d.run_id",
+            bounds,
         )
     }
     ledger = _model_rows(
@@ -665,20 +679,27 @@ def _recompute_runs(connection: sqlite3.Connection) -> None:
             AND u.session_generation_id <> ''
         CROSS JOIN stat_usage_records r ON r.session_key = u.session_key AND r.run_id = d.run_id
         CROSS JOIN stat_usage_calls c ON c.session_key = r.session_key AND c.seq = r.seq
+        WHERE {_RUN_RANGE}
         GROUP BY d.session_key, d.run_id, c.model_key, c.has_model, c.purpose
         """,
+        bounds,
     )
-    saved = _model_rows(
-        connection,
-        f"""
-        SELECT d.session_key, d.run_id, c.model_key, c.has_model, c.purpose, MIN(c.instant),
-            {_SAVED_RUN_MODEL_SQL}
-        FROM temp.rollup_runs d
-        CROSS JOIN stat_records r ON r.session_key = d.session_key AND r.run_id = d.run_id
-        CROSS JOIN stat_calls c ON c.session_key = r.session_key AND c.seq = r.seq
-        GROUP BY d.session_key, d.run_id, c.model_key, c.has_model, c.purpose
-        """,
-    )
+    if any(run[:2] not in ledger for run in runs):
+        saved = _model_rows(
+            connection,
+            f"""
+            SELECT d.session_key, d.run_id, c.model_key, c.has_model, c.purpose, MIN(c.instant),
+                {_SAVED_RUN_MODEL_SQL}
+            FROM temp.rollup_runs d
+            CROSS JOIN stat_records r ON r.session_key = d.session_key AND r.run_id = d.run_id
+            CROSS JOIN stat_calls c ON c.session_key = r.session_key AND c.seq = r.seq
+            WHERE {_RUN_RANGE}
+            GROUP BY d.session_key, d.run_id, c.model_key, c.has_model, c.purpose
+            """,
+            bounds,
+        )
+    else:
+        saved = {}
     rows = []
     model_rows: list[tuple[Any, ...]] = []
     for run in runs:
@@ -726,10 +747,10 @@ def _recompute_runs(connection: sqlite3.Connection) -> None:
 
 
 def _model_rows(
-    connection: sqlite3.Connection, sql: str
+    connection: sqlite3.Connection, sql: str, bounds: tuple[Any, ...]
 ) -> dict[tuple[int, str], list[tuple[Any, ...]]]:
     grouped: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
-    for row in connection.execute(sql):
+    for row in connection.execute(sql, bounds):
         grouped.setdefault((row[0], row[1]), []).append(tuple(row))
     return grouped
 

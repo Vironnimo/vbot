@@ -89,6 +89,10 @@ def test_compaction_overlays_a_complete_unconsumed_tool_batch_after_the_projecti
     programmatic: bool,
 ) -> None:
     carrier, result = _tool_batch()
+    # Providers can reuse a Call id. Each occurrence consumes its Result in append order.
+    assert carrier.tool_calls
+    carrier = replace(carrier, tool_calls=carrier.tool_calls * 2)
+    second_result = replace(result, id="second-result", content="another result")
     deferred_note = ChatMessage.note("after the tool batch")
     children = (
         [
@@ -104,12 +108,13 @@ def test_compaction_overlays_a_complete_unconsumed_tool_batch_after_the_projecti
             carrier,
             *children,
             result,
+            second_result,
             deferred_note,
             _checkpoint(projection=[deferred_note, *children]),
         ]
     )
 
-    assert [message.id for message in effective[-2:]] == [carrier.id, result.id]
+    assert effective[-3:] == [carrier, result, second_result]
     assert len({message.id for message in effective}) == len(effective)
     assert not any(message.programmatic for message in effective)
 
