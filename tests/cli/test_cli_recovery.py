@@ -1,6 +1,5 @@
 """CLI failures offer valid, target-preserving recovery without replaying writes."""
 
-import argparse
 import json
 import shlex
 
@@ -11,29 +10,22 @@ from cli import _output, main
 from cli._recovery import format_command, recovery_guidance
 from cli._server_target import CommandResult, RpcFailure, ServerInstance
 from cli.parser import parse_args
+from tests.cli.cli_test_support import child_parsers, command_parsers
 
 
 def instance(tmp_path, host="192.0.2.8"):
     return ServerInstance(host, 9123, tmp_path, f"http://{host}:9123", tmp_path / "test.log")
 
 
-def leaves(parser):
-    children = next(
-        (a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {}
-    )
-    if not children:
-        yield parser
-    else:
-        for child in {id(p): p for p in children.values()}.values():
-            yield from leaves(child)
-
-
 def test_every_published_leaf_example_has_valid_read_or_help_recovery(tmp_path, capsys, cli_parser):
     target = instance(tmp_path)
-    count = 0
-    for leaf in leaves(cli_parser):
-        if not leaf.description or "Example: " not in leaf.description:
-            continue
+    examples = [
+        p
+        for p in command_parsers(cli_parser)
+        if not child_parsers(p) and p.description and "Example: " in p.description
+    ]
+    assert len(examples) > 120
+    for leaf in examples:
         tokens = shlex.split(leaf.description.split("Example: ", 1)[1].removeprefix("vbot "))
         args = parse_args(tokens)
         result = CommandResult(False, "test sentinel", target)
@@ -75,9 +67,7 @@ def test_every_published_leaf_example_has_valid_read_or_help_recovery(tmp_path, 
                         "whatsapp-status",
                         args.id,
                     )
-        count += 1
         capsys.readouterr()
-    assert count > 120
 
 
 @pytest.mark.parametrize(

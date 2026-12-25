@@ -296,14 +296,14 @@ def _webui_project(
     ],
 )
 def test_webui_checks_refuse_packages_that_differ_from_the_lock(
-    repo: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     installed: Mapping[str, object] | None,
     runs: bool,
 ) -> None:
-    commands = _webui_project(repo, monkeypatch, installed)
+    commands = _webui_project(tmp_path, monkeypatch, installed)
 
-    results = commit_check.check_frontend(repo, ["webui/src/lib/i18n.js"], set())
+    results = commit_check.check_frontend(tmp_path, ["webui/src/lib/i18n.js"], set())
 
     if runs:
         assert not any(result.blocking for result in results)
@@ -316,11 +316,11 @@ def test_webui_checks_refuse_packages_that_differ_from_the_lock(
 
 @pytest.mark.parametrize("path", ["webui/eslint.config.js", "webui/package-lock.json"])
 def test_webui_tool_changes_check_every_source(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, path: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    commands = _webui_project(repo, monkeypatch, INSTALLED_PACKAGES)
+    commands = _webui_project(tmp_path, monkeypatch, INSTALLED_PACKAGES)
 
-    results = commit_check.check_frontend(repo, [path], set())
+    results = commit_check.check_frontend(tmp_path, [path], set())
 
     assert commands == ["npm run format:check", "npm run lint"]
     assert not any(result.blocking for result in results)
@@ -337,12 +337,12 @@ def test_webui_tool_changes_check_every_source(
     ids=["as locked", "optional listed twice", "edited without npm install"],
 )
 def test_webui_checks_refuse_a_package_manifest_the_lock_does_not_record(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, manifest: Mapping[str, object], runs: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: Mapping[str, object], runs: bool
 ) -> None:
-    commands = _webui_project(repo, monkeypatch, INSTALLED_PACKAGES)
-    _write(repo, "webui/package.json", json.dumps({"name": "vbot-webui", **manifest}))
+    commands = _webui_project(tmp_path, monkeypatch, INSTALLED_PACKAGES)
+    _write(tmp_path, "webui/package.json", json.dumps({"name": "vbot-webui", **manifest}))
 
-    results = commit_check.check_frontend(repo, ["webui/package.json"], set())
+    results = commit_check.check_frontend(tmp_path, ["webui/package.json"], set())
 
     if runs:
         assert not any(result.blocking for result in results)
@@ -357,57 +357,46 @@ def _write(root: Path, path: str, content: str) -> None:
     (root / path).write_bytes(content.encode("utf-8"))
 
 
-MAPS = "lib/maps"
-
-
-MAP = f"{MAPS}/map.md"
-PROJECT = "lib/PROJECT.md"
-GLOSSARY = "lib/GLOSSARY.md"
-
-
 @pytest.mark.parametrize(
-    ("path", "committed", "staged", "blocking", "warning"),
+    ("content", "blocking"),
     [
-        (MAP, "# Map\n", "# Map\n\nLabel `Waiting …` stays literal.\n", False, False),
-        (MAP, "# Map\n", "# Map\n\nA dash — in prose.\n", True, False),
-        (MAP, "# Map\n", "# Map\n\n## References\n\n- Adding -> `map/missing.md`\n", True, False),
-        (MAP, "# Map\n", "# Map\n" + "x" * 80 + "\n", False, True),
-        (MAP, "# Map\n" + "x" * 90 + "\n", "# Map\n" + "x" * 80 + "\n", False, False),
-        (PROJECT, "# Project\n", "# Project\n" + "x" * 80 + "\n", False, True),
-        (GLOSSARY, "# Glossary\n", "# Glossary\n" + "x" * 80 + "\n", False, True),
+        ("Label `Waiting …` stays literal.", False),
+        ("A dash — in prose.", True),
+        ("## References\n\n- Adding -> `map/missing.md`", True),
     ],
-    ids=[
-        "literal in code span",
-        "prose dash",
-        "missing reference",
-        "grows over budget",
-        "shrinks",
-        "project grows over budget",
-        "glossary grows over budget",
-    ],
+    ids=["literal in code span", "prose dash", "missing reference"],
 )
-def test_staged_domain_maps_are_checked(
-    repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    path: str,
-    committed: str,
-    staged: str,
-    blocking: bool,
-    warning: bool,
+def test_domain_map_content_checks(tmp_path: Path, content: str, blocking: bool) -> None:
+    path = f"{commit_check.domain_maps.MAPS_DIR}/map.md"
+    (tmp_path / path).parent.mkdir(parents=True)
+    _write(tmp_path, path, f"# Map\n\n{content}\n")
+
+    (result,) = commit_check.check_domain_maps(tmp_path, [path])
+
+    assert result.blocking is blocking
+
+
+def test_staged_domain_maps_only_warn_for_files_that_grow_over_budget(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(commit_check.domain_maps, "MAPS_DIR", MAPS)
-    monkeypatch.setattr(commit_check.domain_maps, "INDEX_FILE", PROJECT)
-    monkeypatch.setattr(commit_check.domain_maps, "ROOT_BUDGET", 60)
-    monkeypatch.setattr(commit_check.domain_maps, "PROJECT_BUDGET", 60)
-    monkeypatch.setattr(commit_check.domain_maps, "GLOSSARY_FILE", GLOSSARY)
-    monkeypatch.setattr(commit_check.domain_maps, "GLOSSARY_BUDGET", 60)
-    (repo / MAPS).mkdir(parents=True)
-    _write(repo, path, committed)
+    maps = commit_check.domain_maps
+    for name in ("ROOT_BUDGET", "PROJECT_BUDGET", "GLOSSARY_BUDGET"):
+        monkeypatch.setattr(maps, name, 60)
+    growing = [f"{maps.MAPS_DIR}/growing.md", maps.INDEX_FILE, maps.GLOSSARY_FILE]
+    shrinking = f"{maps.MAPS_DIR}/shrinking.md"
+    (repo / maps.MAPS_DIR).mkdir(parents=True)
+    for path in growing:
+        _write(repo, path, "# Map\n")
+    _write(repo, shrinking, "# Map\n" + "x" * 90 + "\n")
     _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "map", "--no-verify")
-    _write(repo, path, staged)
+    _git(repo, "commit", "-q", "-m", "maps")
+    for path in [*growing, shrinking]:
+        _write(repo, path, "# Map\n" + "x" * 80 + "\n")
     _git(repo, "add", ".")
 
-    assert commit_check.main(repo) == (1 if blocking else 0)
-    assert ("over size budget" in capsys.readouterr().out) is warning
+    assert commit_check.main(repo) == 0
+    report = capsys.readouterr().out
+    assert "over size budget" in report
+    for path in growing:
+        assert path in report
+    assert shrinking not in report

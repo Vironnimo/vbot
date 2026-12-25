@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import argparse
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,24 @@ from core.utils.logging import resolve_daily_log_path
 
 # Runs one ``vbot`` command line against the test target: (exit code, stdout, stderr).
 RunCli = Callable[..., tuple[int, str, str]]
+
+
+def child_parsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    return next(
+        (a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {}
+    )
+
+
+def command_parsers(root: argparse.ArgumentParser) -> Iterator[argparse.ArgumentParser]:
+    """Visit each command once, including leaves reached by both legacy and nested paths."""
+    seen = set()
+    pending = [root]
+    while pending:
+        parser = pending.pop()
+        if parser not in seen:
+            seen.add(parser)
+            yield parser
+            pending.extend(child_parsers(parser).values())
 
 
 def make_instance(tmp_path: Path, *, host: str = "127.0.0.1", port: int = 8420) -> ServerInstance:

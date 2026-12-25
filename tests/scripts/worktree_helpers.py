@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -17,13 +19,15 @@ from scripts import worktree as worktree_entry
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-MODULE_PATH = PROJECT_ROOT / "scripts" / "worktree.py"
+@cache
+def _checkout_context() -> worktree_context.WorktreeContext:
+    """Resolve the primary checkout through Git just once per worker."""
+    return worktree_context.WorktreeContext.from_checkout(PROJECT_ROOT)
 
 
 def _worktree_manager():
-    return worktree_entry.WorktreeManager(
-        worktree_context.WorktreeContext.from_checkout(PROJECT_ROOT)
-    )
+    # Managers patch paths and methods on their own copy.
+    return worktree_entry.WorktreeManager(replace(_checkout_context()))
 
 
 def _git(repo: Path, *arguments: str) -> None:
@@ -48,15 +52,13 @@ def _git_output(repo: Path, *arguments: str) -> str:
 def _init_repo(root: Path) -> Path:
     repo = root / "repo"
     repo.mkdir(parents=True)
-    _git(repo, "init")
+    _git(repo, "init", "--initial-branch=main")
     _git(repo, "config", "user.email", "test@example.com")
     _git(repo, "config", "user.name", "Test")
-    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
-    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".worktrees/\nnode_modules/\n", encoding="utf-8")
+    (repo / "shared.txt").write_text("base\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "init")
-    if _git_output(repo, "rev-parse", "--abbrev-ref", "HEAD") != "main":
-        _git(repo, "branch", "-m", "main")
     return repo
 
 

@@ -1,6 +1,5 @@
 """Cross-area navigation, output preservation, and operation status contracts."""
 
-import argparse
 import io
 import json
 import shlex
@@ -23,30 +22,22 @@ from cli._progress import ProgressPrinter, current_progress
 from cli.formatting import output_mode, record_fields
 from cli.parser import AREA_ALIASES, build_parser, parse_args
 from cli.server_management import CommandResult, ServerInstance
-
-
-def children(parser):
-    return next(
-        (a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {}
-    )
+from tests.cli.cli_test_support import child_parsers, command_parsers
 
 
 def test_every_area_and_command_has_discoverable_help_and_output_mode(capsys):
     root = build_parser()
-    assert set(children(root)) == {*AREA_HELP, "help"}
+    assert set(child_parsers(root)) == {*AREA_HELP, "help"}
     for argv in ([], ["help"], ["--help"]):
         with pytest.raises(SystemExit) as shown:
             parse_args(argv)
         assert shown.value.code == 0
         assert capsys.readouterr().out == root.format_help()
-    seen = set()
-
-    def visit(parser):
-        if id(parser) in seen:
-            return
-        seen.add(id(parser))
+    parsers = list(command_parsers(root))
+    assert len(parsers) > 150
+    for parser in parsers:
         assert "--output" in parser._option_string_actions
-        if not children(parser):
+        if not child_parsers(parser):
             interactive = parser.prog in {
                 "vbot help",
                 "vbot tui",
@@ -58,11 +49,6 @@ def test_every_area_and_command_has_discoverable_help_and_output_mode(capsys):
         with pytest.raises(SystemExit) as done:
             parser.parse_args(["--help"])
         assert done.value.code == 0
-        for child in children(parser).values():
-            visit(child)
-
-    visit(root)
-    assert len(seen) > 150
 
 
 class _Terminal(io.StringIO):
@@ -87,42 +73,34 @@ def test_help_is_colored_only_where_status_lines_are(monkeypatch, terminal, term
     monkeypatch.setattr(_progress, "_windows_color", lambda stream: True)
     monkeypatch.setattr(sys, "stdout", _Terminal() if terminal else io.StringIO())
     root = build_parser()
-    for parser in (root, children(children(root)["agent"])["list"]):
+    for parser in (root, child_parsers(child_parsers(root)["agent"])["list"]):
         assert ("\033[" in parser.format_help()) is colored
 
 
-@pytest.mark.parametrize(
-    "area,legacy,path",
-    [
-        (area, legacy, path)
-        for area, paths in COMMAND_PATHS.items()
-        for legacy, path in paths.items()
-    ],
-)
-def test_nested_commands_and_legacy_spellings_preserve_every_argument(
-    area, legacy, path, cli_parser
-):
-    leaf = children(children(cli_parser)[area])[legacy]
-    example = leaf.description.split("Example: ", 1)[1]
-    tokens = shlex.split(example.removeprefix("vbot "))
-    # Examples may still be overridden by a builder. Both public paths must
-    # reach exactly the same action, defaults, payload inputs and target.
-    prefix = 2 if tokens[1] == legacy else 1 + len(path)
-    arguments = [*tokens[prefix:], "--host", "192.0.2.8", "--port", "9123"]
-    assert vars(parse_args([area, legacy, *arguments])) == vars(
-        parse_args([area, *path, *arguments])
-    )
+def test_nested_commands_and_legacy_spellings_preserve_every_argument(cli_parser, subtests):
+    for area, paths in COMMAND_PATHS.items():
+        commands = child_parsers(child_parsers(cli_parser)[area])
+        for legacy, path in paths.items():
+            with subtests.test(area=area, command=legacy):
+                example = commands[legacy].description.split("Example: ", 1)[1]
+                tokens = shlex.split(example.removeprefix("vbot "))
+                # A builder can override the example with either public spelling.
+                prefix = 2 if tokens[1] == legacy else 1 + len(path)
+                arguments = [*tokens[prefix:], "--host", "192.0.2.8", "--port", "9123"]
+                assert vars(parse_args([area, legacy, *arguments])) == vars(
+                    parse_args([area, *path, *arguments])
+                )
 
 
-@pytest.mark.parametrize("alias,canonical", AREA_ALIASES.items())
 @pytest.mark.usefixtures("cli_parser")
-def test_area_aliases_parse_identically(alias, canonical):
-    # Collection areas share a list command; other aliased areas name their read command.
-    command = {"performance": "status"}.get(canonical, "list")
-    target = [command, "--host", "192.0.2.10", "--port", "9000"]
-    if canonical == "session":
-        target.insert(1, "test-agent")
-    assert vars(parse_args([alias, *target])) == vars(parse_args([canonical, *target]))
+def test_area_aliases_parse_identically(subtests):
+    for alias, canonical in AREA_ALIASES.items():
+        with subtests.test(alias=alias, canonical=canonical):
+            command = "status" if canonical == "performance" else "list"
+            target = [command, "--host", "192.0.2.10", "--port", "9000"]
+            if canonical == "session":
+                target.insert(1, "test-agent")
+            assert vars(parse_args([alias, *target])) == vars(parse_args([canonical, *target]))
 
 
 @pytest.mark.parametrize(

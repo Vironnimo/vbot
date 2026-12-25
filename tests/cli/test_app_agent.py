@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from cli import _commands
 from cli import main as cli_main
 from cli._server_target import CommandResult, resolve_instance
 from cli.app_agent import bind_target, changes_agent_access, main
@@ -37,7 +38,9 @@ def test_app_agent_rejects_retargeting_before_dispatch(tmp_path: Path, argv: lis
         bind_target(parse_args(argv), instance)
 
 
-def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
+def test_app_agent_binds_only_instance_selectors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     instance = resolve_instance(host="::1", port=22000, data_dir=tmp_path)
     command = parse_args(["application", "access", "set", "lan", "--host", "0.0.0.0"])
     bind_target(command, instance)
@@ -45,6 +48,8 @@ def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
     desktop = parse_args(["desktop"])
     bind_target(desktop, instance)
     assert (desktop.host, desktop.port) == ("::1", 22000)
+    assert _commands.run(["home", "--json"], app_instance=instance) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["data_dir"] == str(instance.data_dir)
 
 
 @pytest.mark.parametrize(
@@ -202,6 +207,7 @@ def test_app_agent_resumes_mailbox_grant_with_the_reviewed_account(
     rpc.reply("channel.status", {"access_review_basis": basis})
     assert main() == REVIEW_EXIT
     review = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert review["rights"] is True and not review["reads"]
     assert review["access_review_basis"] == basis
     frame = {"files": {}, "profile": None, **review}
     monkeypatch.setenv("VBOT_APP_CLI_LISTEN_HOST", "127.0.0.1")
@@ -450,37 +456,28 @@ def test_bound_profile_change_writes_with_approved_snapshot(
 
 @pytest.mark.asyncio
 async def test_app_agent_runs_own_cli_with_run_identity(tmp_path: Path) -> None:
-    # The real process boundary covers interpreter selection, literal argv, stdio and Run identity.
+    # The target must match the bound data directory, including spaces and shell punctuation.
     data_dir = tmp_path / "session & settings"
-    run = RunIdentity("app-assistant", "local-cli-test", None)
-    home = await run_vbot_cli(["home"], data_dir=data_dir, stdin=None, port=22000, run=run)
-    assert home["exit_code"] == 0 and str(data_dir) in home["stdout"]
     refused = await run_vbot_cli(
-        ["devices", "approve", "test-only", "--yes"],
+        ["devices", "approve", "test-only", "--yes", "--data-dir", str(data_dir)],
         data_dir=data_dir,
         stdin=None,
         port=22000,
-        run=run,
+        run=RunIdentity("app-assistant", "local-cli-test", None),
     )
-    assert refused["exit_code"] and "does not run inside an Agent's Run" in refused["stdout"]
-    with pytest.raises(VBotAccessReviewRequiredError) as pending:
-        await run_vbot_cli(
-            ["agent", "update", "other", "--allowed-skills"],
-            data_dir=data_dir,
-            stdin=None,
-            port=22000,
-            run=run,
-            check_agent_access=True,
-        )
-    assert pending.value.rights and not pending.value.reads
-    source = tmp_path / "transcripts"
+    assert refused["exit_code"] == 2 and "Agent's Run" in refused["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_app_agent_transfers_the_reviewed_subtree_through_the_cli(tmp_path: Path) -> None:
+    source = tmp_path / "transcripts & notes"
     with pytest.raises(VBotAccessReviewRequiredError) as pending:
         await run_vbot_cli(
             ["external", "list", "codex", "--path", str(source)],
-            data_dir=data_dir,
+            data_dir=tmp_path,
             stdin=None,
             port=22000,
-            run=run,
+            run=RunIdentity("app-assistant", "local-cli-test", None),
             check_agent_access=True,
         )
     assert not pending.value.rights and pending.value.reads == ((str(source), True),)

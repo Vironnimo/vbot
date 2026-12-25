@@ -1,10 +1,8 @@
 """Windows commands: the PowerShell bootstrap runs the command as written.
 
-Each real-PowerShell case starts ``pwsh -NoProfile -NonInteractive -Command`` with
-the bootstrap on pipes through ``CommandManager`` and sends the command as its
-request, as the shell Tool does when no shell waits for a command (about one
-second), so a case exists only for a distinct path through the bootstrap;
-cases that share a path share a process.
+Use CommandManager with a fresh pwsh for the process boundary, shell environment
+and parser diagnostics. Related status cases share the outer pwsh startup while
+the production bootstrap still creates a fresh command runspace for each one.
 """
 
 from __future__ import annotations
@@ -12,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import stat
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -485,10 +484,74 @@ _PRINTED_ERROR_TEXT = "; ".join(
 )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("command", "exit_code", "shows"),
-    [
+def _check_commands(tmp_path: Path, *cases: tuple[str, int, tuple[str, ...]]) -> None:
+    """Run related commands in distinct workdirs with stdin already at EOF.
+
+    Invoking the unmodified bootstrap as a script makes its exit code available
+    as $LASTEXITCODE. Only use this for cases that leave the process environment
+    alone and need no launcher, receipt or parser-error handling.
+    """
+    layers = command_environment(RunIdentity("agent-a", "session-a", None))
+    runner = tmp_path / "bootstrap.ps1"
+    runner.write_text(
+        powershell_bootstrap(tmp_path.parent / "powershell-host-cache"), encoding="utf-8"
+    )
+    requests = []
+    for index, (command, _, _) in enumerate(cases):
+        workdir = tmp_path / str(index)
+        workdir.mkdir()
+        request = powershell_request(command, str(workdir), layers.changes)
+        # Request fields are ASCII and never contain a pipe.
+        requests.append(request.data.rstrip(b"\n").replace(b"\n", b"|") + b"\n")
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    run = """
+    $runner = Join-Path $PWD bootstrap.ps1
+    foreach ($request in @($input)) {
+        $LASTEXITCODE = $null
+        $request.Split('|') | & $runner
+        [Console]::WriteLine("<<exit>>$LASTEXITCODE")
+    }
+    exit 0
+    """
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-Command", run],
+        cwd=tmp_path,
+        env=layers.base,
+        input=b"".join(requests),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=20,
+    )
+    output = result.stdout.decode().replace("\r\n", "\n")
+    for command, expected, shows in cases:
+        body, marker, tail = output.partition("<<exit>>")
+        code, newline, output = tail.partition("\n")
+        assert marker and newline and code.isdecimal(), (command, body, code)
+        _check_status(tmp_path, command, expected, shows, (int(code), body))
+    assert result.returncode == 0 and not output, output
+
+
+def _check_status(
+    tmp_path: Path,
+    command: str,
+    exit_code: int,
+    shows: tuple[str, ...],
+    result: tuple[int | None, str],
+) -> None:
+    code, output = result
+    assert code == exit_code, (command, output)
+    for text in shows:
+        assert text in output, command
+    assert "silenced-sentinel" not in output, command
+    # The command's own paths may name vBot: tests run under <repo>-data/.tmp.
+    own_output = output.replace(str(tmp_path), "")
+    assert "vBot" not in own_output and "__vbot" not in own_output, command
+
+
+def test_the_last_statement_decides_the_exit_code(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
         # A param block keeps its meaning, and the last program's exit status becomes
         # the command's exit code.
         (
@@ -512,9 +575,21 @@ _PRINTED_ERROR_TEXT = "; ".join(
             (),
         ),
         ("function f { cmd /c exit 5; 'after-call' }\nf", 0, ("after-call",)),
+    )
+
+
+def test_pipeline_chain_exit_codes(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
         ("function f { cmd /c exit 6 && 'skipped' }; f", 6, ()),
         ("function f { cmd /c exit 6 || 'handled' }; f", 0, ("handled",)),
         ("function inner { cmd /c exit 5 }; function f { inner && 'ran' }; f", 0, ("ran",)),
+    )
+
+
+def test_return_and_finally_decide_the_function_exit_code(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
         (
             "function f { try { cmd /c exit 7; return } finally { 'finished' } }; f",
             0,
@@ -540,6 +615,12 @@ _PRINTED_ERROR_TEXT = "; ".join(
             0,
             ("returned-sentinel",),
         ),
+    )
+
+
+def test_only_an_invoked_native_program_can_supply_its_exit_code(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
         ("cmd /c exit 5; Get-Item missing-sentinel", 1, ("missing-sentinel",)),
         # Actual native starts include resolved CommandInfo, aliases and commands
         # hidden from the script debugger. A manually written variable is no exit.
@@ -552,6 +633,12 @@ _PRINTED_ERROR_TEXT = "; ".join(
             0,
             (),
         ),
+    )
+
+
+def test_native_exits_and_subsequent_errors(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
         ("cmd /c exit 7; Get-Item silenced-sentinel -ErrorAction Ignore", 1, ()),
         (
             "$PSNativeCommandUseErrorActionPreference = $true; function f { cmd /c exit 5 }; f",
@@ -576,6 +663,122 @@ _PRINTED_ERROR_TEXT = "; ".join(
             1,
             ("missing-sentinel",),
         ),
+    )
+
+
+def test_errors_keep_their_visibility_and_output_order(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
+        # An unknown pipeline command exits instead of waiting for input.
+        (
+            "Get-ChildItem . | vbot_missing_pipeline_command",
+            1,
+            ("vbot_missing_pipeline_command", "is not recognized"),
+        ),
+        # An error behind a successful end shows as PowerShell printed it, and a
+        # silenced one stays silent, also when it fails the last statement.
+        ("Get-Item shown-sentinel\n'finished'", 0, ("shown-sentinel", "finished")),
+        # An error shows between the rows printed before and after it.
+        (
+            "1..3 | ForEach-Object { if ($_ -eq 2) { Write-Error 'between-sentinel' } "
+            'else { [pscustomobject]@{ N = "row-$_" } } }',
+            0,
+            ("row-1\nWrite-Error: between-sentinel\nrow-3",),
+        ),
+        (
+            "Get-ChildItem silenced-sentinel -ErrorAction SilentlyContinue | Select-Object Name",
+            1,
+            (),
+        ),
+        (
+            f"Remove-Item silenced-sentinel -ea 0\n& '{sys.executable}' -c 'raise SystemExit(1)'",
+            1,
+            (),
+        ),
+    )
+
+
+def test_explicit_exit_codes_and_control_flow(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
+        # Explicit control flow keeps its meaning; break and continue outside a loop
+        # end the command with the status plain pwsh reports.
+        ("Write-Error 'recorded-sentinel'; exit 0", 0, ()),
+        ("Write-Error 'break-sentinel'; break\n'not-run'", 1, ("break-sentinel",)),
+        ("$Host.SetShouldExit(7); cmd /c exit 3", 7, ()),
+        ("$Host.SetShouldExit(7); exit 3", 3, ()),
+        ("$Host.SetShouldExit(7); throw 'host-sentinel'", 7, ("host-sentinel",)),
+    )
+
+
+def test_language_mode_changes_keep_the_exit_code(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
+        # The command can change its language mode without disabling the runner
+        # which reports its actual status, or causing bootstrap errors to leak.
+        (
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; cmd /c exit 5",
+            5,
+            (),
+        ),
+        (
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "
+            "Get-Item silenced-sentinel -ErrorAction Ignore",
+            1,
+            (),
+        ),
+        ("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; exit 3", 3, ()),
+    )
+
+
+def test_named_blocks_and_clean_keep_the_last_status(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
+        # Named blocks keep their execution semantics, and the last one its exit status.
+        (
+            "begin { 'begin-sentinel' } end { 'end-sentinel' }",
+            0,
+            ("begin-sentinel\nend-sentinel",),
+        ),
+        ("begin { 'begin-sentinel' } process { cmd /c exit 3 }", 3, ("begin-sentinel",)),
+        # A clean block runs last and decides, wherever it stands in the text; its
+        # errors are dropped as in plain pwsh.
+        (
+            "end { 'end-sentinel' } clean { Write-Error 'silenced-sentinel' }",
+            1,
+            ("end-sentinel",),
+        ),
+        ("clean { cmd /c exit 7 } end { 'end-sentinel' }", 7, ("end-sentinel",)),
+        ("end { Write-Error 'end-sentinel' } clean { exit 7 }", 1, ("end-sentinel",)),
+        (
+            "end { function global:Write-Error { 'silenced-sentinel' }; "
+            "$PSDefaultParameterValues = @{'Write-Error:OutVariable' = 'global:helperSideEffect'}; "
+            "$PSModuleAutoLoadingPreference = 'None'; cmd /c exit 5 } "
+            "clean { [Console]::WriteLine('clean: ' + $?); "
+            "[Console]::WriteLine('exists: ' + "
+            "[bool]$ExecutionContext.SessionState.PSVariable.Get('helperSideEffect')); "
+            "[Console]::WriteLine('defaults: ' + $PSDefaultParameterValues.Count) }",
+            0,
+            ("clean: False\nexists: False\ndefaults: 1",),
+        ),
+    )
+
+
+def test_top_level_return_keeps_the_returned_expressions_status(tmp_path: Path) -> None:
+    _check_commands(
+        tmp_path,
+        # A top-level return before the end keeps the last statement's status.
+        ("return (Write-Error 'return-sentinel')\n'not-run'", 1, ("Write-Error: return-sentinel",)),
+        ("return (cmd /c exit 7)", 7, ()),
+        ("return @(cmd /c exit 7)", 7, ()),
+        ("return @(cmd /c exit 7; 'after-call')", 0, ("after-call",)),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "exit_code", "shows"),
+    [
         # #requires keeps its meaning at the start of the command.
         ("#requires -Version 7\n'requires-sentinel'", 0, ("requires-sentinel",)),
         # PowerShell's messages are English whatever the display language; numbers
@@ -683,53 +886,6 @@ _PRINTED_ERROR_TEXT = "; ".join(
             0,
             ("dynamic-8--HOME-local-changed-literal",),
         ),
-        # An unknown pipeline command exits instead of waiting for input.
-        (
-            "Get-ChildItem . | vbot_missing_pipeline_command",
-            1,
-            ("vbot_missing_pipeline_command", "is not recognized"),
-        ),
-        # An error behind a successful end shows as PowerShell printed it, and a
-        # silenced one stays silent, also when it fails the last statement.
-        ("Get-Item shown-sentinel\n'finished'", 0, ("shown-sentinel", "finished")),
-        # An error shows between the rows printed before and after it.
-        (
-            "1..3 | ForEach-Object { if ($_ -eq 2) { Write-Error 'between-sentinel' } "
-            'else { [pscustomobject]@{ N = "row-$_" } } }',
-            0,
-            ("row-1\nWrite-Error: between-sentinel\nrow-3",),
-        ),
-        (
-            "Get-ChildItem silenced-sentinel -ErrorAction SilentlyContinue | Select-Object Name",
-            1,
-            (),
-        ),
-        (
-            f"Remove-Item silenced-sentinel -ea 0\n& '{sys.executable}' -c 'raise SystemExit(1)'",
-            1,
-            (),
-        ),
-        # Explicit control flow keeps its meaning; break and continue outside a loop
-        # end the command with the status plain pwsh reports.
-        ("Write-Error 'recorded-sentinel'; exit 0", 0, ()),
-        ("Write-Error 'break-sentinel'; break\n'not-run'", 1, ("break-sentinel",)),
-        ("$Host.SetShouldExit(7); cmd /c exit 3", 7, ()),
-        ("$Host.SetShouldExit(7); exit 3", 3, ()),
-        ("$Host.SetShouldExit(7); throw 'host-sentinel'", 7, ("host-sentinel",)),
-        # The command can change its language mode without disabling the runner
-        # which reports its actual status, or causing bootstrap errors to leak.
-        (
-            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; cmd /c exit 5",
-            5,
-            (),
-        ),
-        (
-            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "
-            "Get-Item silenced-sentinel -ErrorAction Ignore",
-            1,
-            (),
-        ),
-        ("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; exit 3", 3, ()),
         # Printed error text, warnings, and native stderr pass unchanged. Quotes
         # reach PowerShell unchanged, including typographic ones.
         (
@@ -743,38 +899,6 @@ _PRINTED_ERROR_TEXT = "; ".join(
                 "it's ‘typographic’",
             ),
         ),
-        # Named blocks keep their execution semantics, and the last one its exit status.
-        (
-            "begin { 'begin-sentinel' } end { 'end-sentinel' }",
-            0,
-            ("begin-sentinel\nend-sentinel",),
-        ),
-        ("begin { 'begin-sentinel' } process { cmd /c exit 3 }", 3, ("begin-sentinel",)),
-        # A clean block runs last and decides, wherever it stands in the text; its
-        # errors are dropped as in plain pwsh.
-        (
-            "end { 'end-sentinel' } clean { Write-Error 'silenced-sentinel' }",
-            1,
-            ("end-sentinel",),
-        ),
-        ("clean { cmd /c exit 7 } end { 'end-sentinel' }", 7, ("end-sentinel",)),
-        ("end { Write-Error 'end-sentinel' } clean { exit 7 }", 1, ("end-sentinel",)),
-        (
-            "end { function global:Write-Error { 'silenced-sentinel' }; "
-            "$PSDefaultParameterValues = @{'Write-Error:OutVariable' = 'global:helperSideEffect'}; "
-            "$PSModuleAutoLoadingPreference = 'None'; cmd /c exit 5 } "
-            "clean { [Console]::WriteLine('clean: ' + $?); "
-            "[Console]::WriteLine('exists: ' + "
-            "[bool]$ExecutionContext.SessionState.PSVariable.Get('helperSideEffect')); "
-            "[Console]::WriteLine('defaults: ' + $PSDefaultParameterValues.Count) }",
-            0,
-            ("clean: False\nexists: False\ndefaults: 1",),
-        ),
-        # A top-level return before the end keeps the last statement's status.
-        ("return (Write-Error 'return-sentinel')\n'not-run'", 1, ("Write-Error: return-sentinel",)),
-        ("return (cmd /c exit 7)", 7, ()),
-        ("return @(cmd /c exit 7)", 7, ()),
-        ("return @(cmd /c exit 7; 'after-call')", 0, ("after-call",)),
         # Objects the table formatter holds still print before the exit; a native
         # program has no terminal, for input or output.
         (
@@ -792,30 +916,6 @@ _PRINTED_ERROR_TEXT = "; ".join(
         ),
     ],
     ids=[
-        "param-block-native-exit",
-        "later-statement",
-        "called-native-exit",
-        "called-script-alias-exit",
-        "called-later-statement",
-        "failed-and-chain",
-        "recovered-or-chain",
-        "and-chain-after-function",
-        "finally-after-return",
-        "bare-return-after-native",
-        "return-from-loop-after-native",
-        "later-block-after-return",
-        "native-in-blocks",
-        "native-that-never-ran",
-        "error-after-native",
-        "resolved-native-command",
-        "native-alias",
-        "debugger-hidden-native",
-        "written-exit-variable-is-no-program",
-        "ignored-error-after-native",
-        "native-error-preference",
-        "native-error-then-ignored-error",
-        "terminating-native-exit",
-        "caught-native-exit-then-powershell-error",
         "requires",
         "english-messages-own-culture",
         "parse-error",
@@ -829,47 +929,15 @@ _PRINTED_ERROR_TEXT = "; ".join(
         "unassigned-variable",
         "assigned-variables",
         "variables-created-unseen",
-        "unknown-pipeline-command",
-        "shown-error",
-        "error-between-rows",
-        "silenced-last-statement",
-        "silenced-then-native-exit",
-        "exit-0",
-        "break-after-error",
-        "host-exit-after-native",
-        "explicit-exit-after-host-exit",
-        "host-exit-and-throw",
-        "language-mode-native",
-        "language-mode-error",
-        "language-mode-exit",
         "printed-text-and-quotes",
-        "named-blocks",
-        "named-blocks-exit",
-        "clean-block",
-        "clean-block-first",
-        "clean-exit-keeps-failure",
-        "clean-observes-failure",
-        "top-level-return",
-        "returned-native-exit",
-        "returned-native-array",
-        "returned-array-later-output",
         "formatted-objects-and-native-program-without-tty",
         "wide-table",
     ],
 )
-async def test_exit_status_follows_the_last_statement_and_output_is_the_commands(
+async def test_shell_parsing_and_output(
     tmp_path: Path, command: str, exit_code: int, shows: tuple[str, ...]
 ) -> None:
-    code, output = await _run(tmp_path, command)
-
-    assert code == exit_code, output
-    for text in shows:
-        assert text in output
-    assert "silenced-sentinel" not in output
-    # vBot prints nothing of its own, and its statements never fail visibly. The
-    # command's own paths may name vBot: tests run under <repo>-data/.tmp.
-    own_output = output.replace(str(tmp_path), "")
-    assert "vBot" not in own_output and "__vbot" not in own_output
+    _check_status(tmp_path, command, exit_code, shows, await _run(tmp_path, command))
 
 
 @pytest.mark.asyncio

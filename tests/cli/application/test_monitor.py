@@ -6,7 +6,7 @@ import asyncio
 import json
 import queue
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -193,18 +193,26 @@ def test_monitor_classifies_a_target_without_an_event_stream(
 
 
 @pytest.mark.parametrize(
-    ("close_code", "restarted", "expected", "attempts"),
+    ("close_code", "restarted", "pauses"),
     [
-        # The server restarted with a new local access token: the retry reads it.
-        pytest.param(4401, True, "connected", 2, id="new-local-token"),
-        pytest.param(4401, False, "denied", 2, id="token-refused-twice"),
-        pytest.param(4403, False, "denied", 1, id="access-mode-refuses"),
-        pytest.param(4503, False, "denied", 1, id="device-store-unavailable"),
+        pytest.param(4401, True, [0], id="new-local-token"),
+        pytest.param(4401, False, [0, 300], id="token-refused-twice"),
+        pytest.param(4403, False, [300], id="access-mode-refuses"),
+        pytest.param(4503, False, [30], id="device-store-unavailable"),
     ],
 )
 def test_monitor_signs_in_and_does_not_hammer_a_refusing_server(
-    tmp_path: Path, close_code: int, restarted: bool, expected: str, attempts: int
+    tmp_path: Path, close_code: int, restarted: bool, pauses: list[int]
 ):
+    recorder = _Recorder()
+
+    class ObservedMonitor(ServerMonitor):
+        @override
+        async def _pause(self, seconds: float) -> None:
+            # Report the requested delay before waiting, so close() can interrupt it.
+            recorder.calls.put(("pause", seconds))
+            await super()._pause(seconds)
+
     sent: list[str | None] = []
     tokens: list[str] = []
     target = make_instance(tmp_path)
@@ -221,30 +229,26 @@ def test_monitor_signs_in_and_does_not_hammer_a_refusing_server(
             tokens.append(start_local_token(target.data_dir, target.port))
         await connection.close(close_code, "refused")
 
-    async def scenario() -> list[MonitorStatus]:
+    async def scenario() -> None:
         nonlocal target
         async with serve(handler, "127.0.0.1", 0) as server:
             target = _target(tmp_path, server)
             tokens.append(start_local_token(target.data_dir, target.port))
-            recorder = _Recorder()
-            monitor = ServerMonitor(lambda: target, recorder, local=True, user_agent="test")
+            monitor = ObservedMonitor(lambda: target, recorder, local=True, user_agent="test")
             await asyncio.to_thread(monitor.start)
-            statuses: list[MonitorStatus] = []
             try:
-                while not statuses or statuses[-1].connection != expected:
-                    name, value = await recorder.next()
-                    if name == "status":
-                        statuses.append(value)
-                # A refused tray waits for minutes instead of reconnecting at once.
-                await asyncio.sleep(0.3)
+                name, status = await recorder.next()
+                assert name == "status" and status.connection == "denied"
+                for delay in pauses:
+                    assert await recorder.next() == ("pause", delay)
+                if restarted:
+                    name, status = await recorder.next()
+                    assert name == "status" and status.connection == "connected"
             finally:
                 await asyncio.to_thread(monitor.close)
-        return statuses
 
-    statuses = asyncio.run(scenario())
+    asyncio.run(scenario())
 
-    assert statuses[-1].connection == expected
-    assert len(sent) == attempts
     # Every attempt carries the local access token the server wrote last.
-    expected_tokens = tokens if restarted else tokens * attempts
+    expected_tokens = tokens if restarted else tokens * len(pauses)
     assert sent == [f"Bearer {token}" for token in expected_tokens]
