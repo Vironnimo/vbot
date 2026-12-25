@@ -8,7 +8,7 @@ from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any, Literal
 
-from core.agents.temporary_execution import TemporaryRunInput
+from core.agents.temporary_execution import TemporaryExecutionGroups, TemporaryRunInput
 from core.chat import CommandFeedback, CommandNavigation, CommandOutcome, ExtensionCommandContext
 from core.database import DatabaseUnavailableError
 from core.extensions import (
@@ -138,6 +138,35 @@ _NORMALIZERS = {
 
 def _normalize_arguments(name: str, arguments: Json) -> Any:
     return _NORMALIZERS[name](_RUNTIME_CONTRACTS[name], arguments)
+
+
+async def _participant_binding(
+    groups: TemporaryExecutionGroups, swarm_id: str, participant_id: str
+) -> TemporarySessionBinding:
+    after = ""
+    while True:
+        bindings = await groups.list(swarm_id, after=after)
+        for binding in bindings:
+            if binding.participant_id == participant_id:
+                return binding
+        if len(bindings) < 100:
+            raise SwarmStoreError("participant_inactive")
+        after = bindings[-1].participant_id
+
+
+async def _resume_input(
+    groups: TemporaryExecutionGroups,
+    swarm: Json,
+    binding: TemporarySessionBinding,
+    request_id: str,
+    continuation: str,
+) -> TemporaryRunInput:
+    initial = await groups.delivery_receipt(
+        binding.address, binding.generation_id, f"initial:{binding.generation_id}"
+    )
+    if initial is None:
+        return TemporaryRunInput("initial", _initial_message(swarm, binding), request_id)
+    return TemporaryRunInput("continuation", continuation, request_id)
 
 
 class SwarmExtension:
@@ -286,21 +315,8 @@ class SwarmExtension:
         assert groups is not None
         address = SessionAddress(context.project_id, context.agent_id, context.session_id)
         groups.validate(address, RunAdmission(owner=owner))
-        after = ""
-        binding = None
-        while binding is None:
-            bindings = await groups.list(owner.group_id, after=after)
-            binding = next(
-                (item for item in bindings if item.participant_id == owner.participant_id), None
-            )
-            if binding is not None or len(bindings) < 100:
-                break
-            after = bindings[-1].participant_id
-        if (
-            binding is None
-            or binding.address != address
-            or binding.generation_id != owner.generation_id
-        ):
+        binding = await _participant_binding(groups, owner.group_id, owner.participant_id)
+        if binding.address != address or binding.generation_id != owner.generation_id:
             raise SwarmStoreError("participant_inactive")
         swarm = await store.get_swarm(owner.group_id, include_snapshot=False)
         groups.validate(address, RunAdmission(owner=owner))
@@ -644,10 +660,6 @@ class SwarmExtension:
                 raise
 
     async def _drain_wakes(self, swarm_id: str) -> None:
-        async with self.management.control(swarm_id):
-            await self._drain_wakes_locked(swarm_id)
-
-    async def _drain_wakes_locked(self, swarm_id: str) -> None:
         """Coalesce changes before claiming the Store's durable wake work."""
 
         host = self.host
@@ -656,17 +668,24 @@ class SwarmExtension:
         while swarm_id in self._wake_dirty:
             self._wake_dirty.discard(swarm_id)
             swarm = await self._store().get_swarm(swarm_id)
-            if swarm["state"] not in {"running", "idle", "needs_attention"}:
-                return
             await asyncio.sleep(swarm["delivery"]["coalesce_ms"] / 1000)
-            swarm = await self._store().get_swarm(swarm_id)
-            if swarm["state"] not in {"running", "idle", "needs_attention"}:
-                return
-            handle = await host.temporary_agents.open_group(swarm_id)
-            for participant in swarm["participants"]:
-                await self._run_background(
-                    swarm_id, self._wake_participant(swarm_id, swarm, participant, handle)
-                )
+            # Serialize one scan's admissions. A busy Board can request another
+            # scan every round, so let a waiting Stop or post in between rounds.
+            async with self.management.control(swarm_id):
+                swarm = await self._store().get_swarm(swarm_id)
+                # A failed Start or Resume also needs attention, but its epoch
+                # is closed. Opening a partial group blocks the missing bindings.
+                if not swarm["execution_epoch"] or swarm["state"] not in {
+                    "running",
+                    "idle",
+                    "needs_attention",
+                }:
+                    return
+                handle = await host.temporary_agents.open_group(swarm_id)
+                for participant in swarm["participants"]:
+                    await self._run_background(
+                        swarm_id, self._wake_participant(swarm_id, swarm, participant, handle)
+                    )
 
     async def _wake_participant(
         self, swarm_id: str, swarm: Json, participant: Json, handle: Any
@@ -687,17 +706,18 @@ class SwarmExtension:
             return
         assert self.host is not None and self.host.temporary_agents is not None
         groups = self.host.temporary_agents
+        request_id = f"wake:{epoch}:{participant_id}:{claim['receipt_id']}"
         if participant.get("lifecycle_run_id"):
             prior = await groups.owned_run(swarm_id, participant["lifecycle_run_id"])
             if prior.run is not None:
                 await prior.run.wait()
-        admission = await groups.start(
-            handle,
-            participant_id,
-            TemporaryRunInput(
-                "continuation", "", f"wake:{epoch}:{participant_id}:{claim['receipt_id']}"
-            ),
-        )
+            run_input = TemporaryRunInput("continuation", "", request_id)
+        else:
+            # After an interrupted Start and selective Resume this may be the
+            # participant's first Run. Its Session receipt decides.
+            binding = await _participant_binding(groups, swarm_id, participant_id)
+            run_input = await _resume_input(groups, swarm, binding, request_id, "")
+        admission = await groups.start(handle, participant_id, run_input)
         admitted = await store.mark_wake_admitted(
             swarm_id,
             participant_id,
@@ -863,27 +883,10 @@ class SwarmExtension:
                 await self._store().prepare_wake(
                     swarm_id, participant_id, expected_epoch=snapshot["epoch"], announce=False
                 )
-                initial = await group.delivery_receipt(
-                    binding.address,
-                    binding.generation_id,
-                    f"initial:{binding.generation_id}",
+                run_input = await _resume_input(
+                    group, snapshot, binding, request_id, _reminder(snapshot, "resume")
                 )
-                input = (
-                    TemporaryRunInput(
-                        "initial",
-                        _initial_message(snapshot, binding),
-                        request_id,
-                    )
-                    if initial is None
-                    else TemporaryRunInput(
-                        "continuation", _reminder(snapshot, "resume"), request_id
-                    )
-                )
-                admission = await group.start(
-                    handle,
-                    participant_id,
-                    input,
-                )
+                admission = await group.start(handle, participant_id, run_input)
                 await self._record_run_started(
                     swarm_id, participant_id, admission.run_id, snapshot["epoch"]
                 )
@@ -967,6 +970,8 @@ class SwarmExtension:
         if owner is None or owner.extension != "swarm" or binding.group_id != owner.group_id:
             raise SwarmStoreError("participant_inactive")
         swarm = await self._store().get_swarm(binding.group_id)
+        if owner.epoch != swarm["execution_epoch"]:
+            raise SwarmStoreError("stale_epoch")
         # Every Model request of a Run lands here; only its first one can record
         # it. The epoch check of a skipped recording is the delivery's own.
         if self._lifecycle_runs.get((binding.group_id, binding.participant_id)) != context.run_id:
@@ -1039,6 +1044,9 @@ class SwarmExtension:
         if owner is None:
             return
         snapshot = await self._store().get_swarm(binding.group_id)
+        # Selective Resume retains the previous Run id of unselected peers.
+        if owner.epoch != snapshot["execution_epoch"]:
+            return
         terminal_outcome = {"success": "completed", "error": "failed"}.get(outcome, outcome)
         try:
             finished = await self._store().reconcile_run_finished(
