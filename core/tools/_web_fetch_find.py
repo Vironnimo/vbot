@@ -51,7 +51,7 @@ _NUMBERED_ITEM = re.compile(r"[0-9]{1,9}[.)][ \t]+")
 _INLINE = re.compile(
     r"(?P<escape>\\[*_|`])"
     r"|(?P<target>\]\((?P<address>(?:[^()\s]|\([^()\s]*\))+)(?:[ \t]+\"[^\"\n]*\")?\))"
-    r"|(?P<autolink><(?:https?|mailto|tel):[^<>\s]+>)"
+    r"|<(?P<autolink>(?i:https?|mailto|tel):[^<>\s]+)>"
     r"|(?P<image>\[Image: )(?P<alt>[^\n]*?)(?P<omitted>; embedded image omitted\])"
     r"|(?P<spans>[ \t]\[(?:rowspan|colspan)=\d+(?:, (?:rowspan|colspan)=\d+)?\])"
     r"|(?P<marker>\*+|~~|`+)"
@@ -232,6 +232,7 @@ def _line_presentation(
         elif found["autolink"]:
             replacements.append((found.start(), found.start() + 1, ""))
             replacements.append((found.end() - 1, found.end(), ""))
+            addresses.append(found["autolink"])
         elif found["image"]:
             replacements.append((found.start("image"), found.end("image"), ""))
             replacements.append((found.start("omitted"), found.end("omitted"), " "))
@@ -351,7 +352,7 @@ def _target_key(address: str) -> str:
     """Fold only the scheme and host, leaving even empty query/fragment delimiters intact."""
     authority = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*:)?//([^/?#]*)", address)
     if not authority:
-        return address
+        return re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", lambda m: m[0].lower(), address)
     scheme = authority[1] or ""
     userinfo, separator, host = authority[2].rpartition("@")
     return f"{scheme.lower()}//{userinfo}{separator}{host.lower()}{address[authority.end() :]}"
@@ -361,7 +362,11 @@ def _links_match(passage: str, addresses: list[str], page: MarkdownPage) -> bool
     """Compare complete link targets, allowing the extractor's own-site shortening."""
     if not addresses:
         return True
-    targets = {_target_key(link["address"]) for link in _INLINE.finditer(passage) if link["target"]}
+    targets = {
+        _target_key(link["address"] or link["autolink"])
+        for link in _INLINE.finditer(passage)
+        if link["target"] or link["autolink"]
+    }
     try:
         for address in addresses:
             if _target_key(address) in targets:
@@ -411,7 +416,9 @@ def _matches(
                 start, end = readable.original(*found)
                 # The syntax after the match, such as a link's target, ends where
                 # the next readable character starts.
-                passage = text[start : readable.resume(found[1])]
+                # A match starting on an autolink's first letter also needs its opening '<'.
+                link_start = start - 1 if start and text[start - 1] == "<" else start
+                passage = text[link_start : readable.resume(found[1])]
                 if start >= offset and _links_match(passage, addresses, markdown):
                     yield _match(text, (start, end), readable.text, found, query)
 

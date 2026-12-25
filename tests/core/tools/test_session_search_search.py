@@ -553,9 +553,10 @@ async def test_period_without_a_timezone_setting_reads_utc(tmp_path: Path) -> No
         ("2026-03-29T02:25", "Europe/Berlin"),
         ("2026-10-25T02:25", "Europe/Berlin"),
         ("2011-12-30", "Pacific/Apia"),
+        ("2026-07-01T10:00+05:30:60", "UTC"),
     ],
 )
-async def test_period_refuses_skipped_or_repeated_local_times_before_search(
+async def test_period_refuses_invalid_or_ambiguous_endpoints_before_search(
     tmp_path: Path, endpoint: str, zone: str
 ) -> None:
     backend = _RecordingBackend()

@@ -102,6 +102,7 @@ def test_invalid_rule_is_refused_without_storing(
         "FREQ=DAILY;COUNT=1 0",
         "FREQ=DAILY;BYHOUR=1 2",
         "FREQ=DAILY;BYMINUTE=3\t0",
+        " \t ",
         "RRULE:",
         ";;;",
         "rrule: ; ;",

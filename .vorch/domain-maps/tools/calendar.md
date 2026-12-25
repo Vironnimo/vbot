@@ -83,7 +83,7 @@ Shared reason for every row (user decision 2026-10-08): minimal, trained shapes;
 | Collision refusal: `Choose a start or rrule that keeps these occurrences distinct.` | Offers a valid next step without choosing which exception to discard or suggesting a destructive retry. |
 | Rule refusal: `rrule <selector> value '<value>' must be from <range>` | Names out-of-range calendar selectors the recurrence library could otherwise ignore and widen the rule. |
 | `rrule allows spaces only around separators (: ; = ,)` | Joining separated digits can silently change the number or timing of appointments. |
-| `rrule needs a rule such as ...` / `To stop repeating, send rrule=""` | A prefix alone cannot establish intent to discard a series and its exceptions. |
+| `rrule needs a rule such as ...` / `To stop repeating, send rrule=""` | Whitespace, separators or a prefix alone cannot establish intent to discard a series and its exceptions. |
 | `rrule BYSETPOS needs another BY part such as BYDAY` | An incomplete last-weekday rule would instead repeat on the anchor's day of the month. |
 | cursor: `For reads: continuation from next_cursor.` | All four reads can exceed the output budget; continuation needs no manual date arithmetic. |
 | cursor: `Omit for the first page; to continue, send only action and cursor.` | Retains resolved defaults and filters without Agent reconstruction; avoids gaps when time advances. |
@@ -100,7 +100,8 @@ Shared reason for every row (user decision 2026-10-08): minimal, trained shapes;
 | `start "..." and when "..." disagree.` / `Send only the intended start.` | Names both start values so the Agent can choose the requested one before creating or moving an event. A date and midnight on that date select different event kinds. |
 | `when "..." does not specify one start.` / `Send start as a date or date-time instead.` | A window like next week must not be dropped while a title change succeeds. |
 | `when "..." cannot select what to delete.` / `Use delete with the intended event or occurrence id from list.` | Dropping a week selector could delete an entire series instead of one occurrence. |
-| `duration "..." exceeds the calendar range; send end instead.` | A length can overflow calendar arithmetic before service validation. Require a representable endpoint. |
+| `timezone "..." is not an IANA zone.` | A nonzero fixed offset can name an instant but cannot serve as the stored zone of an event. Ask for the event zone before resolving its duration. |
+| `a duration of ... exceeds the calendar range; send end instead.` | A length can overflow calendar arithmetic before service validation. Show the resolved duration with its unit, not a bare minute count quoted as the input. |
 | `"start.dateTime" and "start.datetime" disagree.` / `Pass one value for ...` | Conflicting aliases in a Google time object would let key order choose the time or zone. Equal aliases still work. |
 | `the default ...-day window exceeds year 9999.` / `Pass an explicit time_max.` | The default duration can overflow where an explicitly bounded window still fits. |
 | Reminder recovery: `Use a one-time cron job for this occurrence; an event-bound job would cover the whole series.` | Keeps a one-occurrence request from becoming a series-wide reminder. |
