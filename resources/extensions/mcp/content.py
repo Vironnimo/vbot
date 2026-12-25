@@ -277,9 +277,9 @@ class ContentStore:
         if call and len(parts) == 1 and parts[0].pointer is not None and not parts[0].prefix:
             call.update(pointer=parts[0].pointer, offset=head)
         omitted = tail - head
-        more = f". Read the complete report with {compact(call)}" if call else ""
+        more = f"Read the complete report with {compact(call)}" if call else READ_UNAVAILABLE
         return (
-            f"{text[:head]}\n[... {omitted} characters omitted{more} ...]\n{text[tail:]}",
+            f"{text[:head]}\n[... {omitted} characters omitted. {more} ...]\n{text[tail:]}",
             artifacts,
         )
 
