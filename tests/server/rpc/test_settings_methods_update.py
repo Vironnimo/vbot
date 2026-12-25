@@ -1233,6 +1233,35 @@ async def test_skill_settings_refresh_is_async_serialized_and_survives_cancellat
             id="appearance-only",
         ),
         pytest.param(
+            "settings.patch",
+            _patch(_set("appearance.chat_width", "wide")),
+            [],
+            {},
+            id="appearance-only-patch",
+        ),
+        pytest.param(
+            "settings.update",
+            {
+                "server": {"keep_awake": True},
+                "skills": {"directories": ["~/extra"]},
+                "subagents": {
+                    "max_subagent_depth": 4,
+                    "max_active_subagents": 10,
+                    "max_active_subagents_total": 50,
+                },
+            },
+            ["paths=server.keep_awake,skills.directories,subagents.max_subagent_depth)"],
+            {},
+            id="flat-storage-keys",
+        ),
+        pytest.param(
+            "settings.update",
+            {"debug": {"enabled": False}},
+            [],
+            {},
+            id="materialized-defaults",
+        ),
+        pytest.param(
             "settings.update",
             _extensions(["two"]),
             ["extensions.disabled extensions_enabled=one extensions_disabled=two"],
