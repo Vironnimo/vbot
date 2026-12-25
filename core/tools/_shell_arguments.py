@@ -145,6 +145,7 @@ _DURATION = re.compile(
 _UNIT_SECONDS = {"ms": 0.001, "s": 1, "se": 1, "m": 60, "mi": 60}
 # A count, such as MAX_TOKENS=4096: these parts also name quantities.
 _COUNTED_NAME_PARTS = frozenset({"TOKENS", "KEYS"})
+_COUNT_MARKERS = frozenset({"MAX", "MIN", "COUNT", "LIMIT", "NUM"})
 _COUNT = re.compile(r"\d{1,9}", re.ASCII)
 _CREDENTIAL_NAME_PARTS = frozenset(
     {
@@ -201,6 +202,15 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
 
     Fields that cannot have an effect are collected under ``NO_EFFECT_FIELDS``.
     """
+    explicit_unit = False
+
+    def timeout(value: Any) -> Any:
+        nonlocal explicit_unit
+        seconds = _duration(value)
+        if isinstance(value, str) and not isinstance(seconds, str):
+            explicit_unit = True
+        return seconds
+
     normalized = normalize_call_arguments(
         _repair_contract(),
         arguments,
@@ -209,7 +219,7 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
             "command": partial(_command_text, windows=windows),
             "commands": _single_command,
             "mode": _mode_value,
-            "timeout": _duration,
+            "timeout": timeout,
             "timeout_seconds": _duration,
             "env_keys": _without_placeholders,
         },
@@ -229,6 +239,10 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    # Only an unlabelled timeout can be the milliseconds dialect. Preserve
+    # both fields when present so resolve_timeout still checks agreement.
+    if explicit_unit and "timeout_seconds" not in normalized:
+        normalized["timeout_seconds"] = normalized.pop("timeout")
     if "commands" in normalized:
         command = normalized.pop("commands")
         if "command" in normalized and normalized["command"] != command:
@@ -652,8 +666,11 @@ def _references(value: str, name: str) -> bool:
 
 def _holds_credential(name: str, value: str) -> bool:
     """Whether env names a credential; ``MAX_TOKENS`` with a plain number is a setting."""
-    parts = _CREDENTIAL_NAME_PARTS.intersection(re.split(r"[_\-.]+", name.upper()))
-    return bool(parts) and not (parts <= _COUNTED_NAME_PARTS and _COUNT.fullmatch(value))
+    words = set(re.split(r"[_\-.]+", name.upper()))
+    parts = _CREDENTIAL_NAME_PARTS & words
+    return bool(parts) and not (
+        parts <= _COUNTED_NAME_PARTS and words & _COUNT_MARKERS and _COUNT.fullmatch(value)
+    )
 
 
 def _literal_credential_message(name: str, granted: frozenset[str]) -> str:

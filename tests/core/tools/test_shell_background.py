@@ -87,6 +87,7 @@ async def test_unconfirmed_detached_start_is_never_replayed_or_tracked(
         (0, SHELL_DEFAULT_WAIT_SECONDS, True, "prints"),
         (900, SHELL_MAX_WAIT_SECONDS, True, "prints"),
         ({"timeout_seconds": 20000}, SHELL_MAX_WAIT_SECONDS, True, "prints"),
+        ("300 min", SHELL_MAX_WAIT_SECONDS, True, "prints"),
         (20000, 20, True, "prints"),
         # A program that reads the console directly waits silently on Windows.
         (None, SHELL_DEFAULT_WAIT_SECONDS, False, "silent-idle"),
@@ -99,6 +100,7 @@ async def test_unconfirmed_detached_start_is_never_replayed_or_tracked(
         "zero-is-omitted",
         "capped",
         "explicit-seconds",
+        "explicit-unit",
         "milliseconds-dialect",
         "silent-and-idle",
         "silent-and-busy",
@@ -109,7 +111,7 @@ async def test_unconfirmed_detached_start_is_never_replayed_or_tracked(
 async def test_a_command_still_running_when_the_wait_passes_continues_and_delivers(
     shell: Shell,
     monkeypatch: pytest.MonkeyPatch,
-    timeout: int | dict[str, int] | None,
+    timeout: int | str | dict[str, int] | None,
     wait: float,
     noted: bool,
     run: str,

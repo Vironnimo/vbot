@@ -316,14 +316,14 @@ async def command_harness(
     *,
     max_live: int = 3,
     sink: FakeSink | None = None,
-    run_blocking: Callable[..., Awaitable[Any]] = run_inline,
+    run_blocking: Callable[..., Awaitable[Any]] | None = run_inline,
     checkpoint_store: Any = None,
     secrets: AgentSecrets | None = None,
 ) -> AsyncIterator[Harness]:
     """A started manager over fakes, with its log files under *tmp_path*; closed after.
 
-    Process queries and kills run inline unless *run_blocking* says otherwise;
-    output is cleaned inline.
+    Process queries, kills and log I/O run inline by default; pass None for
+    real workers. Output is cleaned inline.
     """
     clock = FakeClock()
     launcher = FakeLauncher()

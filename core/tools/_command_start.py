@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
@@ -18,7 +16,7 @@ from core.utils.paths import model_path
 from core.utils.workers import OwnerWorkerPools, finish_despite_cancel
 
 from ._command_detached import DetachedStart, launch_detached
-from ._command_output import CommandOutput, open_log
+from ._command_output import CommandLog, CommandOutput, open_log
 from ._command_record import BlockingRunner, CommandRecord, CommandServices
 from ._command_types import (
     CommandLauncher,
@@ -103,7 +101,7 @@ class CommandStart:
         # Retain this command's I/O pool from the first check through opening
         # the log. Otherwise the gaps between awaits can retire its worker.
         launch_io = blocking_override or _COMMAND_IO.for_owner(worker_key).run
-        log_fd: int | None = None
+        log: CommandLog | None = None
         output: CommandOutput | None = None
         try:
             try:
@@ -117,14 +115,14 @@ class CommandStart:
                 raise CommandLaunchError(f"The workdir is not a directory: {model_path(self.cwd)}")
             if temporary_files is not None:
                 lease, log_fd = await launch_io(open_log, temporary_files, self.owner)
+                log = CommandLog(lease, log_fd, launch_io)
             # Starts an output worker for this command when one more may run.
             await launch_io(output_host.prepare)
             try:
                 # Keep the command's I/O worker between chunks until the log closes.
-                output = CommandOutput.open(output_host, log_fd, launch_io)
+                output = CommandOutput.open(output_host, log)
             except RuntimeError as error:
                 raise CommandNotStartedError("vBot is shutting down") from error
-            log_fd = None
             try:
                 process = await launcher.launch(
                     self.argv, process_cwd, self.env, tracker, self.request, warm=self.warm
@@ -133,12 +131,9 @@ class CommandStart:
                 raise CommandLaunchError(f"The command could not be started: {error}") from error
         except BaseException:
             if output is not None:
-                output.close()
-            if log_fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(log_fd)
-            if lease is not None:
-                lease.finish()
+                await output.aclose()
+            elif log is not None:
+                await log.aclose()
             raise
         return CommandRecord(
             allocate_id(),
@@ -155,7 +150,6 @@ class CommandStart:
             on_output=self.on_output,
             output=output,
             log_path=lease.path if lease is not None else None,
-            log_lease=lease,
             services=replace(services, run_blocking=run_blocking, stop_blocking=stop_blocking),
             not_run_codes=self.not_run_codes,
             consumed_once_secrets=self.consumed_once_secrets,

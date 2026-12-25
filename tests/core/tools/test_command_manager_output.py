@@ -7,6 +7,7 @@ import contextlib
 import errno
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from core.tools.command_manager import (
 from tests.core.tools.command_manager_helpers import (
     OWNER,
     Harness,
+    command_harness,
     run_inline,
     turns,
 )
@@ -233,6 +235,47 @@ async def test_cancelling_log_recovery_closes_a_just_opened_file(
             with contextlib.suppress(OSError):
                 os.close(descriptor)
         host.close()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_log_close_does_not_hold_up_other_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    closing = asyncio.Event()
+    release = threading.Event()
+    closed_by: list[int] = []
+    close = os.close
+
+    async with command_harness(tmp_path, run_blocking=None) as commands:
+        slow, process = await commands.launch()
+        path = commands.manager.report(slow).log_path
+        assert path is not None
+        log = path.stat()
+
+        def hold_close(fd: int) -> None:
+            if os.path.samestat(os.fstat(fd), log):
+                closed_by.append(threading.get_ident())
+                loop.call_soon_threadsafe(closing.set)
+                if closed_by[-1] != loop_thread:
+                    release.wait(5)
+            close(fd)
+
+        monkeypatch.setattr(command_output_module.os, "close", hold_close)
+        process.exit(0)
+        try:
+            async with asyncio.timeout(3):
+                await closing.wait()
+                other, quick = await commands.launch()
+                quick.exit(0)
+                await commands.manager.wait_finished(other)
+                report = commands.manager.report(slow)
+                assert report.ended and not report.finished
+        finally:
+            release.set()
+        await commands.manager.wait_finished(slow)
+        assert len(closed_by) == 1 and loop_thread not in closed_by
 
 
 @pytest.mark.asyncio

@@ -94,9 +94,9 @@ NOT_RUN = f"{SHELL_MODEL_NAME} was not run: "
             {"command": "ls", "env_keys": ["TOKEN_A", "none"]},
         ),
         ({"command": "ls", "timeout": None, "env_keys": None, "env": None}, {"command": "ls"}),
-        ({"command": "ls", "timeout": "120s"}, {"command": "ls", "timeout": 120}),
-        ({"command": "ls", "timeout": "2 min"}, {"command": "ls", "timeout": 120}),
-        ({"command": "ls", "timeout": "500ms"}, {"command": "ls", "timeout": 0.5}),
+        ({"command": "ls", "timeout": "120s"}, {"command": "ls", "timeout_seconds": 120}),
+        ({"command": "ls", "timeout": "2 min"}, {"command": "ls", "timeout_seconds": 120}),
+        ({"command": "ls", "timeout": "500ms"}, {"command": "ls", "timeout_seconds": 0.5}),
         ({"command": "ls", "env_keys": "TOKEN_A"}, {"command": "ls", "env_keys": ["TOKEN_A"]}),
         (
             # OpenAI local_shell wraps the call in an action object.
