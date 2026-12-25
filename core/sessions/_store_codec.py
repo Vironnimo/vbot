@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 # The entry columns every read selects; ``e`` names ``entries``.
 ENTRY_COLUMNS = (
     "e.entry_key, e.session_key, e.seq, e.role, e.entry_id, e.created_at, e.run_key, "
-    "e.model, e.superseded_at_seq, e.subagent_reply_target, "
+    "e.model, e.subagent_reply_target, "
     "e.skill_package_source, e.skill_package_name, e.skill_package_location, "
     "e.programmatic, e.parent_tool_call_id"
 )

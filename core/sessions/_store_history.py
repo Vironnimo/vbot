@@ -129,7 +129,8 @@ def view_seq(
 
 def _own_audit(connection: sqlite3.Connection, state: sqlite3.Row, lower: int) -> list[sqlite3.Row]:
     return connection.execute(
-        f"SELECT {_store_codec.ENTRY_COLUMNS} FROM entries AS e "
+        f"SELECT {_store_codec.ENTRY_COLUMNS}, {_store_lineage.own_current()} AS is_current "
+        "FROM entries AS e "
         "WHERE e.session_key = ? AND e.seq >= ? ORDER BY e.seq",
         (state["session_key"], max(lower, own_floor(state))),
     ).fetchall()
@@ -293,7 +294,7 @@ def messages(
     """The own audit: every entry this Session wrote, superseded ones included."""
     state = _store_values._require_live(connection, address)
     batch = _store_codec.select_batch(connection, _own_audit(connection, state, 0))
-    return batch.messages
+    return batch.consume_messages
 
 
 def active_messages(
@@ -301,7 +302,7 @@ def active_messages(
 ) -> Callable[[], list[ChatMessage]]:
     """The current view, inherited history included."""
     _state, ranges = current_view(connection, address)
-    return view_batch(connection, ranges).messages
+    return view_batch(connection, ranges).consume_messages
 
 
 def run_history(
@@ -533,7 +534,7 @@ def current_skill_activation_messages(
         params=(len(SKILL_CONTEXT_NOTE_PREFIX), SKILL_CONTEXT_NOTE_PREFIX, SKILL_TOOL_MESSAGE_NAME),
         lower=0 if checkpoint is None else checkpoint + 1,
     )
-    return batch.messages
+    return batch.consume_messages
 
 
 # -- Read cursors ------------------------------------------------------------
@@ -614,28 +615,38 @@ def message_rows_since(
         anchor = None if start == 0 else _store_lineage.entry_id_at(connection, ranges, start - 1)
         if anchor != cursor.last_message_id:
             return None
-    audit = _own_audit(connection, state, start)
-    view = _store_lineage.ordered_rows(
-        connection, ranges, columns=_store_codec.ENTRY_COLUMNS, lower=start
-    )
+    # At and after the fork point every current entry is already in the audit.
+    # Read just the visible prefix separately, including materialized copies.
     floor = own_floor(state)
-    unique = {int(row["entry_key"]): row for row in (*audit, *view)}
+    view = _store_lineage.ordered_rows(
+        connection, ranges, columns=_store_codec.ENTRY_COLUMNS, lower=start, upper=floor
+    )
+    inherited_count = len(view)
+    audit = _own_audit(connection, state, start)
+    batch = _store_codec.select_batch(connection, [*audit, *view] if view else audit)
+    view.extend(row for row in audit if row["is_current"])
     return HistoryDelta(
-        _store_codec.select_batch(connection, list(unique.values())),
+        batch,
         audit,
         view,
         current,
-        sum(1 for row in view if int(row["seq"]) < floor),
+        inherited_count,
         tuple(row["session_key"] == state["session_key"] for row in view),
     )
 
 
 def read_batch(delta: HistoryDelta) -> SessionReadBatch:
     """Decode a selected delta into Messages, each entry once."""
+    if not delta.inherited_count and len(delta.view_rows) == len(delta.audit_rows):
+        # No inherited or superseded entries: both views are the same ordered batch.
+        audit = view = tuple(delta.batch.consume_messages())
+    else:
+        audit = tuple(delta.batch.message(row) for row in delta.audit_rows)
+        view = tuple(delta.batch.message(row) for row in delta.view_rows)
     return SessionReadBatch(
-        tuple(delta.batch.message(row) for row in delta.audit_rows),
+        audit,
         delta.cursor,
-        tuple(delta.batch.message(row) for row in delta.view_rows),
+        view,
         delta.inherited_count,
         delta.active_owned,
         tuple(int(row["seq"]) for row in delta.view_rows),
@@ -693,7 +704,7 @@ def run_messages(
 ) -> Callable[[], list[ChatMessage]]:
     """Load the current entries one Run wrote in the requested Session generation."""
     _, _, batch = run_batch(connection, address, run_id, expected_generation_id)
-    return batch.messages
+    return batch.consume_messages
 
 
 def run_batch(
