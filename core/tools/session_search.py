@@ -71,7 +71,7 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_schedule_datetime
 
 _LOGGER = get_logger("tools.session_search")
 
@@ -862,7 +862,7 @@ def _parse_datetime(
             ).replace(fold=int(end_of_range))
             local = True
         else:
-            parsed = datetime.fromisoformat(raw[:-1] + "Z" if raw.endswith("z") else raw)
+            parsed = parse_schedule_datetime(raw[:-1] + "Z" if raw.endswith("z") else raw)
             local = parsed.tzinfo is None
     except ValueError as error:
         raise _SessionSearchError(

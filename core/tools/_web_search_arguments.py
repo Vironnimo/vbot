@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContract, ToolContractError
+from core.utils.timestamps import parse_schedule_datetime
 
 RECENCY_VALUES = ("day", "week", "month", "year")
 
@@ -199,7 +200,7 @@ def parse_date(value: str) -> datetime | None:
     """Parse an ISO-like date or timestamp as an aware UTC datetime."""
     text = value.strip()
     try:
-        parsed = datetime.fromisoformat(text[:-1] + "Z" if text.endswith("z") else text)
+        parsed = parse_schedule_datetime(text[:-1] + "Z" if text.endswith("z") else text)
     except ValueError:
         match = _DATE.fullmatch(text)
         if match is None:
@@ -208,7 +209,10 @@ def parse_date(value: str) -> datetime | None:
             parsed = datetime(int(match[1]), int(match[2] or 1), int(match[3] or 1))
         except ValueError:
             return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    try:
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except OverflowError:
+        return None
 
 
 def _unwrapped(value: str) -> str:

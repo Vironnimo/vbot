@@ -666,6 +666,8 @@ async def test_a_start_date_uses_the_shortest_covering_window(tmp_path: Path, br
             {"query": "python", "date_after": "2026-07-01Z"},
             'date_after must be a date such as 2026-09-01; received "2026-07-01Z".',
         ),
+        ({"query": "python", "date_after": "2026-07-01T10:00+05:75"}, "2026-07-01T10:00+05:75"),
+        ({"query": "python", "date_after": "0001-01-01T00:00+01:00"}, "0001-01-01T00:00+01:00"),
         (
             {"query": "python", "domains": ["docs.python.org/3/library"]},
             'put "site:docs.python.org/3/library" in query',
