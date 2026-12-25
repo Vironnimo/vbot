@@ -292,9 +292,11 @@
     >
     <InfoHint text={t('debug.capturePrivacy')} />
     <div class="storage-actions">
+      <!-- An unreadable index also reports zero traces. Clearing can still
+           remove the retained files and the broken index. -->
       <Button
         variant="tertiary"
-        disabled={(!hasTraces && !status?.traceCount) || clearing}
+        disabled={clearing}
         onClick={() => {
           clearError = '';
           showClearConfirm = !showClearConfirm;
