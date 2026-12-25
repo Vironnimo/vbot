@@ -1008,22 +1008,33 @@ def _matching_passages(
         ranking = "SELECT passage_ref, SUM(score) AS rank FROM arms GROUP BY passage_ref"
         if request.match_mode != "any_term":
             ranking += " HAVING count(*) = 2"
+    # Keep complete texts out of SQLite's sort for broad queries. Both the
+    # ranking and the point reads below share the same read transaction.
     sql = f"""
         WITH arms AS MATERIALIZED ({" UNION ALL ".join(selects)}), ranked AS ({ranking})
-        SELECT {passage_columns("p")}, ranked.rank FROM ranked
+        SELECT p.passage_ref, ranked.rank FROM ranked
         JOIN passages AS p ON p.passage_ref = ranked.passage_ref
         ORDER BY ranked.rank, p.start_timestamp DESC, p.passage_id ASC, p.passage_ref ASC
     """
+    lookup = f"SELECT {passage_columns('p')} FROM passages AS p WHERE p.passage_ref = ?"
     matched: list[tuple[StoredPassage, float]] = []
     literal = LiteralSearchQuery(request.query, request.match_mode)
     with closing(connection.execute(sql, parameters)) as cursor:
-        for row in cursor:
+        for passage_ref, rank in cursor:
+            # A scan or a short token can reject many candidates. Decode
+            # the remaining source metadata only for confirmed hits.
+            text, left, right = connection.execute(
+                "SELECT text, starts_inside_word, ends_inside_word FROM passages "
+                "WHERE passage_ref = ?",
+                (passage_ref,),
+            ).fetchone()
             if literal.matches(
-                str(row["text"]),
+                str(text),
                 whole_short_terms=True,
-                word_cuts=(bool(row["starts_inside_word"]), bool(row["ends_inside_word"])),
+                word_cuts=(bool(left), bool(right)),
             ):
-                matched.append((stored_passage(row), float(row["rank"])))
+                row = connection.execute(lookup, (passage_ref,)).fetchone()
+                matched.append((stored_passage(row), float(rank)))
                 if len(matched) >= wanted:
                     break
     reported = reported_sessions(connection, [passage.passage_ref for passage, _ in matched], refs)
