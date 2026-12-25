@@ -20,7 +20,7 @@ The server awaits `start_async()` so Channel construction and conversation recov
 
 - Invalid Settings, Agents, Projects and unreadable Tool/Extension/Skill roots degrade individually and never abort startup; data-dir creation failure and a failing `sqlite_fts` construction (the Recall fallback below which no registration remains) are fatal.
 - Sessions precede Usage and all producers. Unavailable Channel state isolates Channels (`channels/config-lifecycle.md`).
-- A pending Agent rename (Constraints) and interrupted archive operations settle before Channels and Cron start. Update verification defers archive recovery to the serving start (`archive.md` -> Recovery).
+- A pending Agent rename (Constraints) and interrupted archive operations settle before Channels and Cron start. Update verification defers archive recovery (`archive.md` -> Recovery), interrupted Run recovery and Session Goal pauses to the serving start.
 - CommandDispatcher is ready before Cron and Channels start. Recovery installs accepted Accessor inputs before their tasks first run. Startup triggers, Auto-Resume and video recovery activate at server readiness (`activate_bootstrap`).
 - Extension Tools are applied **last**, after built-in and Sub-Agent Tools; SystemPromptManager follows them.
 - The serving lifespan starts outbound HTTP and token estimation prewarms after the ready hook freezes the heap. Standalone Runtime startup starts them after constructing the graph. `start_background()` ignores calls before readiness and once shutdown begins, so a delayed callback cannot restart the backup schedule.

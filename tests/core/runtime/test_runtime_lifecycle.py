@@ -40,7 +40,7 @@ from core.runtime._recall import RecallIntegration
 from core.runtime.databases import canonical_database_specs
 from core.runtime.keep_awake import KeepAwakeController
 from core.runtime.runtime import Runtime
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import SESSION_GOAL_META_KEY, ChatSessionManager, SessionAddress
 from core.statistics.index import StatisticsIndex
 from core.storage.layout import DataDirectoryLayout
 from core.storage.storage import StorageManager
@@ -108,7 +108,7 @@ async def test_startup_policy_keeps_catalog_loading_separate_from_producers(
         )
     recovery = AsyncMock()
     monkeypatch.setattr(CommandCheckpoints, "recover", recovery)
-    # ``verification`` and ``test`` share every safe-startup branch.
+    # Both safe modes suppress Extension loading and command recovery.
     runtime = Runtime(
         config,
         safe_startup_mode=None if isolated else "verification",
@@ -165,6 +165,43 @@ async def test_startup_policy_keeps_catalog_loading_separate_from_producers(
         reset_for_tests()
     assert not performance.monitoring
     recovery.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_verification_leaves_restart_recovery_for_the_serving_runtime(
+    initialized_runtime_config: Config,
+) -> None:
+    config = initialized_runtime_config
+    sessions = ChatSessionManager(config.data_dir, maintain_search=False)
+    try:
+        goal = sessions.create(
+            "main", metadata={SESSION_GOAL_META_KEY: {"objective": "finish", "status": "active"}}
+        )
+        goal.start_run("run_goal").append(ChatMessage.user("finish"))
+        waiting = sessions.create("main")
+        run = Run(run_id="run_waiting", agent_id="main", session_id=waiting.id)
+        waiting.start_run(run.id)
+        await sessions.record_approval_wait(
+            run,
+            "approval_waiting",
+            {"tool_call_id": "call", "tool_name": "bash", "requirements": [], "ancestors": []},
+        )
+    finally:
+        sessions.close()
+
+    verification = Runtime(config, safe_startup_mode="verification")
+    verification.start()
+    await verification.aclose()
+
+    runtime = Runtime(config)
+    runtime.start()
+    try:
+        metadata = runtime.chat_sessions.get_metadata(goal.address)
+        assert metadata[SESSION_GOAL_META_KEY]["status"] == "active"
+        unanswered = runtime.chat_run_manager.approvals_snapshot()["unanswered"]
+        assert [request["id"] for request in unanswered] == ["approval_waiting"]
+    finally:
+        await runtime.aclose()
 
 
 @pytest.mark.asyncio

@@ -1038,19 +1038,20 @@ def _bootstrap_graph(runtime: Runtime, *, defer_background: bool) -> Iterator[Ca
                     )
 
         yield open_channels
-        # Recovery consumes one-shot Run and Terminal checkpoints and holds
-        # completion wakes. A cancelled Channel open must leave them for the
-        # next start. Finish the handoff before any producer can run.
-        unanswered_approvals = runtime._chat_sessions.recover_interrupted_runs()
-        runtime._chat_run_manager.add_unanswered_approvals(unanswered_approvals)
-        auto_resume_plan = (
-            runtime._auto_resume.prepare(enabled=resume_interrupted_runs_enabled(settings))
-            if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled"
-            else AutoResumePlan.empty()
-        )
-        runtime._goal_service.pause_after_restart(
-            skip_addresses=auto_resume_plan.keep_active_goal_addresses
-        )
+        # Only the serving start after update verification can report unanswered
+        # approvals and let Auto-Resume keep eligible goals active. Finish recovery
+        # after Channel open succeeds and before any producer can run.
+        if runtime.safe_startup_mode != "verification":
+            unanswered_approvals = runtime._chat_sessions.recover_interrupted_runs()
+            runtime._chat_run_manager.add_unanswered_approvals(unanswered_approvals)
+            auto_resume_plan = (
+                runtime._auto_resume.prepare(enabled=resume_interrupted_runs_enabled(settings))
+                if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled"
+                else AutoResumePlan.empty()
+            )
+            runtime._goal_service.pause_after_restart(
+                skip_addresses=auto_resume_plan.keep_active_goal_addresses
+            )
         if runtime._operational_producers == "enabled":
             runtime._storage.temporary_files.start()
             runtime._start_terminal_manager()
