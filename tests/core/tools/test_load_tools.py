@@ -17,7 +17,7 @@ from core.providers.adapter import tool_result_text
 from core.tools import ToolCall, ToolContext, ToolExecutor, ToolRegistry, tool_success
 from core.tools.load_tools import register_load_tools_tool
 from core.tools.on_demand import LOAD_TOOLS_TOOL_NAME
-from tests.core.tools.tools_test_support import JsonObject, make_execution_config
+from tests.core.tools.tools_test_support import JsonObject, make_context, make_execution_config
 
 _SEARCH_PARAMETERS = {
     "type": "object",
@@ -214,6 +214,60 @@ async def test_search_limits_results_to_matching_permitted_live_actions() -> Non
 
 
 @pytest.mark.asyncio
+async def test_shared_action_uses_any_live_source_in_the_search_scope() -> None:
+    registry = _registry()
+    apps = ("mcp_alpha", "mcp_beta")
+    revoked: set[str] = set()
+    revoke_during_load: tuple[str, ...] = ()
+
+    async def refresh(_context: ToolContext) -> None:
+        pass
+
+    def ready() -> bool:
+        revoked.update(revoke_during_load)
+        return True
+
+    for app in apps:
+        registry.register(
+            app,
+            "App",
+            _SEARCH_PARAMETERS,
+            lambda _c, _a: {},
+            catalog_refresh=refresh,
+            open_input_schema=True,
+        )
+    registry.register(
+        "shared_action",
+        "Read data.",
+        _FETCH_PARAMETERS,
+        lambda _c, _a: {},
+        ready=ready,
+        deferred=True,
+        activation="follows",
+        activation_source=apps,
+        open_input_schema=True,
+    )
+
+    async def search(query: str, *revoke: str) -> str:
+        nonlocal revoke_during_load
+        revoke_during_load = revoke
+        revoked.clear()
+        context = make_context(
+            "load_tools",
+            loadable_tools={app: {"name": app} for app in apps},
+            tool_denial_resolver=lambda name: "denied" if name in revoked else None,
+        )
+        return _text(await registry.dispatch(context, {"query": query}))
+
+    for app in apps:
+        assert "shared_action" in await search(app)
+        assert "shared_action" not in await search(app, app)
+        assert "shared_action" in await search("read data", app)
+    assert (await search("mcp_alpha and mcp_beta")).count("Parameters (JSON Schema)") == 1
+    assert "shared_action" not in await search("read data", *apps)
+
+
+@pytest.mark.asyncio
 async def test_only_named_apps_refresh_and_their_management_handlers_are_never_offered() -> None:
     registry = _registry()
     refreshes = []
@@ -396,6 +450,10 @@ async def test_a_listed_tool_that_cannot_be_loaded_now_is_told_apart_from_an_unk
             _CALL_LOADED,
         ]
     )
+    for names in (["web_fetch"], ["maps"], ["web_search", "web_fetch", "maps"]):
+        explicit = await _load({"names": names}, unloadable=("web_fetch", "maps"))
+        by_query = await _load({"query": ",".join(names)}, unloadable=("web_fetch", "maps"))
+        assert _text(by_query) == _text(explicit)
 
 
 @pytest.mark.asyncio
