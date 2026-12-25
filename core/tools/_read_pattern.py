@@ -298,6 +298,10 @@ def _render_matches(
     limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
     window = arguments.get("lines")
     end_hint = f", view_range={window}" if window is not None else ""
+    if context:
+        end_hint += f", context={context}"
+    if arguments.get("ignore_case"):
+        end_hint += ", ignore_case=true"
     max_lines = limit or DEFAULT_LINE_LIMIT
     plain = _Content() if programmatic else None
     plain_lines = 0
@@ -330,8 +334,8 @@ def _render_matches(
         if len(text) > _MATCH_LINE_CHARACTERS:
             continuation = f"{number}:{character + _MATCH_LINE_CHARACTERS}"
             text = (
-                f"{text[:_MATCH_LINE_CHARACTERS]} [line continues; read "
-                f'offset="{continuation}"{end_hint} for the rest]'
+                f"{text[:_MATCH_LINE_CHARACTERS]} [line continues; repeat read with the same "
+                f'pattern, offset="{continuation}"{end_hint}]'
             )
         invalid_at = text.find(_INVALID_UTF8)
         text = text.replace(_INVALID_UTF8, "\ufffd")
@@ -435,7 +439,7 @@ def _render_matches(
         if isinstance(resume_at, int):
             output += (
                 f"[Output stopped before line {resume_at}. "
-                f"Use offset={resume_at}{end_hint} to continue.]"
+                f"Repeat read with the same pattern, offset={resume_at}{end_hint}.]"
             )
         if len(output.encode("utf-8")) <= MAX_FILE_BYTES or not shown:
             return ReadPage(output, resume_at, search_incomplete=bool(incomplete))
