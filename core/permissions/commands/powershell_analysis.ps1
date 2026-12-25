@@ -99,6 +99,7 @@ function ConvertTo-Word($Ast) {
             # certain and the word stays dynamic.
             $word.quoted = ([string]$Ast.StringConstantType -ne 'BareWord')
             $rest = $Ast.Value
+            $loops = New-List
             foreach ($nested in $Ast.NestedExpressions) {
                 $text = $nested.Extent.Text
                 $at = $rest.IndexOf($text, [System.StringComparison]::Ordinal)
@@ -106,8 +107,17 @@ function ConvertTo-Word($Ast) {
                 $before = $rest.Substring(0, $at)
                 if ($before.Contains('$')) { $word.parts = (New-List); $word.parts.Add(@{ k = 'd'; v = $Ast.Extent.Text }); return $word }
                 Add-Text $word.parts $before
-                if ($nested -is [System.Management.Automation.Language.VariableExpressionAst]) {
-                    $word.parts.Add(@{ k = 'v'; v = (Get-ReferenceName $nested) })
+                $reference = $nested
+                if ($nested -is [System.Management.Automation.Language.SubExpressionAst]) {
+                    $reference = Get-OnlyOutputExpression $nested.SubExpression
+                    if ($reference.Splatted) { $reference = $null }
+                }
+                $loop = Get-LoopTarget $reference
+                if ($loop) { $loops.Add($loop) }
+                # Only a proven literal loop name makes $($name) equivalent to $name.
+                if ($nested -is [System.Management.Automation.Language.VariableExpressionAst] -or
+                    $loop.kind -eq 'paths') {
+                    $word.parts.Add(@{ k = 'v'; v = (Get-ReferenceName $reference) })
                 } else {
                     $word.parts.Add(@{ k = 'd'; v = $text })
                 }
@@ -115,7 +125,7 @@ function ConvertTo-Word($Ast) {
             }
             if ($rest.Contains('$')) { $word.parts = (New-List); $word.parts.Add(@{ k = 'd'; v = $Ast.Extent.Text }); return $word }
             Add-Text $word.parts $rest
-            $word.target = Get-InterpolatedLoopTarget $Ast $word
+            $word.target = Get-InterpolatedLoopTarget $loops $word
         }
         'ConstantExpressionAst' { Add-Text $word.parts $Ast.Extent.Text }
         'VariableExpressionAst' {
@@ -176,13 +186,10 @@ function ConvertTo-Word($Ast) {
     return $word
 }
 
-function Get-InterpolatedLoopTarget($String, $Word) {
+function Get-InterpolatedLoopTarget($Loops, $Word) {
     # "src/$name.py" in a loop over literal strings names one path per element.
-    $loops = @($String.NestedExpressions | Where-Object {
-        $_ -is [System.Management.Automation.Language.VariableExpressionAst]
-    } | ForEach-Object { Get-LoopTarget $_ } | Where-Object { $_ })
-    if ($loops.Count -ne 1 -or $loops[0].kind -ne 'paths') { return $null }
-    $loop = $loops[0]
+    if ($Loops.Count -ne 1 -or $Loops[0].kind -ne 'paths') { return $null }
+    $loop = $Loops[0]
     $paths = New-List
     foreach ($argument in $loop.arguments) {
         $elements = if ($null -ne $argument.items) { $argument.items } else { @($argument) }
@@ -249,6 +256,13 @@ function Get-SoleExpression($Pipeline) {
         }
     }
     return $null
+}
+
+function Get-OnlyOutputExpression($Block) {
+    # @() and $() collect a statement block's output, not just its last value.
+    if ($Block.Traps.Count -or $Block.Statements.Count -ne 1 -or
+        $Block.Statements[0].Background) { return $null }
+    return Get-SoleExpression $Block.Statements[0]
 }
 
 function Test-ValueScope($Node) {
@@ -427,12 +441,7 @@ function Get-AssignedLiteralList($Right) {
         $Right.Redirections.Count) { return $null }
     $value = $Right.Expression
     if ($value -is [System.Management.Automation.Language.ArrayExpressionAst]) {
-        # @() collects the output of a statement block. Only unwrap a single
-        # foreground expression so its literal elements are the whole output.
-        $block = $value.SubExpression
-        if ($block.Traps.Count -or $block.Statements.Count -ne 1 -or
-            $block.Statements[0].Background) { return $null }
-        $value = Get-SoleExpression $block.Statements[0]
+        $value = Get-OnlyOutputExpression $value.SubExpression
         # @('one') is a list too, but its inner expression has no comma.
         if ($value -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return $value }
     }

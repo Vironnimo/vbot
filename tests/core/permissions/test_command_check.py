@@ -756,7 +756,7 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                 ),
                 (
                     "foreach ($f in 'a','b') { Get-Content \"src/$f\" }; "
-                    "$names='a','b'; foreach ($n in $names) { Get-Content \"src/$n.txt\" }",
+                    "$names='a','b'; foreach ($n in $names) { Get-Content \"src/$($n).txt\" }",
                     None,
                     "interpolated-loop-names-inside",
                 ),
@@ -764,6 +764,16 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$f\" }",
                     "deny_rule",
                     "interpolated-loop-checks-every-name",
+                ),
+                (
+                    "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$($f)\" }",
+                    "deny_rule",
+                    "interpolated-subexpression-checks-every-name",
+                ),
+                (
+                    "foreach ($f in 'a','b') { Get-Content \"src/$($f; $other)\" }",
+                    "unanalyzable",
+                    "interpolated-subexpression-with-other-output",
                 ),
                 (
                     "foreach ($f in 'a','../../outside') { Set-Content \"src/$f\" x }",
