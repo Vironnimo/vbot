@@ -10,7 +10,7 @@ Refresh (`discovery.py` + `models_dev.py`) fetches provider `/models`, the publi
 
 OpenCode's public lists can degrade to identity fields during an upstream catalog outage. Refresh preserves a previously discovered native route and its capabilities for IDs still listed. A fresh detailed row regains precedence, including explicit narrower modalities and reasoning ladders. The gateway's published sampling flags stay in its metadata. `supported_parameters` reflects what vBot can send over the resolved wire.
 
-For an identity-only listing, refresh retains the known display name when the normalizer falls back to the wire id. It preserves existing task routes and options before applying wire restrictions. A previously identified embedding Model stays available for embeddings even when a compatible listing updates its limits without capability details. Repeated sparse chat listings take updated capability flags and modalities from the exact models.dev entry, including a correction back to text-only input.
+For an identity-only listing, refresh retains the known display name when the normalizer falls back to the wire id. It preserves existing task routes and options before applying wire restrictions. A previously identified embedding Model stays available for embeddings even when a compatible listing updates its limits without capability details. Repeated sparse chat listings take updated capability flags and modalities from the exact models.dev entry, including a correction back to text-only input. An OpenAI-compatible endpoint's explicit input or output list takes precedence over the public list for that direction.
 
 OpenCode chat Models retain their published input MIME types in Provider metadata. The Model DB advertises the input modalities at least one admitted Connection can transport and derives chat tasks from those inputs. On a selected Connection the wire profile narrows the inputs to its codec's supported types, which also govern Attachment conversion and delivery.
 
@@ -54,7 +54,7 @@ Connection-aware refresh preserves each surviving Connection's effective window 
 
 `ModelRegistry.reload` and `reload_async` share one generation guard: once a newer reload begins, an older in-flight assembly cannot publish its catalog or cache entry. Readers retain the last published state until the newest reload succeeds. Both return whether the swap changed the assembled catalog (`False` for an identical or superseded reload); the local catalog sweep signals Model changes only on `True` (`providers/catalog-discovery.md`).
 
-Invalidation also supersedes bundled loads still assembling that root. Reloading a cached registry with Custom Providers or with different roots detaches it from its old cache key. Subsequent bundled loads see only the catalogs for their requested roots.
+Publishing either root invalidates cached registry loads that use it, including loads still assembling that root. Existing holders need the in-place reload. Reloading a cached registry with Custom Providers or with different roots detaches it from its old cache key. Subsequent bundled loads see only the catalogs for their requested roots.
 
 `model.list` and `model.get` share the Settings mutation lock while selecting Models, resolving credential snapshots on workers and projecting their live wire facts. A concurrent Provider deletion or credential edit cannot replace the registries midway through a response. The local catalog refresh wait occurs before acquiring that lock.
 

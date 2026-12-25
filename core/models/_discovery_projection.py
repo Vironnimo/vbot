@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from core.models._model_record import _is_string_list, _validate_model_types
+from core.models._model_record import _is_string_list, _record_modalities, _validate_model_types
 from core.models.assembly import REASONING_CONTROL_FIELDS
 from core.models.database import read_provider_catalog
 from core.models.models import (
@@ -131,7 +131,7 @@ def _project_provider_models(
                 ),
             )
         elif facts is not None:
-            _enrich_provider_model(data, provider_config.id, facts)
+            _enrich_provider_model(data, provider_config.id, facts, reported_fields=reported or ())
         if reported is not None:
             _settle_sparse_capabilities(data["capabilities"], defaults, previous, facts, reported)
         projected[wire_id] = data
@@ -340,7 +340,8 @@ def _admitted_models(
                 profile.effective_parameters(capabilities.get("supported_parameters", ()))
             )
             if opencode and "chat" in capabilities.get("task_types", ()):
-                advertised = capabilities["input_modalities"]
+                # A retained sparse catalog can rely on Load's modality defaults.
+                advertised, outputs = _record_modalities(capabilities)
                 available = set(profile.effective_input_modalities(advertised))
                 for peer in peers:
                     other = peer.profile(model_id)
@@ -348,12 +349,7 @@ def _admitted_models(
                         available.update(other.effective_input_modalities(advertised))
                 inputs = [kind for kind in advertised if kind in available]
                 capabilities["task_types"] = list(
-                    narrow_chat_input_tasks(
-                        capabilities["task_types"],
-                        advertised,
-                        inputs,
-                        capabilities["output_modalities"],
-                    )
+                    narrow_chat_input_tasks(capabilities["task_types"], advertised, inputs, outputs)
                 )
                 capabilities["vision"] = "image" in inputs
                 capabilities["input_modalities"] = inputs
@@ -391,6 +387,8 @@ def _enrich_provider_model(
     data: dict[str, Any],
     provider_id: str,
     facts: ModelsDevModel,
+    *,
+    reported_fields: Collection[str] = (),
 ) -> None:
     """Stamp the auto canonical pointer + deviating ladder + wire metadata.
 
@@ -444,10 +442,8 @@ def _enrich_provider_model(
         if family is not None:
             data["family"] = family
 
-    # Widen the modalities from the provider's models.dev section, but only as a
-    # strict SUPERSET of what the endpoint reported (add, never drop) — a bare
-    # gateway endpoint defaults to text-only while models.dev knows the real
-    # image/video inputs; ``vision`` is kept consistent with the input list.
+    # Only widen inferred modalities. An explicit list from the endpoint
+    # outranks a broader public listing in the same direction.
     modalities = facts.modalities
     capabilities = data.get("capabilities")
     if modalities is not None and isinstance(capabilities, dict):
@@ -455,6 +451,7 @@ def _enrich_provider_model(
         reported = _reported_modalities(data, provider_id)
         if (
             "input_modalities" not in reported
+            and "input_modalities" not in reported_fields
             and md_input
             and set(capabilities.get("input_modalities") or []) < set(md_input)
         ):
@@ -462,6 +459,7 @@ def _enrich_provider_model(
             capabilities["vision"] = "image" in md_input
         if (
             "output_modalities" not in reported
+            and "output_modalities" not in reported_fields
             and md_output
             and set(capabilities.get("output_modalities") or []) < set(md_output)
         ):
