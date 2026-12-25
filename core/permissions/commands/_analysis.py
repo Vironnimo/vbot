@@ -87,6 +87,7 @@ from core.permissions.commands.commands import (
 )
 
 _URL = re.compile(r"https?://[^\s'\"<>`]+", re.IGNORECASE)
+_ESCAPED_WHITESPACE = re.compile(r"\\[nrt]")
 _DRIVE_FUNCTION = re.compile(r"^([A-Za-z]):$")
 # cmd ends a built-in command's name at the first of these (``cd..``, ``cd\``, ``echo.``).
 _CMD_NAME_END = re.compile(r"[.\\/:=;,+(]")
@@ -1430,8 +1431,23 @@ class Analysis:
             self.access(context, raw, "read", target, glob=True, tier="b", mention=mentions)
 
     def collect_urls(self, value: Value) -> None:
-        for match in _URL.finditer(value.text if value.text is not None else value.source):
-            self._urls.setdefault(match.group(0).rstrip(".,;)"), None)
+        text = value.text if value.text is not None else value.source
+        for match in _URL.finditer(text):
+            token = match.group(0)
+            # Embedded source text can separate URLs with literal \n etc. Never
+            # shorten a URL operand or discard a possible host after userinfo.
+            if (
+                value.static
+                and match.start() > 0
+                and text[match.start() - 1] in " \t\r\n'\""
+                and "\\" in token
+                and "@" not in token
+                and not token.partition("://")[2].startswith("\\")
+            ):
+                for embedded in _URL.finditer(_ESCAPED_WHITESPACE.sub(" ", token)):
+                    self._urls.setdefault(embedded.group(0).rstrip(".,;)"), None)
+            else:
+                self._urls.setdefault(token.rstrip(".,;)"), None)
 
     # Output -----------------------------------------------------------------
 
