@@ -930,7 +930,12 @@ async def test_calls_refused_before_the_start_run_nothing(
     for argv in wrappers:
         missing_script = await shell.call({"command": argv})
         assert missing_script["error"]["code"] == "invalid_arguments"
-    for env in ({"UNKNOWN_FOR_SHELL_TEST": "$UNKNOWN_FOR_SHELL_TEST"}, {"PATH": "$PATH:extra"}):
+    for env in (
+        {"UNKNOWN_FOR_SHELL_TEST": "$UNKNOWN_FOR_SHELL_TEST"},
+        {"PATH": "$PATH:extra"},
+        {"SIGNING_KEYS": "123456"},
+        {"API_TOKENS": 654321},
+    ):
         invalid_env = await shell.call({"command": "ls", "env": env})
         assert invalid_env["error"]["code"] == "invalid_arguments"
     granted_name = "login_handle" if sys.platform == "win32" else "LOGIN_HANDLE"
@@ -972,6 +977,8 @@ async def test_calls_refused_before_the_start_run_nothing(
     conflict = await shell.call({"command": "ls", "timeout": 5, "timeout_ms": 5})
     assert conflict["error"]["code"] == "invalid_arguments"
     conflict = await shell.call({"command": "ls", "timeout": 20, "timeout_seconds": 20000})
+    assert conflict["error"]["code"] == "invalid_arguments"
+    conflict = await shell.call({"command": "ls", "timeout": "10000s", "timeout_seconds": 10})
     assert conflict["error"]["code"] == "invalid_arguments"
     for arguments in (
         {"commands": ["python", "-c", "print(1)"]},

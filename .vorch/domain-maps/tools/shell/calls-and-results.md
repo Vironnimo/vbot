@@ -16,7 +16,7 @@ Read when changing what the shell Tool accepts, how it launches or refuses a cal
 
 ## Wait
 
-A text with a unit (`"120s"`, `"2 min"`, `"500ms"`) is that duration. `timeout` over 600 is read as 600 and `0` as omitted, both with a note. A lone `timeout` of at least 10,000 that is a whole thousand is read as milliseconds, with a note. `timeout_seconds` and `timeout_ms` always use their named unit; several fields must describe one duration, and a negative one fails. With `run_in_background` or `detached` a valid timeout has no effect and no note. The schema states no maximum, because some Provider adapters reject extra keywords.
+A text with a unit (`"120s"`, `"2 min"`, `"500ms"`) is that duration. `timeout` over 600 is read as 600 and `0` as omitted, both with a note. Only a lone, unitless `timeout` of at least 10,000 that is a whole thousand is read as milliseconds, with a note. `timeout_seconds` and `timeout_ms` always use their named unit; several fields must describe one duration, and a negative one fails. With `run_in_background` or `detached` a valid timeout has no effect and no note. The schema states no maximum, because some Provider adapters reject extra keywords.
 
 ## Workdir
 
@@ -27,7 +27,7 @@ A text with a unit (`"120s"`, `"2 min"`, `"500ms"`) is that duration. `timeout` 
 ## Environment arguments
 
 - `null` and empty values of the optional fields count as omitted, and so does an `env_keys` list of nothing but placeholders (`["none"]`). A placeholder beside a real name stays and is refused.
-- `env` (unadvertised) sets plain values. Literals are refused for granted names (case-insensitive on Windows) and for names with a credential segment such as `KEY`, which includes `SSH_KEY_PATH`; such a path can be set inside the command. A name whose only credential segment is `TOKENS` or `KEYS` may hold a plain whole number (`MAX_TOKENS`), unless it is granted.
+- `env` (unadvertised) sets plain values. Literals are refused for granted names (case-insensitive on Windows) and for names with a credential segment such as `KEY`, which includes `SSH_KEY_PATH`; such a path can be set inside the command. Only an ungranted count name (`MAX_TOKENS`, not `API_TOKENS`) can hold 1-9 digits: it needs a `MAX`, `MIN`, `COUNT`, `LIMIT` or `NUM` segment and no credential segments other than `TOKENS` or `KEYS`.
 - Credentials come only through granted `env_keys` names, resolved server-side. An ungranted name the command inherits passes with a note; an unknown one fails naming the granted keys, and so does, in a restricted Session, a credential that the confined environment withholds.
 - An exact self-reference in `env` requests the granted credential or keeps the inherited variable with a note; an absent one fails before launch. A `PATH` that embeds itself fails with directions to extend it in the command. Two sources for one name fail, including case variants on Windows.
 - Agent Secrets reach a command only through its environment: `env_keys` takes Secret names and field variables (a whole Secret skips source-confirmed absent optional fields, an explicit field never does), and an `env` value may be exactly one reference. A reference in `command` or inside other `env` text refuses the call (`secrets/agent-secrets.md` -> References and sinks).
