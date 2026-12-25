@@ -191,12 +191,10 @@ class RequestContextUsage:
     ) -> RequestContextUsage:
         """Continue the Session's newest measured anchor unless Compaction followed it."""
         accounting = cls(calibration)
-        history = list(messages)
-        index = _latest_usage_assistant_index(history)
-        checkpoint_index = _latest_context_checkpoint_index(history)
-        if index is None or (checkpoint_index is not None and checkpoint_index > index):
+        index = _latest_context_anchor_index(messages)
+        if index is None or messages[index].role != "assistant":
             return accounting
-        record = (history[index].usage or {}).get(CONTEXT_ESTIMATION_FIELD)
+        record = (messages[index].usage or {}).get(CONTEXT_ESTIMATION_FIELD)
         if isinstance(record, Mapping):
             accounting._anchor = _Anchor.from_dict(record.get("anchor"))
         return accounting
@@ -711,36 +709,33 @@ def latest_session_context_usage(messages: list[ChatMessage]) -> JsonObject | No
     anchor recorded (``context_estimation``), like every other estimate.
     """
 
-    assistant_index = _latest_usage_assistant_index(messages)
-    checkpoint_index = _latest_context_checkpoint_index(messages)
-    if assistant_index is None and checkpoint_index is None:
+    index = _latest_context_anchor_index(messages)
+    if index is None:
         return None
 
-    if checkpoint_index is not None and (
-        assistant_index is None or checkpoint_index > assistant_index
-    ):
-        checkpoint_usage = messages[checkpoint_index].usage or {}
-        context_after = _optional_non_negative_int(checkpoint_usage.get("context_tokens_after"))
+    anchor = messages[index]
+    usage = anchor.usage or {}
+    if anchor.role == "compaction_checkpoint":
+        context_after = _optional_non_negative_int(usage.get("context_tokens_after"))
         if context_after is None:
             return None
-        delta_messages = _provider_visible_delta(messages[checkpoint_index + 1 :])
-        delta_tokens = _corrected_estimate(delta_messages, messages[checkpoint_index])
+        delta_messages = _provider_visible_delta(messages[index + 1 :])
+        delta_tokens = _corrected_estimate(delta_messages, anchor)
         return with_context_window(
             {"tokens": context_after + delta_tokens, "estimated": True},
             latest_context_window(messages),
         )
 
-    assert assistant_index is not None
-    saved_projection = (messages[assistant_index].usage or {}).get("context_usage")
+    saved_projection = usage.get("context_usage")
     if (
         not isinstance(saved_projection, dict)
         or _optional_non_negative_int(saved_projection.get("tokens")) is None
     ):
         return None
     saved = dict(saved_projection)
-    delta_messages = _provider_visible_delta(messages[assistant_index + 1 :])
+    delta_messages = _provider_visible_delta(messages[index + 1 :])
     if delta_messages:
-        delta_tokens = _corrected_estimate(delta_messages, messages[assistant_index])
+        delta_tokens = _corrected_estimate(delta_messages, anchor)
         saved["tokens"] += delta_tokens
         saved["estimated"] = True
         saved["estimated_delta_tokens"] = saved.get("estimated_delta_tokens", 0) + delta_tokens
@@ -860,20 +855,16 @@ def _optional_non_negative_int(value: Any) -> int | None:
     return value
 
 
-def _latest_usage_assistant_index(messages: list[ChatMessage]) -> int | None:
+def _latest_context_anchor_index(messages: Sequence[ChatMessage]) -> int | None:
+    """Stop at the newest Assistant with Usage or checkpoint with a valid after-count."""
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
-        if message.role == "assistant" and isinstance(message.usage, dict):
-            return index
-    return None
-
-
-def _latest_context_checkpoint_index(messages: list[ChatMessage]) -> int | None:
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if message.role != "compaction_checkpoint" or not isinstance(message.usage, dict):
+        if not isinstance(message.usage, dict):
             continue
-        if _optional_non_negative_int(message.usage.get("context_tokens_after")) is not None:
+        if message.role == "assistant" or (
+            message.role == "compaction_checkpoint"
+            and _optional_non_negative_int(message.usage.get("context_tokens_after")) is not None
+        ):
             return index
     return None
 
