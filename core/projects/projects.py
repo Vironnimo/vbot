@@ -589,6 +589,7 @@ def build_project(
     overrides: dict[str, dict[str, Any]] | None = None,
     created_at: str | None = None,
     updated_at: str | None = None,
+    _stored_cwd: bool = False,
 ) -> Project:
     """Validate fields and construct a :class:`Project` with normalized cwd.
 
@@ -599,7 +600,13 @@ def build_project(
     """
     validated_id = _validate_project_id(project_id)
     validated_display_name = _normalize_project_display_name(validated_id, display_name)
-    validated_cwd = ssh_directory.path if ssh_directory is not None else str(_normalize_cwd(cwd))
+    if ssh_directory is not None:
+        validated_cwd = ssh_directory.path
+    elif _stored_cwd:
+        # Re-resolving an unchanged path can persist a temporary link target.
+        validated_cwd = os.fspath(cwd)
+    else:
+        validated_cwd = str(_normalize_cwd(cwd))
     validated_default_agent = _validate_optional_string("default_agent", default_agent)
     validated_default_model = _validate_optional_string("default_model", default_model)
     validated_default_temperature = _validate_default_temperature(default_temperature)

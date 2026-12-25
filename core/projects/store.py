@@ -737,6 +737,7 @@ class ProjectStore:
                 project.project_id,
                 changes.get("display_name", project.display_name),
                 changes.get("cwd", project.cwd),
+                _stored_cwd="cwd" not in changes and "ssh_directory" not in changes,
                 ssh_directory=changes.get(
                     "ssh_directory", None if "cwd" in changes else project.ssh_directory
                 ),
@@ -898,12 +899,13 @@ class ProjectStore:
         """Validate the current Project and its edited overrides together.
 
         Carries every other field unchanged through ``build_project`` (the single
-        validation path), including cwd normalization as in :meth:`update`.
+        validation path), keeping the stored repository location verbatim.
         """
         rebuilt = build_project(
             project.project_id,
             project.display_name,
             project.cwd,
+            _stored_cwd=True,
             ssh_directory=project.ssh_directory,
             source_cache=self.ssh_sources,
             default_agent=project.default_agent,
