@@ -377,17 +377,17 @@ class SetupScreen(ModalScreen[bool]):
                 model = filtered
             self.raw_models.append(model)
 
-        # Only an explicit selection or connection outranks the saved Model.
+        # Only a different Provider outranks the saved Model and its pin.
         self.active_provider_id = self.preferred_provider_id
         auto_pick = True
-        if self.saved_model and not self.active_provider_id:
-            prefix = self.saved_model.partition("/")[0]
-            if any(pid == prefix for pid, _ in self.usable_providers) and any(
+        saved_provider = (self.saved_model or "").partition("/")[0]
+        if self.saved_model and self.active_provider_id in ("", saved_provider):
+            if any(pid == saved_provider for pid, _ in self.usable_providers) and any(
                 value == self.saved_model
                 for _, value in model_choices(self.raw_models, current=self.saved_model)
             ):
-                self.active_provider_id = prefix
-            elif prefix in routes and "::" in self.saved_model:
+                self.active_provider_id = saved_provider
+            elif saved_provider in routes and "::" in self.saved_model:
                 # A pending login must not silently replace a saved pin on Continue.
                 self.selected_model = None
                 auto_pick = False

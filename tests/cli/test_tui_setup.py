@@ -287,18 +287,21 @@ async def test_setup_masks_key_and_finishes_after_assigning_first_agent_model(
         ("provider", "second/two::local", "local", "second/two::local", "setup-finish"),
         ("provider", "test/one", "offline", "test/one", "setup-finish"),
         ("provider", "test/one", "pending", "test/one", "setup-finish"),
+        ("provider", "second/two::expired:default", "expired", None, "setup-next"),
+        ("provider", "second/two::expired:default", "test", "test/one", "setup-next"),
     ],
 )
 async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
     step: str,
     saved: str,
     selection: str | None,
-    expected: str,
+    expected: str | None,
     action: str,
 ) -> None:
     server = SetupServer(step)
     server.connected = True
     server.model = saved
+    expired = {"id": "second:expired", "type": "external", "usable": True}
     server.extra_providers = [
         {
             "id": "second",
@@ -312,10 +315,15 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
                     "usable": True,
                     "external_auth": {"connected": False},
                 },
+                {**expired, "external_auth": {"connected": True}},
             ],
         }
     ]
-    server.models = [{"id": "test/one"}, {"id": "second/two", "wire_profiles": {"local": {}}}]
+    server.listed_connections = [{**expired, "external_auth": {"connected": False}}]
+    server.models = [
+        {"id": "test/one"},
+        {"id": "second/two", "wire_profiles": {"local": {}, "expired": {}}},
+    ]
     app = SetupApp(server)
     async with app.run_test(size=(110, 40)) as pilot:
         await pilot.pause()
@@ -327,20 +335,27 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
                 await pilot.press("enter")
                 if selection != "test":
                     methods = app.screen.query_one("#setup-methods", OptionList)
-                    methods.highlighted = ["offline", "local", "pending"].index(selection)
+                    methods.highlighted = ["offline", "local", "pending", "expired"].index(
+                        selection
+                    )
                     await pilot.press("enter")
             await pilot.click("#setup-next")
             await pilot.pause()
         assert isinstance(app.screen, SetupScreen)
         assert (
             app.screen.query_one("#setup-provider-select", Select).value
-            == expected.partition("/")[0]
+            == (expected or saved).partition("/")[0]
         )
         assert app.screen.selected_model == expected
-        await pilot.click(f"#{action}")
+        if expected is None:
+            assert app.screen.query_one("#setup-finish", Button).disabled
+            assert app.screen.query_one("#setup-choices", OptionList).option_count == 1
+        app.screen.query_one(f"#{action}", Button).press()
         await pilot.pause()
+        if action == "setup-next":
+            assert server.state["step"] == "components"
     assert [params["model"] for method, params in server.calls if method == "agent.update"] == (
-        [expected] if expected != saved else []
+        [expected] if expected and expected != saved else []
     )
 
 
