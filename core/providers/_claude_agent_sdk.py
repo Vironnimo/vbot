@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from core.providers._claude_agent_wire import JsonObject, tool_result
+from core.providers._claude_agent_transcript import JsonObject, tool_result
 from core.providers._native_agent_wire import native_tool_names
 from core.providers.errors import ProviderAuthError, ProviderError
 from core.utils.workers import BoundedWorkerPool
