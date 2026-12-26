@@ -162,7 +162,7 @@ DATABASE_NAME = "swarm"
 # - ``wiki_revision_page``: one page's revision history, the latest revision of
 #   each page for the page list
 #   (``_store_wiki.wiki``), and each page's first revision, which orders the
-#   page numbers (``_store_wiki._page_numbers``).
+#   page numbers (``_store_wiki_reads._page_numbers``).
 # - ``recipients_pending_participant``: a participant's undelivered Posts
 #   (``_store_records._pending_rows`` and ``_pending_count``, and
 #   ``_store_delivery._prepare_automatic_delivery``, which names it with
