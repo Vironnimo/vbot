@@ -131,6 +131,22 @@ def _append_event() -> dict[str, Any]:
     }
 
 
+def test_log_websocket_rejects_unknown_or_invalid_files_with_a_valid_close_frame(
+    tmp_path: Path,
+) -> None:
+    app, _ = _log_app(tmp_path)
+    name = "a" * 130 + ".log"
+    with TestClient(app) as client:
+        for file in (name, f"invalid/{name}"):
+            with (
+                client.websocket_connect(f"/ws/logs?file={file}") as websocket,
+                pytest.raises(WebSocketDisconnect) as closed,
+            ):
+                websocket.receive_json()
+            assert closed.value.code == 1008
+            assert len(closed.value.reason.encode("utf-8")) <= 123
+
+
 @pytest.mark.parametrize("failure", ["watcher-stops", "start-read-fails"])
 def test_log_websocket_closes_for_a_reconnect_when_the_stream_cannot_continue(
     tmp_path: Path,

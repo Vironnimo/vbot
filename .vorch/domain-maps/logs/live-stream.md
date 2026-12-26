@@ -10,7 +10,7 @@ Windows watcher events may duplicate or coalesce changes; derive append/reset ev
 
 Timeouts and batches reporting only other files compare the selected file's identity, size and modification time. A replacement that preserves both stamps still resets the tail, and a busy sibling cannot postpone recovery from a missed change or failed read.
 
-A file removed between directory enumeration and its status read is skipped individually. The catalog still includes its surviving siblings.
+A file removed between directory enumeration and its status read is skipped individually. The catalog still includes its surviving siblings and other sources when one source ceases to be a directory. Replacing a watched log with a directory counts as removal until a regular file returns.
 
 ## Tail advance and subscriber queues
 

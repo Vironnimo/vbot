@@ -184,7 +184,9 @@ async def test_catalog_keeps_surviving_siblings_when_one_listed_file_disappears(
 
 
 @pytest.mark.asyncio
-async def test_list_files_returns_newest_first_with_default_selection(tmp_path: Path) -> None:
+async def test_list_files_returns_newest_first_with_default_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
     (logs_dir / "2026-05-09").write_text("", encoding="utf-8")
@@ -209,10 +211,18 @@ async def test_list_files_returns_newest_first_with_default_selection(tmp_path: 
     }
 
     application = tmp_path / "application-logs"
+    # A source that is no longer a directory cannot hide working sources.
+    application.touch()
+    unavailable = LogViewer(tmp_path, additional_directories={"application": application})
+    assert await unavailable.list_files() == await viewer.list_files()
+    application.unlink()
     application.mkdir()
     for name in ("2026-05-12", "2026-05-11", "2026-05-08", "server-startup.log"):
         (application / name).write_text("", encoding="utf-8")
-    combined = LogViewer(tmp_path, additional_directories={"application": application})
+    # Relative sources must keep pointing to the same logs after a directory change.
+    monkeypatch.chdir(tmp_path)
+    combined = LogViewer(".", additional_directories={"application": Path(application.name)})
+    monkeypatch.chdir(application)
     assert await combined.list_files() == {
         "files": [
             "application/2026-05-12",
@@ -789,6 +799,30 @@ async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     finally:
         await stream.aclose()
         await live.viewer.aclose()
+
+
+@pytest.mark.asyncio
+async def test_live_log_stops_showing_a_path_that_ceases_to_be_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = _LiveFile(tmp_path, monkeypatch, _text(_line(0, "Ready")))
+
+    def replace_with_directory() -> None:
+        live.path.unlink()
+        live.path.mkdir()
+        live.changed()
+
+    async with aclosing(await live.subscribe()) as stream:
+        removed = await live.next_after(stream, replace_with_directory)
+        assert removed["type"] == "catalog" and not removed["files"]
+        reset = await anext(stream)
+        assert reset["type"] == "reset" and not reset["entries"]
+
+        live.path.rmdir()
+        live.replace(_text(_line(1, "Restarted")))
+        restored = await anext(stream)
+        assert restored["type"] == "catalog" and restored["files"] == [live.path.name]
+        assert _messages(await anext(stream)) == ["Restarted"]
 
 
 @pytest.mark.asyncio
