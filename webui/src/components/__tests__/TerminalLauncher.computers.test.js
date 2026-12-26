@@ -35,10 +35,17 @@ async function chooseComputer(label) {
 beforeEach(() => {
   document.body.innerHTML = '<button id="anchor">Open</button>';
   listed = [
-    { id: 'server', name: 'Server', online: true, capabilities: ['terminal'] },
+    {
+      id: 'server',
+      name: 'Server',
+      platform: 'linux',
+      online: true,
+      capabilities: ['terminal'],
+    },
     {
       id: 'pc_laptop',
       name: 'Work laptop',
+      platform: 'win32',
       online: true,
       capabilities: ['terminal'],
     },
@@ -81,6 +88,12 @@ beforeEach(() => {
               workdir: 'C:\\work\\repo',
             },
             { id: 'local', command: 'bash', args: [], workdir: '/srv/project' },
+            {
+              id: 'literal',
+              command: 'bash',
+              args: [],
+              workdir: '/srv/project\\',
+            },
           ],
         },
       },
@@ -95,6 +108,34 @@ afterEach(async () => {
 });
 
 describe('Terminal launcher computer choice', () => {
+  it('distinguishes a literal POSIX backslash in history and keeps it on Enter', async () => {
+    await vi.waitFor(() => expect(catalog.loaded).toBe(true));
+    const folder = () =>
+      document.querySelector('.terminal-launcher__chip--folder');
+    expect(document.querySelectorAll('.terminal-launcher__setup')).toHaveLength(
+      2,
+    );
+    expect(history()).toContain('/srv/project\\');
+    folder().click();
+    flushSync();
+    const cwd = document.querySelector('.terminal-launcher__path input');
+    cwd.value = '/srv/project\\';
+    cwd.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    cwd.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    flushSync();
+    expect(folder().textContent.trim()).toBe('project\\');
+    expect(history()).toContain('/srv/project');
+    expect(history()).not.toContain('/srv/project\\');
+    startButton().click();
+    expect(start).toHaveBeenCalledWith(
+      { workdir: '/srv/project\\' },
+      { groupId: null },
+    );
+  });
+
   it('keeps recent commands and directories on their computer and sends the explicit remote target', async () => {
     await vi.waitFor(() => expect(catalog.loaded).toBe(true));
     expect(history()).toContain('bash');
@@ -122,7 +163,7 @@ describe('Terminal launcher computer choice', () => {
     );
     expect(cwd.value).toBe('C:\\work\\repo');
     expect(document.querySelector('.path-field')).toBeNull();
-    cwd.value = 'D:\\other';
+    cwd.value = 'D:\\other\\';
     cwd.dispatchEvent(new Event('input', { bubbles: true }));
     cwd.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),

@@ -22,7 +22,10 @@
   import { t } from '$lib/i18n.js';
   import { isImeComposing } from '$lib/keyboard.js';
   import { useNavigation } from '$lib/navigation.svelte.js';
-  import { trimTrailingSeparator } from '$lib/pathPicker.js';
+  import {
+    needsServerSeparator,
+    trimTrailingSeparator,
+  } from '$lib/pathPicker.js';
   import {
     formatTerminalCommandLine,
     parseTerminalCommandLine,
@@ -175,8 +178,17 @@
       : null;
   }
 
-  function samePath(left, right) {
-    return trimTrailingSeparator(left.trim()) === trimTrailingSeparator(right);
+  function workdirSeparator(path) {
+    // History is visible before the Computer list arrives. As in PathField,
+    // keep an ambiguous backslash until the target platform is known.
+    const platform = selectedComputer?.platform;
+    if (platform) return platform === 'win32' ? '\\' : '/';
+    return needsServerSeparator(path) ? '/' : '\\';
+  }
+
+  function trimWorkdir(path) {
+    const text = path.trim();
+    return trimTrailingSeparator(text, workdirSeparator(text));
   }
 
   // The recent setups the launcher offers for `typed`: each distinct one
@@ -185,19 +197,16 @@
   // setup names its folder only where it differs from the chosen one.
   function setupRows(history, typed, chosenFolder) {
     const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
-    const folder = chosenFolder.trim();
+    const folder = trimWorkdir(chosenFolder);
     const seen = {};
     const result = [];
     for (const entry of history) {
       const entryFolder = String(entry.workdir ?? '').trim();
-      const key = JSON.stringify([
-        entry.command,
-        entry.args,
-        trimTrailingSeparator(entryFolder),
-      ]);
+      const entryPath = trimWorkdir(entryFolder);
+      const key = JSON.stringify([entry.command, entry.args, entryPath]);
       if (seen[key]) continue;
       seen[key] = true;
-      const sameFolder = samePath(entryFolder, folder);
+      const sameFolder = entryPath === folder;
       const shellOptions = !entry.command && entry.args.length > 0;
       if (!entry.command && !shellOptions && sameFolder) continue;
       const label = launchHistoryLabel(entry);
@@ -219,6 +228,8 @@
   }
 
   function folderName(path) {
+    if (workdirSeparator(path) === '/')
+      return path.split('/').filter(Boolean).at(-1) ?? path;
     const parts = path.split(/[\\/]+/).filter(Boolean);
     if (parts.length === 0) return path;
     const last = parts.at(-1);
@@ -369,7 +380,7 @@
   }
 
   async function finishWorkdir({ keep }) {
-    workdir = keep ? trimTrailingSeparator(workdir.trim()) : workdirBeforeEdit;
+    workdir = keep ? trimWorkdir(workdir) : workdirBeforeEdit;
     editingWorkdir = false;
     await tick();
     (keep ? inputElement : workdirChip)?.focus();
