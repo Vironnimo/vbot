@@ -267,7 +267,7 @@ Provider decode measurements cross this same boundary as optional `reported_outp
 - Reasoning: `core/providers/reasoning.py`
 - Route adaptations after an attributable pre-output rejection: `_wire_compatibility.py`; local-load retries after an accelerator allocation failure: `_local_load.py`
 - Non-strict canonical-to-wire Tool-schema rendering: `core/providers/tool_schema.py` (`explicit_non_strict` and `omit_strict` profiles; the no-strict-mode rule is in `providers.md` -> Boundaries and invariants)
-- Request output/context policy: `core/providers/providers.py`, `core/utils/tokens.py`
+- Request output/context policy: `core/providers/_context_limits.py` via `providers.py`, `core/utils/tokens.py`
 - Compatible and concrete Adapter modules: `core/providers/*.py`
 - Task HTTP base: `core/providers/task_client.py`
 - Test layout: Provider suites under `tests/core/providers/` separate configuration/catalog, request construction, completed responses, streaming, and authentication/lifecycle behavior. Shared fixtures and captured wire payloads remain in the existing `*_test_support.py` and focused `*_helpers.py` modules. A test that follows a normalized response through Chat persistence into the next request uses Chat's `tests/core/chat/assistant_turn_test_support.py` instead of private `core.chat` names.

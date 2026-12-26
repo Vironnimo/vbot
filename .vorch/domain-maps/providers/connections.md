@@ -104,7 +104,7 @@ Local endpoint reachability is Runtime probe state, not credential state. `Runti
 
 ## Source and tests
 
-- Config and defaults: `core/providers/providers.py`
+- Registry and reload: `core/providers/providers.py`. Configuration records and validation: `_provider_config.py`
 - Accounts and credential resolution: `core/providers/accounts.py`, `core/providers/credentials.py`
 - OAuth: `core/providers/token_store.py`, `token_getter.py`, `auth_flow.py`; wire codecs/exchanges `_auth_wire.py`
 - `core/runtime/runtime.py` wires the services. `core/providers/runtime.py` owns the reachability cache.
