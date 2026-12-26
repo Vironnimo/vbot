@@ -609,9 +609,13 @@ export function visibleCronJobs(jobs, systemTimezone = 'UTC') {
 // repeat count counts as saved; otherwise it would stay unsaved after every
 // successful write.
 export function cronFormFingerprint(formValues) {
+  return JSON.stringify(cronFormSnapshot(formValues));
+}
+
+function cronFormSnapshot(formValues) {
   const values = formValues ?? {};
   const schedule = normalizeScheduleType(values.schedule_type);
-  return JSON.stringify({
+  return {
     agent_id: requiredText(values.agent_id),
     expected_incarnation: values.expected_incarnation ?? null,
     name: requiredText(values.name),
@@ -637,7 +641,7 @@ export function cronFormFingerprint(formValues) {
     delivery: cronDeliveryPayload(values),
     watch: cronWatchPayload(values),
     email: cronEmailPayload(values),
-  });
+  };
 }
 
 // A valid repeat count compares by its number; invalid input stays as typed,
@@ -842,7 +846,10 @@ export function cronSessionPayload(values, baseline = null) {
 function cronExecutionPayload(values, baseline = null) {
   const updating = Boolean(baseline);
   const payload = cronSessionPayload(values, baseline);
-  if (values.schedule_type === 'startup')
+  if (
+    values.schedule_type === 'startup' &&
+    values.startup_mode !== baseline?.startup_mode
+  )
     payload.startup_mode = values.startup_mode ?? 'once';
   // The job's own Permission Rules; null uses the Agent's.
   const rules = values.permission_rules ?? null;
@@ -918,42 +925,48 @@ export function buildCreateCronPayload(formValues) {
 }
 
 export function buildUpdateCronPayload(formValues, baseline = {}) {
-  const scheduleType = normalizeScheduleType(formValues?.schedule_type);
-
+  const draft = cronFormSnapshot(formValues);
   const payload = {
-    id: requiredText(formValues?.id),
-    name: requiredText(formValues?.name),
-    ...(scheduleType === 'task'
-      ? {}
-      : { prompt: requiredText(formValues?.prompt) }),
-    schedule_type: scheduleType,
-    notification_policy: formValues.notification_policy ?? 'all',
-    watch: cronWatchPayload(formValues),
+    id: formValues.id,
     ...cronExecutionPayload(formValues, baseline),
   };
 
-  // Sending delivery explicitly is a new binding choice, including for a
-  // legacy job whose old platform is unknown. Unrelated edits leave it alone.
-  const delivery = cronDeliveryPayload(formValues);
-  if (JSON.stringify(delivery) !== JSON.stringify(baseline.delivery)) {
-    payload.delivery = delivery;
+  // A list read may still be in flight when the user saves. An unrelated
+  // edit must leave newer server values (including the trigger) untouched.
+  for (const key of ['name', 'prompt', 'notification_policy', 'delivery']) {
+    if (key === 'prompt' && draft.schedule_type === 'task') continue;
+    if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key]))
+      payload[key] = draft[key];
   }
 
-  if (scheduleType === CRON_SCHEDULE_TYPE_CRON) {
-    payload.cron_expression = requiredText(formValues?.cron_expression);
-  } else if (scheduleType === CRON_SCHEDULE_TYPE_INTERVAL) {
-    payload.interval_seconds = cronIntervalSeconds(formValues);
-  } else if (scheduleType === CRON_SCHEDULE_TYPE_EVENT) {
-    payload.event_id = requiredText(formValues?.event_id);
-    payload.event_time = eventTimeText(formValues);
-    // The event's occurrences drive the repetition; a job has no repeat limit.
-    return payload;
-  } else if (scheduleType === CRON_SCHEDULE_TYPE_ONCE) {
-    payload.run_at = resolveOnceRunAtValue(formValues);
-  } else if (scheduleType === CRON_SCHEDULE_TYPE_EMAIL) {
-    payload.email = cronEmailPayload(formValues);
+  const kindChanged = draft.schedule_type !== baseline.schedule_type;
+  if (kindChanged) payload.schedule_type = draft.schedule_type;
+  const timingFields = {
+    cron: ['cron_expression'],
+    interval: ['interval_seconds'],
+    event: ['event_id', 'event_time'],
+    once: ['run_at'],
+  };
+  for (const key of timingFields[draft.schedule_type] ?? []) {
+    if (kindChanged || draft[key] !== baseline[key])
+      payload[key] =
+        key === 'run_at' ? resolveOnceRunAtValue(formValues) : draft[key];
   }
-  if (cronRepeatChanged(formValues, baseline))
+  // These triggers are whole-object replacements. Protect settings the
+  // user left unchanged inside them with the server's edit precondition.
+  for (const key of ['watch', 'email']) {
+    if (key === 'email' && !draft.email && !baseline.email) continue;
+    if (JSON.stringify(draft[key]) === JSON.stringify(baseline[key])) continue;
+    payload[key] = draft[key];
+    if (Object.hasOwn(baseline, key)) {
+      payload.trigger_base ??= {};
+      payload.trigger_base[key] = baseline[key];
+    }
+  }
+  if (
+    draft.schedule_type !== CRON_SCHEDULE_TYPE_EVENT &&
+    cronRepeatChanged(formValues, baseline)
+  )
     payload.repeat = optionalPositiveInteger(formValues.repeat);
 
   return payload;

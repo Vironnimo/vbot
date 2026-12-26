@@ -243,8 +243,10 @@ describe('cron form payloads and history projection', () => {
     form.watch_kind = 'command';
     form.watch_target = ' git log -1 --oneline ';
     expect(cronFormFingerprint(form)).not.toBe(saved);
-    expect(buildUpdateCronPayload(form).watch).toEqual({
-      command: 'git log -1 --oneline',
+    expect(buildUpdateCronPayload(form, JSON.parse(saved))).toEqual({
+      id: job.id,
+      watch: { command: 'git log -1 --oneline' },
+      trigger_base: { watch: job.watch },
     });
     // A watch that starts a Run at every due time says so.
     form.watch_always = true;
@@ -297,8 +299,12 @@ describe('cron form payloads and history projection', () => {
     const saved = JSON.parse(cronFormFingerprint(form));
     form.repeat = '02';
     const unchanged = buildUpdateCronPayload(form, saved);
-    expect(unchanged.interval_seconds).toBe(10800);
-    expect(unchanged).not.toHaveProperty('repeat');
+    expect(unchanged).toEqual({ id: job.id });
+    form.interval_value = '4';
+    expect(buildUpdateCronPayload(form, saved)).toEqual({
+      id: job.id,
+      interval_seconds: 14400,
+    });
     form.repeat = '4';
     expect(buildUpdateCronPayload(form, saved).repeat).toBe(4);
     form.repeat = '';
@@ -511,12 +517,24 @@ describe('cron form payloads and history projection', () => {
     const form = createCronFormValues(job);
     expect(form.frequency).toBe('email');
     expect(form.email_senders).toBe('ann@example.com, @partner.org');
+    const baseline = JSON.parse(cronFormFingerprint(form));
+    form.name = 'Invoices';
+    expect(buildUpdateCronPayload(form, baseline)).toEqual({
+      id: job.id,
+      name: 'Invoices',
+    });
+    form.name = job.name;
     form.email_senders = 'ann@example.com;  bob@example.com';
     form.email_subject = '  ';
-    expect(buildUpdateCronPayload(form)).toMatchObject({
-      schedule_type: 'email',
-      watch: null,
-      repeat: null,
+    expect(buildUpdateCronPayload(form, baseline)).toEqual({
+      id: job.id,
+      trigger_base: {
+        email: {
+          channel_id: 'mail-main',
+          senders: ['ann@example.com', '@partner.org'],
+          subject: 'Invoice',
+        },
+      },
       email: {
         channel_id: 'mail-main',
         senders: ['ann@example.com', 'bob@example.com'],

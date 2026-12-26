@@ -110,10 +110,10 @@ export function timelinePosition(instant, since, until, running = false) {
 // One lane per current Automation with a Run or a fire in the window, by
 // name.
 export function timelineLanes(timeline, jobsById, since, until) {
-  const lanes = {};
+  const lanes = Object.create(null);
   function lane(jobId) {
+    if (!Object.hasOwn(jobsById, jobId)) return null;
     const job = jobsById[jobId];
-    if (!job) return null;
     lanes[jobId] ??= { job, runs: [], fires: [] };
     return lanes[jobId];
   }
@@ -171,8 +171,8 @@ export function timelineTicks(since, until, timezone) {
 export function upcomingDays(days, jobsById) {
   const groups = {};
   for (const day of days ?? []) {
+    if (!Object.hasOwn(jobsById, day.job_id)) continue;
     const job = jobsById[day.job_id];
-    if (!job) continue;
     groups[day.date] ??= { date: day.date, items: [] };
     groups[day.date].items.push({ ...day, job });
   }
