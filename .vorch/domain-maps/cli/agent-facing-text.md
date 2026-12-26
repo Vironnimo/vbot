@@ -673,6 +673,7 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `Update the target server to enable session wait.` and the exact transcript command | A server without the live-read field can accept the original message but cannot resume its Run this way. The Agent can inspect that same transcript without another send. |
 | `The saved Run has no failure details. Inspect its transcript.` | A failed historical Run can lack a retained error. Naming the missing detail and the exact read avoids attributing a cause or resubmitting the message. |
 | `events_truncated: true` and the note about incomplete Tool details | The Run manager retains only its ending after completion. An incomplete list of Tool calls cannot establish which Tools ran during the entire Run. |
+| `Run ... completed, but its final answer could not be verified.` and the exact read-only continuation | When a gap covers the final answer and the result lookup fails, an earlier step can contradict the missing answer. Read that Run again without sending a duplicate input. |
 | `request Model ..., output Model ...` and `request_model` | A fallback can fail before answering. Its retries and the last request then belong to a different Model from the one that produced the visible text. |
 | `Note: the saved answer shows its last 6000 characters.` | A later wait can recover a persisted answer excerpt. Agents consuming it need to know when earlier text was omitted. |
 
