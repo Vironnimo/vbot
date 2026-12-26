@@ -421,6 +421,10 @@ def test_archived_skills_are_restored_with_their_provenance_or_purged(
     service.create(root, "demo", skill_document(), writer=AGENT)
     service.set_pinned(root, "demo", True, writer=HUMAN_WRITER)
     first = service.delete(root, "demo", writer=HUMAN_WRITER)
+    # An unfamiliar reason does not make the rest of the archive record unreadable.
+    log = root.parent / "skill-history.jsonl"
+    log.write_bytes(log.read_bytes().replace(b'"reason":"deleted"', b'"reason":"future"'))
+    assert service.archived(root)[0].reason is None
     service.create(root, "demo", skill_document(body="Second.\n"), writer=HUMAN_WRITER)
     live = root / existing_folder
     if live != root / "demo":
@@ -956,6 +960,27 @@ def test_support_file_history_uses_the_spelling_on_disk(
     assert service.history(root)[0].kind == "revert"
 
 
+def test_document_history_uses_the_spelling_on_disk(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    path = root / "demo" / "skill.md"
+    path.parent.mkdir(parents=True)
+    original = skill_document().encode()
+    path.write_bytes(original)
+    if not (path.parent / "SKILL.md").is_file():
+        pytest.skip("case-sensitive filesystem")
+    service.edit(root, "demo", skill_document(body="First"), writer=AGENT)
+    service.rewrite(root, "demo", "SKILL.md", lambda s: s.replace("First", "Second"), writer=AGENT)
+    assert [(r.kind, r.files[0].path, r.files[0].change) for r in service.history(root)] == [
+        ("change", "skill.md", "updated"),
+        ("change", "skill.md", "updated"),
+        ("baseline", "skill.md", "created"),
+    ]
+    service.revert(root, [2, 3], writer=HUMAN_WRITER)
+    assert path.read_bytes() == original
+    assert service.history(root)[0].kind == "revert"
+
+
 def test_revert_returns_files_to_their_earlier_text(
     service: SkillAuthoringService, root: Path
 ) -> None:
@@ -1177,6 +1202,74 @@ def test_revert_resumes_a_pinned_archive_and_multiple_revisions(
     }
 
 
+@pytest.mark.parametrize("archive", [False, True])
+def test_revert_does_not_adopt_an_unrecorded_edit_as_the_file_to_delete(
+    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch, archive: bool
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    relative = "references/a.md"
+    created = service.write_file(root, "demo", relative, "first", writer=AGENT)
+    assert created.revision is not None
+    targets = [created.revision]
+    if archive:
+        deleted = service.delete(root, "demo", writer=HUMAN_WRITER)
+        assert deleted.revision is not None
+        targets.append(deleted.revision)
+        path = deleted.path / relative
+        path.write_bytes(b"outside edit")
+    else:
+        path = created.path
+        observe = SkillHistory.observe
+
+        def edit_after_observation(
+            history: SkillHistory, skill: str, package: Path | None
+        ) -> history_module.SkillRecord | None:
+            record = observe(history, skill, package)
+            path.write_bytes(b"outside edit")
+            return record
+
+        monkeypatch.setattr(SkillHistory, "observe", edit_after_observation)
+    with pytest.raises(SkillAuthoringError) as error:
+        service.revert(root, targets, writer=HUMAN_WRITER)
+    assert not isinstance(error.value, SkillRevertIncompleteError)
+    assert path.read_bytes() == b"outside edit"
+    assert not (root.parent / "skill-revert.json").exists()
+    if archive:
+        service.revert(root, targets[-1:], writer=HUMAN_WRITER)
+        assert created.path.read_bytes() == b"outside edit"
+
+
+def test_revert_does_not_replace_a_file_created_during_restore(
+    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    path = service.write_file(root, "demo", "references/a.md", "first", writer=AGENT).path
+    removed = service.remove_file(root, "demo", "references/a.md", writer=AGENT)
+    assert removed.revision is not None
+    write = revert_module.atomic_write_bytes
+
+    def outside_write(target: Path, data: bytes, **kwargs: Any) -> None:
+        target.write_bytes(b"outside edit")
+        write(target, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(revert_module, "atomic_write_bytes", outside_write)
+        with pytest.raises(SkillRevertIncompleteError) as error:
+            service.revert(root, [removed.revision], writer=HUMAN_WRITER)
+    assert path.read_bytes() == b"outside edit"
+    # A later redirect still leaves the same revert pending.
+    outside = path.parent.rename(root.parent / "outside")
+    link_directory(path.parent, outside)
+    with pytest.raises(SkillRevertIncompleteError) as retry:
+        service.revert(root, error.value.revision_ids, writer=HUMAN_WRITER)
+    assert retry.value.revision_ids == error.value.revision_ids
+    path.parent.rename(root.parent / "redirect")
+    outside.rename(path.parent)
+    path.unlink()
+    service.revert(root, error.value.revision_ids, writer=HUMAN_WRITER)
+    assert path.read_bytes() == b"first"
+
+
 def test_revert_refuses_to_overwrite_a_later_change_and_changes_nothing(
     service: SkillAuthoringService, root: Path
 ) -> None:
@@ -1288,15 +1381,16 @@ def test_revert_moves_skills_between_the_home_and_the_archive_and_flips_pins(
     record = service.record(root, "demo")
     assert record is not None and (record.origin, record.pinned) == ("agent", False)
     assert service.archived(root) == []
-    # Reverting the restore needs the same archive slot. A non-package entry
-    # there must not strand the whole home behind a pending revert.
-    deleted.path.write_bytes(b"outside")
-    for attempt in (service.check_revert, service.revert):
-        with pytest.raises(SkillAuthoringError):
-            attempt(root, [restored.id], writer=HUMAN_WRITER)
-    assert deleted.path.read_bytes() == b"outside"
-    assert not (root.parent / "skill-revert.json").exists()
-    deleted.path.unlink()
+    # Neither an occupied archive slot nor an unreadable leftover cursor
+    # may strand the whole home behind a pending revert.
+    for occupied in (deleted.path, root.parent / "skill-revert-progress.json"):
+        occupied.write_bytes(b"outside")
+        for attempt in (service.check_revert, service.revert):
+            with pytest.raises(SkillAuthoringError):
+                attempt(root, [restored.id], writer=HUMAN_WRITER)
+        assert occupied.read_bytes() == b"outside"
+        assert not (root.parent / "skill-revert.json").exists()
+        occupied.unlink()
 
     # Undoing the creation would discard every later change, so it names the first.
     with pytest.raises(SkillRevertConflictError) as conflict:
@@ -1325,6 +1419,18 @@ def test_revert_refuses_what_the_history_cannot_restore(
         service.revert(root, [2], writer=HUMAN_WRITER)
     with pytest.raises(SkillAuthoringError, match="does not exist"):
         service.revert(root, [99], writer=HUMAN_WRITER)
+    # A document replacement once recorded as creation on a case-insensitive
+    # filesystem cannot be undone by deleting the package's only document.
+    [document] = service.history(root)[0].files
+    mistaken = SkillHistory(root).append(
+        skill="found",
+        kind="change",
+        actor="human",
+        files=[replace(document, change="created", before=None)],
+    )
+    with pytest.raises(SkillAuthoringError):
+        service.revert(root, [mistaken.id], writer=HUMAN_WRITER)
+    assert (package / "SKILL.md").is_file()
     # Names from a hand-edited history never reach outside the home, also not a
     # drive-relative "C:..", which joins as the parent directory on Windows.
     unsafe: tuple[tuple[dict[str, Any], str], ...] = (

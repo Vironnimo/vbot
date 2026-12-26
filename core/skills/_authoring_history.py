@@ -61,8 +61,8 @@ class SkillRevisions:
             _check_writer(writer)
             if writer.actor != "human":
                 raise SkillAuthoringError("Only a person can pin or unpin a Skill.")
-            requested = self._owner._skill_dir(target_root, skill_name)
-            package = _named_package(requested.parent, skill_name)
+            root = self._owner._writable_root(target_root)
+            package = _named_package(root, skill_name)
             if package is None:
                 raise SkillAuthoringError(f"Skill '{skill_name}' not found.")
             folder = package.name
@@ -184,8 +184,6 @@ class SkillRevisions:
         with self._owner._write_lock:
             root = self._owner._resolve(target_root)
             history = SkillHistory(root)
-            if skill_name is not None:
-                _validate_skill_name(skill_name)
             try:
                 folder = None
                 package = None
@@ -418,7 +416,9 @@ def _live_package(root: Path, folder: str) -> Path | None:
 
 def _named_package(root: Path, name: str) -> Path | None:
     """Resolve a folder or declared name without confusing two packages."""
-    _validate_skill_name(name)
+    # A physical folder can contain dots or spaces outside the trigger syntax.
+    if not isinstance(name, str) or not _is_entry_name(name) or not name.strip():
+        _validate_skill_name(name)
     matches = {
         folder
         for item in SkillRegistry.load(root).diagnostics()

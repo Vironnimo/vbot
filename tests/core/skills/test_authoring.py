@@ -419,6 +419,10 @@ def test_authoring_and_protection_follow_the_loaded_package(
     restored = service.restore(root, str(archived.archive_id), writer=HUMAN_WRITER)
     assert restored.path == package and service.records(root)[package.name].pinned
     assert SkillRegistry.load(root).get("demo").path == document
+    assert service.history(root, package.name) == service.history(root, "demo")
+    assert service.record(root, package.name) == service.records(root)[package.name]
+    service.set_pinned(root, package.name, False, writer=HUMAN_WRITER)
+    assert not service.records(root)[package.name].pinned
 
 
 @pytest.mark.parametrize("declared_name", ["demo", "other"])

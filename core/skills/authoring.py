@@ -223,7 +223,7 @@ class SkillAuthoringService:
         with self._write_lock:
             _check_writer(writer)
             skill_dir = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
-            skill_file = skill_dir / SKILL_FILENAME
+            skill_file = _existing_document(skill_dir)
             history = SkillHistory(skill_dir.parent)
             self._revisions._observe(history, skill_name, skill_dir, writer)
             try:
@@ -253,7 +253,7 @@ class SkillAuthoringService:
                     ),
                 ),
                 revision=self._revisions._commit(
-                    history, skill_name, skill_dir, writer, "change", paths=(SKILL_FILENAME,)
+                    history, skill_name, skill_dir, writer, "change", paths=(skill_file.name,)
                 ),
             )
 
@@ -341,7 +341,7 @@ class SkillAuthoringService:
                     changes=(SkillFileChange(normalized, "updated", updated, updated),),
                 )
             warnings: list[str] = []
-            if normalized == SKILL_FILENAME:
+            if target == skill_dir / SKILL_FILENAME:
                 updated, validation = self._prepare_document(
                     updated,
                     skill_name=skill_name,
@@ -367,7 +367,7 @@ class SkillAuthoringService:
     def _existing_text_file(self, skill_dir: Path, relative_path: str) -> tuple[Path, str]:
         normalized = normalize_skill_file_path(relative_path)
         target = (
-            skill_dir / SKILL_FILENAME
+            _existing_document(skill_dir)
             if normalized == SKILL_FILENAME
             else self._resource_path(skill_dir, normalized)
         )
@@ -852,6 +852,15 @@ class SkillAuthoringService:
 
         stamped = _with_provenance(fields, author=author, source=source)
         return _assemble_document(stamped, body), result
+
+
+def _existing_document(package: Path) -> Path:
+    """Preserve the spelling of the entry when replacing it on Windows."""
+    document = package / SKILL_FILENAME
+    resolved = document.resolve()
+    if resolved != document:
+        raise SkillAuthoringError("Refusing to write through a symlink or junction Skill path.")
+    return resolved
 
 
 __all__ = [

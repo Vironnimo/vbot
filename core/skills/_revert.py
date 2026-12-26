@@ -112,6 +112,7 @@ class _Step:
 class _PackageSnapshot:
     source: Path
     identity: PackageIdentity
+    expected: dict[str, str]
     writes: dict[str, FileState | None] = field(default_factory=dict)
     # Only open directories touched by the plan. Include untracked entries:
     # even a link or an empty subdirectory prevents rmdir from pruning a parent.
@@ -184,7 +185,7 @@ def check_revert(
         _check_retry(journal, revision_ids, allow_pin_changes)
     else:
         steps = _plan(history, root, revision_ids, related, allow_pin_changes=allow_pin_changes)
-        _prepare(root, history.archive_root, steps, RevertActor("human"))
+        _prepare(history, steps, RevertActor("human"))
 
 
 def revert_revisions(
@@ -201,14 +202,14 @@ def revert_revisions(
     new_plan = journal is None
     if journal is None:
         steps = _plan(history, root, revision_ids, related, allow_pin_changes=allow_pin_changes)
-        journal = _prepare(root, history.archive_root, steps, actor)
+        journal = _prepare(history, steps, actor)
     else:
         _check_retry(journal, revision_ids, allow_pin_changes)
     try:
         if new_plan:
             write_journal(root, journal)
         return _finish(history, root, journal)
-    except OSError as error:
+    except (OSError, RevertError) as error:
         if new_plan:
             saved = read_journal(root)
             if saved is None:
@@ -427,7 +428,19 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
                 archived_names[step.archive_id] = package_names.get(destination, step.skill)
             live[package_name] = occupied[package_name] = False
             package_names.pop(destination, None)
-        elif (text := step.writes.get(SKILL_FILENAME)) is not None:
+        elif step.action == "content":
+            documents = [
+                text
+                for path, text in step.writes.items()
+                if destination / path == destination / SKILL_FILENAME
+            ]
+            if not documents:
+                continue
+            text = next((text for text in documents if text is not None), None)
+            if text is None:
+                raise RevertError(
+                    f"Revision {target.id} cannot be reverted without removing {SKILL_FILENAME}."
+                )
             # Undoing an outside edit can free a name for a later restore,
             # or claim it. Check this before the durable plan is admitted.
             declared = _projected_name(destination, text)
@@ -439,10 +452,9 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
             package_names[destination] = declared
 
 
-def _prepare(
-    root: Path, archive_root: Path, steps: list[_Step], actor: RevertActor
-) -> RevertJournal:
+def _prepare(history: SkillHistory, steps: list[_Step], actor: RevertActor) -> RevertJournal:
     """Capture package identities, file witnesses and history for the whole redo plan."""
+    root, archive_root = history.home, history.archive_root
     transaction = uuid4().hex
     at = utc_now_timestamp()
     packages: dict[Path, _PackageSnapshot] = {}
@@ -474,10 +486,23 @@ def _prepare(
             identity = _identity(source)
             if identity is None:
                 raise OSError(f"Skill package is missing: {source}")
-            snapshot = packages[source] = _PackageSnapshot(source, identity)
+            if step.action == "restore":
+                # An edit in the archive survives a restore. A later step in
+                # this plan must not overwrite it as part of an older change.
+                expected = {
+                    item.path: item.before for item in step.target.files if item.before is not None
+                }
+            else:
+                observed = history.files(step.package_name)
+                if observed is None:
+                    raise RevertError(f"Skill package is missing: {source}")
+                expected = observed
+            snapshot = packages[source] = _PackageSnapshot(source, identity, expected)
 
         if step.action == "archive":
-            records, texts = diff_states(_digests(snapshot.files()), {})
+            if _digests(snapshot.files()) != snapshot.expected:
+                raise RevertError(f"The Skill package files changed during the revert: {source}")
+            records, texts = diff_states(snapshot.expected, {})
         elif step.action == "restore":
             records, texts = diff_states({}, snapshot.files())
             if step.origin is None:
@@ -518,7 +543,11 @@ def _prepare(
                 texts,
             )
         )
-    return RevertJournal(transaction, tuple(prepared))
+    journal = RevertJournal(transaction, tuple(prepared))
+    # A stale cursor can survive an earlier cleanup. An unreadable one
+    # would strand a new intent before even its first step could start.
+    read_cursor(root, journal)
+    return journal
 
 
 def _prepare_content(
@@ -530,10 +559,18 @@ def _prepare_content(
     for relative, text in sorted(step.writes.items(), key=lambda item: item[1] is not None):
         new = None if text is None else FileState(hashlib.sha256(text.encode()).hexdigest(), text)
         old = snapshot.replace_file(relative, new, step.target.id)
+        # Do not take an edit since observation as the witness for overwriting it.
+        if (old.digest if old is not None else None) != snapshot.expected.get(relative):
+            raise RevertError(
+                f"The Skill file changed during the revert: {snapshot.source / relative}"
+            )
         if old is not None:
             before[relative] = old
         if new is not None:
             after[relative] = new
+            snapshot.expected[relative] = new.digest
+        else:
+            snapshot.expected.pop(relative, None)
     return before, after
 
 
@@ -661,7 +698,7 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
                 data = text.encode()
                 if hashlib.sha256(data).hexdigest() != record.after:
                     raise OSError(f"The pending text is invalid for {target}")
-                if record.path == SKILL_FILENAME:
+                if target == source / SKILL_FILENAME:
                     # A different package may have claimed this name since
                     # planning. Preserve pre-existing duplicates on body edits.
                     declared = _projected_name(source, text)
@@ -673,7 +710,10 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
                     if owners and source not in owners:
                         raise OSError(f"A Skill named '{declared}' exists in this home.")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_bytes(target, data)
+                if record.before is None:
+                    atomic_write_bytes(target, data, replace_existing=False)
+                else:
+                    atomic_write_bytes(target, data)
         if record.after is None:
             _remove_empty_parents(target.parent, source)
         for directory in target.parents:
