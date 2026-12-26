@@ -502,6 +502,29 @@ def _image_input(data: str) -> dict[str, str]:
                     "role": "assistant",
                     "reasoning_meta": {
                         "response_output": [
+                            _REASONING_ITEM,
+                            {**_SEARCH_CALL, "call_id": "", "status": "completed"},
+                            {"type": "message", "role": "assistant", "content": []},
+                        ]
+                    },
+                    "tool_calls": [
+                        {"id": "tool_call_1", "name": "search", "arguments": {"q": "docs"}}
+                    ],
+                }
+            ],
+            [
+                _REASONING_ITEM,
+                {**_SEARCH_CALL, "call_id": "tool_call_1", "status": "completed"},
+                {"type": "message", "role": "assistant", "content": []},
+            ],
+            id="idless-function-item-matches-its-output-position",
+        ),
+        pytest.param(
+            [
+                {
+                    "role": "assistant",
+                    "reasoning_meta": {
+                        "response_output": [
                             {
                                 "type": "function_call",
                                 "name": "search",

@@ -71,7 +71,7 @@ def _extract_output_text_parts(output_items: list[Mapping[str, Any]]) -> list[st
     for item in output_items:
         if item.get("type") == "message":
             parts.extend(_message_output_text_parts(item.get("content")))
-        elif item.get("type") in {"output_text", "text"}:
+        elif item.get("type") in ("output_text", "text"):
             text = item.get("text")
             if isinstance(text, str):
                 parts.append(text)
@@ -141,7 +141,10 @@ def _indexed_text_parts(content: Any, allowed_types: set[str]) -> Iterator[tuple
     if not isinstance(content, list):
         return
     for index, block in enumerate(content):
-        if not isinstance(block, Mapping) or block.get("type") not in allowed_types:
+        if not isinstance(block, Mapping):
+            continue
+        block_type = block.get("type")
+        if not isinstance(block_type, str) or block_type not in allowed_types:
             continue
         text = block.get("text")
         if isinstance(text, str):
@@ -239,6 +242,7 @@ def responses_terminal_outcome(
     response: Mapping[str, Any],
     *,
     has_tool_calls: bool = False,
+    has_incomplete_calls: bool = False,
 ) -> TerminalOutcome:
     status = response.get("status")
     if status == "failed":
@@ -258,9 +262,15 @@ def responses_terminal_outcome(
     if status != "completed":
         return TERMINAL_OUTCOME_UNKNOWN
 
-    output_items = _response_output_items(response.get("output"))
-    if any(item.get("type") == "function_call" for item in output_items):
-        return TERMINAL_OUTCOME_TOOL_CALLS
+    # An outer completion cannot make an explicitly unfinished Call safe.
+    if has_incomplete_calls:
+        return TERMINAL_OUTCOME_UNKNOWN
+    for item in _response_output_items(response.get("output")):
+        if item.get("type") != "function_call":
+            continue
+        if item.get("status", "completed") != "completed":
+            return TERMINAL_OUTCOME_UNKNOWN
+        has_tool_calls = True
     if has_tool_calls:
         return TERMINAL_OUTCOME_TOOL_CALLS
     return TERMINAL_OUTCOME_STOP

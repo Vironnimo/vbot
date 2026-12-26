@@ -59,7 +59,7 @@ from core.providers.errors import (
     NetworkError,
     ProviderError,
 )
-from core.providers.http import _REQUEST_BODY_WORKERS, ImageUploadCheck
+from core.providers.http import _REQUEST_BODY_WORKERS, ImageUploadCheck, parse_sse_json_data
 from core.utils.logging import get_logger
 from core.utils.retry import (
     request_attempt_restarted,
@@ -1397,9 +1397,13 @@ class ResponsesWebSocket:
                         raw_frame if isinstance(raw_frame, bytes) else raw_frame.encode("utf-8")
                     )
                     capture.feed_body(frame_bytes + b"\n")
-                event = json.loads(frame_text)
+                # A malformed Provider payload is no evidence of a transport
+                # outage. Apply the same JSON limits and errors as on SSE.
+                event = parse_sse_json_data(frame_text, context="Responses WebSocket")
                 if not isinstance(event, Mapping):
-                    raise ValueError("Responses WebSocket event must be an object")
+                    raise ProviderError(
+                        "Responses WebSocket event must be an object", retryable=False
+                    )
                 event_data = dict(event)
                 event_type = event_data.get("type")
                 event_name = event_type if isinstance(event_type, str) else ""
@@ -1449,10 +1453,11 @@ class ResponsesWebSocket:
                 # cannot reuse the state or retract deltas such as opaque Reasoning.
                 if deltas or output_items:
                     restart_allowed = False
-                if any(delta.get("type") == "finish" for delta in deltas):
+                if deltas and deltas[-1]["type"] == "finish":
                     pooled.continuation = (
                         _completed_continuation(digest, state, output_items)
-                        if not self._opencode_go or event_name == "response.completed"
+                        if deltas[-1]["reason"] in {"stop", "tool_calls"}
+                        and (not self._opencode_go or event_name == "response.completed")
                         else None
                     )
                     completed = True

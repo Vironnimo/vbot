@@ -353,6 +353,33 @@ async def test_codex_websocket_continuation_requires_unmodified_server_output(
             ],
             id="nonempty-terminal-output-omits-final-message",
         ),
+        pytest.param(
+            [
+                _output_item_done(0, _REASONING_ITEM),
+                _output_item_done(1, _FINAL_MESSAGE_ITEM),
+                _completed("resp_1", [_REASONING_ITEM, {**_FINAL_MESSAGE_ITEM, "content": []}]),
+            ],
+            id="terminal-output-empties-the-same-completed-message",
+        ),
+        pytest.param(
+            [
+                _output_item_done(0, _REASONING_ITEM),
+                {
+                    "type": "response.output_item.added",
+                    "output_index": 1,
+                    "item": {**_FINAL_MESSAGE_ITEM, "content": [], "status": "in_progress"},
+                },
+                {"type": "response.output_text.delta", "output_index": 1, "delta": "Done"},
+                _completed(
+                    "resp_1",
+                    [
+                        _REASONING_ITEM,
+                        {**_FINAL_MESSAGE_ITEM, "content": [{"type": "output_text", "text": "Do"}]},
+                    ],
+                ),
+            ],
+            id="terminal-output-shortens-the-same-streamed-message",
+        ),
         pytest.param([{"type": "response.output_text.delta", "delta": "Done"}], id="delta-only"),
         pytest.param(
             [
@@ -929,6 +956,35 @@ async def test_failed_learning_attempts_keep_the_combined_usage_on_error(
 # ---------------------------------------------------------------------------
 # Transport failure, reconnect and SSE fallback
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("frame", ['{"test_frame":', '["test_frame"]'])
+@pytest.mark.asyncio
+async def test_malformed_websocket_events_do_not_back_off_the_connection(
+    frame: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def receive() -> str:
+        return frame
+
+    clock = WebSocketClock()
+    pool = ResponsesTransports(clock=clock, sleep=clock.sleep)
+    broken = FakeCodexWebSocket([[]])
+    monkeypatch.setattr(broken, "recv", receive)
+    healthy = FakeCodexWebSocket([_final_turn("resp_2")])
+    connector = FakeCodexWebSocketConnector([broken, healthy])
+    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=pool)
+    try:
+        with respx.mock:
+            with pytest.raises(ProviderError) as caught:
+                await _send(adapter)
+            assert not caught.value.retryable
+            assert "test_frame" not in str(caught.value)
+            assert broken.closed and len(connector.calls) == 1
+            assert (await _send(adapter))["content"] == "Done"
+            assert clock.waits == []
+    finally:
+        await adapter.aclose()
+        await pool.aclose()
 
 
 @pytest.mark.parametrize("failure_point", ["send", "connect"])
