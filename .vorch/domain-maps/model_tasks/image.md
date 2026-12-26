@@ -85,7 +85,7 @@ The filename extension is inferred from the result media type (`png`, `jpg`, `we
 
 ## Agent-facing text
 
-Source-image failure text (`image.py`, shared bounded input loader):
+The shared loader in `_image_inputs.py` reports source-file errors. `ImageService._prepare_analysis_images` in `image.py` reports when the selected Model accepts no available output format.
 
 | Text | Reason |
 |---|---|
