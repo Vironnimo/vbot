@@ -332,7 +332,7 @@
 
   function buildProvider() {
     const id = providerId.trim();
-    const modelMap = {};
+    const modelMap = Object.create(null);
     for (const model of models) {
       const modelId = model.modelId.trim();
       modelMap[modelId] = {
@@ -396,12 +396,10 @@
     errorMessage = '';
     wireIssues = [];
     try {
-      const params = { provider: buildProvider() };
-      if (provider?.revision) {
-        // The server refuses the save if the record changed after this modal opened.
-        params.expected_revision = provider.revision;
-      }
-      const result = await saveCustomProvider(params);
+      const result = await saveCustomProvider({
+        provider: buildProvider(),
+        expected_revision: provider?.revision ?? 'absent',
+      });
       onToast({
         title: t('settings.providers.custom.saved'),
         variant: 'success',
@@ -411,7 +409,11 @@
     } catch (error) {
       const issues = error.details?.data?.wire_issues;
       if (isSettingsConflict(error)) {
-        showError(t('settings.providers.custom.changedElsewhere'));
+        showError(
+          editing
+            ? t('settings.providers.custom.changedElsewhere')
+            : t('settings.providers.custom.idInUse'),
+        );
       } else if (Array.isArray(issues) && issues.length > 0) {
         wireIssues = issues.map(String);
         wireOpen = true;

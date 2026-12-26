@@ -501,7 +501,7 @@ describe('SettingsProvidersPanel', () => {
           providers: {
             items: [
               {
-                id: 'local-ai',
+                id: 'constructor',
                 name: 'Local AI',
                 adapter: 'openai_compatible',
                 base_url: 'http://127.0.0.1:8080/v1',
@@ -522,8 +522,9 @@ describe('SettingsProvidersPanel', () => {
     });
     flushSync();
 
-    const details = findButton('Details for local-ai', true);
+    const details = findButton('Details for constructor', true);
     const sub = document.querySelector('.s-disclosure-sub');
+    expect(sub.querySelector('.s-provider-local-context')).toBeNull();
     expect(details.getAttribute('aria-expanded')).toBe('false');
     expect(sub.hidden).toBe(true);
 
