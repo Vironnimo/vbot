@@ -5,6 +5,7 @@ import { flushSync, mount, unmount } from 'svelte';
 
 import { init, t } from '../../lib/i18n.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 import {
   rpcMock,
   chooseSegment,
@@ -994,12 +995,7 @@ describe('AgentsView behavior and access', () => {
     });
   });
 
-  it('edits private Skills of the bound Agent and global Skills from their row menu', async () => {
-    const profile = {
-      agentId: 'alpha',
-      expectedIncarnation: baseAgent().created_at,
-    };
-    const binding = { expected_incarnation: profile.expectedIncarnation };
+  function skillMenuInventory() {
     const own = {
       id: 'pkg-own',
       name: 'notes',
@@ -1024,6 +1020,15 @@ describe('AgentsView behavior and access', () => {
       owner_id: null,
       editable_scope: 'global',
     };
+    const shared = {
+      ...own,
+      id: 'pkg-shared',
+      name: 'deploy',
+      owner_id: 'beta',
+      editable_scope: 'agent:beta',
+      shared: true,
+      shared_with: ['alpha'],
+    };
     const grant = (entry, kind) => ({
       name: entry.name,
       package_id: entry.id,
@@ -1032,7 +1037,7 @@ describe('AgentsView behavior and access', () => {
       available: true,
     });
     const inventory = {
-      skills: [own, global],
+      skills: [own, global, shared],
       agents: [
         {
           id: 'alpha',
@@ -1041,19 +1046,82 @@ describe('AgentsView behavior and access', () => {
           allowed_skills: ['*'],
           excluded_skills: [],
           mode: 'all',
-          skills: [grant(own, 'own'), grant(global, 'allowed')],
+          incarnation: 'different-alpha',
+          skills: [
+            grant(own, 'own'),
+            grant(global, 'allowed'),
+            grant(shared, 'allowed'),
+          ],
+        },
+        {
+          id: 'beta',
+          name: 'Beta',
+          incarnation: 'beta-first',
+          skills: [grant(shared, 'own')],
         },
       ],
       projects: [],
       stale_shared: [],
       policy_diagnostics: [],
     };
+    return { inventory, shared };
+  }
+
+  async function pickSkillAction(label) {
+    [...document.querySelectorAll('.context-menu [role="menuitem"]')]
+      .find(
+        (item) =>
+          item.querySelector('.context-menu__label').textContent === label,
+      )
+      .click();
+    await flushAsyncUpdates(8);
+  }
+
+  it('keeps a shared Skill menu bound when the editor follows a rename to the owner id', async () => {
+    const { inventory, shared } = skillMenuInventory();
+    const original = createAgentsRpcMock({ skills: inventory });
+    rpcMock.mockImplementation((method, params) =>
+      method === 'skill.set_disabled' ? {} : original(method, params),
+    );
+    let notifyRename;
+    mountedComponent = mount(AgentsView, {
+      target: document.body,
+      props: {
+        subscribeAgentRenames: (listener) => {
+          notifyRename = listener;
+        },
+      },
+    });
+    await waitForText('deploy');
+    getButtonByAriaLabel('Actions for deploy').click();
+    flushSync();
+    notifyRename('beta', 'gamma');
+    notifyRename('alpha', 'beta');
+    await flushAsyncUpdates();
+    await pickSkillAction('Turn this skill off');
+    expect(rpcParams('skill.set_disabled')).toEqual({
+      id: shared.id,
+      disabled: true,
+      expected_incarnation: 'beta-first',
+    });
+  });
+
+  it('binds row actions to the profile for own Skills and the displayed owner for shared Skills', async () => {
+    const profile = {
+      agentId: 'alpha',
+      expectedIncarnation: baseAgent().created_at,
+    };
+    const binding = { expected_incarnation: profile.expectedIncarnation };
+    const { inventory, shared } = skillMenuInventory();
     const agentsRpc = createAgentsRpcMock({ skills: inventory });
     rpcMock.mockImplementation(async (method, params) => {
       if (method === 'agent.get') return baseAgent();
       if (method === 'skill.inspect')
         return { id: params.id, content: 'content-sentinel' };
-      if (method === 'skill.update' || method === 'skill.delete') return {};
+      if (
+        ['skill.update', 'skill.delete', 'skill.set_disabled'].includes(method)
+      )
+        return {};
       return agentsRpc(method, params);
     });
     const onOpenSkill = vi.fn();
@@ -1067,19 +1135,20 @@ describe('AgentsView behavior and access', () => {
       [...document.querySelectorAll('.context-menu [role="menuitem"]')].map(
         (item) => item.querySelector('.context-menu__label').textContent,
       );
-    const pick = async (label) => {
-      [...document.querySelectorAll('.context-menu [role="menuitem"]')]
-        .find(
-          (item) =>
-            item.querySelector('.context-menu__label').textContent === label,
-        )
-        .click();
+
+    const props = reactiveProps({
+      onOpenSkill,
+      profile,
+      skillsRefreshToken: 0,
+    });
+    const replaceOwner = async (incarnation) => {
+      inventory.agents[1] = { ...inventory.agents[1], incarnation };
+      props.skillsRefreshToken++;
       await flushAsyncUpdates(8);
     };
-
     mountedComponent = mount(AgentsView, {
       target: document.body,
-      props: { onOpenSkill, profile },
+      props,
     });
     flushSync();
     await waitForText('notes');
@@ -1096,7 +1165,7 @@ describe('AgentsView behavior and access', () => {
     ]);
 
     // Edit reads the Skill and saves it at once.
-    await pick('Edit instructions');
+    await pickSkillAction('Edit instructions');
     expect(calls('skill.inspect')).toEqual([{ id: 'pkg-own', ...binding }]);
     const editor = getDialog('Edit notes');
     const textarea = editor.querySelector('textarea');
@@ -1118,7 +1187,7 @@ describe('AgentsView behavior and access', () => {
     // Turning it off edits the Agent draft like the row's checkbox.
     getButtonByAriaLabel('Actions for notes').click();
     flushSync();
-    await pick('Turn off for Alpha');
+    await pickSkillAction('Turn off for Alpha');
     submitAgentForm();
     await waitForCondition(() => getAgentUpdateCalls().length === 1, 100);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
@@ -1130,7 +1199,7 @@ describe('AgentsView behavior and access', () => {
     // Delete asks first.
     getButtonByAriaLabel('Actions for notes').click();
     flushSync();
-    await pick('Delete…');
+    await pickSkillAction('Delete…');
     expect(calls('skill.delete')).toEqual([]);
     dialogButton(document.querySelector('[role="dialog"]'), 'Delete').click();
     await flushAsyncUpdates(8);
@@ -1141,20 +1210,60 @@ describe('AgentsView behavior and access', () => {
     // Open skill leads to the Skill's page in the Skills manager.
     getButtonByAriaLabel('Actions for notes').click();
     flushSync();
-    await pick('Open skill');
+    await pickSkillAction('Open skill');
     expect(onOpenSkill).toHaveBeenCalledWith('alpha', 'pkg-own');
 
     // Every row has the "⋯" button, and Edit and Delete act on the package,
     // so a global Skill is managed here too.
     getButtonByAriaLabel('Actions for sample-skill').click();
     flushSync();
-    await pick('Delete…');
+    await pickSkillAction('Delete…');
     dialogButton(document.querySelector('[role="dialog"]'), 'Delete').click();
     await flushAsyncUpdates(8);
     expect(calls('skill.delete')).toEqual([
       { scope: 'agent:alpha', name: 'notes', ...binding },
       { scope: 'global', name: 'sample-skill' },
     ]);
+
+    // Reusing the owner's id cannot redirect an open draft, menu or confirmation.
+    getButtonByAriaLabel('Actions for deploy').click();
+    await flushAsyncUpdates();
+    await pickSkillAction('Edit instructions');
+    expect(calls('skill.inspect').at(-1)).toEqual({
+      id: shared.id,
+      expected_incarnation: 'beta-first',
+    });
+    const sharedEditor = getDialog('Edit deploy');
+    typeInto(sharedEditor.querySelector('textarea'), 'new content');
+    await replaceOwner('beta-second');
+    dialogButton(sharedEditor, 'Save').click();
+    await flushAsyncUpdates(8);
+    expect(calls('skill.update').at(-1)).toEqual({
+      scope: 'agent:beta',
+      name: 'deploy',
+      content: 'new content',
+      expected_incarnation: 'beta-first',
+    });
+
+    getButtonByAriaLabel('Actions for deploy').click();
+    flushSync();
+    await replaceOwner('beta-third');
+    await pickSkillAction('Turn this skill off');
+    expect(calls('skill.set_disabled')).toEqual([
+      { id: shared.id, disabled: true, expected_incarnation: 'beta-second' },
+    ]);
+
+    getButtonByAriaLabel('Actions for deploy').click();
+    flushSync();
+    await pickSkillAction('Delete…');
+    await replaceOwner('beta-fourth');
+    dialogButton(document.querySelector('[role="dialog"]'), 'Delete').click();
+    await flushAsyncUpdates(8);
+    expect(calls('skill.delete').at(-1)).toEqual({
+      scope: 'agent:beta',
+      name: 'deploy',
+      expected_incarnation: 'beta-third',
+    });
   });
 
   it('renders a not-ready tool with a visible status, verbatim hint, and extensions link', async () => {

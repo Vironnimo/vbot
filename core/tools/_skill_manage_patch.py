@@ -17,7 +17,12 @@ from core.skills.authoring import (
 from core.skills.skill_validator import parse_skill_front_matter, split_skill_document
 from core.skills.skills import SKILL_FILENAME
 from core.tools._edit_diagnostics import _ambiguity, _not_found
-from core.tools._edit_locations import _GUTTER_WARNING, _new_text_line, _poststate
+from core.tools._edit_locations import (
+    _GUTTER_WARNING,
+    _has_continuation_gutter,
+    _new_text_line,
+    _poststate,
+)
 from core.tools._edit_replacement import _keep_final_break, _new_text_in_place, _refuse_join
 from core.tools._fuzzy_text import TypographyMatchError
 from core.tools._patch_report import failure_text
@@ -281,6 +286,8 @@ def _replace(current: str, call: _Call, file_path: str) -> tuple[FuzzyReplacemen
     if found is None:
         stripped_old = strip_line_number_gutters(old)
         if stripped_old is not None:
+            if _has_continuation_gutter(old) or _has_continuation_gutter(new):
+                raise _RefusalError("text_not_found", _not_found_message(current, call, file_path))
             stripped_new = strip_line_number_gutters(new)
             new_text = new if stripped_new is None else stripped_new
             found = _find(current, stripped_old, new_text, call.replace_all, whole_lines=True)

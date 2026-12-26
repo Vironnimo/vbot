@@ -35,9 +35,15 @@ def test_arbitrary_download_with_redirect_preserves_binary_and_redacts_query(tmp
         302, headers={"Location": "https://cdn.example/package"}
     )
     respx.get("https://cdn.example/package").respond(content=bundle("demo"))
-    result = SkillAuthoringService().install(
-        tmp_path / "skills", "https://downloads.example/get?token=secret"
-    )
+    service = SkillAuthoringService()
+    reviewed = []
+    url = "https://downloads.example/get?token=secret"
+    source = service.acquire_source(url, review_url=reviewed.append)
+    # The supplied link and both outbound requests are reviewed before publication.
+    assert reviewed == [url, url, "https://cdn.example/package"]
+    assert not (tmp_path / "skills").exists()
+    result = service.install(tmp_path / "skills", source)
+    assert len(respx.calls) == 2
     assert result.name == "demo"
     assert (tmp_path / "skills/demo/assets/raw.bin").read_bytes() == b"\x00\xff\x01"
     receipt = json.loads((tmp_path / "skills/demo/.vbot-install.json").read_bytes())
@@ -222,9 +228,9 @@ def test_slow_small_chunks_cannot_evade_the_download_deadline(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("url", ["https://user:secret@example.com/a.skill", "https:///no-host"])
-def test_credential_urls_fail_without_leaking_the_value(tmp_path, url):
+def test_credential_urls_fail_without_leaking_the_value(url):
     with pytest.raises(SkillAuthoringError) as failure:
-        SkillAuthoringService().install(tmp_path / "skills", url)
+        SkillAuthoringService().acquire_source(url)
     assert "secret" not in str(failure.value)
 
 

@@ -1889,6 +1889,14 @@ def test_patch_keeps_the_files_curly_quotes_for_a_plain_copy(tmp_path: Path) -> 
             "1| Run tests.\n2| Check results.",
             "Run tests.\nCheck results.\n",
         ),
+        ("prefix old\nold\n", "1:8| old", "new", None),
+        ("prefix old\nold\n", "2| old", "2:8| new", None),
+        (
+            "Always run the full test suite before merging.\n",
+            "Always run the full test suite befor merging.",
+            "1:8| new",
+            "1:8| new\n",
+        ),
         (
             "1| An actual marker.\n",
             "1| An actual marker.",
@@ -1910,12 +1918,31 @@ def test_patch_keeps_the_files_curly_quotes_for_a_plain_copy(tmp_path: Path) -> 
     ],
 )
 def test_patch_resolves_copy_formatting_without_losing_file_text(
-    tmp_path: Path, body: str, old: str, new: str, expected: str
+    tmp_path: Path, body: str, old: str, new: str, expected: str | None
 ) -> None:
     harness, skill_file = _patch_harness(tmp_path, body=body)
     result = harness.run({"action": "patch", "name": "demo", "old_string": old, "new_string": new})
+    if expected is None:
+        assert result["error"]["code"] == "text_not_found"
+        assert _body(skill_file) == body
+    else:
+        assert result["ok"] is True
+        assert _body(skill_file) == expected
+
+
+def test_patch_keeps_a_literal_continuation_in_a_support_file(tmp_path: Path) -> None:
+    harness, skill_file = _patch_harness(tmp_path, body="prefix old\nold\n")
+    support = skill_file.parent / "references" / "notes.md"
+    support.parent.mkdir()
+    support.write_bytes(b"1:8| old\n")
+
+    result = harness.run(
+        {"action": "patch", "name": "demo", "old_string": "1:8| old", "new_string": "1:8| new"}
+    )
+
     assert result["ok"] is True
-    assert _body(skill_file) == expected
+    assert _body(skill_file) == "prefix old\nold\n"
+    assert support.read_bytes() == b"1:8| new\n"
 
 
 def test_patch_retry_needs_evidence_of_the_same_passage(tmp_path: Path) -> None:

@@ -48,8 +48,7 @@ from core.skills import (
     SkillWriter,
     SkillWriteResult,
 )
-from core.skills._packages import PackageError
-from core.skills._sources import SkillSource, load_reviewed_source, load_source
+from core.skills.authoring import SkillSource
 from core.skills.policy import SkillPackageRef
 from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
@@ -310,7 +309,7 @@ async def _skill_install(
                 return publish(prepared if prepared is not None else source)
         # Reject stale destinations before acquiring a source, but never hold
         # the Agent store lock across a download. Check again at publication.
-        bundle = load_source(source, ref=options["ref"])
+        bundle = state.runtime.skill_authoring.acquire_source(source, ref=options["ref"])
         with agent_profile_guard(state.runtime.agents, owner, binding):
             return publish(bundle)
 
@@ -318,7 +317,7 @@ async def _skill_install(
         result = await _SKILL_READ_WORKERS.run(install)
     except AgentNotFoundError as error:
         raise RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(error)) from error
-    except (SkillAuthoringError, PackageError, OSError) as error:
+    except (SkillAuthoringError, OSError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
     if result.operation in {"installed", "replaced", "unchanged"}:
         await _invalidate_scope(state, scope)
@@ -366,9 +365,12 @@ async def _skill_install_cli(state: Any, params: JsonObject) -> JsonObject:
 
         try:
             bundle = await _SKILL_DOWNLOAD_WORKERS.run(
-                load_reviewed_source, source, ref=options["ref"], review_url=authorize
+                state.runtime.skill_authoring.acquire_source,
+                source,
+                ref=options["ref"],
+                review_url=authorize,
             )
-        except (PackageError, OSError) as error:
+        except (SkillAuthoringError, OSError) as error:
             raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
 
         async def publish(state: Any, params: JsonObject) -> JsonObject:

@@ -352,7 +352,16 @@ async def test_install_publishes_the_complete_package_and_refreshes_the_scope(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "blocked", [None, "api.github.com", "cdn.example", "expired", "unknown_scope", "replaced_agent"]
+    "blocked",
+    [
+        None,
+        "api.github.com",
+        "cdn.example",
+        "expired",
+        "unknown_scope",
+        "replaced_agent",
+        "invalid_archive",
+    ],
 )
 async def test_shell_install_checks_live_access_before_each_download(
     tmp_path: Path, blocked: str | None
@@ -412,7 +421,9 @@ async def test_shell_install_checks_live_access_before_each_download(
     with respx.mock(assert_all_called=False) as network:
         network.get(api).respond(json={"sha": sha})
         network.get(archive).mock(side_effect=redirect)
-        network.get(cdn).respond(content=data.getvalue())
+        network.get(cdn).respond(
+            content=b"invalid" if blocked == "invalid_archive" else data.getvalue()
+        )
         result = await call(
             state,
             "skill.install_cli",
@@ -433,12 +444,14 @@ async def test_shell_install_checks_live_access_before_each_download(
         assert requests == [api, archive] and approvals == [source]
     else:
         assert requests == [api, archive, cdn] and approvals == [source, cdn]
-        if blocked == "replaced_agent":
+        if blocked == "invalid_archive":
+            assert result["error"]["code"] == "invalid_request"
+        elif blocked == "replaced_agent":
             state.runtime.agents.incarnation_guard.assert_called_once_with("builder", "original")
             assert result["error"]["code"] == "agent_not_found"
         else:
             assert result["result"]["source"] == f"https://github.com/owner/repo/tree/{sha}"
-    if blocked and blocked not in {"unknown_scope", "replaced_agent"}:
+    if blocked in {"api.github.com", "cdn.example", "expired"}:
         assert result["error"]["code"] == "permission_denied"
     assert (_scope_root(state, scope) / "demo" / "SKILL.md").exists() is (blocked is None)
 
@@ -558,6 +571,28 @@ async def test_private_skill_writes_stay_with_the_selected_agent(
             await rpc_result(
                 state, method, scope=scope, **arguments, expected_incarnation=replacement.created_at
             )
+
+        # The owner can also change after the initial check, during acquisition.
+        def replace_owner(request: httpx.Request) -> httpx.Response:
+            with agents.archive_files("builder", tmp_path / "replaced"):
+                pass
+            agents.create("builder")
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                archive.writestr("SKILL.md", _skill_md())
+            return httpx.Response(200, content=data.getvalue())
+
+        with respx.mock as network:
+            network.get(_REMOTE_SOURCE).mock(side_effect=replace_owner)
+            stale = await rpc_error(
+                state,
+                "skill.install",
+                scope=scope,
+                source=_REMOTE_SOURCE,
+                expected_incarnation=replacement.created_at,
+            )
+        assert stale["code"] == "agent_not_found"
+        assert not state.runtime.agent_skills_dir("builder").exists()
         assert resource_changes(state) == [{"kind": "skills"}] * 3
         assert state.runtime.invalidated == ["builder", "builder"]
     finally:

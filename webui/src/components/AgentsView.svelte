@@ -34,6 +34,7 @@
 
   import AgentCreateModal from './agents/AgentCreateModal.svelte';
   import AgentEditor from './agents/AgentEditor.svelte';
+  import { bindSkillOwners } from './skills/skillsView.js';
   import SettingsDefaultsPanel from './settings/SettingsDefaultsPanel.svelte';
   import SettingsCompactionPanel from './settings/SettingsCompactionPanel.svelte';
   import SettingsToolLoadingPanel from './settings/SettingsToolLoadingPanel.svelte';
@@ -535,9 +536,13 @@
     const requestId = ++skillCatalogRequestId;
     const result = await skillInventory();
     if (destroyed || requestId !== skillCatalogRequestId) return;
+    const agents = Array.isArray(result?.agents) ? result.agents : [];
     skillCatalog = {
-      skills: Array.isArray(result?.skills) ? result.skills : [],
-      agents: Array.isArray(result?.agents) ? result.agents : [],
+      skills: bindSkillOwners(
+        Array.isArray(result?.skills) ? result.skills : [],
+        agents,
+      ),
+      agents,
       projects: Array.isArray(result?.projects) ? result.projects : [],
     };
   }

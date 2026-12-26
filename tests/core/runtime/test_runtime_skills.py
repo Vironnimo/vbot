@@ -890,6 +890,15 @@ async def test_ssh_project_inventory_survives_restart_without_dialling_or_exposi
             cold = next(
                 row for row in second.skill_inventory()["skills"] if row["project_id"] == "p"
             )
+            assert (
+                live["package"]
+                == cold["package"]
+                == {
+                    "source": "folder",
+                    "location": "ssh://work/repo/.agents/skills",
+                    "name": "ship",
+                }
+            )
             assert (cold["id"], cold["name"], cold["description"], cold["status"]) == (
                 live["id"],
                 "ship",
