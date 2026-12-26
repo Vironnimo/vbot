@@ -350,6 +350,7 @@ DATA_STORE_SNAPSHOT_HELP = {
 CHANNEL_HELP = {
     "add": "Create a channel config",
     "list": "List channel configs",
+    "settings": "Read named non-secret platform settings for one Channel",
     "remove": "Delete a channel config",
     "update": "Update a channel config",
     "enable": "Enable a channel listener",

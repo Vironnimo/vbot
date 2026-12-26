@@ -84,6 +84,17 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
 
     _add_command_parser(channel_subparsers, "list", CHANNEL_HELP["list"], example="channel list")
 
+    settings_parser = _add_command_parser(
+        channel_subparsers,
+        "settings",
+        CHANNEL_HELP["settings"],
+        example="channel settings team theme label",
+    )
+    settings_parser.add_argument("id", metavar="<channel-id>", help="Channel id to inspect")
+    settings_parser.add_argument(
+        "fields", nargs="+", metavar="<field>", help="Top-level platform field from channel list"
+    )
+
     remove_parser = _add_command_parser(
         channel_subparsers, "remove", CHANNEL_HELP["remove"], example="channel remove tg-main"
     )

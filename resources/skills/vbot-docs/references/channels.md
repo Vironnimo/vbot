@@ -53,7 +53,7 @@ vbot channel remove <channel-id>
 
 `vbot channel list` also prints the available platform ids, labels and `settings_schema` from the current platform catalog. To configure an Extension platform, read its schema and declared usage guide, write the non-secret settings as a JSON object, then run `vbot channel add <channel-id> --platform <returned-platform-id> --agent <agent-id> --settings-file <path>` with the requested access flags. Token flags are required only when that platform uses the standard token credential; follow its guide for other credential references.
 
-On update, `--settings-file` replaces the entire platform settings object; repeat every value to keep, or pass a file containing `{}` to clear it. When a platform's Extension is disabled or unavailable, the saved Channel stays configured but cannot connect; restore the platform before expecting it to run.
+Read named, non-secret fields with `vbot channel settings <channel-id> <field>... --json`. If `omitted` is nonzero, the result is incomplete. On update, `--settings-file` replaces all platform settings, so include every value to keep or pass `{}` to clear them. When a platform's Extension is disabled or unavailable, the saved Channel stays configured but cannot connect; restore the platform before expecting it to run.
 
 ## Tokens for other platforms
 
