@@ -320,7 +320,7 @@ class _CalendarTool(_CalendarRead):
                         f'"{requested}". Omit kind to edit this entry, or use create for a '
                         "separate entry."
                     )
-            if action in {"create", "update"} and "duration" in arguments:
+            if action in {"create", "update"} and "duration" in arguments and "start" in arguments:
                 zone_name = arguments.get("timezone")
                 if not zone_name and action == "update" and "id" in arguments:
                     parsed = parse_occurrence_id(arguments["id"])
@@ -457,12 +457,11 @@ class _CalendarTool(_CalendarRead):
     async def _create(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         missing = [name for name in ("title", "start") if name not in arguments]
         if missing:
+            stand_ins = {name: STAND_INS[name] for name in missing}
+            if "start" in missing and arguments.get("duration", 0) % 1440:
+                stand_ins["start"] = "<date-time such as 2030-01-10T15:00>"
             raise CalendarCallRefusedError(
-                refusal(
-                    f"create needs {' and '.join(missing)}.",
-                    arguments,
-                    **{name: STAND_INS[name] for name in missing},
-                )
+                refusal(f"create needs {' and '.join(missing)}.", arguments, **stand_ins)
             )
         kind = arguments.get("kind", "event")
         minutes = reminder_offsets(kind, arguments.get("reminder_minutes", []))

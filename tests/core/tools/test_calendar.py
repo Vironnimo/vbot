@@ -155,12 +155,23 @@ class TestCreate:
         assert f"{event.id}_20300116T0900 2030-01-16T09:00+01:00" in text
 
     def test_create_needs_title_and_start(self, tool: CalendarTool) -> None:
-        message = tool.refused({"action": "create", "location": "Home"})
+        call = {"action": "create", "location": "Home"}
+        message = tool.refused(call)
+        corrected = json.loads(message.split(" Send: ", 1)[1])
+        assert corrected.keys() == {*call, "title", "start"}
+        assert corrected["location"] == "Home"
 
-        assert message == (
-            "calendar was not run: create needs title and start. Send: "
-            '{"action":"create","title":"<title>","start":"<2030-01-10T15:00 or 2030-01-10>",'
-            '"location":"Home"}'
+        message = tool.refused({**call, "title": "Call Bob", "duration": "1.5h"})
+        corrected = json.loads(message.split(" Send: ", 1)[1])
+        assert "start" in corrected and "end" not in corrected
+        assert corrected["duration"] == 90
+        tool.refused(corrected)
+        tool.succeeded({**corrected, "start": "2030-01-10T15:00"})
+        event = tool.only_event()
+        assert (event.title, event.location, event.end) == (
+            "Call Bob",
+            "Home",
+            "2030-01-10T16:30:00",
         )
 
     @pytest.mark.parametrize(
