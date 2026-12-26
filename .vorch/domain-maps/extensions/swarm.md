@@ -27,7 +27,9 @@ The in-memory wait after a participant's completed Run in which it used no Tool 
   and coordination with owner-bound temporary execution groups. The Board handler
   delegates to `_board_tool.py` (call checks, actions, corrections) and
   `_board_view.py` (pure recipient resolution and result text); `_tool_calls.py`
-  holds the per-Tool call-syntax normalizers. `_wake_pacing.py` holds the
+  holds the per-Tool call-syntax normalizers. `_workers.py` owns wake scheduling,
+  retries, title requests, change publication and shutdown of those workers.
+  `extension.py` admits the participant Runs. `_wake_pacing.py` holds the
   in-memory quiet periods that narrow which posts wake a participant;
   `_change_pacing.py` paces the changes `_changed` publishes to open pages.
   `_management.py` owns operator dispatch/serialization, catalog/profile CRUD and human
@@ -55,8 +57,9 @@ The in-memory wait after a participant's completed Run in which it used no Tool 
   Wiki page number or Board post sent to `read`, `edit` or `apply_patch`,
   and for a Wiki page sent as `page_id` to `edit` or `write`
   (`tools/read.md`); a rename of these Tools or fields updates it.
-  `_store_wiki.py` implements Wiki transactions within the existing
-  Swarm database owner.
+  `_store_wiki.py` owns Wiki transactions and mutations. `_store_wiki_reads.py`
+  resolves page and revision identities and reads snapshots within the same
+  transactions. `_wiki_evidence.py` computes line ranges and receipt excerpts.
 - `ui/SwarmPage.svelte` and `ui/ProfileEditor.svelte` own the domain page.
   `SwarmPage.svelte` is the page root; its areas (the shell with sidebar, Run
   start form, Run view and dialogs; the Board; Participants; Usage) have their own
@@ -215,7 +218,7 @@ Evidence: `agent_text.py`, `test_swarm_start.py`, `test_swarm_wiki.py`.
 The human page and CLI use the equivalent `wiki` management operation. Pages are
 free Markdown with stable page numbers and `#wiki/w3` links that navigate
 inside the Swarm page (links saved with a stored `wpg_` id keep working).
-`_store_wiki._page_numbers` derives the numbers from each page's first revision,
+`_store_wiki_reads._page_numbers` derives the numbers from each page's first revision,
 so existing Swarms have them without a schema change. A page is never removed on
 its own (delete saves a revision) and a new page's first revision gets the highest
 revision id, so a number never changes or repeats (`test_swarm_wiki.py`).
@@ -236,7 +239,7 @@ to the original content, so expanding characters before a match cannot hide it.
 A multi-word query that no page contains as written
 lists instead the pages holding all of its whitespace-separated words (edge
 punctuation stripped) in title or content, and says so in the header
-(`_store_wiki.py::_search`, Sessions, 2026-10); the choice is made at the
+(`_store_wiki_reads.py::_search`, Sessions, 2026-10); the choice is made at the
 continuation's revision watermark, so every page of one search uses the same mode,
 and the WebUI search gets the same fallback: `list` then carries `matched: "words"`,
 and `WikiIndex.svelte` names the search above the list as one no page holds as
@@ -245,7 +248,7 @@ adds `found`, before `content`: up to 5 lines of the whole read revision contain
 the casefolded query, each with its line number and starting character (the `offset`
 unit), or the `list` call that searches all pages (`_wiki_presentation.py::_found`). A
 multi-word query that no line holds as written names instead the lines holding all
-of its words (`_store_wiki.query_words`, as list does), and the header says so: one
+of its words (`_store_wiki_reads.query_words`, as list does), and the header says so: one
 Swarm run's multi-word reads all missed, while word lines would have found the
 passage (Swarm run 2026-10-13). With `offset` it reads the range asked for. Without
 it, it shows `limit` (default 2000) characters from up to 2 lines (at most 400
@@ -376,7 +379,7 @@ creates and 5 whole-content updates returned all 21,481 excerpt characters as th
 Agent's own text, and 25 passage edits 15,028 of their 20,708. A create or
 whole-content update reports that the page holds the text as sent, with its size in
 lines and characters (`size`), and no content. A passage edit (`old_text` or
-`edits`) shows its seam (`_store_wiki._seam`): for each edit, the line before its
+`edits`) shows its seam (`_wiki_evidence._seam`): for each edit, the line before its
 first changed line, its first and last changed lines, and the 2 lines after it,
 where text the edit left in place would meet it: an update replaced eight table rows
 with ten, and the two old rows it left below went unnoticed while the excerpt ended
@@ -1302,11 +1305,11 @@ so an unsaved draft of the deleted profile is discarded, not saved again
 
 Management operation descriptions state each action and its continuation or revision requirements. The CLI lists compact descriptions first and exposes the complete argument schema through per-operation help. Profile save/preview help includes a validator-checked creation example, optional fields, and revision guidance. Source: `_registration.py` registration and `cli/extensions_management.py`; tests: `tests/resources/extensions/test_bundled_management.py` and `tests/cli/test_extensions_operations.py`.
 
-Private UI routing: `ui/SwarmPage.svelte` is the page root: it creates the page model, provides the navigation layer registry, lays out the sidebar, banners and the shown view, and mounts the dialogs beside `main` (the shared Modal renders in place). Shell components receive the page model: `SwarmSidebar.svelte`, `RunStartForm.svelte`, `RunView.svelte` (Run header with state, lifecycle action and menu, the failed participants' notice, tabs, and the Wiki panel kept mounted per Swarm), `CommunicationDialog.svelte`, `RunDetailsDialog.svelte`, `RunDeleteDialog.svelte` and `SwarmDeleteDialog.svelte` (deletes a saved profile; both deletions confirm through the shared `ConfirmDialog`). The participant tab (`RunActivity.svelte`) reads the selected participant from the page model. Board (`RunBoard.svelte` with `BoardComposer.svelte`) and Usage (`RunUsage.svelte`) also receive their area models. `ParticipantChip.svelte` and `ParticipantAvatar.svelte` serve Board and Participants, and `SwarmIcon.svelte` draws the action icons. `pageModel.svelte.js` (`createSwarmPageModel`) retains the cross-area state - profile and Run lists, selected Run and participant, tab and route, lifecycle, refresh dispatch, page errors, focus requests and bridge lifetime - and composes `model.start` (`pageStartForm.svelte.js`: defaults, validation and Run admission), `model.runActions` (`pageRunActions.svelte.js`: Run/profile menus, deletion, communication settings and detail dialogs), and the areas as `model.board` (`pageBoard.svelte.js`: posts, paging, discussions, reveal, composer, content links) and `model.usage` (`pageUsage.svelte.js`: the group usage report and its throttled reloads), each created with a small host interface from the model. `pagePresentation.js` holds display-only count/avatar helpers; `failureText.js` words failed requests (Page errors); `runPresentation.js` holds how the pane, the Run header and the Run dialogs present Runs and Swarms (titles, states in words and colour, grouping and lifecycle eligibility, summaries, details cards, communication-setting changes) and the batching limits of delivery settings (`DELIVERY_LIMITS`: field ids, ranges, error text), which the editor and the communication settings dialog check alike. `referenceLinks.js` turns cited post and page numbers in rendered Markdown into links with lazy tooltips; the Board area decides which numbers exist and what a click opens. `ProfileEditor.svelte` retains profile drafts, validation, and autosave; its section components `ProfileParticipants.svelte`, `ProfileInstructions.svelte` and `ProfileAccess.svelte` edit the bound draft, `DeliverySettings.svelte` edits a delivery value for any caller, and `profilePromptPreview.svelte.js` owns preview request ordering and freshness. Stylesheets are global within the page bundle and scoped by selector to the page root; the Run and Swarm dialogs render outside it, take their geometry from the shared Modal's `size`, and keep their content rules in unscoped `swarm-dialog__*`, `swarm-details__*` and `swarm-communication__*` classes (`runDialogs.css`): `swarmPage.css` holds the rules the areas share (page layout, list rows of the sidebar and the Wiki, section heads, panels and dialog copy; tables are `DataTable`'s or, in Markdown, styled as in Chat) and loads before the area stylesheets, which each component imports after its dependencies (`swarmSidebar.css`, `runStartForm.css`, `runView.css`, `runBoard.css`, `participantChip.css`, `boardComposer.css`, `runActivity.css`, `runUsage.css`, `runDialogs.css`); `profileEditor.css` scopes the editor's own classes under `.swarm-profile-editor`, and the editor's dialogs use the shared Modal styles.
+Private UI routing: `ui/SwarmPage.svelte` is the page root: it creates the page model, provides the navigation layer registry, lays out the sidebar, banners and the shown view, and mounts the dialogs beside `main` (the shared Modal renders in place). Shell components receive the page model: `SwarmSidebar.svelte`, `RunStartForm.svelte`, `RunView.svelte` (Run header with state, lifecycle action and menu, the failed participants' notice, tabs, and the Wiki panel kept mounted per Swarm), `CommunicationDialog.svelte`, `RunDetailsDialog.svelte`, `RunDeleteDialog.svelte` and `SwarmDeleteDialog.svelte` (deletes a saved profile; both deletions confirm through the shared `ConfirmDialog`). The participant tab (`RunActivity.svelte`) reads the selected participant from the page model. Board (`RunBoard.svelte` with `BoardComposer.svelte`) and Usage (`RunUsage.svelte`) also receive their area models. `ParticipantChip.svelte` and `ParticipantAvatar.svelte` serve Board and Participants, and `SwarmIcon.svelte` draws the action icons. `pageLists.svelte.js` owns profile and Run lists, their cursors and response reconciliation. A profile reload invalidates an older page when it commits, a Run reload when it starts. `pageModel.svelte.js` (`createSwarmPageModel`) keeps selection, tab and route, lifecycle, refresh dispatch, page errors, focus requests and bridge lifetime. It composes `model.start` (`pageStartForm.svelte.js`: defaults, validation and Run admission), `model.runActions` (`pageRunActions.svelte.js`: Run/profile menus, deletion, communication settings and detail dialogs), and the areas as `model.board` (`pageBoard.svelte.js`: posts, paging, discussions, reveal, composer, content links) and `model.usage` (`pageUsage.svelte.js`: the group usage report and its throttled reloads), each created with a small host interface from the model. `pagePresentation.js` holds display-only count/avatar helpers; `failureText.js` words failed requests (Page errors); `runPresentation.js` holds how the pane, the Run header and the Run dialogs present Runs and Swarms (titles, states in words and colour, grouping and lifecycle eligibility, summaries, details cards, communication-setting changes) and the batching limits of delivery settings (`DELIVERY_LIMITS`: field ids, ranges, error text), which the editor and the communication settings dialog check alike. `referenceLinks.js` turns cited post and page numbers in rendered Markdown into links with lazy tooltips; the Board area decides which numbers exist and what a click opens. `ProfileEditor.svelte` retains profile drafts, validation, and autosave; its section components `ProfileParticipants.svelte`, `ProfileInstructions.svelte` and `ProfileAccess.svelte` edit the bound draft, `DeliverySettings.svelte` edits a delivery value for any caller, and `profilePromptPreview.svelte.js` owns preview request ordering and freshness. Stylesheets are global within the page bundle and scoped by selector to the page root; the Run and Swarm dialogs render outside it, take their geometry from the shared Modal's `size`, and keep their content rules in unscoped `swarm-dialog__*`, `swarm-details__*` and `swarm-communication__*` classes (`runDialogs.css`): `swarmPage.css` holds the rules the areas share (page layout, list rows of the sidebar and the Wiki, section heads, panels and dialog copy; tables are `DataTable`'s or, in Markdown, styled as in Chat) and loads before the area stylesheets, which each component imports after its dependencies (`swarmSidebar.css`, `runStartForm.css`, `runView.css`, `runBoard.css`, `participantChip.css`, `boardComposer.css`, `runActivity.css`, `runUsage.css`, `runDialogs.css`); `profileEditor.css` scopes the editor's own classes under `.swarm-profile-editor`, and the editor's dialogs use the shared Modal styles.
 
 Page route (the page's place in the app history, `webui/app-shell.md` -> Navigation): `''` is the start page (Run form), `/swarms/<id>` the Board, `/swarms/<id>/<tab>` the Wiki, Participants and Usage tabs, and `/profiles/<id>` and `/profiles/new` the profile editor. Opening a Swarm, a profile, the start page or a tab pushes the target route and shows the route the host sends back; a refused autosave transition keeps the current tab. Board citations, Wiki links and participant inspection wait for their accepted tab. A profile route outside the loaded list page resolves that profile with `profiles.get`. Deleting the shown Swarm or profile, saving a new profile, and a route the page cannot show replace the route with what the page shows; corrections wait until the newest route is shown. Showing another record closes the dialogs of the current record. Filters, search, the selected Wiki page, participant inspection and the editor's open disclosures are not part of the route. The page root provides the client's layer registry, so its dialogs (compose, communication settings, Run details, delete confirmations, the profile editor's leave dialogs) close on Back/Forward before the route changes (`SwarmPage.test.js`).
 
-`extension.py::_changed` paces what it publishes (`_change_pacing.ChangePacing`):
+`_workers.py::_changed` paces what it publishes (`_change_pacing.ChangePacing`):
 the first change of a resource and id goes out at once and opens a 1 s window
 (`INTERVAL_SECONDS`); later changes of it within the window go out once when it
 closes, with their highest revision, and open the next window. No change is
@@ -1336,7 +1339,7 @@ failed wake, and a changed aggregate state), `participants` their Runs, states a
 pending counts (delivery acknowledgments, wake admission, Run start and finish),
 `discussion_posts` new Board posts (Board Tool post and create, `board.post`), `discussions`
 discussions and members (Board Tool create, join, leave) and `wiki` Wiki pages
-(`BoardCall` records actual mutations; `extension.py::_changed` publishes them).
+(`BoardCall` records actual mutations; `_workers.py::_changed` publishes them).
 Create publishes both its new discussion and the main-discussion announcement;
 replayed/duplicate posts and already-joined/left memberships publish no change.
 A change whose registration

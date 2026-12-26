@@ -32,9 +32,9 @@ from core.tools.fuzzy_match import (
 )
 
 from ._wiki_emphasis import matching_lines, preserve_kept_emphasis
+from ._wiki_evidence import _LINE_BREAK, _line_starts
 from .wiki_text import WIKI_EMPHASIS_CLIPPED, WIKI_EMPHASIS_COPY
 
-_LINE_BREAK = re.compile(r"\r\n|\n|\r")
 _SNIPPET_LINE_CHARS = 240
 _MAX_OCCURRENCES_SHOWN = 3
 # A one-line hint needs a page line sharing at least half of old_text in one block.
@@ -191,7 +191,7 @@ def _span(content: str, first_line: int, last_line: int) -> tuple[int, int]:
     line's text and is bounded by what one read shows.
     """
 
-    starts = [0, *(match.end() for match in _LINE_BREAK.finditer(content))]
+    starts = _line_starts(content)
     first = min(max(first_line, 1), len(starts)) - 1
     last = min(max(last_line, first_line), len(starts))
     end = len(content[: starts[last]].rstrip("\r\n")) if last < len(starts) else len(content)

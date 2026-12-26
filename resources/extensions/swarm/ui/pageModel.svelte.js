@@ -1,7 +1,7 @@
 import { createSwarmStartForm } from './pageStartForm.svelte.js';
 import { createSwarmRunActions } from './pageRunActions.svelte.js';
 import { t, init } from '@vbot/extension-sdk/lib/i18n.js';
-import { page, requestId } from './pagePresentation.js';
+import { requestId } from './pagePresentation.js';
 import {
   runGroups as projectRunGroups,
   selectedRun as projectSelectedRun,
@@ -17,9 +17,9 @@ import { sameServerPath } from '@vbot/extension-sdk/lib/pathPicker.js';
 import {
   createPageRefresh,
   everythingChanged,
-  mergeProfiles,
   swarmChanged,
 } from './pageRefresh.js';
+import { createSwarmPageLists } from './pageLists.svelte.js';
 import { createSwarmPageBoard } from './pageBoard.svelte.js';
 import { createSwarmPageUsage } from './pageUsage.svelte.js';
 import { failureText } from './failureText.js';
@@ -27,15 +27,8 @@ import { failureText } from './failureText.js';
 // How often relative times ("started 5 minutes ago") move on.
 const CLOCK_INTERVAL_MS = 60_000;
 
-// `list` followed by the entries of `more` it does not hold yet.
-function appendNew(list, more) {
-  const known = new Set(list.map((item) => item.id));
-  return [...list, ...more.filter((item) => !known.has(item.id))];
-}
-
-// The page's state across its areas: the profile and Run lists, the shown
-// Swarm or profile with its route and tab, refreshes and the bridge lifetime.
-// The start form, Run actions, Board and Usage own their state and requests.
+// The page coordinates selection, routing, refreshes and the bridge lifetime.
+// Lists, the start form, Run actions, Board and Usage own their requests.
 export function createSwarmPageModel(host) {
   // Exists from the start, so the page root can hand its layer registry to
   // the page's dialogs before any of them mounts.
@@ -66,10 +59,6 @@ export function createSwarmPageModel(host) {
   // The moment relative times are measured from; it moves every minute.
   let now = $state(Date.now());
 
-  let profiles = $state([]);
-
-  let swarms = $state([]);
-
   let catalog = $state({});
 
   let selectedSwarm = $state(null);
@@ -79,14 +68,6 @@ export function createSwarmPageModel(host) {
   const selectedParticipant = $derived(
     selectedSwarm?.participants?.find((item) => item.id === participantId),
   );
-
-  let profilesCursor = $state(null);
-
-  let swarmsCursor = $state(null);
-
-  let moreProfilesLoading = $state(false);
-
-  let moreSwarmsLoading = $state(false);
 
   let activeTab = $state('board');
 
@@ -118,10 +99,6 @@ export function createSwarmPageModel(host) {
 
   let changesRequest = 0;
 
-  let profilesRequest = null;
-
-  let swarmsRequest = 0;
-
   let disposed = false;
 
   // The page's place in the app's Back/Forward history is its route: '' for
@@ -147,9 +124,32 @@ export function createSwarmPageModel(host) {
   // A profile route that arrived before the profiles waits for them.
   let routeWaits = false;
 
-  let lastProfilesRead = null;
-
-  const currentProfile = (id) => profiles.find((item) => item.id === id);
+  const lists = createSwarmPageLists({
+    call,
+    get disposed() {
+      return disposed;
+    },
+    set error(value) {
+      error = value;
+    },
+    get selectedProfileId() {
+      return start.selectedProfile?.id;
+    },
+    get pendingProfileId() {
+      return routeSettled === routeRequest ? null : routeTarget(route)?.profile;
+    },
+    profilesChanged,
+    profilesLoaded() {
+      if (routeWaits) void applyRoute(route);
+    },
+  });
+  const {
+    currentProfile,
+    loadProfiles,
+    loadSwarms,
+    loadMoreProfiles,
+    loadMoreSwarms,
+  } = lists;
 
   const start = createSwarmStartForm({
     modelCatalog,
@@ -160,7 +160,7 @@ export function createSwarmPageModel(host) {
       return loading;
     },
     get profiles() {
-      return profiles;
+      return lists.profiles;
     },
     get pending() {
       return pending;
@@ -195,7 +195,7 @@ export function createSwarmPageModel(host) {
       selectedSwarm = value;
     },
     get swarms() {
-      return swarms;
+      return lists.swarms;
     },
     get working() {
       return working;
@@ -216,7 +216,7 @@ export function createSwarmPageModel(host) {
       return disposed;
     },
     get profiles() {
-      return profiles;
+      return lists.profiles;
     },
     get editor() {
       return editor;
@@ -393,8 +393,8 @@ export function createSwarmPageModel(host) {
       const id = target.profile;
       if (id === 'new' ? editor === 'new' : editor?.id === id) return true;
       if (id !== 'new' && !currentProfile(id)) {
-        if (!lastProfilesRead) return false;
-        const read = lastProfilesRead;
+        if (!lists.lastProfilesRead) return false;
+        const read = lists.lastProfilesRead;
         let profile;
         try {
           profile = (await call('profiles.get', { profile_id: id })).profile;
@@ -406,9 +406,13 @@ export function createSwarmPageModel(host) {
           return true;
         // A direct route can reach beyond the loaded pages. A complete
         // reload that finished during the read can also remove its target.
-        if (read !== lastProfilesRead && !profilesCursor && !currentProfile(id))
+        if (
+          read !== lists.lastProfilesRead &&
+          !lists.profilePage.cursor &&
+          !currentProfile(id)
+        )
           return true;
-        applyProfiles([profile]);
+        lists.applyProfiles([profile]);
       }
       closeDialogs();
       await showProfile(id);
@@ -489,11 +493,11 @@ export function createSwarmPageModel(host) {
 
   // Open Runs (working, waiting for messages or needing the user) come
   // first, so a Run that needs attention never hides among finished ones.
-  const runGroups = $derived(projectRunGroups(swarms));
+  const runGroups = $derived(projectRunGroups(lists.swarms));
 
   // The shown Run as its list entry (title, Swarm name, start time) and its
   // detail (state, participants, settings) together.
-  const selectedRun = $derived(projectSelectedRun(swarms, selectedSwarm));
+  const selectedRun = $derived(projectSelectedRun(lists.swarms, selectedSwarm));
 
   // The header offers Stop while anything works and Resume otherwise; failed
   // participants beside working peers get Resume in their notice instead of
@@ -597,55 +601,13 @@ export function createSwarmPageModel(host) {
     }
   }
 
-  async function loadProfiles() {
-    const request = { createdIds: [] };
-    profilesRequest = request;
-    const wanted = profiles.length;
-    try {
-      let result = await call('profiles.list', { limit: 100 });
-      let loadedProfiles = mergeProfiles([], page(result));
-      const missing = (id) =>
-        id && !loadedProfiles.some((item) => item.id === id);
-      // After the initial list, a direct route stays pending through both
-      // profiles.get and the catalog read, before it becomes the selection.
-      const routeNeedsProfile = () => {
-        if (!lastProfilesRead || routeSettled === routeRequest) return false;
-        const id = routeTarget(route)?.profile;
-        return id !== 'new' && missing(id);
-      };
-      while (
-        result.cursor &&
-        (loadedProfiles.length < wanted ||
-          missing(start.selectedProfile?.id) ||
-          routeNeedsProfile())
-      ) {
-        if (disposed || request !== profilesRequest) return;
-        result = await call('profiles.list', {
-          limit: 100,
-          cursor: result.cursor,
-        });
-        loadedProfiles = mergeProfiles(loadedProfiles, page(result));
-      }
-      if (disposed || request !== profilesRequest) return;
-      applyProfiles(loadedProfiles, { reload: request });
-      profilesCursor = result.cursor ?? null;
-      lastProfilesRead = request;
-      if (routeWaits) void applyRoute(route);
-    } finally {
-      if (request === profilesRequest) profilesRequest = null;
-    }
-  }
-
-  function applyProfiles(rows, { reload, selectId } = {}) {
+  function profilesChanged({ reload, selectId }) {
     const previousProfile = start.selectedProfile;
-    profiles = reload
-      ? mergeProfiles(rows, profiles, reload.createdIds)
-      : mergeProfiles(profiles, rows);
     const selectedId = selectId ?? previousProfile?.id;
     // Only a reload can establish that a selection outside this page is gone.
     start.selectedProfile =
       currentProfile(selectedId) ??
-      (reload ? (profiles[0] ?? null) : previousProfile);
+      (reload ? (lists.profiles[0] ?? null) : previousProfile);
     // Another chosen Swarm, or on the start page a default directory that
     // changed or failed to load and that the user has not edited, loads the
     // form's directory again.
@@ -659,14 +621,6 @@ export function createSwarmPageModel(host) {
             JSON.stringify(start.selectedProfile?.working_directory)))
     )
       void start.selectRunProfile(start.selectedProfile, { background: true });
-  }
-
-  async function loadSwarms() {
-    const request = ++swarmsRequest;
-    const result = await call('swarms.list', { limit: 100 });
-    if (disposed || request !== swarmsRequest) return;
-    swarms = page(result);
-    swarmsCursor = result.cursor ?? null;
   }
 
   // `changes` limits a background reload of the visible tab to what changed;
@@ -721,49 +675,6 @@ export function createSwarmPageModel(host) {
       await (background ? usage.schedule(swarm) : usage.load(swarm));
   }
 
-  // The next page of a list, one request at a time. A reload of the list
-  // meanwhile drops the page, and entries the list already holds are not
-  // added twice.
-  async function loadMoreProfiles() {
-    if (!profilesCursor || moreProfilesLoading) return;
-    const request = lastProfilesRead;
-    moreProfilesLoading = true;
-    error = '';
-    try {
-      const result = await call('profiles.list', {
-        limit: 100,
-        cursor: profilesCursor,
-      });
-      if (disposed || request !== lastProfilesRead) return;
-      applyProfiles(page(result));
-      profilesCursor = result.cursor ?? null;
-    } catch (cause) {
-      if (!disposed) error = failureText(cause);
-    } finally {
-      if (!disposed) moreProfilesLoading = false;
-    }
-  }
-
-  async function loadMoreSwarms() {
-    if (!swarmsCursor || moreSwarmsLoading) return;
-    const request = swarmsRequest;
-    moreSwarmsLoading = true;
-    error = '';
-    try {
-      const result = await call('swarms.list', {
-        limit: 100,
-        cursor: swarmsCursor,
-      });
-      if (disposed || request !== swarmsRequest) return;
-      swarms = appendNew(swarms, page(result));
-      swarmsCursor = result.cursor ?? null;
-    } catch (cause) {
-      if (!disposed) error = failureText(cause);
-    } finally {
-      if (!disposed) moreSwarmsLoading = false;
-    }
-  }
-
   async function saveProfile(profile) {
     const key = editorKey;
     const saved = await call('profiles.save', {
@@ -772,9 +683,9 @@ export function createSwarmPageModel(host) {
     });
     // A reload may have removed this profile after our write committed.
     if (profile.id && !currentProfile(profile.id)) return saved.profile;
-    if (!profile.id) profilesRequest?.createdIds.push(saved.profile.id);
     const created = !profile.id && editor === 'new' && key === editorKey;
-    applyProfiles([saved.profile], {
+    lists.savedProfile(saved.profile, {
+      created: !profile.id,
       selectId: created ? saved.profile.id : null,
     });
     if (created) {
@@ -939,7 +850,7 @@ export function createSwarmPageModel(host) {
       return now;
     },
     get profiles() {
-      return profiles;
+      return lists.profiles;
     },
     get catalog() {
       return catalog;
@@ -956,16 +867,16 @@ export function createSwarmPageModel(host) {
       return selectedRun;
     },
     get profilesCursor() {
-      return profilesCursor;
+      return lists.profilePage.cursor;
     },
     get swarmsCursor() {
-      return swarmsCursor;
+      return lists.swarmPage.cursor;
     },
     get moreProfilesLoading() {
-      return moreProfilesLoading;
+      return lists.profilePage.loading;
     },
     get moreSwarmsLoading() {
-      return moreSwarmsLoading;
+      return lists.swarmPage.loading;
     },
     get activeTab() {
       return activeTab;

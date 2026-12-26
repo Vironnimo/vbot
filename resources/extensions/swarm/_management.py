@@ -365,7 +365,6 @@ class SwarmManagement:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            self._extension._wake_dirty.discard(swarm_id)
             self._extension._forget(swarm_id)
             host = self._extension.host
             if host is None or host.temporary_agents is None:

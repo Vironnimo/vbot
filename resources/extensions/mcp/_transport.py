@@ -30,8 +30,11 @@ from ._calls import _CURRENT_CALL
 from ._events import MissingCredentialError
 from ._network import http_client
 from ._oauth import ConnectionOAuth
+from ._tasks import TasksExtension
 
 if TYPE_CHECKING:
+    from mcp import Client
+
     from .client import ConnectionRunner
 
 
@@ -290,6 +293,72 @@ class ConnectionTransport:
     def __init__(self, runner: ConnectionRunner) -> None:
         self._runner = runner
         self._http_marks_delivery = False
+        self._preferred_transport = runner.active_transport
+
+    async def negotiate(self, stack: AsyncExitStack, client_factory: Callable[..., Client]) -> None:
+        """Negotiate only during initialization, before any call can enter the connection."""
+        runner = self._runner
+        modes: tuple[str, ...] = (runner.config["transport"],)
+        if modes == ("auto",):
+            first = self._preferred_transport
+            modes = (first, "sse" if first == "http" else "http")
+        for index, mode in enumerate(modes):
+            runner.active_transport = mode
+            runner._events.observe_status(200)
+            try:
+                async with AsyncExitStack() as attempt:
+                    await self._open_client(attempt, client_factory)
+                    stack.push_async_callback(attempt.pop_all().aclose)
+            except Exception, BaseExceptionGroup:
+                current = asyncio.current_task()
+                if (
+                    (current and current.cancelling())
+                    or index + 1 == len(modes)
+                    or not runner._events.transport_refused
+                ):
+                    raise
+                continue
+            self._preferred_transport = mode
+            return
+
+    async def _open_client(
+        self, stack: AsyncExitStack, client_factory: Callable[..., Client]
+    ) -> None:
+        runner = self._runner
+        self._http_marks_delivery = False
+        transport = await self.open(stack)
+        # A transport the SDK enters itself; an in-process server has no streams.
+        runner._tracks_delivery = isinstance(transport, AbstractAsyncContextManager)
+        if runner._tracks_delivery:
+            transport = _ObservedTransport(
+                transport, runner, marks_delivery=not self._http_marks_delivery
+            )
+        # A capability the connection's policy turns off is not offered at all.
+        sampling = runner.config.get("sampling", "off") != "off"
+        client = client_factory(
+            transport,
+            read_timeout_seconds=runner.config["timeout"],
+            mode="legacy" if runner.active_transport == "sse" else "auto",
+            sampling_callback=runner._requests.sample if sampling else None,
+            sampling_capabilities=(
+                types.SamplingCapability(tools=types.SamplingToolsCapability())
+                if sampling
+                else None
+            ),
+            elicitation_callback=runner._requests.elicit,
+            list_roots_callback=runner._requests.roots
+            if runner._protocol._offers_roots()
+            else None,
+            logging_callback=runner._requests.log,
+            message_handler=runner._protocol._message,
+            client_info=types.Implementation(name="vbot", version="1"),
+            # No response cache: every listing and read reaches the server (see the
+            # MCP domain map, Compatibility boundary).
+            cache=None,
+            # Offered on 2026-07-28 connections only: legacy tasks need no declaration.
+            extensions=[TasksExtension(runner._protocol._resolve_task)],
+        )
+        runner.client = await stack.enter_async_context(client)
 
     async def open(self, stack: AsyncExitStack) -> Any:
         if self._runner.active_transport == "stdio":

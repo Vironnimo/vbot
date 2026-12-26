@@ -324,6 +324,39 @@ class ExtensionServiceCatalog:
             ],
         }
 
+    @staticmethod
+    def _arguments(
+        kind: ServiceKind,
+        service: ExtensionService | ExportedService,
+        params: JsonObject | None,
+    ) -> JsonObject:
+        """Detach input and select the same diagnostic regardless of declaration order."""
+        expected = (
+            service.kind if isinstance(service, ExtensionService) else service.declaration.kind
+        )
+        if kind != expected:
+            raise ExtensionServiceError(
+                "service_kind_mismatch", "Service invocation kind does not match"
+            )
+        supplied = {} if params is None else params
+        if not isinstance(supplied, dict):
+            raise ExtensionServiceError("invalid_request", "Service parameters must be an object")
+        try:
+            arguments: JsonObject = detached_json(supplied)
+        except ValueError as exc:
+            raise ExtensionServiceError("invalid_request", str(exc)) from exc
+        error = min(
+            service.validator.iter_errors(arguments),
+            default=None,
+            key=lambda error: (
+                tuple(str(part) for part in error.absolute_path),
+                tuple(str(part) for part in error.absolute_schema_path),
+            ),
+        )
+        if error is not None:
+            raise _parameter_error(error)
+        return arguments
+
     async def invoke(
         self,
         kind: ServiceKind,
@@ -342,26 +375,7 @@ class ExtensionServiceCatalog:
         if not isinstance(name, str) or name not in self._services:
             raise ExtensionServiceError("service_not_found", "Unknown application service")
         service = self._services[name]
-        if kind != service.kind:
-            raise ExtensionServiceError(
-                "service_kind_mismatch", "Service invocation kind does not match"
-            )
-        supplied = {} if params is None else params
-        if not isinstance(supplied, dict):
-            raise ExtensionServiceError("invalid_request", "Service parameters must be an object")
-        try:
-            arguments = detached_json(supplied)
-        except ValueError as exc:
-            raise ExtensionServiceError("invalid_request", str(exc)) from exc
-        errors = sorted(
-            service.validator.iter_errors(arguments),
-            key=lambda error: (
-                tuple(str(part) for part in error.absolute_path),
-                tuple(str(part) for part in error.absolute_schema_path),
-            ),
-        )
-        if errors:
-            raise _parameter_error(errors[0])
+        arguments = self._arguments(kind, service, params)
         binding = self._binding
         result = await service.handler(arguments)
         if kind == "query" and self._binding is not binding:
@@ -445,20 +459,7 @@ class ExtensionServiceCatalog:
             return caller.name
 
         admit()
-        if kind != declaration.kind:
-            raise ExtensionServiceError(
-                "service_kind_mismatch", "Service invocation kind does not match"
-            )
-        arguments = {} if params is None else params
-        if not isinstance(arguments, dict):
-            raise ExtensionServiceError("invalid_request", "Service parameters must be an object")
-        try:
-            arguments = detached_json(arguments)
-        except ValueError as exc:
-            raise ExtensionServiceError("invalid_request", str(exc)) from exc
-        error = next(exported.validator.iter_errors(arguments), None)
-        if error is not None:
-            raise _parameter_error(error)
+        arguments = self._arguments(kind, exported, params)
 
         try:
             with self._export_context():

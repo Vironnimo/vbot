@@ -13,7 +13,7 @@ from . import wiki_text as text
 from ._board_view import call_text, spoken_list
 from ._extension_values import Json
 from ._store_values import wiki_ref
-from ._store_wiki import query_words
+from ._store_wiki_reads import query_words
 from ._wiki_emphasis import _FENCE, _code_spans
 
 _ESCAPED_LINK_MARKER = re.compile(r"\\[\\\[\]#]")

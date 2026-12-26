@@ -22,8 +22,6 @@ const oauthClientFields = [
   'oauth_client_secret',
   'oauth_scopes',
 ];
-export const MCP_SAMPLING_POLICIES = ['off', 'ask', 'allow'];
-export const MCP_ROOTS_POLICIES = ['off', 'workspace'];
 
 export function mcpDraft(configuration = null) {
   const source = configuration ?? {

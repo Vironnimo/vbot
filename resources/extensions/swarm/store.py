@@ -759,13 +759,13 @@ class SwarmStore:
         With ``containing``, return only the live pages whose current content
         contains that exact text.
         """
-        from ._store_wiki import wiki_pages
+        from ._store_wiki_reads import wiki_pages
 
         return cast(list[Json], await self._run(wiki_pages, swarm_id, containing))
 
     async def newest_wiki_page_number(self, swarm_id: str) -> int | None:
         """Return the number of the newest Wiki page, or None without pages."""
-        from ._store_wiki import newest_wiki_page_number
+        from ._store_wiki_reads import newest_wiki_page_number
 
         return cast(int | None, await self._run(newest_wiki_page_number, swarm_id))
 
@@ -773,7 +773,7 @@ class SwarmStore:
         self, swarm_id: str, page_id: str, revisions: list[int]
     ) -> dict[int, str]:
         """Return the complete content of existing revisions of one Wiki page."""
-        from ._store_wiki import wiki_contents
+        from ._store_wiki_reads import wiki_contents
 
         return cast(dict[int, str], await self._run(wiki_contents, swarm_id, page_id, revisions))
 
@@ -781,7 +781,7 @@ class SwarmStore:
         self, swarm_id: str, page_id: str, since: int, until: int
     ) -> Json | None:
         """Return both revisions' content and who saved the revisions between them."""
-        from ._store_wiki import wiki_changes
+        from ._store_wiki_reads import wiki_changes
 
         return cast(Json | None, await self._run(wiki_changes, swarm_id, page_id, since, until))
 

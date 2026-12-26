@@ -14,20 +14,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._keys import KeyChordError, chord_text, parse_chords, parse_modifiers
-from ._tools import ACTIONS, MAX_PATH_POINTS, WINDOW_ACTIONS, unknown_action_message
+from ._schemas import ACTIONS, CLICKS, MAX_PATH_POINTS, READ_ACTIONS, WINDOW_ACTIONS
+from ._tools import unknown_action_message
 
 type Point = tuple[int, int]
 
-READ_ACTIONS = frozenset({"screenshot", "inspect", "zoom", "cursor_position", "wait"})
 # Keyboard input goes to the foreground window, wherever the pointer is.
 KEYBOARD = frozenset({"type", "key", "hold_key"})
-CLICKS = {
-    "left_click": ("left", 1),
-    "right_click": ("right", 1),
-    "middle_click": ("middle", 1),
-    "double_click": ("left", 2),
-    "triple_click": ("left", 3),
-}
 # Pressing a mouse button brings the window under the pointer to the front for later keys.
 PRESSES = frozenset({*CLICKS, "left_click_drag", "left_mouse_down"})
 MAX_SECONDS = 100.0

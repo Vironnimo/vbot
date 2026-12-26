@@ -3,27 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from contextlib import AsyncExitStack
 from copy import deepcopy
-from http import HTTPStatus
 from typing import Any
 
 import anyio
-import httpx2
-import mcp.types as types
 from mcp import Client
-from mcp.client.auth import OAuthFlowError
-from mcp.shared.exceptions import MCPError
 
-from core.database import DatabaseUnavailableError
 from core.extensions.operations import ExtensionHost
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.tools.tools import ToolContext
-from core.utils.errors import VBotError
 
 from ._callbacks import ServerRequests
 from ._calls import _CURRENT_CALL, _Call
@@ -34,6 +26,8 @@ from ._calls import TaskAccessChangedError as TaskAccessChangedError
 from ._calls import TaskInterruptedError as TaskInterruptedError
 from ._calls import ToolChangedError as ToolChangedError
 from ._calls import UnsupportedOperationError as UnsupportedOperationError
+from ._dispatch import _LOGGER, EXPECTED_FAILURES, serve_calls
+from ._dispatch import RETRYABLE_READ_STATUSES as RETRYABLE_READ_STATUSES
 from ._events import ConnectionEvents
 from ._invocation import CANONICAL_CONTEXT, RETAINED_CALL
 from ._protocol import TASK_OPERATIONS as TASK_OPERATIONS
@@ -42,12 +36,10 @@ from ._protocol import operation_schema as operation_schema
 from ._protocol import unsupported_operations as unsupported_operations
 from ._tasks import (
     TERMINAL_STATUSES,
-    TaskEndedError,
     TaskRun,
-    TasksExtension,
     TaskUnknownError,
 )
-from ._transport import ConnectionTransport, _ObservedTransport
+from ._transport import ConnectionTransport
 from .interactions import InputRequests
 
 CONNECTION_QUEUE_LIMIT = 64
@@ -55,7 +47,6 @@ CONNECTION_QUEUE_LIMIT = 64
 CONNECTION_CONCURRENCY = 8
 MAX_READ_RETRIES = 3
 READ_RETRY_BASE_SECONDS = 0.5
-RETRYABLE_READ_STATUSES = frozenset({429, 500, 502, 503, 504})
 READ_OPERATIONS = frozenset(
     {
         "catalog",
@@ -76,22 +67,14 @@ CALL_STOP_SECONDS = 5
 MAX_RECONNECTS = 3
 # How often a task-backed Tool call resumes its server task after losing its connection.
 MAX_TASK_RESUMES = 3
-_LOGGER = logging.getLogger("vbot.extensions.mcp")
+
 # Tests patch this seam instead of the process-wide ``asyncio.sleep``.
 _sleep = asyncio.sleep
-# A failed sign-in (``OAuthFlowError``) is expected too: SDK 2.2 also raises it when the
-# server's OAuth metadata answers with 5xx/429 or names another issuer.
-EXPECTED_FAILURES = (
-    ValueError,
-    OSError,
-    TimeoutError,
-    MCPError,
-    OAuthFlowError,
-    httpx2.HTTPError,
-    anyio.EndOfStream,
-    anyio.BrokenResourceError,
-    anyio.ClosedResourceError,
-)
+
+
+def _retry_delay(attempt: int) -> float:
+    delay: float = READ_RETRY_BASE_SECONDS * (2**attempt) * random.uniform(0.5, 1.5)
+    return delay
 
 
 class ConnectionRunner:
@@ -119,12 +102,11 @@ class ConnectionRunner:
         preferred_transport: str | None = None,
     ) -> None:
         self.config = config
-        self._preferred_transport = (
+        self.active_transport = (
             (preferred_transport if preferred_transport in {"http", "sse"} else "http")
             if config["transport"] == "auto"
             else config["transport"]
         )
-        self.active_transport = self._preferred_transport
         self.host = host
         self.inputs = inputs
         self.publish = publish
@@ -366,7 +348,7 @@ class ConnectionRunner:
                     or self._closing
                 ):
                     raise
-            delay = READ_RETRY_BASE_SECONDS * (2**attempt) * random.uniform(0.5, 1.5)
+            delay = _retry_delay(attempt)
             self._events.record("read_retry", {"operation": operation, "attempt": attempt + 1})
             await _sleep(delay)
         raise AssertionError("Read retry loop must return or raise")
@@ -570,70 +552,11 @@ class ConnectionRunner:
             return f"{waited}: its sign-in is waiting for the user"
         return f"{waited}; last error: {self.error}" if self.error else waited
 
-    async def _open_negotiated(self, stack: AsyncExitStack) -> None:
-        """Negotiate only during initialization, before any call can enter the connection."""
-        modes: tuple[str, ...] = (self.config["transport"],)
-        if modes == ("auto",):
-            first = self._preferred_transport
-            modes = (first, "sse" if first == "http" else "http")
-        for index, mode in enumerate(modes):
-            self.active_transport = mode
-            self._events.observe_status(200)
-            try:
-                async with AsyncExitStack() as attempt:
-                    await self._open_client(attempt)
-                    stack.push_async_callback(attempt.pop_all().aclose)
-            except Exception, BaseExceptionGroup:
-                current = asyncio.current_task()
-                if (
-                    (current and current.cancelling())
-                    or index + 1 == len(modes)
-                    or not self._events.transport_refused
-                ):
-                    raise
-                continue
-            self._preferred_transport = mode
-            return
-
-    async def _open_client(self, stack: AsyncExitStack) -> None:
-        self._transport._http_marks_delivery = False
-        transport = await self._transport.open(stack)
-        # A transport the SDK enters itself; an in-process server has no streams.
-        self._tracks_delivery = isinstance(transport, AbstractAsyncContextManager)
-        if self._tracks_delivery:
-            transport = _ObservedTransport(
-                transport, self, marks_delivery=not self._transport._http_marks_delivery
-            )
-        # A capability the connection's policy turns off is not offered at all.
-        sampling = self.config.get("sampling", "off") != "off"
-        client = Client(
-            transport,
-            read_timeout_seconds=self.config["timeout"],
-            mode="legacy" if self.active_transport == "sse" else "auto",
-            sampling_callback=self._requests.sample if sampling else None,
-            sampling_capabilities=(
-                types.SamplingCapability(tools=types.SamplingToolsCapability())
-                if sampling
-                else None
-            ),
-            elicitation_callback=self._requests.elicit,
-            list_roots_callback=self._requests.roots if self._protocol._offers_roots() else None,
-            logging_callback=self._requests.log,
-            message_handler=self._protocol._message,
-            client_info=types.Implementation(name="vbot", version="1"),
-            # No response cache: every listing and read reaches the server (see the
-            # MCP domain map, Compatibility boundary).
-            cache=None,
-            # Offered on 2026-07-28 connections only: legacy tasks need no declaration.
-            extensions=[TasksExtension(self._protocol._resolve_task)],
-        )
-        self.client = await stack.enter_async_context(client)
-
     async def _run(self) -> None:
         established = False
         try:
             async with AsyncExitStack() as stack:
-                await self._open_negotiated(stack)
+                await self._transport.negotiate(stack, Client)
                 assert self.client is not None
                 self._protocol._check_results(self.client)
                 self._protocol._task_owners.clear()
@@ -658,7 +581,7 @@ class ConnectionRunner:
                 try:
                     with anyio.CancelScope() as admission:
                         self._admission = admission
-                        await self._serve()
+                        await serve_calls(self, CONNECTION_CONCURRENCY)
                 finally:
                     self._admission = None
                     await self._stop_work()
@@ -755,7 +678,7 @@ class ConnectionRunner:
     def _schedule_reconnect(self) -> None:
         if self._reconnects >= MAX_RECONNECTS:
             return
-        delay = READ_RETRY_BASE_SECONDS * (2**self._reconnects) * random.uniform(0.5, 1.5)
+        delay = _retry_delay(self._reconnects)
         self._reconnects += 1
         self._reconnect = asyncio.create_task(
             self._reconnect_after(delay), name=f"mcp-reconnect:{self.id}"
@@ -810,217 +733,6 @@ class ConnectionRunner:
         check = self._authorize(context) if self._authorize is not None else None
         return await check if check is not None else None
 
-    async def _serve(self) -> None:
-        slots = asyncio.Semaphore(CONNECTION_CONCURRENCY)
-        while not self._closing:
-            await slots.acquire()
-            try:
-                call = await self._queue.get()
-            except asyncio.QueueShutDown:
-                slots.release()
-                return
-            if call.result.done():
-                # Its caller stopped waiting while it was queued.
-                slots.release()
-                continue
-            if call.context is not None and self._authorize is not None:
-                try:
-                    call.allowed_tools = await self._authorized_tools(call.context)
-                except (ValueError, VBotError) as error:
-                    # Unreadable settings are no decision about the access.
-                    call.retry = isinstance(error, DatabaseUnavailableError)
-                    if not call.result.done():
-                        # A resumed task already ran. Losing its Tool revokes access
-                        # to its reply; it must not be reported as an unsent call.
-                        if isinstance(error, ToolChangedError) and not call.resuming:
-                            call.result.set_exception(error)
-                        else:
-                            call.result.set_exception(
-                                InvocationNotSentError(str(error), denied=True)
-                            )
-                    slots.release()
-                    continue
-                except BaseException:
-                    # Dequeue removed this call from the queue, but it has not
-                    # joined _calls yet. Settle it even when authorization fails
-                    # unexpectedly and ends the connection.
-                    if not call.result.done():
-                        call.result.set_exception(
-                            InvocationNotSentError(
-                                "MCP connection closed before authorization finished"
-                            )
-                        )
-                    slots.release()
-                    raise
-            if call.result.done() or not self._serving(call):
-                if not call.result.done():
-                    call.retry = not self._closing
-                    call.result.set_exception(
-                        InvocationNotSentError("MCP connection closed before the call was sent")
-                    )
-                slots.release()
-                continue
-            self._start(call, slots)
-
-    def _start(self, call: _Call, slots: asyncio.Semaphore) -> None:
-        task = asyncio.create_task(
-            self._run_call(call), name=f"mcp-call:{self.id}:{call.operation}"
-        )
-        call.task = task
-        self._calls.add(call)
-
-        def cancel(result: asyncio.Future[dict[str, Any]]) -> None:
-            # Its caller was cancelled: cancel the request so the server stops too.
-            if result.cancelled():
-                task.cancel()
-
-        def finished(_: asyncio.Task[None]) -> None:
-            slots.release()
-            owner = call.owner
-            if not call.result.done() and owner is not None and not owner.done():
-                # Its connection failed without a known cause yet; the end of the
-                # connection task settles it.
-                return
-            self._settle_interrupted(call, final=True)
-            self._calls.discard(call)
-            if not self._closing and not self._calls and owner is self._task:
-                # Inputs a finished call's server still waits for have no one to answer.
-                # Close already cancelled this runner's inputs; a late callback
-                # must not cancel those of a replacement with the same id.
-                self.inputs.cancel_connection(self.id)
-
-        call.result.add_done_callback(cancel)
-        task.add_done_callback(finished)
-
-    async def _run_call(self, call: _Call) -> None:
-        # Each task runs in its own context copy: this marks only this call.
-        _CURRENT_CALL.set(call)
-        argument_secrets = (
-            call.context.external_secret_values | call.context.prepared_secret_literals.keys()
-            if call.context is not None
-            else frozenset()
-        )
-        # A connection Tool can substitute values before dispatching the remote Tool.
-        if call.canonical_context is not None:
-            argument_secrets |= call.canonical_context.external_secret_values
-            argument_secrets |= call.canonical_context.prepared_secret_literals.keys()
-        if argument_secrets:
-            self._events.remember_argument_secrets(frozenset(argument_secrets))
-        try:
-            if call.resuming:
-                value = await self._protocol._resume_task(call)
-            else:
-                value = await self._protocol._perform(call.operation, call.arguments, call.context)
-        except asyncio.CancelledError:
-            if (
-                not call.result.done()
-                and self._admission is not None
-                and self._serving(call)
-                and call.owner is not None
-                and not call.owner.cancelling()
-            ):
-                # The request itself ended while its caller and connection are
-                # still live. Neither will settle this future on its behalf.
-                detail = "The MCP request was cancelled"
-                self._events.record(
-                    "request_failed", {"operation": call.operation, "error": detail}
-                )
-                call.result.set_exception(
-                    ValueError(detail)
-                    if call.possibly_sent
-                    else InvocationNotSentError(detail, cancelled=True)
-                )
-            else:
-                self._settle_interrupted(call)
-            raise
-        except Exception as error:
-            self._fail(call, error)
-        else:
-            if not call.result.done():
-                call.result.set_result(value)
-        if call.context is not None and self._serving(call):
-            try:
-                # The server reads the roots again: none belong to it after the call.
-                await self._protocol._notify_roots_changed()
-            except EXPECTED_FAILURES as error:
-                self._events.record("request_failed", {"operation": "roots", "error": str(error)})
-
-    def _serving(self, call: _Call) -> bool:
-        return (
-            not self._closing
-            and self._loss is None
-            and self.state == "connected"
-            and call.owner is self._task
-        )
-
-    def _fail(self, call: _Call, error: Exception) -> None:
-        safe = self.safe_error(error)
-        self._events.record("request_failed", {"operation": call.operation, "error": safe})
-        if call.result.done():
-            return
-        if isinstance(
-            error,
-            InvalidToolResultError
-            | TaskAccessChangedError
-            | TaskEndedError
-            | TaskUnknownError
-            | InvocationNotSentError
-            | SubscriptionEndedError,
-        ):
-            # The server's own account of the call, or vBot's refusal to send it,
-            # whatever happens to the connection.
-            if isinstance(error, TaskUnknownError):
-                # An overloaded or restarting server says nothing about the task.
-                call.retry = call.http_status in RETRYABLE_READ_STATUSES
-            call.result.set_exception(error)
-            return
-        owner = call.owner
-        if (
-            self._closing
-            or self._loss is not None
-            or owner is None
-            or owner.done()
-            or owner.cancelling()
-        ):
-            # Its connection is ending: the outcome depends on what reached the server.
-            self._settle_interrupted(call)
-            return
-        if not self._expected(error):
-            _LOGGER.error(
-                "MCP call failed unexpectedly (connection=%s operation=%s): %s",
-                self.id,
-                call.operation,
-                safe,
-                exc_info=(RuntimeError, RuntimeError(safe), error.__traceback__),
-            )
-        status = call.http_status
-        call.retry = (
-            isinstance(error, OSError | TimeoutError)
-            or status in RETRYABLE_READ_STATUSES
-            or (
-                isinstance(error, httpx2.HTTPError)
-                and (
-                    not isinstance(error, httpx2.HTTPStatusError)
-                    or error.response.status_code in RETRYABLE_READ_STATUSES
-                )
-            )
-        )
-        if (
-            call.server_task is not None
-            and call.server_task.recovering
-            and isinstance(error, MCPError)
-            and error.code in {types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT}
-        ):
-            # No answer came back about a task that can be read again.
-            call.retry = True
-        if status is not None and status < 500 and not call.delivered:
-            # Every request of the call was redirected or refused, none processed.
-            call.result.set_exception(
-                InvocationNotSentError(self.redact(_refusal(status, error)), refused=status)
-            )
-            return
-        call.result.set_exception(ValueError(safe))
-
     def _event_context(self) -> ToolContext | None:
         # A sole active caller is insufficient: a delayed notification or stderr
         # line can come from any earlier call on the shared connection.
@@ -1050,15 +762,3 @@ class ConnectionRunner:
         if isinstance(error, BaseExceptionGroup):
             return all(ConnectionRunner._expected(item) for item in error.exceptions)
         return isinstance(error, EXPECTED_FAILURES)
-
-
-def _refusal(status: int, error: Exception) -> str:
-    """The server's HTTP *status* answer to a call, with its JSON-RPC error message if any."""
-    try:
-        text = f"HTTP {status} {HTTPStatus(status).phrase}"
-    except ValueError:
-        text = f"HTTP {status}"
-    # The SDK turns an answer without a JSON-RPC error into this placeholder.
-    if isinstance(error, MCPError) and error.message != "Server returned an error response":
-        text += f": {error.message}"
-    return text
