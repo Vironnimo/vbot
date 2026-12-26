@@ -81,6 +81,35 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/src/a.rs", "read w/p/src/b.rs"),
         ),
         case(
+            "foreach ($name in 'calendar','phone') { "
+            '$path="src/$name.py"; if (Test-Path $path) { '
+            "$count=(Get-Content $path).Count; $date=git log -1 --format=%cs -- $path } }",
+            id="loop local path remains bounded across a reporting branch",
+            paths=("read w/p/src/calendar.py", "read w/p/src/phone.py"),
+        ),
+        case(
+            "$names='a','b'; foreach ($n in $names) { "
+            '$p="src/$($n).txt"; Get-Content $p }; Get-Content $p',
+            id="local assigned-list paths do not escape their loop",
+            paths=("read w/p/src/a.txt", "read w/p/src/b.txt"),
+            unresolved=("path_read",),
+        ),
+        *(
+            case(
+                f"foreach ($n in 'a','b') {{ {assignment}; Get-Content $p }}",
+                id=f"unproven loop path {label} stays unresolved",
+                unresolved=("path_read",),
+            )
+            for label, assignment in (
+                ("conditional", 'if ($flag) { $p="src/$n" }'),
+                ("second variable", '$p="$PWD/$n"'),
+                ("changed assignment", '$p="src/$n"; $p=$other'),
+                ("changed loop name", 'Write-Output value -OutVariable n; $p="src/$n"'),
+                ("changed capture", '$p="src/$n"; Write-Output value -OutVariable p'),
+                ("indirect setter", '$p="src/$n"; (Get-ChildItem Variable:p).Value=$other'),
+            )
+        ),
+        case(
             "foreach ($f in 'src/a.rs','C:/outside/b.rs') { Set-Content -Path $f -Value x }",
             id="bounded loop writes include every literal target outside cwd",
             paths=("read outside/b.rs", "write w/p/src/a.rs/**", "write outside/b.rs/**"),
@@ -96,6 +125,65 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             "Get-Content $f.FullName | Select-Object -First 1 }",
             id="bounded loop foreach resolves listing properties",
             paths=("read w/p/src", "read w/p/src/*"),
+        ),
+        case(
+            "$files=Get-ChildItem docs -Filter *.md | Where-Object { $_.Name -ne 'skip.md' }; "
+            "$matchesFound=@(); foreach ($file in $files) { "
+            "$text=Get-Content $file.FullName -Raw }",
+            id="assigned filtered listing keeps the children through foreach",
+            paths=("read w/p/docs", "read w/p/docs/*"),
+        ),
+        case(
+            "$files=Get-ChildItem docs -Recurse; "
+            "$files | ForEach-Object { Get-Content $_.FullName }",
+            id="assigned listing retains recursive pipeline bounds",
+            paths=("read w/p/docs/**",),
+        ),
+        case(
+            "$prefixes='aa','bb'; foreach ($p in $prefixes) { "
+            '$f=Get-ChildItem "src/$p*.md" | Select-Object -First 1; '
+            'Write-Output "== $($f.Name)"; if ($f) { Get-Content $f.FullName -Raw } }',
+            id="local selection carries each loop glob through the name and presence checks",
+            paths=("read w/p/src/aa*.md", "read w/p/src/bb*.md"),
+        ),
+        case(
+            "$first=Get-ChildItem docs | Select-Object -First 1; Get-Content $first.FullName",
+            id="assigned first item still checks all possible children",
+            paths=("read w/p/docs", "read w/p/docs/*"),
+        ),
+        *(
+            case(
+                f"$files=Get-ChildItem docs{suffix}; "
+                "foreach ($f in $files) { Get-Content $f.FullName }",
+                id=f"untrusted assigned listing {label} stays unresolved",
+                paths=("read w/p/docs",),
+                unresolved=("path_read",),
+            )
+            for label, suffix in (
+                ("alias", "; $copy=$files"),
+                ("variable output", "; Write-Output value -OutVariable files"),
+                ("merged stream", " 2>&1"),
+                ("injected input", " | Select-Object -InputObject $other"),
+                ("projection", " | Select-Object -Property FullName"),
+                ("variable provider", "; (Get-Variable files).Value[0]=$other"),
+            )
+        ),
+        case(
+            "$prefixes='aa','bb'; foreach ($p in $prefixes) { "
+            'Get-ChildItem "src/$p*.md" | ForEach-Object { Get-Content $_.FullName } }',
+            id="assigned prefixes preserve every filtered listing",
+            paths=("read w/p/src/aa*.md", "read w/p/src/bb*.md"),
+        ),
+        case(
+            "$dirs='src','docs'; foreach ($d in $dirs) { "
+            'Get-ChildItem "$d/*.txt" -Recurse; Get-ChildItem -LiteralPath "$d/[abc]" }',
+            id="loop listing roots respect recursion and literal paths",
+            paths=(
+                "read w/p/src/**",
+                "read w/p/docs/**",
+                "read w/p/src/[abc]",
+                "read w/p/docs/[abc]",
+            ),
         ),
         case(
             "foreach ($f in @(Get-Item src/*.py)) { Get-Content $f.FullName }; "

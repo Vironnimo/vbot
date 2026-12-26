@@ -228,6 +228,8 @@ def _variable_invalid(context: Context, raw: RawCommand, target: CallTarget) -> 
     names = {target.variable}
     if target.list_variable is not None:
         names.add(target.list_variable)
+    if target.capture is not None:
+        names.add(target.capture)
     if target.variable in ("_", "psitem"):
         names.update(("_", "psitem"))
     return (
@@ -238,7 +240,14 @@ def _variable_invalid(context: Context, raw: RawCommand, target: CallTarget) -> 
 
 
 def target_listing(
-    analysis: Analysis, context: Context, raw: RawCommand, target: CallTarget
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    target: CallTarget,
+    *,
+    recursive: bool = False,
+    glob: bool = True,
+    children: bool = False,
 ) -> Listing | None:
     """The bounded filesystem items a command, pipeline or literal loop supplies."""
     if _variable_invalid(context, raw, target):
@@ -267,13 +276,13 @@ def target_listing(
         listing.full_names = True
         return listing
     if target.kind == "paths":
-        from core.permissions.commands._state import items
-
         listing = analysis.resolve_listing(
             context,
             raw,
             [item for word in target.arguments for item in items(word)],
-            recursive=target.recursive,
+            recursive=target.recursive or recursive,
+            glob=glob,
+            children=children,
         )
         listing.filesystem_items = True
         return listing

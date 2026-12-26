@@ -1267,11 +1267,12 @@ class Analysis:
         *,
         recursive: bool,
         children: bool = False,
+        glob: bool = True,
     ) -> Listing:
         """What a listing of *roots* hands on: with *children*, the entries in each folder."""
         found: list[ListedRoot] = []
         for root in roots:
-            resolved = self.resolve_word(context, raw, root, glob=True)
+            resolved = self.resolve_word(context, raw, root, glob=glob)
             if resolved is None:
                 return Listing(roots=None)
             for path, source, pattern in resolved:
@@ -1316,11 +1317,21 @@ class Analysis:
         windows_switches = context.shell != "bash"
         for item in items(word):
             if tier == "a" and item.target is not None:
-                listing = _dotnet.target_listing(self, context, raw, item.target)
+                # A listing cmdlet distinguishes Path from LiteralPath. A
+                # native program can still interpret an operand as a pattern
+                # itself (for example a git pathspec), even on Windows.
+                listing = _dotnet.target_listing(
+                    self,
+                    context,
+                    raw,
+                    item.target,
+                    recursive=deep,
+                    glob=glob or raw.binding is None,
+                )
                 if (
                     listing is not None
                     and listing.roots is not None
-                    and (kind == "read" or not listing.full_names)
+                    and (kind == "read" or (not listing.full_names and not item.target.capture))
                 ):
                     self.listed_targets(listing, kind, subtree=subtree)
                     continue

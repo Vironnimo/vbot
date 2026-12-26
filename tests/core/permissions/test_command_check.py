@@ -689,6 +689,17 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "listing-loop-inside",
                 ),
                 (
+                    "$files = Get-ChildItem .; foreach ($f in $files) { Get-Content $f.FullName }",
+                    "deny_rule",
+                    "assigned-listing-still-checks-denied-children",
+                ),
+                (
+                    "$files = Get-ChildItem src; "
+                    "foreach ($f in $files) { Set-Content $f.FullName x }",
+                    "unanalyzable",
+                    "assigned-listing-only-proves-reads",
+                ),
+                (
                     "Get-ChildItem secrets | ForEach-Object { Get-Content $_.FullName }",
                     "deny_rule",
                     "listing-loop-denied",
@@ -759,6 +770,12 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "$names='a','b'; foreach ($n in $names) { Get-Content \"src/$($n).txt\" }",
                     None,
                     "interpolated-loop-names-inside",
+                ),
+                (
+                    "$names='src/a','secrets/b'; foreach ($n in $names) { "
+                    '$p="./$n.txt"; if (Test-Path $p) { Get-Content $p } }',
+                    "deny_rule",
+                    "loop-local-path-keeps-every-denied-target",
                 ),
                 (
                     "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$f\" }",
