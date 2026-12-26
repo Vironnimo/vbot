@@ -6,7 +6,7 @@ How to keep backend and WebUI tests deterministic and isolated, and how local py
 
 Inside a test directory, backend test modules follow owners and behaviors, not source files: `test_<owner>.py` for an owner's public interface, split into `test_<owner>_<behavior>.py` beyond about 1,000 lines; WebUI tests likewise as `<Owner>.test.js` and `<Owner>.<behavior>.test.js` (Owner is the source file's basename, behavior kebab-case, one level; support modules: `webui/source-map.md`).
 
-Vitest's default project gives each file a fresh VM and each jsdom file its own window. Workers reuse the loaded jsdom library and are recycled at the configured memory threshold. The `node-process` project in `webui/vite.config.js` runs native build tools, direct jsdom imports and DOM File tests that require a single realm in a separate process per file.
+Vitest's default project gives each file a fresh VM and each jsdom file its own window. Workers reuse the loaded jsdom library and are recycled at the configured memory threshold. The shared setup hoists `vi.resetModules()` before any app import to keep static imports in a reused worker bound to the current file's mocks. A later reset would separate the view catalogs installed by setup from the components that read them. The `node-process` project in `webui/vite.config.js` runs native build tools, direct jsdom imports and DOM File tests that require a single realm in a separate process per file.
 
 ## Assertions and timing
 
