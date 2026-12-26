@@ -262,6 +262,49 @@ async def test_images_the_rules_refuse_are_never_shown_or_suggested(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("revoked", "code"), [("cat.jpg", "permission_denied"), ("cat.png", "image_not_found")]
+)
+async def test_local_image_checks_honor_revocation_between_inputs(
+    photos: Path, monkeypatch: pytest.MonkeyPatch, revoked: str, code: str
+) -> None:
+    roots = BoundaryContext(workdir=photos, home=photos / "home", data_dir=photos / "data")
+    original = PermissionBoundary.build(normalize_permission_rules({"read": "work_area"}), roots)
+    changed = PermissionBoundary.build(
+        normalize_permission_rules({"deny": [f"Read({{workdir}}/photos/{revoked})"]}), roots
+    )
+    first = (photos / "photos" / "garden.jpg").resolve()
+    checked = threading.Event()
+    stat = os.stat
+
+    def check(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        status = stat(path, *args, **kwargs)
+        if path == first:
+            checked.set()
+        return status
+
+    async def refresh(_force: bool) -> tuple[PermissionBoundary, dict[str, Any]]:
+        return (changed if checked.is_set() else original), context.execution
+
+    service = ImageService()
+    context = make_context(
+        photos, ANALYZE_IMAGE_TOOL_NAME, permissions=original, approval_refresh_hook=refresh
+    )
+    monkeypatch.setattr(os, "stat", check)
+    result = await dispatch_as_executor(
+        image_registry(service),
+        context,
+        {"prompt": "Describe", "images": ["photos/garden.jpg", "photos/cat.jpg"]},
+    )
+    assert checked.is_set()
+    assert result["error"]["code"] == code
+    assert "cat.png" not in result["error"]["message"]
+    assert service.analyzed is None
+    if code == "permission_denied":
+        assert context.presentation_media == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["photos/cat.png", "photos"])
 async def test_unreadable_images_are_not_reported_missing(photos, target, deny_access) -> None:
     service = ImageService()

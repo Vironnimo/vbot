@@ -81,7 +81,9 @@ async def prepare_media_output(
             before_write=partial(check_generated_output, context, root),
         )
 
-    return await _OUTPUT_CHECKS.for_owner(context.effective_cwd / root).run(prepare)
+    return await _OUTPUT_CHECKS.for_owner(context.effective_cwd / root).run_guarded(
+        context.revalidate_permissions, prepare
+    )
 
 
 async def check_generated_output(context: ToolContext, root: str | Path, path: Path) -> None:

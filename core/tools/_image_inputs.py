@@ -539,12 +539,14 @@ async def _resolve_local(
         if index not in addresses:
             raw = _local_path_text(text, field)
             worker = _INPUT_CHECKS.for_owner(context.effective_cwd / raw)
-            local[index] = await worker.run(context.resolve_path, raw, access="read")
+            local[index] = await worker.run_guarded(
+                context.revalidate_permissions, context.resolve_path, raw, access="read"
+            )
     return local
 
 
 def _inspect_image(
-    path: Path, label: str, field: str, cwd: Path, single: bool, permissions: PermissionBoundary
+    path: Path, label: str, field: str, cwd: Path, single: bool, context: ToolContext
 ) -> list[Path] | None:
     """Return suggestions for a missing image, or None for a regular file."""
     try:
@@ -556,9 +558,9 @@ def _inspect_image(
             "Pass a readable copy, or ask the user to restore access.",
         ) from error
     if status is None:
-        return _similar_images(path, cwd, permissions)
+        return _similar_images(path, cwd, context.permissions)
     if stat.S_ISDIR(status.st_mode):
-        raise _folder_problem(path, label, field, cwd, single, permissions)
+        raise _folder_problem(path, label, field, cwd, single, context.permissions)
     if not stat.S_ISREG(status.st_mode):
         raise UnusableImageError(
             "image_read_error",
@@ -577,13 +579,21 @@ async def _check_local(
     """Refuse folders and missing files among the local images of ``items``."""
     if not local:
         return
-    cwd = await _INPUT_CHECKS.for_owner(context.effective_cwd).run(
-        context.resolve_path, ".", access="display"
+    cwd = await _INPUT_CHECKS.for_owner(context.effective_cwd).run_guarded(
+        context.revalidate_permissions, context.resolve_path, ".", access="display"
     )
     missing: list[tuple[int, str, list[Path]]] = []
     for index, path in local.items():
-        similar = await _INPUT_CHECKS.for_owner(path).run(
-            _inspect_image, path, items[index], field, cwd, single, context.permissions
+        # The guard can replace the boundary. Read it inside the worker for suggestions.
+        similar = await _INPUT_CHECKS.for_owner(path).run_guarded(
+            context.revalidate_permissions,
+            _inspect_image,
+            path,
+            items[index],
+            field,
+            cwd,
+            single,
+            context,
         )
         if similar is not None:
             missing.append((index, items[index], similar))
@@ -614,9 +624,14 @@ async def resolve_local_images(
     """
     items = _requested_items(raw_paths, field, "local image path", "local image paths")
     local = await _resolve_local(context, items, field)
-    _present(context, _named(list(local.values())), source=True)
-    await _check_local(context, items, local, field, single)
-    return list(local.values())
+    paths = list(local.values())
+    try:
+        await _check_local(context, items, local, field, single)
+    except UnusableImageError:
+        _present(context, _named(paths), source=True)
+        raise
+    _present(context, _named(paths), source=True)
+    return paths
 
 
 async def resolve_analysis_images(
