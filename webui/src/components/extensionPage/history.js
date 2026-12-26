@@ -11,7 +11,8 @@ import {
   readExtensionPageToolCall,
   subscribeRunEvents,
 } from '$lib/api.js';
-import { frameEnvelope, isPlainObject, validHostEvent } from './messages.js';
+import { frameEnvelope, isPlainObject } from '$lib/extensionPageProtocol.js';
+import { validHostEvent } from './messages.js';
 import { noteExtensionPageInvalidation } from '$lib/clientMetrics.js';
 import { t } from '$lib/i18n.js';
 

@@ -1,19 +1,7 @@
 import { noteExtensionPageInvalidation } from '$lib/clientMetrics.js';
-import { frameEnvelope, isPlainObject } from './messages.js';
+import { frameEnvelope, validChange } from '$lib/extensionPageProtocol.js';
 
 export function createPageInvalidations({ getContext, post, refreshEmbeds }) {
-  function validChange(change) {
-    return (
-      isPlainObject(change) &&
-      typeof change.resource === 'string' &&
-      change.resource.length > 0 &&
-      Array.isArray(change.ids) &&
-      change.ids.every((id) => typeof id === 'string' && id.length > 0) &&
-      Number.isInteger(change.revision) &&
-      change.revision >= 0
-    );
-  }
-
   // An invalidation without `owner` refreshes whichever page is open. One
   // with `owner` reaches only that Extension's page, carrying the records it
   // changed as `change`; an unusable change degrades to a full refresh.

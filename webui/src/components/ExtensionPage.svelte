@@ -5,11 +5,10 @@
 <script>
   import '$lib/i18n/installViews.js';
   import { getContext, onDestroy, onMount, tick } from 'svelte';
+  import { frameEnvelope, isPlainObject } from '$lib/extensionPageProtocol.js';
   import {
     captureDescriptor,
     descriptorIdentity,
-    frameEnvelope,
-    isPlainObject,
     newNonce,
     pageUrl,
     receiveMessage,

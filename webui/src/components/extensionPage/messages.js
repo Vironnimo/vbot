@@ -1,12 +1,18 @@
 import { t } from '$lib/i18n.js';
 
-const BRIDGE_VERSION = 1;
-const MAX_MESSAGE_BYTES = 64 * 1024;
-// A page's remembered state (at most 1 MiB, `extensionPageClient.js`) plus
-// the message envelope may be larger than an ordinary message.
-const MAX_VIEW_MEMORY_BYTES = 1024 * 1024 + MAX_MESSAGE_BYTES;
-const MAX_HOST_MESSAGE_BYTES = 8 * 1024 * 1024;
-const MAX_REQUEST_ID_LENGTH = 128;
+import {
+  isPlainObject,
+  matchesContext,
+  MAX_HOST_MESSAGE_BYTES,
+  MAX_MESSAGE_BYTES,
+  MAX_VIEW_MEMORY_BYTES,
+  serializeMessage,
+  validRequestId,
+} from '$lib/extensionPageProtocol.js';
+
+// Only this inbound message includes the envelope around a full view snapshot.
+const MAX_VIEW_MEMORY_MESSAGE_BYTES = MAX_VIEW_MEMORY_BYTES + MAX_MESSAGE_BYTES;
+
 export const safeId = (value) =>
   typeof value === 'string' &&
   value.length > 0 &&
@@ -73,22 +79,6 @@ export function newNonce() {
   );
 }
 
-export function isPlainObject(value) {
-  if (!value || typeof value !== 'object') return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function serialize(value, maxBytes) {
-  try {
-    if (!isPlainObject(value)) return null;
-    const json = JSON.stringify(value);
-    return new TextEncoder().encode(json).byteLength <= maxBytes ? json : null;
-  } catch {
-    return null;
-  }
-}
-
 export function captureDescriptor(value) {
   if (
     !value ||
@@ -100,22 +90,12 @@ export function captureDescriptor(value) {
   return { owner: value.extension, page: value.page, epoch: value.epoch };
 }
 
-function matchesContext(data, context) {
-  return (
-    data?.version === BRIDGE_VERSION &&
-    data.nonce === context.nonce &&
-    data.epoch === context.descriptor.epoch &&
-    data.descriptor?.owner === context.descriptor.owner &&
-    data.descriptor?.page === context.descriptor.page
-  );
-}
-
 export function sendMessage(context, data, fallback = null) {
   // Replies include catalogs and canonical history, not just small commands.
   // Never drop a reply silently: onMessage returns this failure to its caller.
   const json =
-    serialize(data, MAX_HOST_MESSAGE_BYTES) ??
-    (fallback && serialize(fallback, MAX_HOST_MESSAGE_BYTES));
+    serializeMessage(data, MAX_HOST_MESSAGE_BYTES) ??
+    (fallback && serializeMessage(fallback, MAX_HOST_MESSAGE_BYTES));
   if (!json) throw new Error(t('extensions.page.responseTooLarge'));
   context.window.postMessage(JSON.parse(json), '*');
 }
@@ -148,9 +128,7 @@ export function validCall(data) {
   return (
     data.type === 'vbot.extension.call' &&
     METHODS.has(data.method) &&
-    typeof data.id === 'string' &&
-    data.id.length > 0 &&
-    data.id.length <= MAX_REQUEST_ID_LENGTH &&
+    validRequestId(data.id) &&
     isPlainObject(data.params)
   );
 }
@@ -184,10 +162,10 @@ export function receiveMessage(event, context) {
     event.origin !== 'null' ||
     !context ||
     event.source !== context.window ||
-    !serialize(
+    !serializeMessage(
       data,
       data?.type === 'vbot.extension.view_memory'
-        ? MAX_VIEW_MEMORY_BYTES
+        ? MAX_VIEW_MEMORY_MESSAGE_BYTES
         : MAX_MESSAGE_BYTES,
     ) ||
     !matchesContext(data, context)
@@ -197,16 +175,7 @@ export function receiveMessage(event, context) {
 }
 
 export function validHostEvent(event) {
-  return Boolean(serialize(event, MAX_HOST_MESSAGE_BYTES));
-}
-
-export function frameEnvelope(context) {
-  return {
-    version: BRIDGE_VERSION,
-    nonce: context.nonce,
-    epoch: context.descriptor.epoch,
-    descriptor: context.descriptor,
-  };
+  return Boolean(serializeMessage(event, MAX_HOST_MESSAGE_BYTES));
 }
 
 export function searchIndex(entries) {
