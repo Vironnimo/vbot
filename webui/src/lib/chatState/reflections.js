@@ -34,7 +34,7 @@ export function createChatReflections({
   errorMessage,
 }) {
   const loadVersions = new Map();
-  const detailVersions = new Map();
+  const detailReads = new WeakMap();
 
   function beginRequest(sessionState) {
     const version = (loadVersions.get(sessionState.key) ?? 0) + 1;
@@ -130,13 +130,6 @@ export function createChatReflections({
     };
   }
 
-  function nextDetailVersion(sessionState, runId) {
-    const key = `${sessionState.key}::${runId}`;
-    const version = (detailVersions.get(key) ?? 0) + 1;
-    detailVersions.set(key, version);
-    return () => detailVersions.get(key) === version;
-  }
-
   // A `learning.changes` or `learning.undo` result is the review's current
   // state: its change list and the counts its row summarizes.
   function applyRunChanges(sessionState, runId, result) {
@@ -163,7 +156,13 @@ export function createChatReflections({
   async function readChanges(sessionState, runId, reset = {}) {
     const agentId = learningAgentId(sessionState, runId);
     if (!agentId || !runId) return false;
-    const isLatest = nextDetailVersion(sessionState, runId);
+    // A rename changes the Session's key while the open list stays with
+    // the same Session object. Only its latest read of this Run can settle it.
+    const reads = detailReads.get(sessionState) ?? new Map();
+    detailReads.set(sessionState, reads);
+    const token = Symbol();
+    reads.set(runId, token);
+    const isLatest = () => reads.get(runId) === token;
     updateDetails(sessionState, runId, {
       ...reset,
       loading: true,
@@ -182,6 +181,8 @@ export function createChatReflections({
         loadError: errorMessage(error),
       });
       return false;
+    } finally {
+      if (isLatest()) reads.delete(runId);
     }
   }
 
@@ -196,11 +197,12 @@ export function createChatReflections({
     ) {
       return false;
     }
-    // The undo's result is newer than any list read still in flight.
-    nextDetailVersion(sessionState, runId);
     updateDetails(sessionState, runId, { undoing: true, undoError: null });
     try {
       const result = await operations.undoLearningChanges(agentId, runId);
+      // Success supersedes even a read begun while undo was pending. A
+      // conflict leaves the list unchanged, so its latest read can finish.
+      detailReads.get(sessionState)?.delete(runId);
       applyRunChanges(sessionState, runId, result);
       updateDetails(sessionState, runId, {
         undoing: false,
