@@ -34,19 +34,18 @@ Entry values are never logged.
 from __future__ import annotations
 
 import copy
-import hmac
 import os
 import re
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
-from typing import IO, Any, Final, Literal
+from typing import IO, Any, Final
 
 from core.config_validation import (
     JsonValidationReport,
@@ -59,13 +58,9 @@ from core.json_documents import (
     write_json_document,
 )
 from core.secrets._crypto import (
-    SealedEntryError,
     associated_data,
     encryption_backend,
     fingerprint,
-    key_check,
-    key_matches,
-    new_identifier,
     open_sealed,
     seal,
 )
@@ -106,29 +101,31 @@ from core.secrets._document import (
     Section as Section,
 )
 from core.secrets._document import (
-    _decode_document,
-)
-from core.secrets._document import (
     validate_secret_store_data as validate_secret_store_data,
 )
 from core.secrets._keys import (
     KEY_FILE_PROTECTION,
     KeyProtection,
-    KeyUnavailableError,
-    default_key_protections,
 )
+from core.secrets._store_lock import LOCK_FILE_NAME as LOCK_FILE_NAME
+from core.secrets._store_lock import StoreWriteLock, lock_handle
+from core.secrets._store_lock import _release_write_lock as _release_write_lock
+from core.secrets._store_views import SecretStoreState as SecretStoreState
+from core.secrets._store_views import SecretStoreStatus as SecretStoreStatus
+from core.secrets._store_views import StoreViews, _section, _unavailable_message, _View
+from core.secrets._transaction import SecretEntryUnavailableError as SecretEntryUnavailableError
+from core.secrets._transaction import SecretStoreError as SecretStoreError
+from core.secrets._transaction import SecretStoreUnavailableError as SecretStoreUnavailableError
+from core.secrets._transaction import SecretTransaction as SecretTransaction
+from core.secrets._transaction import _damaged_entry
+from core.secrets._transaction import _entry_for_log as _entry_for_log
 from core.utils.atomic import atomic_write_bytes
-from core.utils.errors import StorageError
-from core.utils.file_lock import acquire_file_lock, release_file_lock
-from core.utils.file_status import is_dir_strict, stat_or_none
-from core.utils.log_conditions import LoggedConditions
+from core.utils.file_status import stat_or_none
 from core.utils.logging import get_logger
 from core.utils.owner_only import restrict_to_owner
 
 #: The quarantine child of a store that ``reset`` replaced.
 QUARANTINE_NAME = "secret-store"
-#: The inter-process write lock beside the document.
-LOCK_FILE_NAME = "secrets.lock"
 
 # A document modified this recently may change again within the same filesystem
 # timestamp tick, so its stat stamp cannot prove it unchanged yet.
@@ -138,13 +135,11 @@ _RACY_WINDOW_NS = 3_000_000_000
 _READ_RETRY_DELAYS = (0.05, 0.2)
 # How long a write waits for another process's write to finish.
 _WRITE_LOCK_TIMEOUT_SECONDS = 30.0
-_WRITE_LOCK_POLL_SECONDS = 0.05
 # Tests patch this seam instead of the process-wide ``time.sleep``.
 _sleep = time.sleep
 
 _LOGGER = get_logger("secrets")
 
-SecretStoreState = Literal["absent", "available", "unavailable"]
 
 #: Whether credential names ignore case, as environment-variable names do on Windows.
 CREDENTIAL_NAMES_IGNORE_CASE: Final = sys.platform == "win32"
@@ -181,198 +176,12 @@ def fold_credential_names(entries: Mapping[str, str]) -> dict[str, str]:
     return {name: entries[name] for name in sorted(chosen.values())}
 
 
-class SecretStoreError(StorageError):
-    """A Secret Store operation failed; nothing was changed."""
-
-
-class SecretStoreUnavailableError(SecretStoreError):
-    """The store cannot be read or opened; it is never written in this state."""
-
-
-class SecretEntryUnavailableError(SecretStoreError):
-    """One stored entry does not decrypt (damaged or altered)."""
-
-
-@dataclass(frozen=True)
-class SecretStoreStatus:
-    """What an operator needs to know about a store; never a value."""
-
-    state: SecretStoreState
-    reason: str | None = None
-    store_id: str | None = None
-    protection: str | None = None
-    key_location: str | None = None
-    credentials: int = 0
-    oauth_tokens: int = 0
-    agent_secrets: int = 0
-    #: Entries that do not decrypt, as ``<section>/<name>``.
-    damaged: tuple[str, ...] = ()
-    #: Whether an import of plaintext credential files still waits to be finished.
-    import_pending: bool = False
-    #: Every place this process searches for the store's key, in order.
-    key_locations: tuple[str, ...] = ()
-    #: Where this process would create the key of a new store (``reset``).
-    new_key_location: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "state": self.state,
-            "reason": self.reason,
-            "store_id": self.store_id,
-            "protection": self.protection,
-            "key_location": self.key_location,
-            "key_locations": list(self.key_locations),
-            "new_key_location": self.new_key_location,
-            "credentials": self.credentials,
-            "oauth_tokens": self.oauth_tokens,
-            "agent_secrets": self.agent_secrets,
-            "damaged": list(self.damaged),
-            "import_pending": self.import_pending,
-        }
-
-
 @dataclass(frozen=True)
 class SecretStoreReset:
     """The outcome of :meth:`SecretStore.reset`."""
 
     quarantine: Path | None
     status: SecretStoreStatus
-
-
-@dataclass
-class _View:
-    """One loaded version of the document with its decrypted entries."""
-
-    state: SecretStoreState
-    stamp: tuple[int, int, int] | None = None
-    reason: str | None = None
-    #: Validation details can name Provider Accounts. Only status may include them.
-    operator_reason: str | None = field(default=None, repr=False)
-    document: dict[str, Any] | None = None
-    key: bytes | None = field(default=None, repr=False)
-    encrypted_document: bytes | None = field(default=None, repr=False)
-    values: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
-    damaged: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    #: An I/O failure a later read may not repeat; such a view is never cached.
-    transient: bool = False
-
-    @property
-    def store_id(self) -> str | None:
-        return None if self.document is None else self.document.get("store_id")
-
-    @property
-    def key_record(self) -> dict[str, Any]:
-        record = None if self.document is None else self.document.get("key")
-        return record if isinstance(record, dict) else {}
-
-
-class SecretTransaction:
-    """A change of one store, applied by :meth:`SecretStore.update` as one write."""
-
-    def __init__(
-        self,
-        document: dict[str, Any],
-        key: bytes | None,
-        values: dict[str, dict[str, str]],
-        create: Callable[[dict[str, Any]], bytes] | None = None,
-    ) -> None:
-        self._document = document
-        self._key = key
-        self._values = values
-        self._create = create
-        self.changed = False
-        #: Whether this transaction created the store (and its key).
-        self.created = False
-
-    def ensure_created(self) -> None:
-        """Create the store now if it is absent; a store is created only on a change."""
-        self._require_key()
-
-    def names(self, section: Section) -> tuple[str, ...]:
-        """Every stored name of ``section``, damaged entries included."""
-        return tuple(sorted(self._entries(section)))
-
-    def get(self, section: Section, name: str) -> str | None:
-        """The value of one entry; :class:`SecretEntryUnavailableError` when damaged."""
-        if name not in self._entries(section):
-            return None
-        value = self._values.get(section, {}).get(name)
-        if value is None:
-            raise _damaged_entry(section, name)
-        return value
-
-    def set(self, section: Section, name: str, value: str) -> bool:
-        """Store ``value`` under ``name``; whether the stored value changed."""
-        _check_name(name)
-        if not isinstance(value, str):
-            raise TypeError("a secret value must be a string")
-        entries = self._entries(section)
-        if name in entries and self._values.get(section, {}).get(name) == value:
-            return False
-        try:
-            encoded = value.encode("utf-8")
-        except UnicodeEncodeError:
-            raise SecretStoreError("a Secret value must be valid UTF-8") from None
-        key = self._require_key()
-        entries[name] = seal(key, encoded, self._aad(section, name))
-        self._values.setdefault(section, {})[name] = value
-        self.changed = True
-        return True
-
-    def remove(self, section: Section, name: str) -> bool:
-        """Remove one entry, damaged or not; whether it existed."""
-        entries = self._entries(section)
-        if name not in entries:
-            return False
-        del entries[name]
-        self._values.get(section, {}).pop(name, None)
-        self.changed = True
-        return True
-
-    @property
-    def import_record(self) -> dict[str, Any] | None:
-        record = self._document.get(PLAINTEXT_IMPORT_FIELD)
-        return copy.deepcopy(record) if isinstance(record, dict) else None
-
-    def set_import_record(self, record: Mapping[str, Any] | None) -> None:
-        current = self._document.get(PLAINTEXT_IMPORT_FIELD)
-        if record is None:
-            if current is not None:
-                del self._document[PLAINTEXT_IMPORT_FIELD]
-                self.changed = True
-            return
-        if current != record:
-            self._require_key()
-            self._document[PLAINTEXT_IMPORT_FIELD] = copy.deepcopy(dict(record))
-            self.changed = True
-
-    def fingerprint(self, content: bytes) -> str:
-        """A keyed digest of plaintext content; creates the store when absent."""
-        return fingerprint(self._require_key(), content)
-
-    @property
-    def document(self) -> dict[str, Any]:
-        return self._document
-
-    def _require_key(self) -> bytes:
-        if self._key is None:
-            if self._create is None:
-                raise SecretStoreError("the Secret Store has no key")
-            self._key = self._create(self._document)
-            self.created = True
-            self.changed = True
-        return self._key
-
-    def _entries(self, section: Section) -> dict[str, Any]:
-        if section not in SECTIONS:
-            raise ValueError(f"unknown Secret Store section: {section}")
-        entries = self._document.setdefault(section, {})
-        assert isinstance(entries, dict)
-        return entries
-
-    def _aad(self, section: str, name: str) -> bytes:
-        key_record = self._document["key"]
-        return associated_data(self._document["store_id"], key_record["id"], section, name)
 
 
 class SecretStore:
@@ -394,19 +203,11 @@ class SecretStore:
     ) -> None:
         self.data_dir = Path(data_dir).expanduser()
         self.path = self.data_dir / SECRET_STORE_FILE_NAME
-        self._protections = tuple(
-            protections if protections is not None else default_key_protections()
-        )
-        if not self._protections:
-            raise ValueError("a Secret Store needs at least one key protection")
+        self._views = StoreViews(self.path, protections)
         self._lock = RLock()
-        self._view: _View | None = None
         self._private_stamp: tuple[int, int, int] | None = None
         self._repair_permissions = repair_permissions
-        self._keys: dict[tuple[str, str, str, str], bytes] = {}
-        self._conditions = LoggedConditions()
-        # The inter-process write lock, re-entered by a write inside ``reset``.
-        self._write_lock_depth = 0
+        self._write_lock = StoreWriteLock(self.data_dir)
 
     # ------------------------------------------------------------------
     # Reads
@@ -415,42 +216,7 @@ class SecretStore:
     def status(self) -> SecretStoreStatus:
         """The store's state, counts and damaged entries."""
         with self._lock:
-            view = self._current()
-            record = None if view.document is None else view.document.get(PLAINTEXT_IMPORT_FIELD)
-            protection = view.key_record.get("protection")
-            store_id = view.store_id
-            location = None
-            locations: tuple[str, ...] = ()
-            with suppress(KeyUnavailableError):
-                if isinstance(protection, str) and isinstance(store_id, str):
-                    found = self._protection(protection)
-                    if found is not None:
-                        location = found.location(store_id)
-                        locations = found.locations(store_id)
-            new_location = None
-            with suppress(KeyUnavailableError):
-                new_location = self._protections[0].new_key_location()
-            return SecretStoreStatus(
-                state=view.state,
-                reason=view.operator_reason or view.reason,
-                store_id=store_id if isinstance(store_id, str) else None,
-                protection=protection if isinstance(protection, str) else None,
-                key_location=location,
-                credentials=len(_section(view.document, CREDENTIALS)),
-                oauth_tokens=len(_section(view.document, OAUTH_TOKENS)),
-                agent_secrets=len(_section(view.document, AGENT_SECRETS)),
-                damaged=tuple(
-                    f"{section}/{name}"
-                    for section in SECTIONS
-                    for name in view.damaged.get(section, ())
-                ),
-                import_pending=bool(
-                    isinstance(record, dict)
-                    and (record.get("sources") or record.get("retiring_sources"))
-                ),
-                key_locations=locations,
-                new_key_location=new_location,
-            )
+            return self._views.status(self._current())
 
     def entries(self, section: Section, *, require_available: bool = False) -> dict[str, str]:
         """Return readable entries. By default an unavailable store reads as empty."""
@@ -510,7 +276,7 @@ class SecretStore:
     def reload(self) -> SecretStoreStatus:
         """Forget the cached version and read the document again."""
         with self._lock:
-            self._view = None
+            self._views.cached = None
             return self.status()
 
     def seal_data(
@@ -573,7 +339,7 @@ class SecretStore:
         # The snapshot freeze first: a waiting change keeps the locks it holds.
         # Checked before a key is created: no key file is left behind for a store
         # that cannot be written.
-        with document_change(self.path), self._lock, self._write_lock():
+        with document_change(self.path), self._lock, self._write_lock.hold(_acquire_write_lock):
             view = self._load()
             if view.state == "unavailable":
                 raise SecretStoreUnavailableError(_unavailable_message(view))
@@ -610,7 +376,7 @@ class SecretStore:
         Refuses, under the write lock, a store that this process opens and one
         that cannot be read right now (an I/O error is no lost key).
         """
-        with document_change(self.path), self._lock, self._write_lock():
+        with document_change(self.path), self._lock, self._write_lock.hold(_acquire_write_lock):
             quarantine: Path | None = None
             current = self._load()
             if current.state == "available":
@@ -666,7 +432,7 @@ class SecretStore:
     # ------------------------------------------------------------------
 
     def _current(self) -> _View:
-        view = self._view
+        view = self._views.cached
         if (
             view is not None
             and view.stamp is not None
@@ -682,8 +448,7 @@ class SecretStore:
 
     def _load(self) -> _View:
         view = self._read()
-        self._view = view
-        self._report(view)
+        self._views.publish(view)
         return view
 
     def _read(self) -> _View:
@@ -717,104 +482,7 @@ class SecretStore:
                 reason=f"secrets.json cannot be read right now: {exc}",
                 transient=True,
             )
-        # External key stores must still observe unreadable or replaced files on
-        # every access. Reuse only the work derived from identical file contents.
-        cached = self._view
-        if cached is not None and cached.document is not None and cached.encrypted_document == raw:
-            document = cached.document
-        else:
-            data, problems = _decode_document(raw)
-            if problems:
-                return _View(
-                    "unavailable",
-                    stamp=stamp,
-                    reason="secrets.json failed to load; check `vbot doctor config`",
-                    operator_reason=f"secrets.json failed to load: {problems}",
-                    document=data if isinstance(data, dict) else None,
-                )
-            document = data
-        key_record = document["key"]
-        protection = self._protection(key_record["protection"])
-        if protection is None:
-            return _View(
-                "unavailable",
-                stamp=stamp,
-                reason=(
-                    f"the key protection {key_record['protection']!r} is not available on "
-                    "this system"
-                ),
-                document=document,
-            )
-        try:
-            encryption_backend()
-        except ImportError, OSError:
-            return _View(
-                "unavailable",
-                stamp=stamp,
-                reason="the cryptography library cannot be loaded",
-                document=document,
-            )
-        try:
-            key = self._open_key(protection, document["store_id"], key_record)
-        except KeyUnavailableError as exc:
-            if exc.transient:
-                return _View("unavailable", reason=str(exc), document=document, transient=True)
-            return _View("unavailable", stamp=stamp, reason=str(exc), document=document)
-        if (
-            cached is not None
-            and cached.document is document
-            and cached.key is not None
-            and hmac.compare_digest(cached.key, key)
-        ):
-            return cached
-        if not key_matches(key, document["store_id"], key_record["id"], key_record["check"]):
-            self._keys.clear()
-            return _View(
-                "unavailable",
-                stamp=stamp,
-                reason="the key does not open this store (a different key was found)",
-                document=document,
-            )
-        values: dict[str, dict[str, str]] = {}
-        damaged: dict[str, tuple[str, ...]] = {}
-        for section in SECTIONS:
-            opened: dict[str, str] = {}
-            broken: list[str] = []
-            for name, sealed in _section(document, section).items():
-                aad = associated_data(document["store_id"], key_record["id"], section, name)
-                try:
-                    opened[name] = open_sealed(key, sealed, aad).decode("utf-8")
-                except SealedEntryError, UnicodeDecodeError:
-                    broken.append(name)
-            values[section] = opened
-            damaged[section] = tuple(sorted(broken))
-        return _View(
-            "available",
-            stamp=stamp,
-            document=document,
-            key=key,
-            encrypted_document=raw if protection.name == KEY_FILE_PROTECTION else None,
-            values=values,
-            damaged=damaged,
-        )
-
-    def _open_key(
-        self, protection: KeyProtection, store_id: str, record: Mapping[str, Any]
-    ) -> bytes:
-        # The document does not identify the current contents of an external
-        # key file. Re-read it so removal, replacement and restoration take
-        # effect before either a read or a write uses the old in-memory key.
-        if protection.name == KEY_FILE_PROTECTION:
-            return protection.load(store_id, str(record["id"]), record)
-        cache_key = (protection.name, store_id, str(record["id"]), str(record.get("wrapped", "")))
-        key = self._keys.get(cache_key)
-        if key is None:
-            key = protection.load(store_id, str(record["id"]), record)
-            self._keys[cache_key] = key
-        return key
-
-    def _protection(self, name: object) -> KeyProtection | None:
-        return next((item for item in self._protections if item.name == name), None)
+        return self._views.open_document(raw, stamp, encryption_backend)
 
     def _create_key(self, document: dict[str, Any]) -> bytes:
         """Give an absent store its identity and key; the caller writes the document."""
@@ -824,38 +492,7 @@ class SecretStore:
             raise SecretStoreUnavailableError(
                 "the cryptography library cannot be loaded"
             ) from error
-        store_id = new_identifier()
-        protection = self._protections[0]
-        try:
-            created = protection.create(store_id)
-        except KeyUnavailableError as exc:
-            raise SecretStoreError(f"the Secret Store key could not be created: {exc}") from exc
-        document["store_id"] = store_id
-        document["key"] = {
-            "id": created.key_id,
-            "protection": protection.name,
-            "check": key_check(created.key, store_id, created.key_id),
-            **dict(created.record),
-        }
-        if protection.name != KEY_FILE_PROTECTION:
-            cache_key = (
-                protection.name,
-                store_id,
-                created.key_id,
-                created.record.get("wrapped", ""),
-            )
-            self._keys[cache_key] = created.key
-        return created.key
-
-    def _require_data_dir(self) -> None:
-        # Never create the data directory here: a root without its marker would
-        # be refused by the next start.
-        try:
-            present = is_dir_strict(self.data_dir)
-        except OSError as exc:
-            raise SecretStoreError(f"{self.data_dir} cannot be checked: {exc}") from exc
-        if not present:
-            raise SecretStoreError(f"the data directory {self.data_dir} does not exist")
+        return self._views.create_key(document)
 
     def _require_absent(self) -> None:
         """A new store never replaces a document, whatever an earlier read reported."""
@@ -869,31 +506,9 @@ class SecretStore:
                 "was written"
             )
 
-    @contextmanager
-    def _write_lock(self) -> Iterator[None]:
-        """Hold ``secrets.lock`` across processes; re-entrant within this store.
-
-        The caller holds ``self._lock``, which guards the depth.
-        """
-        if self._write_lock_depth:
-            self._write_lock_depth += 1
-            try:
-                yield
-            finally:
-                self._write_lock_depth -= 1
-            return
-        self._require_data_dir()
-        handle = _acquire_write_lock(self.data_dir / LOCK_FILE_NAME)
-        self._write_lock_depth = 1
-        try:
-            yield
-        finally:
-            self._write_lock_depth = 0
-            _release_write_lock(handle)
-
     def _write(self, document: Mapping[str, Any], *, reset: bool = False) -> None:
         try:
-            self._require_data_dir()
+            self._write_lock.require_data_dir()
             write_json_document(
                 self.path,
                 document,
@@ -909,58 +524,7 @@ class SecretStore:
             raise SecretStoreError(f"secrets.json could not be written: {exc}") from exc
         finally:
             # The next read loads the version on disk, written or not.
-            self._view = None
-
-    def _report(self, view: _View) -> None:
-        if view.state == "unavailable":
-            if view.transient:
-                if self._conditions.started("state", view.reason):
-                    _LOGGER.warning(
-                        "Secret Store cannot be read right now; every access tries again "
-                        "(store=%s reason=%s)",
-                        self.path,
-                        view.reason,
-                    )
-                return
-            if self._conditions.started("state", view.reason):
-                _LOGGER.warning(
-                    "Secret Store unavailable; the credentials it holds cannot be used until "
-                    "its key is available again and the server restarts, or `vbot data-store "
-                    "secrets reset --yes` starts a new store (store=%s reason=%s)",
-                    self.path,
-                    view.reason,
-                )
-            return
-        if self._conditions.ended("state"):
-            _LOGGER.info("Secret Store available again (store=%s)", self.path)
-        damaged = tuple(
-            (section, name) for section in SECTIONS for name in view.damaged.get(section, ())
-        )
-        if damaged:
-            if self._conditions.started("damaged", damaged):
-                _LOGGER.warning(
-                    "Secret Store entries do not decrypt and are treated as missing until "
-                    "replaced (store=%s entries=%s)",
-                    self.path,
-                    ",".join(_entry_for_log(section, name) for section, name in damaged),
-                )
-        elif self._conditions.ended("damaged"):
-            _LOGGER.info("Secret Store entries decrypt again (store=%s)", self.path)
-
-
-def _damaged_entry(section: Section, name: str) -> SecretEntryUnavailableError:
-    return SecretEntryUnavailableError(
-        f"the stored entry {_entry_for_log(section, name)} does not decrypt"
-    )
-
-
-def _entry_for_log(section: Section, name: str) -> str:
-    """Keep the exact entry in status, omit Provider Account ids from errors and logs."""
-    if section in (CREDENTIALS, OAUTH_TOKENS):
-        base, separator, _ = name.partition("__" if section == CREDENTIALS else "--")
-        if separator:
-            name = f"{base}{separator}[redacted]"
-    return f"{section}/{name}"
+            self._views.cached = None
 
 
 def validate_secret_store_file(path: str | Path) -> JsonValidationReport:
@@ -996,56 +560,10 @@ def _acquire_write_lock(path: Path) -> IO[bytes]:
         raise SecretStoreError(
             f"the Secret Store write lock {path} cannot be opened: {exc}"
         ) from exc
-    deadline = time.monotonic() + _WRITE_LOCK_TIMEOUT_SECONDS
-    try:
-        # Windows can lock bytes beyond EOF. Writing a sentinel first races
-        # another writer that has already locked byte 0 of the empty file.
-        while True:
-            try:
-                acquire_file_lock(handle.fileno())
-                return handle
-            except OSError as exc:
-                if time.monotonic() >= deadline:
-                    raise SecretStoreError(
-                        "another process has been writing the Secret Store for "
-                        f"{_WRITE_LOCK_TIMEOUT_SECONDS:.0f} s; nothing was changed"
-                    ) from exc
-                _sleep(_WRITE_LOCK_POLL_SECONDS)
-    except BaseException:
-        handle.close()
-        raise
-
-
-def _release_write_lock(handle: IO[bytes]) -> None:
-    with suppress(OSError):
-        release_file_lock(handle.fileno())
-    handle.close()
-
-
-def _section(document: Mapping[str, Any] | None, section: str) -> dict[str, Any]:
-    if document is None:
-        return {}
-    entries = document.get(section)
-    return entries if isinstance(entries, dict) else {}
+    return lock_handle(handle, _WRITE_LOCK_TIMEOUT_SECONDS, _sleep)
 
 
 def _stamp(status: os.stat_result | None) -> tuple[int, int, int] | None:
     if status is None:
         return None
     return (status.st_ino, status.st_size, status.st_mtime_ns)
-
-
-def _check_name(name: str) -> None:
-    if not isinstance(name, str) or ENTRY_NAME_PATTERN.fullmatch(name) is None:
-        raise SecretStoreError("invalid Secret Store entry name")
-
-
-def _unavailable_message(view: _View) -> str:
-    if view.state == "absent":
-        return "the Secret Store does not exist yet"
-    if view.transient:
-        return f"the Secret Store cannot be read right now ({view.reason}); try again"
-    return (
-        f"the Secret Store is unavailable ({view.reason}); restore its key or start a new "
-        "store with `vbot data-store secrets reset --yes`"
-    )
