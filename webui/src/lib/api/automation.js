@@ -10,10 +10,6 @@ export function listTerminals(options = {}) {
   return rpc('terminal.list', {}, options);
 }
 
-export function readTerminal(terminalId, options = {}) {
-  return rpc('terminal.read', { terminal_id: terminalId }, options);
-}
-
 export function startTerminal(params = {}, options = {}) {
   return rpc('terminal.start', params, options);
 }
@@ -148,16 +144,6 @@ export function retryCronDelivery(id, { delivery, ...options } = {}) {
     { id, ...(delivery ? { delivery } : {}) },
     options,
   );
-}
-
-// Marks a job's unread alert as read; returns the job.
-export function acknowledgeCronAlert(id, options = {}) {
-  requireNonEmptyString(
-    id,
-    'Cron job id must be a non-empty string',
-    'automation.acknowledge_alert',
-  );
-  return rpc('automation.acknowledge_alert', { id }, options);
 }
 
 export function disableCronJob(id, options = {}) {

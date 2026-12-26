@@ -263,7 +263,6 @@ describe('SettingsView Channels', () => {
     expect(section.querySelector('[role="alert"]')).toBeNull();
     expect(document.body.textContent).toContain('tg-assistant');
     expect(callsTo('channel.list')).toHaveLength(2);
-    expect(callsTo('channel.status')).toHaveLength(0);
     expect(callsTo('channel.access.get')).toHaveLength(0);
     expect(document.querySelector('.s-channel-card').textContent).toContain(
       t('settings.channels.running'),

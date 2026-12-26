@@ -425,11 +425,6 @@ describe('RPC wrappers', () => {
     ],
     ['recall.rebuild_index', (o) => api.rebuildRecallIndex(o), {}],
     [
-      'data_store.snapshot_create',
-      (o) => api.createDataSnapshot('manual', o),
-      { reason: 'manual' },
-    ],
-    [
       'data_store.incident_acknowledge',
       (o) => api.acknowledgeDataStoreIncident('incident-1', o),
       { incident_id: 'incident-1' },

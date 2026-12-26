@@ -4,7 +4,7 @@ Read this reference only for the WebUI Projects management view, Project discove
 
 Before adding or changing Project fields, Team overrides, or editor transitions, read `webui/autosave.md` for the common saving and input-continuity contract.
 
-The `projectsView.js` public surface delegates internally to `lib/projectsView/controller.js` for editor reconciliation, `dialogs.js` for add/remove/re-point workflows under the same lifecycle, and `presentation.js` for pure form, Team and scan projections.
+Behind `projectsView.js`, `lib/projectsView/controller.js` coordinates the editor, Project saves and selection visits. `projectList.js` reconciles list order and resolves selection after refreshes. `teamOverrides.js` owns Team drafts, write sequencing and reset reconciliation. `dialogs.js` handles add/remove/re-point workflows and `presentation.js` projects forms, Team and scans.
 
 ## Ownership and selection
 

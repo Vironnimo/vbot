@@ -8,7 +8,7 @@ import { createChatActivity } from './activity.js';
 import { createChatChildTasks } from './childTasks.js';
 import { createChatReflections } from './reflections.js';
 import { createChatWork } from './work.js';
-import { formatAgentAddress, parseAgentAddress } from '../agentAddress.js';
+import { formatAgentAddress } from '../agentAddress.js';
 import {
   setAgents,
   selectAgent,
@@ -24,8 +24,12 @@ import {
 import { truncateSessionForEdit } from './history.js';
 import { isReleasedRun, startRun } from './runEvents.js';
 import { takeSessionInvalidations } from '../sessionInvalidation.js';
-import { resolveMoveActionFromResponse } from './addressing.js';
 import { createChatSubmissions, namesKnownCommand } from './submissions.js';
+import { submitNewSession, sessionInputParams } from './send.js';
+import { commandOutcome } from './outcomes.js';
+
+// Quick Chat, App Chat and view actions share these parts of submission.
+export { submitNewSession, sessionInputParams, commandOutcome };
 
 // Own Chat's asynchronous lifecycle end-to-end. ChatView supplies only the few
 // navigation/display facts the controller cannot derive from Chat state; RPC
@@ -939,192 +943,4 @@ function normalizeBuiltInCommandName(value) {
     return '';
   }
   return value.trim().replace(/^\/+/, '').toLowerCase();
-}
-
-// The workspace and Quick Chat use the same first-send receipt. A retired
-// receipt acknowledges the input without naming a Session to reopen.
-export async function submitNewSession(submit, scope, draft, content, options) {
-  const { agentAddress } = draft;
-  const response = await submit(
-    `${scope}:${draft.key ?? `${agentAddress}::draft`}`,
-    {
-      agent_id: agentAddress,
-      new_session: newSessionParams(draft),
-      ...messageParams(content, options),
-    },
-  );
-  return {
-    response,
-    sessionId:
-      response?.session_available === false ? '' : createdSessionId(response),
-    destination:
-      response?.session_moved === true ? response.agent_id : agentAddress,
-  };
-}
-
-// What a draft asks of its new Session: the Working Project it chose
-// (`workingProjectId`, `null` for the Workspace; absent: the Agent's default
-// Project) and the Agent overrides it holds (`agentOverrides`).
-function newSessionParams(draft) {
-  const params = {};
-  if (draft.ephemeral === true) params.ephemeral = true;
-  if (draft.permissionProfile)
-    params.permission_profile = draft.permissionProfile;
-  else if (draft.permissionRules)
-    params.permission_rules = draft.permissionRules;
-  if (typeof draft.refuseApprovals === 'boolean')
-    params.refuse_approvals = draft.refuseApprovals;
-  if (draft.fastMode === true) params.fast_mode = true;
-  if (isRecord(draft.execution)) params.execution = draft.execution;
-  if (draft.sshDirectory) {
-    params.ssh_directory = draft.sshDirectory;
-  } else if (draft.workingProjectId !== undefined) {
-    params.working_project_id = draft.workingProjectId;
-  }
-  const overrides = Object.fromEntries(
-    Object.entries(
-      isRecord(draft.agentOverrides) ? draft.agentOverrides : {},
-    ).filter(
-      ([, value]) => value !== undefined && value !== null && value !== '',
-    ),
-  );
-  if (Object.keys(overrides).length > 0) {
-    params.agent_overrides = overrides;
-  }
-  return params;
-}
-
-function messageParams(content, options = {}) {
-  const params = { content };
-  if (options.inputOrigin) {
-    params.input_origin = options.inputOrigin;
-  }
-  if (Array.isArray(options.fileMentions) && options.fileMentions.length > 0) {
-    params.file_mentions = options.fileMentions;
-    if (options.expectedFileRoot)
-      params.expected_file_root = options.expectedFileRoot;
-  }
-  return params;
-}
-
-export function sessionInputParams(
-  agentAddress,
-  sessionId,
-  content,
-  options = {},
-) {
-  return {
-    agent_id: agentAddress,
-    session_id: sessionId,
-    ...messageParams(content, options),
-    ...(options.expectedGenerationId
-      ? { expected_generation_id: options.expectedGenerationId }
-      : {}),
-    ...(options.uiContext ? { ui_context: options.uiContext } : {}),
-    ...(options.widgetStates?.length
-      ? { widget_states: options.widgetStates }
-      : {}),
-  };
-}
-
-// The outcome a handled slash command asks Chat to present. Only a command
-// sent in an existing Session can navigate: from a draft, the server answers
-// navigation commands with a notice.
-export function commandOutcome(
-  response,
-  agentAddress,
-  { navigation = true } = {},
-) {
-  const action = response?.data?.navigation;
-  if (
-    response.output === 'action' &&
-    ['open_side_chat', 'open_side_chat_draft'].includes(action?.kind) &&
-    trimmedText(action.agent_id) &&
-    trimmedText(action.session_id) &&
-    (action.kind !== 'open_side_chat_draft' ||
-      trimmedText(action.source_generation_id))
-  ) {
-    const { agent_id, project_id, session_id } = action;
-    return {
-      kind: 'side_chat',
-      draft: action.kind === 'open_side_chat_draft',
-      sourceGenerationId: action.source_generation_id,
-      address: {
-        agent_id,
-        project_id,
-        session_id,
-        ...(trimmedText(action.generation_id)
-          ? { generation_id: action.generation_id }
-          : {}),
-      },
-      questionDraft: response.data.question_draft,
-      reply: response.reply,
-    };
-  }
-  if (
-    response.output === 'action' &&
-    action?.kind === 'open_extension_page' &&
-    typeof action.extension === 'string' &&
-    typeof action.page === 'string' &&
-    typeof action.route === 'string'
-  ) {
-    return { kind: 'extension_page', navigation: action };
-  }
-  if (navigation) {
-    const move = resolveMoveActionFromResponse(response);
-    if (move) {
-      return { kind: 'move', move, reply: response.reply };
-    }
-    const sessionSwitch = commandSwitchFromResponse(response);
-    const { projectId } = parseAgentAddress(agentAddress);
-    if (sessionSwitch && !projectId) {
-      return { kind: 'switch', sessionSwitch, reply: response.reply };
-    }
-    // `/new` names no Session: the next conversation starts as a draft.
-    if (
-      response.data?.command === 'new' &&
-      !trimmedText(response.data.session_id)
-    ) {
-      return { kind: 'draft', agentAddress, reply: response.reply };
-    }
-  }
-  // `/model <value|reset>` captures the Agent's new Model on an existing
-  // Session. Bare `/model` only reports it.
-  const modelChange =
-    response.data?.command === 'model' &&
-    typeof response.data.model === 'string'
-      ? { appliedModel: response.data.model }
-      : {};
-  if (response.output === 'transient') {
-    return { kind: 'transient', reply: response.reply, ...modelChange };
-  }
-  return { kind: 'toast', reply: response.reply, ...modelChange };
-}
-
-function trimmedText(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-// The Session a draft's send created: a Run or queued response names it at
-// its top level, a handled command at its top level or in its data.
-function createdSessionId(response) {
-  if (!isRecord(response)) {
-    return '';
-  }
-  return (
-    trimmedText(response.session_id) ||
-    (response.command_handled === true
-      ? trimmedText(response.data?.session_id)
-      : trimmedText(response.item?.session_id))
-  );
-}
-
-function commandSwitchFromResponse(response) {
-  const data = response?.data;
-  const sessionId = trimmedText(data?.session_id);
-  if (!sessionId || data.command !== 'handoff') {
-    return null;
-  }
-  const targetAgentId = trimmedText(data.agent_id);
-  return { sessionId, targetAgentId };
 }

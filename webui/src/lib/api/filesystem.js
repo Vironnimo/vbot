@@ -1,7 +1,8 @@
 import {
-  ApiClientError,
-  RPC_ERROR_INVALID_CLIENT_REQUEST,
   rpc,
+  RPC_ERROR_INVALID_CLIENT_REQUEST,
+  ApiClientError,
+  requireNonEmptyString,
 } from './transport.js';
 
 // One directory of the server's filesystem, for path pickers. `path` null
@@ -70,4 +71,33 @@ function invalidRequest(method, message) {
   return new ApiClientError(RPC_ERROR_INVALID_CLIENT_REQUEST, message, {
     method,
   });
+}
+
+// Files of the directory an existing Session works in (`sessionId`), or the
+// one a new Session of the Agent would work in: in `workingProjectId` when
+// given (`null` names the Workspace), else in the Agent's default Project.
+// `directory` (relative, '' = that root) also asks for its direct `entries`,
+// ignored ones included; the recursive index may then come back empty.
+export function listFiles(
+  agentId,
+  { sessionId = '', workingProjectId, sshDirectory, directory } = {},
+  options = {},
+) {
+  requireNonEmptyString(
+    agentId,
+    'Agent id must be a non-empty string',
+    'files.list',
+  );
+  const params = { agent_id: agentId };
+  if (sessionId) {
+    params.session_id = sessionId;
+  } else if (sshDirectory) {
+    params.ssh_directory = sshDirectory;
+  } else if (workingProjectId !== undefined) {
+    params.working_project_id = workingProjectId;
+  }
+  if (typeof directory === 'string') {
+    params.directory = directory;
+  }
+  return rpc('files.list', params, options);
 }

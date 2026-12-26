@@ -284,21 +284,23 @@ export function requireNonEmptyString(value, message, method) {
   return value;
 }
 
-export function requireAgentMemoryMutation(agentId, scope, content, method) {
-  requireNonEmptyString(agentId, 'Agent id must be a non-empty string', method);
-  requireMemoryScope(scope, method);
-  requireNonEmptyString(
-    content,
-    'Memory content must be a non-empty string',
-    method,
-  );
+// A delete sends `permanent` only when it deletes permanently.
+export function permanentFlag(permanent) {
+  return permanent === true ? { permanent: true } : {};
 }
 
-export function requireMemoryScope(scope, method) {
-  if (scope !== 'agent' && scope !== 'user') {
+export function requireOrder(ids, expectedRevision, label, method) {
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id)) {
     throw new ApiClientError(
       RPC_ERROR_INVALID_CLIENT_REQUEST,
-      'Memory scope must be agent or user',
+      `${label} order must be a list of non-empty ids`,
+      { method },
+    );
+  }
+  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+    throw new ApiClientError(
+      RPC_ERROR_INVALID_CLIENT_REQUEST,
+      `${label} order revision must be a non-negative integer`,
       { method },
     );
   }

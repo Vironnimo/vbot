@@ -1,4 +1,5 @@
 import {
+  permanentFlag,
   rpc,
   requirePlainObject,
   RPC_ERROR_INVALID_CLIENT_REQUEST,
@@ -15,10 +16,6 @@ export function listChatCommands(params = {}, options = {}) {
     'chat.commands',
   );
   return rpc('chat.commands', params, options);
-}
-
-export function loadChatRunResult(params, options = {}) {
-  return rpc('chat.run_result', params, options);
 }
 
 export function loadChatHistory(params = {}, options = {}) {
@@ -515,7 +512,7 @@ export function deleteSession(
     {
       agent_id: agentId,
       session_id: sessionId,
-      ...(permanent === true ? { permanent: true } : {}),
+      ...permanentFlag(permanent),
     },
     options,
   );
