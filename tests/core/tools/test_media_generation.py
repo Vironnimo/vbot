@@ -20,6 +20,7 @@ from core.model_tasks import (
     VideoRefusedError,
 )
 from core.model_tasks.video import VideoProfile
+from core.model_tasks.video_recovery import VideoDelivery
 from core.permissions import (
     BoundaryContext,
     PermissionBoundary,
@@ -253,7 +254,9 @@ async def test_video_tool_accepts_other_spellings_and_empty_options(tmp_path: Pa
         [GENERATE_VIDEO_TOOL_NAME], profile_context=ToolDefinitionProfileContext(agent_id="agent")
     )
     [contract] = registry.contracts_for_provider_definitions(definition).values()
-    context = replace(make_context(tmp_path, GENERATE_VIDEO_TOOL_NAME), input_contract=contract)
+    context = make_context(
+        tmp_path, GENERATE_VIDEO_TOOL_NAME, input_contract=contract, session_generation_id="gen"
+    )
     result = await registry.dispatch(
         context,
         {
@@ -265,7 +268,7 @@ async def test_video_tool_accepts_other_spellings_and_empty_options(tmp_path: Pa
             "aspect": "9x16",
             "audio": False,
             "muted": "yes",
-            "output_directory": "clips",
+            "output_directory": "output/../clips",
         },
     )
 
@@ -292,6 +295,7 @@ async def test_video_tool_accepts_other_spellings_and_empty_options(tmp_path: Pa
         )
         assert refused["error"]["code"] == "invalid_arguments" and service.call_options is None
     assert service.output_dir == (tmp_path / "clips").resolve()
+    assert service.delivery == VideoDelivery("gen", "run", "call", tmp_path / "output/../clips")
 
 
 @pytest.mark.asyncio
@@ -535,6 +539,7 @@ class _VideoService:
         self.profile = profile
         self.call_options: dict[str, object] | None = None
         self.frame_paths: dict[str, Path] | None = None
+        self.delivery: VideoDelivery | None = None
         self.output_dir: Path | None = None
         self.error: Exception | None = None
 
@@ -548,6 +553,7 @@ class _VideoService:
         output_dir: Path,
         call_options: dict[str, object],
         frame_paths: dict[str, Path],
+        delivery: VideoDelivery | None = None,
         usage_context: object = None,
         before_output_write: object = None,
     ) -> object:
@@ -555,6 +561,7 @@ class _VideoService:
             raise self.error
         self.call_options = call_options
         self.frame_paths = frame_paths
+        self.delivery = delivery
         self.usage_context = usage_context
         self.output_dir = output_dir
         return SimpleNamespace(

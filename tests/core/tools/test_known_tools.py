@@ -65,12 +65,19 @@ def test_first_run_knows_every_tool_and_later_tools_wait_until_acknowledged(
     assert later.pending(["weather", "speak", "grant"]) == ("weather",)
     assert recorder.migrated == [["computer"]]
     assert recorder.changes == 1
-    # A Tool that is no longer registered is not offered, but stays new.
+    # A withdrawn Tool stays pending even if a stale acknowledgement arrives.
+    later.observe([_tool("read")])
     assert later.pending([]) == ()
+    assert later.acknowledge(["weather"]) is False
+    assert recorder.changes == 2
+    later.observe([_tool("weather")])
+    assert later.pending(["weather"]) == ("weather",)
+    assert recorder.changes == 3
 
     assert later.acknowledge(["weather"]) is True
     assert later.acknowledge(["weather"]) is False
-    assert recorder.changes == 2
+    later.observe([_tool("weather")])
+    assert recorder.changes == 4
     assert recorder.known(tmp_path).pending(["weather"]) == ()
 
 

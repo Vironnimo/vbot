@@ -152,6 +152,8 @@ class KnownTools:
         self._baseline = data is None
         self._known: set[str] = set((data or {}).get("known", []))
         self._pending: list[str] = list(dict.fromkeys((data or {}).get("pending", [])))
+        # A withdrawal ends this particular offer even if the name returns during a save.
+        self._visible = {name: object() for name in self._pending}
         self._completed_migrations: set[str] = set((data or {}).get("completed_migrations", []))
 
     def set_changed(self, changed: Callable[[], None] | None) -> None:
@@ -188,8 +190,6 @@ class KnownTools:
                 for tool in offered
                 if tool.name not in self._known and tool.name not in self._pending
             ]
-            if not unseen:
-                return
             if self._baseline:
                 legacy = [tool.name for tool in unseen if getattr(tool, "legacy_opt_in", False)]
                 if legacy:
@@ -197,15 +197,20 @@ class KnownTools:
                 self._known.update(tool.name for tool in unseen)
             else:
                 self._pending.extend(tool.name for tool in unseen)
-            self._dirty = True
-            if not self._write_queued:
-                # At most one running observation and one queued successor.
-                self._writer.hand_off(self._save_observation, limit=2)
-                self._write_queued = True
-        if not self._baseline:
+            if unseen:
+                self._dirty = True
+                if not self._write_queued:
+                    # At most one running observation and one queued successor.
+                    self._writer.hand_off(self._save_observation, limit=2)
+                    self._write_queued = True
+            visible = set(self._pending).intersection(tool.name for tool in offered)
+            changed = visible != self._visible.keys()
+            if changed:
+                self._visible = {name: self._visible.get(name) or object() for name in visible}
+        if unseen and not self._baseline:
             _LOGGER.info("New Tools offered (tools=%s)", ",".join(tool.name for tool in unseen))
-            if self._changed is not None:
-                self._changed()
+        if changed and self._changed is not None:
+            self._changed()
 
     def pending(self, registered: Iterable[str]) -> tuple[str, ...]:
         """Return the new Tools that are still registered, in the order they came."""
@@ -213,9 +218,32 @@ class KnownTools:
         with self._lock:
             return tuple(name for name in self._pending if name in present)
 
+    def apply_selection(
+        self,
+        names: Sequence[str],
+        apply: Callable[[Callable[[], tuple[str, ...]]], None] | None = None,
+    ) -> bool:
+        """Keep a decision valid only for continuously visible offers.
+
+        The caller publishes its combined changes after all Agent writes. The
+        store lock protects snapshots only, never the caller's file operations.
+        """
+        with self._lock:
+            selected = {name: self._visible[name] for name in names if name in self._visible}
+
+        def current() -> tuple[str, ...]:
+            with self._lock:
+                return tuple(
+                    name for name, offer in selected.items() if self._visible.get(name) is offer
+                )
+
+        if apply is not None:
+            apply(current)
+        return self._writer.call(partial(self._persist, current))
+
     def acknowledge(self, names: Sequence[str]) -> bool:
         """Mark the Tools ``names`` as offered; return whether that changed anything."""
-        changed = self._writer.call(partial(self._persist, frozenset(names)))
+        changed = self.apply_selection(names)
         if changed and self._changed is not None:
             self._changed()
         return changed
@@ -236,11 +264,11 @@ class KnownTools:
         except (JsonConfigValidationError, OSError) as error:
             _LOGGER.warning("The known Tools could not be saved: %s", error)
 
-    def _persist(self, acknowledge: frozenset[str] = frozenset()) -> bool:
+    def _persist(self, acknowledge: Callable[[], tuple[str, ...]] | None = None) -> bool:
         # Only the ordered worker writes. Registry callbacks can still record a
         # Tool while the snapshot is being written, including during an acknowledgement.
         with self._lock:
-            done = acknowledge.intersection(self._pending)
+            done = set(acknowledge()) if acknowledge is not None else set()
             if not self._dirty and not done:
                 return False
             known = sorted(self._known | done)
@@ -259,5 +287,7 @@ class KnownTools:
         if done:
             with self._lock:
                 self._known.update(done)
+                for name in done:
+                    self._visible.pop(name, None)
                 self._pending = [name for name in self._pending if name not in done]
         return bool(done)

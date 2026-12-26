@@ -8,7 +8,7 @@ Built-in `analyze_image` and `generate_image` Tools for isolated visual analysis
 
 The shared image-list argument repair accepts stringified JSON lists. If a reference object repeats a field with different values, it refuses the call before reading or submitting either image.
 
-Local input images and a generated image's output directory are preflighted as one call before downloads or generation. `analyze_image` batches its explicit local paths and URLs; a URL approval covers only that address, so a redirect is independently checked without another prompt.
+Local input images and a generated image's output directory are preflighted as one call before downloads or generation. Media preflight and its rechecks use separate per-target workers because input and output admission guards wait for them. `_image_inputs.py` resolves local paths, checks file status and finds readable suggestions on per-target workers in input order. It resolves all local inputs in a list before recording any for display. Workers revalidate prepared accesses on admission. Look up the current Permission Boundary inside the worker because admission can replace it. Filter collected suggestions against one fresh boundary before reporting missing images. All three generators use `_media_permissions.py` for joint preflight. It selects the output folder and checks destinations on per-target workers. They revalidate authority before submission and again for each actual write. Video recovery retains the lexical folder even when the service writes to its resolved path. `analyze_image` batches its explicit local paths and URLs; a URL approval covers only that address, so a redirect is independently checked without another prompt.
 
 ### `analyze_image`
 

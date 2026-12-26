@@ -10,7 +10,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
@@ -27,6 +27,9 @@ from core.tools.contracts import ToolContract, ToolContractError
 from core.tools.tools import ToolContext
 from core.utils.file_status import stat_or_none
 from core.utils.paths import display_path, file_url_path
+from core.utils.workers import OwnerWorkerPools
+
+_INPUT_CHECKS = OwnerWorkerPools[Path](name="media_input_check", max_workers=1)
 
 # Names other image Tools and Agents use for analyze_image fields.
 ANALYZE_FIELD_ALIASES = SpellingAliases(
@@ -496,11 +499,11 @@ def _similar_images(missing: Path, cwd: Path, permissions: PermissionBoundary) -
     ]
 
 
-def resolve_local_image(context: ToolContext, raw_path: Any, field: str) -> Path:
+async def resolve_local_image(context: ToolContext, raw_path: Any, field: str) -> Path:
     """Resolve one requested image, such as a video frame, like ``resolve_local_images``."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise UnusableImageError("invalid_arguments", f"{field} must be a local image path.")
-    return resolve_local_images(context, [raw_path], field, single=True)[0]
+    return (await resolve_local_images(context, [raw_path], field, single=True))[0]
 
 
 def _requested_items(raw_paths: Any, field: str, one: str, many: str) -> list[str]:
@@ -527,7 +530,46 @@ def _named(paths: list[Path]) -> list[tuple[Path, str]]:
     return [(path, path.name) for path in paths]
 
 
-def _check_local(
+async def _resolve_local(
+    context: ToolContext, items: list[str], field: str, addresses: Collection[int] = ()
+) -> dict[int, Path]:
+    """Authorize every local image before inspecting or displaying any of them."""
+    local: dict[int, Path] = {}
+    for index, text in enumerate(items):
+        if index not in addresses:
+            raw = _local_path_text(text, field)
+            worker = _INPUT_CHECKS.for_owner(context.effective_cwd / raw)
+            local[index] = await worker.run_guarded(
+                context.revalidate_permissions, context.resolve_path, raw, access="read"
+            )
+    return local
+
+
+def _inspect_image(
+    path: Path, label: str, field: str, cwd: Path, single: bool, context: ToolContext
+) -> list[Path] | None:
+    """Return suggestions for a missing image, or None for a regular file."""
+    try:
+        status = stat_or_none(path)
+    except OSError as error:
+        raise UnusableImageError(
+            "image_read_error",
+            f"{label} could not be checked: {os_error_reason(error)}. "
+            "Pass a readable copy, or ask the user to restore access.",
+        ) from error
+    if status is None:
+        return _similar_images(path, cwd, context.permissions)
+    if stat.S_ISDIR(status.st_mode):
+        raise _folder_problem(path, label, field, cwd, single, context.permissions)
+    if not stat.S_ISREG(status.st_mode):
+        raise UnusableImageError(
+            "image_read_error",
+            f"{label} is not an image file. Pass the path of a readable image file.",
+        )
+    return None
+
+
+async def _check_local(
     context: ToolContext,
     items: list[str],
     local: dict[int, Path],
@@ -537,27 +579,37 @@ def _check_local(
     """Refuse folders and missing files among the local images of ``items``."""
     if not local:
         return
-    cwd = context.resolve_path(".", access="display")
+    cwd = await _INPUT_CHECKS.for_owner(context.effective_cwd).run_guarded(
+        context.revalidate_permissions, context.resolve_path, ".", access="display"
+    )
     missing: list[tuple[int, str, list[Path]]] = []
     for index, path in local.items():
-        try:
-            status = stat_or_none(path)
-        except OSError as error:
-            raise UnusableImageError(
-                "image_read_error",
-                f"{items[index]} could not be checked: {os_error_reason(error)}. "
-                "Pass a readable copy, or ask the user to restore access.",
-            ) from error
-        if status is not None and stat.S_ISDIR(status.st_mode):
-            raise _folder_problem(path, items[index], field, cwd, single, context.permissions)
-        if status is None:
-            missing.append((index, items[index], _similar_images(path, cwd, context.permissions)))
-        elif not stat.S_ISREG(status.st_mode):
-            raise UnusableImageError(
-                "image_read_error",
-                f"{items[index]} is not an image file. Pass the path of a readable image file.",
-            )
+        # The guard can replace the boundary. Read it inside the worker for suggestions.
+        similar = await _INPUT_CHECKS.for_owner(path).run_guarded(
+            context.revalidate_permissions,
+            _inspect_image,
+            path,
+            items[index],
+            field,
+            cwd,
+            single,
+            context,
+        )
+        if similar is not None:
+            missing.append((index, items[index], similar))
     if missing:
+        # A later input can outlive the grant that exposed an earlier suggestion.
+        # Check every candidate against the same final boundary, without prompting.
+        await context.revalidate_permissions()
+        boundary = context.permissions
+        if boundary.restricted:
+            for _, _, suggestions in missing:
+                suggestions[:] = [
+                    path
+                    for path in suggestions
+                    if await _INPUT_CHECKS.for_owner(path).run(boundary.check_path, path, "read")
+                    is None
+                ]
         raise UnusableImageError(
             "image_not_found", _missing_message(items, missing, field, cwd, single)
         )
@@ -573,23 +625,25 @@ def preflight_image_paths(raw_paths: Any, field: str, *, allow_urls: bool = Fals
     ]
 
 
-def resolve_local_images(
+async def resolve_local_images(
     context: ToolContext, raw_paths: Any, field: str, *, single: bool = False
 ) -> list[Path]:
     """Resolve requested local image files against the working directory.
 
-    Missing files fail together, each with similar existing files and, when every
-    missing file has one, the corrected call. Nothing is substituted. The Tool
+    Missing files fail together, each with similar existing files. Only a single
+    requested file with one suggestion gets a corrected call. The Tool
     row shows the requested files as the images the call started from.
     """
     items = _requested_items(raw_paths, field, "local image path", "local image paths")
-    local = {
-        index: context.resolve_path(_local_path_text(text, field), access="read")
-        for index, text in enumerate(items)
-    }
-    _present(context, _named(list(local.values())), source=True)
-    _check_local(context, items, local, field, single)
-    return list(local.values())
+    local = await _resolve_local(context, items, field)
+    paths = list(local.values())
+    try:
+        await _check_local(context, items, local, field, single)
+    except UnusableImageError:
+        _present(context, _named(paths), source=True)
+        raise
+    _present(context, _named(paths), source=True)
+    return paths
 
 
 async def resolve_analysis_images(
@@ -608,13 +662,9 @@ async def resolve_analysis_images(
         for index, text in enumerate(items)
         if (address := image_address(text)) is not None
     }
-    local = {
-        index: context.resolve_path(_local_path_text(text, field), access="read")
-        for index, text in enumerate(items)
-        if index not in addresses
-    }
+    local = await _resolve_local(context, items, field, addresses)
     try:
-        _check_local(context, items, local, field, False)
+        await _check_local(context, items, local, field, False)
         await context.revalidate_permissions()
         downloaded = await download_images(
             addresses,

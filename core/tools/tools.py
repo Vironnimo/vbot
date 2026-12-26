@@ -117,6 +117,8 @@ from core.tools._tool_readiness import (
 from core.tools._tool_results import (
     READ_MEDIA_ARTIFACT_KIND,
     TOOL_EXECUTION_ERROR_CODE,
+    _cause_text,
+    _error_text,
     is_tool_result_envelope,
     read_media_artifact,
     tool_failure,
@@ -306,12 +308,12 @@ def _checked_arguments(
             ) from error
         if isinstance(error, ToolContractError):
             raise
-        raise ToolContractError(str(error)) from error
+        raise ToolContractError(_error_text(error)) from error
     except (Exception, SystemExit, asyncio.CancelledError) as error:
         if isinstance(error, asyncio.CancelledError) and tool.extension is None:
             raise
         _LOGGER.error("Tool %s argument repair crashed unexpectedly", tool.name, exc_info=error)
-        cause = str(error).strip() or type(error).__name__
+        cause = _cause_text(error)
         raise ToolContractError(f"{display_name} was not run: {cause}") from error
     return normalized, ignored
 
@@ -1279,7 +1281,7 @@ class ToolRegistry:
         except ToolContractError as error:
             if note is None:
                 raise
-            raise ToolContractError(f"{error}\n{note}") from error
+            raise ToolContractError(f"{_error_text(error)}\n{note}") from error
         result = self.validate_result(context.tool_name, result, contract=tool.contract)
         if note is None:
             return result
