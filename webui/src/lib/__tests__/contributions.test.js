@@ -352,9 +352,19 @@ describe('public UI contribution composition', () => {
       });
       await expect(registry.migrate(true)).resolves.toBe(false);
       expect(localStorage.getItem('vbot.ui-layout.v1')).toBeTruthy();
+      // A refresh started before recovery must not undo the confirmed decision.
+      const stale = Promise.withResolvers();
+      readSettings.mockReturnValueOnce(stale.promise);
+      const refreshing = registry.refresh();
       await registry.retry();
+      stale.resolve({ appearance: { ui_layout: null } });
+      await refreshing;
       expect(writeSettings).toHaveBeenCalledOnce();
       expect(registry.pending).toBe(false);
+      expect(registry.migrationPending).toBe(false);
+      expect(registry.layout(surface).hidden).toEqual(
+        matched ? ['core:send'] : undefined,
+      );
       expect(localStorage.getItem('vbot.ui-layout.v1')).toBe(
         matched ? null : JSON.stringify(legacy),
       );

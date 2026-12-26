@@ -108,6 +108,9 @@ export function createContributions(source) {
   });
 
   function commit(settings) {
+    // A recovery read can settle the draft without a follow-up write.
+    // A refresh that began before that read cannot replace its result.
+    ++readRevision;
     baseline = copy(fromSettings(settings));
     unconfirmed = false;
     // A conflict also publishes Settings. Retire the backup only when
