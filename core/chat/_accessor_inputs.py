@@ -294,7 +294,12 @@ class AccessorInputs:
         expected_source_generation_id: str | None,
         file_reads: Sequence[MentionRead],
     ) -> AccessorChatSubmission:
-        from core.chat.chat import _NewSession, _reject_live_input, _stored_working_project
+        from core.chat._session_admission import (
+            _NewSession,
+            _reject_live_input,
+            _stored_working_project,
+            discard_new_session,
+        )
 
         if reply_surface is not None and reply_surface.kind == "channel":
             raise ChatError("ordinary Accessor input requires a WebUI, TUI or CLI reply surface")
@@ -354,7 +359,7 @@ class AccessorInputs:
                 ):
                     owner = await self.chat_owner(binding)
                 else:
-                    app_chat_binding = self.loop._checked_input_binding(
+                    app_chat_binding = self.loop._owned_runs.checked_input_binding(
                         binding,
                         allow_app_chat=sender is None
                         and input_source_id is None
@@ -448,7 +453,7 @@ class AccessorInputs:
             except BaseException:
                 if new is not None:
                     preparation.release()
-                    await self.loop._discard_new_session(session)
+                    await discard_new_session(deps, session)
                 raise
             if isinstance(context_note, str):
                 # Execution and the crash/terminal fallback share the same Note
@@ -538,7 +543,7 @@ class AccessorInputs:
                     receipt = record or await sessions.lookup_accessor_input_async(input_id)
                     if receipt is None or receipt.generation_id != session.generation_id:
                         preparation.release()
-                        await self.loop._discard_new_session(session)
+                        await discard_new_session(deps, session)
                 raise
             assert record is not None
             if item.future.done() and not item.future.cancelled():

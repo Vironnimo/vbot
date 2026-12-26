@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING, Any
 
 from core.agents.app_chats import app_chat_tool_grants
 from core.chat._response_ingestion import ingest_tool_call
+from core.chat._run_context import _RunProjectInputs
 from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
     require_ssh_prompt_access,
 )
-from core.chat._run_state import _RunProjectInputs
 from core.chat._secret_history import project_secret_result
 from core.chat._step_outcomes import _offered_tool_calls, _RegisteredNames, tool_result_facts
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS

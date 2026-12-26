@@ -3,75 +3,53 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import skill_subject_id
 from core.chat._boundaries import _finish_visible_boundary
-from core.chat._quick_chat import FrameSource
-from core.chat._request_builder import (
-    RequestBuilder,
-)
+from core.chat._compaction_epoch import _prompt_epoch, project_fresh_epoch
+from core.chat._manual_compaction import ManualCompactionRequest, build_manual_request
+from core.chat._request_builder import RequestBuilder
 from core.chat._request_epoch import ActiveWorkSnapshot, _finalize_compaction_checkpoint
-from core.chat._request_images import PINNED_IMAGE_DELIVERY_SLOT, retain_delivery_pin
+from core.chat._request_inputs import _CompactionPromptRefresh
 from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
     permitted_project_context,
-    require_ssh_prompt_access,
 )
 from core.chat._run_state import (
     ChatLoopDependencies,
     RequestBuildInputs,
     RequestState,
-    _CompactionPromptRefresh,
     _ModelTarget,
     has_open_goal,
-    is_subagent_session,
     resolve_run_agent,
-    withholds_subagent_tool,
 )
 from core.chat._scratch_context import SCRATCH_ANNOUNCED_META_KEY
 from core.chat._soft_compaction import (
-    SoftCompactionFacts,
-    apply_edits,
     cache_retention_seconds,
     cache_state,
     changes_context,
     plan_edits,
 )
-from core.chat._tool_epoch import called_tool_names
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.usage import RequestContextUsage
-from core.chat.wire_shaping import PINNED_IMAGE_RETIREMENT_SLOT, RequestImageBudget
+from core.chat.wire_shaping import RequestImageBudget
 from core.compaction.errors import CompactionError, CompactionPromptChangedError
 from core.compaction.run_coordination import SummaryTarget
-from core.computers.policy import working_directory_execution
 from core.projects import resolve_prompt_project, resolve_skill_scope, runtime_agent_body
-from core.prompts.pinned_context import (
-    PINNED_DYNAMIC_BLOCKS_SLOT,
-    PINNED_THINKING_EFFORT_SLOT,
-    PINNED_TOOL_DEFINITIONS_SLOT,
-    pinned_agent_body,
-    pinned_memory_files,
-    pinned_skill_catalog,
-    pinned_soul_context,
-    pinned_working_project_context,
-    pins_agent_body,
-    prompt_epoch_pins,
-    stamp_prompt_files_read,
-)
+from core.prompts.pinned_context import pins_agent_body, stamp_prompt_files_read
 from core.prompts.prompts import project_memory_visible
 from core.providers.adapter import close_inactive_adapter
 from core.secrets.agent_secrets import EMPTY_MASKER
-from core.sessions import ChatSession, PromptEpoch
+from core.sessions import ChatSession
 from core.tools._command_types import CommandOwner
 from core.tools.file_state import FileRead
 from core.tools.terminal_manager import TerminalOwner
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import require_ssh_work
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -87,20 +65,6 @@ if TYPE_CHECKING:
 
 _PROMPT_REFRESH_ATTEMPTS = 3
 _LOGGER = get_logger("chat.compaction")
-
-
-@dataclass(frozen=True)
-class ManualCompactionRequest:
-    """Materialized Chat request and adapters for one manual Compaction."""
-
-    project_cwd: Path | None
-    activation_skill_project_id: str | None
-    request_state: RequestState
-    request_inputs: RequestBuildInputs
-    refresh_permissions: Callable[[], Awaitable[RunPermissions]]
-    active_provider_id: str
-    active_target: _ModelTarget
-    summary: SummaryTarget
 
 
 class ChatCompactionHost:
@@ -235,198 +199,17 @@ class ChatCompactionHost:
                 excluded_accounts=self._requests.targets.health.exhausted_accounts(),
             )
 
-            def check_ssh() -> None:
-                ceiling = self._dependencies.agent_resolver.session_overrides(
-                    session.address
-                ).ceiling()
-                require_ssh_prompt_access(agent, ceiling)
-
-            selection = await self._dependencies.sessions.working_project_async(session.address)
-            if selection.ssh_directory:
-                require_ssh_work(selection.ssh_directory)
-                await self.run_transform(check_ssh)
-            prompt_project = await self.run_transform(
-                resolve_prompt_project,
-                self._dependencies.projects,
-                run.working_project_id,
-                check_ssh=check_ssh,
-            )
-            ssh_directory = selection.ssh_directory or (
-                prompt_project.ssh_directory if prompt_project else None
-            )
-            require_ssh_work(ssh_directory)
-            project_cwd = prompt_project.local_cwd if prompt_project else None
-            await self.run_transform(
-                self._dependencies.sessions.bind_prompt_directory,
-                session.address,
-                ssh_directory.to_dict() if ssh_directory else None,
-            )
-            soul_context = await self.run_transform(
-                pinned_soul_context,
+            return await build_manual_request(
                 self._dependencies,
-                run.agent_id,
-                run.session_id,
-                agent,
-                run.project_id,
-            )
-            agent_body = await self.run_transform(
-                pinned_agent_body,
-                self._dependencies,
-                run.agent_id,
-                run.session_id,
-                agent,
-                run.project_id,
-                runtime_agent_body(agent),
-            )
-            skill_project_id, identity_agent_id = resolve_skill_scope(
-                run.project_id,
-                prompt_project,
-                agent,
-            )
-            skill_registry = await self.run_transform(
-                self._dependencies.resolve_skills,
-                skill_project_id,
-                identity_agent_id,
-            )
-            from core.chat._run_state import owned_skill_registry
-
-            own_binding = (
-                temporary_binding
-                if temporary_binding is not None and temporary_binding.address == session.address
-                else None
-            )
-            if run.project_id is not None and temporary_binding is None:
-                skill_registry = skill_registry.for_project_team()
-            skill_registry = owned_skill_registry(skill_registry, own_binding)
-            skill_catalog = await self.run_transform(
-                pinned_skill_catalog,
-                self._dependencies,
-                run.agent_id,
-                run.session_id,
-                agent,
-                skill_registry,
-                run.project_id,
-                skill_project_id=skill_project_id,
-            )
-            subagent_session = await self.run_transform(
-                is_subagent_session, self._dependencies.sessions, session.address
-            )
-            subagent_tool_withheld = subagent_session and await self.run_transform(
-                withholds_subagent_tool, self._dependencies, session.address
-            )
-            # The next epoch's pin shows the boundary this Session's Runs have.
-            resolver = self._dependencies.agent_resolver
-            resolve_permissions_agent = (
-                partial(
-                    resolver.resolve_temporary_agent_async,
-                    temporary_binding.address,
-                    generation_id=temporary_binding.generation_id,
-                    session=session.address,
-                )
-                if temporary_binding is not None
-                else partial(
-                    resolver.resolve_agent_async,
-                    run.project_id,
-                    run.agent_id,
-                    session_id=run.session_id,
-                )
-            )
-            refresh_permissions = partial(
-                live_run_permission_boundary,
-                self._dependencies,
+                self._requests,
+                self.run_transform,
                 run,
-                resolve_permissions_agent,
-                address=session.address,
-                project_root=prompt_project.local_cwd if prompt_project is not None else None,
-                skill_registry=skill_registry,
-                ssh_work=ssh_directory is not None,
-            )
-            permissions = await refresh_permissions()
-            prompt_context = (
-                await self.run_transform(
-                    permitted_project_context,
-                    prompt_project,
-                    permissions.boundary,
-                    memory_workspace=await self.run_transform(
-                        self._dependencies.projects.memory_workspace, prompt_project.project_id
-                    ),
-                )
-                if prompt_project is not None
-                else None
-            )
-            memory_files_context = await self.run_transform(
-                pinned_memory_files,
-                self._dependencies,
-                run.agent_id,
-                run.session_id,
                 agent,
-                run.project_id,
-                prompt_context,
-            )
-            working_project_context = await self.run_transform(
-                pinned_working_project_context,
-                self._dependencies,
-                run.agent_id,
-                run.session_id,
-                agent,
-                prompt_project,
-                prompt_context,
-                run.project_id,
-            )
-            quick_chat = None
-            if (
-                ssh_directory is None
-                and temporary_binding is None
-                and "image" in target.input_modalities
-            ):
-                execution = await self.sessions.metadata_value_async(session.address, "execution")
-                quick_chat = FrameSource(
-                    run,
-                    session,
-                    agent,
-                    permissions.boundary,
-                    working_directory_execution(execution, None),
-                )
-            inputs = RequestBuildInputs(
-                quick_chat=quick_chat,
-                ssh_directory=ssh_directory,
-                replay_policy=target.replay_policy,
-                reasoning_scope_model=target.model_reference,
-                readable_replay=target.supports_readable_replay,
-                input_modalities=target.input_modalities,
-                wire_media_types=target.wire_media_types,
-                model_direct_inputs=target.direct_inputs,
-                max_image_bytes=target.max_image_bytes,
-                image_resolution=target.image_resolution,
-                max_request_images=target.max_request_images,
-                tool_route_model_family=target.model_family,
-                agent_body=agent_body,
-                project_context=prompt_context,
-                working_project_context=working_project_context,
-                soul_context=soul_context,
-                memory_files_context=memory_files_context,
-                agent_project_id=run.project_id,
-                skill_registry=skill_registry,
-                skill_catalog=skill_catalog,
-                session_messages_override=messages,
-                subagent_session=subagent_session,
-                subagent_tool_withheld=subagent_tool_withheld,
-                goal_session=await self.run_transform(
-                    has_open_goal, self._dependencies.sessions, session.address
-                ),
-                permissions=permissions.boundary,
-                temporary_binding=own_binding,
-            )
-            state = await self._requests.build_request_state(agent, session, inputs=inputs)
-            return ManualCompactionRequest(
-                project_cwd=project_cwd,
-                activation_skill_project_id=skill_project_id,
-                request_state=state,
-                request_inputs=inputs,
-                refresh_permissions=refresh_permissions,
-                active_provider_id=target.provider_id,
-                active_target=target,
+                session,
+                messages,
+                target=target,
                 summary=summary,
+                temporary_binding=temporary_binding,
             )
         except BaseException:
             await self._close_manual_adapters(target.adapter, summary.adapter if summary else None)
@@ -834,11 +617,11 @@ class ChatCompactionHost:
     ) -> bool:
         refresh = cast(_CompactionPromptRefresh | None, prompt_refresh)
         async with self.sessions.write_lock(session.address):
-            delivery = await self.sessions.run_async(
-                self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
-            )
+            epoch = await _prompt_epoch(self.sessions, session, refresh, request_state)
             committed = await session.commit_compaction_async(
-                checkpoint, since=since, epoch=_prompt_epoch(refresh, request_state, delivery)
+                checkpoint,
+                since=since,
+                epoch=epoch,
             )
         if committed is None:
             return False
@@ -882,11 +665,11 @@ class ChatCompactionHost:
         refresh = cast(_CompactionPromptRefresh | None, prompt_refresh)
         session = context.session
         async with self.sessions.write_lock(session.address):
-            delivery = await self.sessions.run_async(
-                self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
-            )
+            epoch = await _prompt_epoch(self.sessions, session, refresh, request_state)
             committed = await context.session_snapshot.commit_checkpoint(
-                session, checkpoint, epoch=_prompt_epoch(refresh, request_state, delivery)
+                session,
+                checkpoint,
+                epoch=epoch,
             )
         if not committed:
             return False
@@ -934,7 +717,10 @@ class ChatCompactionHost:
         accounting: RequestContextUsage,
         live_request_messages: list[JsonObject] | None = None,
     ) -> tuple[ChatMessage, RequestState]:
-        projected_state = await self._project_fresh_epoch(
+        projected_state = await project_fresh_epoch(
+            self._requests,
+            self.sessions,
+            self.run_transform,
             agent,
             session,
             session_messages,
@@ -974,69 +760,6 @@ class ChatCompactionHost:
             estimate_factor=accounting.factor(active_target),
         )
         return stamped_checkpoint, projected_state
-
-    async def _project_fresh_epoch(
-        self,
-        agent: Any,
-        session: ChatSession,
-        session_messages: list[ChatMessage],
-        *,
-        checkpoint: ChatMessage | None = None,
-        inputs: RequestBuildInputs,
-        prompt_refresh: object | None,
-        live_request_messages: list[JsonObject] | None,
-        facts: SoftCompactionFacts | None = None,
-    ) -> RequestState:
-        """Build the first request of a new prompt epoch after *session_messages*.
-
-        A Compaction's *checkpoint* follows them; a soft compaction has none and
-        passes its *facts*, for which the soft compaction rules clean the request
-        up. Their retirements join the epoch's fresh image budget, which the
-        commit persists. A Compaction keeps every image its limits allow: the
-        Agent may be in the middle of work on the newest ones.
-        """
-        refresh = cast(_CompactionPromptRefresh | None, prompt_refresh)
-        inputs = inputs.merged_with_refresh(refresh)
-        if refresh is not None:
-            agent = refresh.run_agent
-        delivery_pin = await self.sessions.run_async(
-            self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
-        )
-        image_budget = (inputs.image_budget or RequestImageBudget()).new_epoch(
-            delivery_pin,
-            model_reference=inputs.reasoning_scope_model,
-            temporary_route=inputs.temporary_route,
-        )
-        # The new epoch lists every Tool offered now and shows every dynamic
-        # block as it renders now; the commit persists both pins. On-demand
-        # Tools the Agent called in the ending epoch stay in its Tool list;
-        # those it only loaded are listed in the System Prompt again.
-        called = await self.run_transform(called_tool_names, session_messages)
-        projected_state = await self._requests.rebuild_live_request_state(
-            agent,
-            session,
-            inputs=replace(
-                inputs,
-                fresh_prompt_epoch=True,
-                keep_listed_tools=called,
-                image_budget=image_budget,
-            ).with_session_messages(
-                [*session_messages, checkpoint] if checkpoint is not None else session_messages
-            ),
-            live_messages=live_request_messages,
-        )
-        if facts is None:
-            return replace(projected_state, image_budget=image_budget)
-        rule_facts = facts
-
-        def clean_up(messages: list[JsonObject]) -> list[JsonObject] | None:
-            edits = plan_edits(messages, image_budget, rule_facts)
-            return image_budget.project(messages) if apply_edits(edits, image_budget) else None
-
-        cleaned = await self.run_transform(clean_up, projected_state.messages)
-        if cleaned is not None:
-            projected_state = replace(projected_state, messages=cleaned)
-        return replace(projected_state, image_budget=image_budget)
 
     async def soft_compact(
         self,
@@ -1093,7 +816,10 @@ class ChatCompactionHost:
         async with self.sessions.write_lock(session.address):
             await context.session_snapshot.refresh(session)
         effort = current_state.effort
-        projected = await self._project_fresh_epoch(
+        projected = await project_fresh_epoch(
+            self._requests,
+            self.sessions,
+            self.run_transform,
             context.agent,
             session,
             list(context.session_snapshot.active_messages),
@@ -1107,12 +833,8 @@ class ChatCompactionHost:
         )
         typed_refresh = cast(_CompactionPromptRefresh | None, refresh)
         async with self.sessions.write_lock(session.address):
-            delivery = await self.sessions.run_async(
-                self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
-            )
-            await session.start_prompt_epoch_async(
-                _prompt_epoch(typed_refresh, projected, delivery)
-            )
+            epoch = await _prompt_epoch(self.sessions, session, typed_refresh, projected)
+            await session.start_prompt_epoch_async(epoch)
         context.cache_probe = None
         context.image_budget = projected.image_budget or RequestImageBudget()
         if typed_refresh is not None:
@@ -1189,60 +911,3 @@ class ChatCompactionHost:
         context.memory_files_context = typed_refresh.memory_files_context
         context.skill_registry = typed_refresh.skill_registry
         context.skill_catalog = typed_refresh.skill_catalog
-
-
-def _prompt_epoch(
-    refresh: _CompactionPromptRefresh | None,
-    request_state: RequestState,
-    delivery_pin: JsonObject | None,
-) -> PromptEpoch:
-    """The prompt epoch a committed checkpoint starts: fresh pins and seen Skills.
-
-    The Tool pin, the dynamic block pin and the thinking effort pin of the
-    projected request always start the new epoch, even when the rest of the
-    prompt refresh failed: the checkpoint drops the notes that announced their
-    changes, so the old pins would lose them.
-    """
-    tool_epoch = request_state.tool_epoch
-    prompt_blocks = request_state.prompt_blocks
-    request_pins = {
-        PINNED_TOOL_DEFINITIONS_SLOT: (
-            tool_epoch.pin.to_payload() if tool_epoch is not None else None
-        ),
-        PINNED_DYNAMIC_BLOCKS_SLOT: (
-            prompt_blocks.to_payload() if prompt_blocks is not None else None
-        ),
-        PINNED_THINKING_EFFORT_SLOT: (
-            request_state.effort.pin.to_payload() if request_state.effort is not None else None
-        ),
-        # The new epoch starts without old retirements, then applies its own limit.
-        PINNED_IMAGE_RETIREMENT_SLOT: (
-            request_state.image_budget.take_unsaved_pin()
-            if request_state.image_budget is not None
-            else None
-        ),
-        PINNED_IMAGE_DELIVERY_SLOT: retain_delivery_pin(delivery_pin, request_state.messages),
-    }
-    if refresh is None:
-        return PromptEpoch(pins=request_pins)
-    return PromptEpoch(
-        pins={
-            **request_pins,
-            **prompt_epoch_pins(
-                skill_catalog=refresh.skill_catalog,
-                skill_project_id=refresh.skill_project_id,
-                working_project_context=refresh.working_project_context,
-                working_project_id=(
-                    refresh.project_prompt_context.project_id
-                    if refresh.project_prompt_context is not None
-                    else None
-                ),
-                soul_context=refresh.soul_context,
-                memory_files_context=refresh.memory_files_context,
-                memory_prompt_mode=refresh.run_agent.memory_prompt_mode,
-                memory_project_id=refresh.memory_project_id,
-                agent_body=refresh.agent_body if refresh.pins_agent_body else None,
-            ),
-        },
-        seen_skills=refresh.available_skill_names,
-    )

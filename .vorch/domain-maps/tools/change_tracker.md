@@ -93,7 +93,7 @@ belong to `tools/scratch.md`.
    shows while the Run executes. It is not transient, so a finished Run's
    settled ending keeps it (`runs/events.md`). An all-zero object retires an earlier nonzero
    total; `None` (nothing written yet) is neither stored nor emitted.
-3. Run end (`core/chat/_run_execution.py`, `_execute_run_impl` finally block)
+3. Run end (`core/chat/_run_finalization.py::finish_run`)
    -> `take_run_stats` on a Chat worker inside the visible-boundary guard, so
    Stop cannot skip it or lose the totals -> `run.terminal_payload_extras
    ["change_stats"]` -> every terminal Run event and the persisted

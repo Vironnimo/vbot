@@ -351,8 +351,6 @@ def _validate_assistant_message(message: _records.ChatMessage) -> None:
                 "assistant messages reasoning_timing requires reasoning"
             )
         _validate_timing_payload(message.reasoning_timing)
-    if message.phase is not None and not message.phase:
-        raise ChatMessageValidationError("assistant phase must be a non-empty string")
     if message.usage is not None:
         if not isinstance(message.usage, dict):
             raise ChatMessageValidationError("usage must be an object")

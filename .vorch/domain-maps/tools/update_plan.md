@@ -147,7 +147,7 @@ definition keeps what a call does.
 
 `core/tools/update_plan.py`; Chat's settlement, steering sentence and Compaction
 retention in `core/chat/_plan_followup.py` (Run settlement from
-`_run_execution.py`, steering from `_queued_input.py`, Compaction retention
+`_run_finalization.py`, steering from `_queued_input.py`, Compaction retention
 from `_request_epoch.py`).
 `tests/core/tools/test_update_plan.py` covers results, dialects, refusal,
 serialization and display;
