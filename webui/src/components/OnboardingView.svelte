@@ -4,40 +4,16 @@
   import { onMount, tick, untrack } from 'svelte';
   import brandMark from '../assets/vbot-mark.webp?inline';
 
-  import {
-    getAgent,
-    getSettings,
-    getSetup,
-    updateSetup,
-    finishSetup,
-    listConnections,
-    listModels,
-    refreshModelDatabase as refreshModels,
-    updateAgent,
-  } from '$lib/api.js';
+  import { getSettings, getSetup, updateSetup, finishSetup } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import { useAutosaveContext } from '$lib/autosave.js';
   import { useNavigation } from '$lib/navigation.svelte.js';
   import {
-    AGENT_FORM_MODE_EDIT,
-    createAgentFormValues,
-    normalizeAgentForm,
-  } from '$lib/agentForm.js';
-  import {
-    buildModelSelectOptions,
-    createModelCatalogLoader,
-    filterModelSelectOptions,
-    parseModelSelectionValue,
-    selectModelValue,
-  } from '$lib/modelSelection.js';
-  import {
     CORE_ONBOARDING_STEPS,
     ONBOARDING_TARGET_AGENT_ID,
     connectedProviderId,
-    isSetupConnectionReady,
-    pickDefaultOnboardingModel,
-    readySetupProviders,
   } from '$lib/onboarding.js';
+  import { createOnboardingModel } from './onboarding/model.svelte.js';
 
   import ProviderConnectModal from './settings/ProviderConnectModal.svelte';
   import OnboardingProviders from './OnboardingProviders.svelte';
@@ -65,7 +41,6 @@
   let disposed = false;
   let settingsRequest = 0;
   let setupRevision = 0;
-  let modelRequest = 0;
   let lastModelsRefreshToken = null;
   let settings = $state(null);
   let loadingSettings = $state(true);
@@ -87,122 +62,22 @@
   let modalScope = $state(null);
   let hadProviderBeforeConnect = false;
   let connectionRevision = $state(0);
-  let preferredProviderId = $state('');
-  let models = $state.raw([]);
-  let connections = $state.raw([]);
-  let loadingModels = $state(false);
-  let refreshingModels = $state(false);
-  let modelsError = $state('');
-  // Null follows the Agent and catalog. An empty string is an explicit clear.
-  let chosenModel = $state(null);
-  // Wait for the initial Agent read before suggesting a Provider and Model.
-  let savedAgentModel = $state(null);
-  let agentCreatedAt;
-  let showAllModels = $state(false);
-  let onlyFree = $state(false);
-  let assigning = $state(false);
-  let assignError = $state('');
-  const catalog = createModelCatalogLoader({
-    listModels,
-    listConnections,
-    applyCatalogs(next) {
-      if (disposed) return;
-      models = next.models;
-      connections = next.connections;
-      // A pending list may reach the form only when the picker closes.
-      if (!loadingModels) reconcileModelChoice();
+  const model = createOnboardingModel({
+    get settings() {
+      return settings;
+    },
+    get settingsReady() {
+      return !settingsError && !loadingSettings;
+    },
+    get agentId() {
+      return activeAgentId || targetAgentId;
     },
   });
-
-  let usableProviders = $derived(readySetupProviders(settings));
-  let connectedProvider = $derived(
-    connectedProviderId(
-      settings,
-      preferredProviderId ||
-        parseModelSelectionValue(savedAgentModel).model.split('/')[0],
-    ),
-  );
-  let activeProvider = $derived(
-    usableProviders.find((provider) => provider.id === connectedProvider),
-  );
-  let providerModels = $derived(
-    savedAgentModel === null
-      ? []
-      : models.filter((model) => model.provider_id === connectedProvider),
-  );
-  // Keep the pin when a Model offers just that Account. Setup still
-  // requires a usable Connection, even for an existing Agent.
-  let preferredRoute = $derived(chosenModel || savedAgentModel);
-  let allModelOptions = $derived(
-    buildModelSelectOptions({
-      models: providerModels,
-      selectedModelValue: parseModelSelectionValue(preferredRoute)
-        .connectionLocalId
-        ? preferredRoute
-        : '',
-      connections: connections.filter(
-        (connection) =>
-          connection.provider_id === connectedProvider &&
-          isSetupConnectionReady(connection) &&
-          activeProvider?.connections.some(
-            (item) => item.id === connection.id && isSetupConnectionReady(item),
-          ),
-      ),
-    })
-      .filter((option) => option.value && !option.isUnavailable)
-      .map((option) => {
-        const model = providerModels.find(
-          (item) => item.id === parseModelSelectionValue(option.value).model,
-        );
-        return {
-          ...option,
-          label: model?.name
-            ? option.label.replace(model.id, model.name)
-            : option.label,
-          labelLead: model?.name ? '' : option.labelLead,
-          secondaryLabel: [model?.model_id, option.secondaryLabel]
-            .filter(Boolean)
-            .join(' · '),
-          searchText: `${model?.name ?? ''} ${option.label} ${option.secondaryLabel ?? ''}`,
-        };
-      }),
-  );
-  let filterFreeModels = $derived(
-    connectedProvider === 'openrouter' && onlyFree,
-  );
-  let modelOptions = $derived(
-    filterFreeModels
-      ? allModelOptions.filter((option) =>
-          parseModelSelectionValue(option.value).model.endsWith(':free'),
-        )
-      : allModelOptions,
-  );
-  // Settings, the Agent and the catalog may arrive in any order.
-  // Only suggest a default that the picker currently offers.
-  let selectedModelValue = $derived(
-    chosenModel ??
-      pickDefaultOnboardingModel(
-        filterModelSelectOptions(modelOptions, {
-          showAll: showAllModels,
-          selectedModelValue: preferredRoute,
-        }),
-        { currentModel: savedAgentModel },
-      ),
-  );
-  let selectedOption = $derived(
-    allModelOptions.find((option) => option.value === selectedModelValue),
-  );
-  // Skip and Optional setup stay available even when a refresh failed.
-  // Never save the previous catalog's selection while a read is unresolved.
-  let canSaveModel = $derived(
-    Boolean(selectedOption) &&
-      !loadingModels &&
-      !refreshingModels &&
-      !modelsError &&
-      !settingsError &&
-      !loadingSettings,
-  );
-  let canStart = $derived(canSaveModel && !assigning && !transitioning);
+  const usableProviders = $derived(model.usableProviders);
+  const connectedProvider = $derived(model.connectedProvider);
+  const activeProvider = $derived(model.activeProvider);
+  const modelsBusy = $derived(loadingSettings || model.loading);
+  let canStart = $derived(model.canSave && !model.assigning && !transitioning);
 
   onMount(() => {
     void loadSettings();
@@ -210,8 +85,6 @@
     return () => {
       disposed = true;
       settingsRequest += 1;
-      modelRequest += 1;
-      catalog.invalidate();
     };
   });
 
@@ -232,7 +105,7 @@
       transitioning ||
       autosave.saving ||
       autosave.prompt ||
-      assigning ||
+      model.assigning ||
       modalScope ||
       fieldFocused
     )
@@ -259,25 +132,11 @@
   function applySetup(next, agentId) {
     setupReadError = '';
     const changedAgent = agentId !== (activeAgentId || targetAgentId);
-    if (changedAgent) {
-      modelRequest += 1;
-      catalog.invalidate();
-      loadingModels = false;
-      modelsError = '';
-      models = [];
-      connections = [];
-      preferredProviderId = '';
-      savedAgentModel = null;
-      agentCreatedAt = undefined;
-      chosenModel = null;
-      onlyFree = false;
-      showAllModels = false;
-      assignError = '';
-    }
+    if (changedAgent) model.resetTarget();
     activeAgentId = agentId;
     if (!stepIds.includes(next) || (next === step && !changedAgent)) return;
     step = next;
-    if (step === 'model') void loadModels();
+    if (step === 'model') void model.load();
   }
 
   function reflectFocus() {
@@ -324,7 +183,7 @@
     }
     if (id === 'model') {
       return (
-        Boolean(selectedOption) &&
+        Boolean(model.selectedOption) &&
         (step === 'components' || step === 'services')
       );
     }
@@ -346,7 +205,7 @@
   }
 
   async function moveToStep(next) {
-    if (transitioning || assigning || disposed) return false;
+    if (transitioning || model.assigning || disposed) return false;
     return autosave.requestTransition(async () => {
       transitioning = true;
       setupError = '';
@@ -354,8 +213,8 @@
         if (
           step === 'model' &&
           next !== 'provider' &&
-          canSaveModel &&
-          !(await saveModel())
+          model.canSave &&
+          !(await model.save())
         )
           return false;
         const result = await updateSetup(next);
@@ -399,7 +258,7 @@
   }
 
   async function finish(callback = onDismiss, { saveSelection = true } = {}) {
-    if (transitioning || assigning || disposed) return;
+    if (transitioning || model.assigning || disposed) return;
     return autosave.requestTransition(async () => {
       transitioning = true;
       setupError = '';
@@ -407,8 +266,8 @@
         if (
           saveSelection &&
           step === 'model' &&
-          canSaveModel &&
-          !(await saveModel()) &&
+          model.canSave &&
+          !(await model.save()) &&
           !pendingLeave
         )
           return false;
@@ -448,10 +307,10 @@
   }
 
   async function reflectResourceChange() {
-    catalog.invalidate();
+    model.invalidate();
     const result = await loadSettings();
     if (!result || modalScope) return;
-    if (step === 'model') void loadModels();
+    if (step === 'model') void model.load();
   }
 
   function providerName(provider) {
@@ -479,16 +338,6 @@
     }),
   );
 
-  function selectModelProvider(providerId) {
-    if (providerId !== connectedProvider) {
-      chosenModel = null;
-      onlyFree = false;
-      showAllModels = false;
-      assignError = '';
-    }
-    preferredProviderId = providerId;
-  }
-
   function goToModelStep() {
     if (disposed || !connectedProvider || loadingSettings || settingsError)
       return;
@@ -501,128 +350,18 @@
     const providerId = scope?.scopedProvider?.id ?? '';
     await loadSettings();
     if (disposed || modalScope !== scope) return;
-    if (providerId) selectModelProvider(providerId);
+    if (providerId) model.selectProvider(providerId);
     modalScope = null;
     connectionRevision += 1;
-    void refreshModelDatabase();
+    void model.refresh();
     if (!hadConnectedBefore && connectedProviderId(settings, providerId)) {
       void moveToStep('model');
     }
   }
 
-  async function loadModels() {
-    const request = ++modelRequest;
-    const isCurrent = () => !disposed && request === modelRequest;
-    loadingModels = true;
-    modelsError = '';
-    try {
-      const agentId = activeAgentId || targetAgentId;
-      const [result, agent] = await Promise.all([
-        catalog.load(),
-        getAgent(agentId),
-      ]);
-      if (!result || !isCurrent()) return;
-      adoptAgent(agent);
-      reconcileModelChoice();
-    } catch (error) {
-      if (isCurrent())
-        modelsError = `${t('onboarding.model.loadError')} ${error.message}`;
-    } finally {
-      if (isCurrent()) loadingModels = false;
-    }
-  }
-
-  function adoptAgent(agent) {
-    if (agentCreatedAt && agentCreatedAt !== agent.created_at) {
-      // The same id can now refer to a different Agent.
-      preferredProviderId = '';
-      chosenModel = '';
-      onlyFree = false;
-      showAllModels = false;
-      assignError = t('onboarding.model.reviewSelection');
-    }
-    agentCreatedAt = agent.created_at;
-    savedAgentModel = agent.model?.trim() ?? '';
-  }
-
-  function reconcileModelChoice() {
-    if (
-      chosenModel &&
-      !allModelOptions.some((option) => option.value === chosenModel)
-    ) {
-      // An explicit choice can disappear in a refresh held until the menu
-      // closes. Require another choice before saving a different Model.
-      chosenModel = '';
-      assignError = t('onboarding.model.reviewSelection');
-    }
-  }
-
-  async function refreshModelDatabase() {
-    if (refreshingModels || disposed) return;
-    refreshingModels = true;
-    try {
-      await refreshModels();
-    } catch {
-      // The bundled catalog is still useful when remote discovery fails.
-    }
-    if (!disposed) {
-      await loadModels();
-      refreshingModels = false;
-    }
-  }
-
   async function retryModels() {
     await loadSettings();
-    if (!disposed) void refreshModelDatabase();
-  }
-
-  async function saveModel() {
-    const model = selectedModelValue;
-    const agentId = activeAgentId || targetAgentId;
-    assigning = true;
-    assignError = '';
-    try {
-      const current = await getAgent(agentId);
-      if (disposed) return false;
-      if (!canSaveModel || model !== selectedModelValue) {
-        assignError = t('onboarding.model.reviewSelection');
-        return false;
-      }
-      const currentModel = current.model?.trim() ?? '';
-      if (
-        (agentCreatedAt && current.created_at !== agentCreatedAt) ||
-        (currentModel !== savedAgentModel && currentModel !== model)
-      ) {
-        adoptAgent(current);
-        assignError = t('onboarding.model.reviewSelection');
-        return false;
-      }
-      const baseline = createAgentFormValues(current);
-      // An untouched suggestion must not pin an inherited Model or its route.
-      const unchanged =
-        chosenModel === null &&
-        (currentModel === parseModelSelectionValue(model).model ||
-          selectModelValue(currentModel, allModelOptions) === model);
-      const result = normalizeAgentForm(
-        unchanged ? baseline : { ...baseline, model },
-        { mode: AGENT_FORM_MODE_EDIT, initialValues: baseline },
-      );
-      if (!result.isValid) {
-        assignError = t('onboarding.model.assignError');
-        return false;
-      }
-      await updateAgent({
-        ...result.payload,
-        ...(current.created_at && { expected_incarnation: current.created_at }),
-      });
-      return !disposed;
-    } catch (error) {
-      if (!disposed)
-        assignError = `${t('onboarding.model.assignError')} ${error.message}`;
-      return false;
-    } finally {
-      if (!disposed) assigning = false;
-    }
+    if (!disposed) void model.refresh();
   }
 </script>
 
@@ -664,7 +403,7 @@
         </div>
         <Button
           variant="tertiary"
-          disabled={assigning || transitioning}
+          disabled={model.assigning || transitioning}
           onClick={() => finish()}
         >
           {t('onboarding.dismiss')}
@@ -679,7 +418,7 @@
                 type="button"
                 aria-current={step === id ? 'step' : undefined}
                 disabled={step === id ||
-                  assigning ||
+                  model.assigning ||
                   transitioning ||
                   (id === 'model' && !connectedProvider)}
                 onclick={() =>
@@ -819,10 +558,10 @@
                   value: provider.id,
                   label: providerName(provider),
                 }))}
-                disabled={assigning || transitioning}
+                disabled={model.assigning || transitioning}
                 ariaLabel={t('onboarding.provider')}
                 searchPlaceholder={t('onboarding.service.search')}
-                onValueChange={selectModelProvider}
+                onValueChange={model.selectProvider}
               />
             {:else if activeProvider}
               <div class="onboarding-connection-summary">
@@ -837,22 +576,19 @@
               </p>
             {/if}
           </div>
-          <div
-            class="onboarding-model-body"
-            aria-busy={loadingSettings || loadingModels || refreshingModels}
-          >
-            {#if (loadingSettings || loadingModels || refreshingModels) && !allModelOptions.length}
+          <div class="onboarding-model-body" aria-busy={modelsBusy}>
+            {#if modelsBusy && model.empty}
               <p class="onboarding-loading" role="status">
                 <span class="s-inline-spinner" aria-hidden="true"></span>{t(
                   'onboarding.model.loading',
                 )}
               </p>
-            {:else if modelsError}
-              <Banner variant="error" role="alert">{modelsError}</Banner>
+            {:else if model.loadError}
+              <Banner variant="error" role="alert">{model.loadError}</Banner>
               <Button variant="secondary" onClick={retryModels}
                 >{t('onboarding.retry')}</Button
               >
-            {:else if !allModelOptions.length}
+            {:else if model.empty}
               <EmptyState
                 density="compact"
                 title={t('onboarding.model.emptyTitle')}
@@ -870,54 +606,39 @@
                 >{#if connectedProvider === 'openrouter'}<Button
                     variant="secondary"
                     class="onboarding-free-filter"
-                    aria-pressed={onlyFree}
-                    disabled={assigning || transitioning}
-                    onClick={() => {
-                      if (
-                        !onlyFree &&
-                        !parseModelSelectionValue(
-                          selectedModelValue,
-                        ).model.endsWith(':free')
-                      ) {
-                        chosenModel = '';
-                      } else if (onlyFree && !selectedModelValue) {
-                        chosenModel = null;
-                      }
-                      onlyFree = !onlyFree;
-                    }}>{t('onboarding.model.freeOnly')}</Button
+                    aria-pressed={model.onlyFree}
+                    disabled={model.assigning || transitioning}
+                    onClick={model.toggleFree}
+                    >{t('onboarding.model.freeOnly')}</Button
                   >{/if}
               </div>
               <ModelPicker
                 id="onboarding-model"
                 panelClass="onboarding-model-menu"
-                value={selectedModelValue}
-                options={modelOptions}
-                bind:showAll={showAllModels}
-                onOpenChange={catalog.trackPickerOpen}
-                disabled={assigning || transitioning}
+                value={model.value}
+                options={model.options}
+                bind:showAll={model.showAll}
+                onOpenChange={model.trackPickerOpen}
+                disabled={model.assigning || transitioning}
                 placeholder={t('onboarding.model.placeholder')}
                 searchPlaceholder={t('onboarding.model.searchPlaceholder')}
-                emptyLabel={filterFreeModels
+                emptyLabel={model.filterFree
                   ? t('onboarding.model.noFree')
                   : t('onboarding.model.searchEmpty')}
                 ariaLabel={t('onboarding.model.label')}
                 ariaDescribedby="onboarding-model-help"
-                onValueChange={(value) => {
-                  preferredProviderId = connectedProvider;
-                  chosenModel = value;
-                  assignError = '';
-                }}
+                onValueChange={model.choose}
               />
               <p id="onboarding-model-help" class="onboarding-help">
                 {t('onboarding.model.help')}
               </p>
-              {#if selectedOption}
+              {#if model.selectedOption}
                 <div class="onboarding-selection" role="status">
                   <span class="onboarding-selection-icon"
                     >{@render check()}</span
                   >
                   <div>
-                    <strong>{selectedOption.label}</strong>
+                    <strong>{model.selectedOption.label}</strong>
                     <p>
                       {t('onboarding.model.ready')}
                     </p>
@@ -929,13 +650,13 @@
                 </p>
               {/if}
             {/if}
-            {#if assignError}
+            {#if model.assignError}
               <Banner variant="error" role="alert">
-                {assignError}
+                {model.assignError}
                 <p>{t('onboarding.model.finishSavedHelp')}</p>
                 <Button
                   variant="secondary"
-                  disabled={assigning || transitioning}
+                  disabled={model.assigning || transitioning}
                   onClick={() => finish(onDismiss, { saveSelection: false })}
                   >{t('onboarding.model.finishSaved')}</Button
                 >
@@ -946,22 +667,22 @@
           <footer class="onboarding-footer">
             <Button
               variant="tertiary"
-              disabled={assigning || transitioning}
+              disabled={model.assigning || transitioning}
               onClick={goToServiceStep}>{t('onboarding.model.back')}</Button
             >
             <div class="onboarding-footer-actions">
               <Button
                 variant="secondary"
-                disabled={assigning || transitioning}
+                disabled={model.assigning || transitioning}
                 onClick={() => moveToStep('components')}
                 >{t('onboarding.model.customize')}</Button
               >
               <Button
                 variant="primary"
                 disabled={!canStart}
-                loading={assigning}
+                loading={model.assigning}
                 onClick={() => finish(onComplete)}
-                >{assigning
+                >{model.assigning
                   ? t('common.saving')
                   : t('onboarding.model.start')}{@render arrow()}</Button
               >
