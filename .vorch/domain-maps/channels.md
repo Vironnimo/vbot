@@ -38,7 +38,7 @@ A conversation's anchor is its stable derived Session id. Its pointer selects th
 
 ## Interactive messages
 
-Use `core/extensions/interactions.py` for neutral buttons and taps. Extension-handled taps bypass the engine after access checks (`extensions/capabilities.md`).
+Use `core/extensions/interactions.py` for neutral buttons and taps. The engine admits Telegram Extension taps after access checks. Handlers run outside the conversation FIFO without starting a Run (`channels/interactive-messages.md`, `extensions/capabilities.md`).
 
 ## Conventions
 
