@@ -510,6 +510,14 @@ class VoiceController:
         """Calibrate one active phrase; commands pause while it runs. Returns the status."""
         self._ensure_labels()
         with self._lock:
+            calibration = self._active_calibration_locked()
+            if calibration is not None:
+                if calibration.model_id == model_id:
+                    return self._status_locked()
+                raise voice.VoiceControlError(
+                    "Another wake phrase is already being calibrated.",
+                    error_code=voice.ERROR_CALIBRATION_UNAVAILABLE,
+                )
             state, _ = self._derive_state_locked()
             if (
                 self._listeners.mode != voice.MODE_REAL

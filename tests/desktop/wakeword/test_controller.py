@@ -1506,6 +1506,17 @@ def test_calibration_suppresses_commands_and_throttles_its_status_pushes(
     for score in (0.0, 0.9, 0.0, 0.0):
         engine.score_listener({OKAY: score})
     assert rig.sink.statuses[-1]["calibration"]["sample_count"] == 1
+    assert rig.voice.start_calibration(OKAY)["calibration"]["sample_count"] == 1
+    for _ in range(4):
+        for score in (0.0, 0.0, 0.9, 0.0, 0.0):
+            engine.score_listener({OKAY: score})
+    ready = rig.voice.status()["calibration"]
+    assert ready["recommended_sensitivity"] is not None
+    with pytest.raises(VoiceControlError) as busy:
+        rig.voice.start_calibration(HEY)
+    assert busy.value.error_code == "calibration_unavailable"
+    assert rig.voice.start_calibration(OKAY)["calibration"] == ready
+    assert rig.voice.restart_calibration()["calibration"]["phase"] == "noise"
     assert engine.pending == 0
     assert "detected" not in rig.sink.kinds()
     assert rig.voice.stop_calibration()["calibration"] is None
