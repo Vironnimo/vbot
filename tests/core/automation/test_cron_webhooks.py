@@ -26,6 +26,7 @@ from core.automation.cron import (
 )
 from core.runs import RunStatus, WaitingWorkLimitError
 from core.secrets import WEBHOOK_SECRETS
+from core.utils.atomic import AtomicWriteSyncError, atomic_write_text
 from tests.core.automation.cron_test_support import make_service, scripted_runs, secret_store
 
 _TIMEOUT_SECONDS = 10.0
@@ -194,6 +195,31 @@ async def test_cancelling_a_request_during_its_save_keeps_it_waiting_for_a_run(
 
 
 @pytest.mark.asyncio
+async def test_webhook_retries_a_directory_sync_without_repeating_the_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _trigger = make_service(tmp_path)
+    service.set_webhook_secrets(secret_store(tmp_path))
+    job_id, secret = await _webhook_job(service)
+    flushed: list[Path] = []
+
+    def publish(path: Path, text: str) -> None:
+        atomic_write_text(path, text)
+        raise AtomicWriteSyncError("directory flush failed")
+
+    try:
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(cron_inbox, "atomic_write_text", publish)
+            interrupted.setattr(cron_inbox, "sync_directory", flushed.append)
+            assert await service.receive_webhook(job_id, _bearer(secret), b"first") == "accepted"
+        assert flushed == [service._cron_dir / WEBHOOK_STATE_DIR_NAME]
+        assert await service.receive_webhook(job_id, _bearer(secret), b"second") == "accepted"
+        assert [row["body"] for row in _state(service, job_id)["requests"]] == ["first", "second"]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_refused_requests_are_alike_whatever_is_wrong(tmp_path: Path) -> None:
     service, _trigger = make_service(tmp_path)
     service.set_webhook_secrets(secret_store(tmp_path))
@@ -311,7 +337,7 @@ async def test_signed_ping_acknowledgment_remembers_the_body_without_queuing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["ledger", "inbox"])
+@pytest.mark.parametrize("step", ["ledger", "inbox", "blocked-directory", "blocked-marker"])
 async def test_signed_receipt_handoff_survives_interrupted_storage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
@@ -326,15 +352,25 @@ async def test_signed_receipt_handoff_survives_interrupted_storage(
     def unavailable(*_args: Any) -> None:
         raise OSError("temporary test storage failure")
 
+    ledger = state_path(service._cron_dir / WEBHOOK_STATE_DIR_NAME, job_id).with_suffix(".receipts")
+    marker = ledger / _state(service, job_id)["latest_receipt"]
     with monkeypatch.context() as interrupted:
         if step == "ledger":
             interrupted.setattr(cron_webhooks, "write_new_bytes", unavailable)
+        elif step == "blocked-directory":
+            ledger.write_bytes(b"")
+        elif step == "blocked-marker":
+            marker.mkdir(parents=True)
         else:
             interrupted.setattr(cron_inbox, "atomic_write_text", unavailable)
         assert (
             await service.receive_webhook(job_id, _signed(secret, next_body), next_body)
             == "unavailable"
         )
+    if step == "blocked-directory":
+        ledger.unlink()
+    elif step == "blocked-marker":
+        marker.rmdir()
     await service.aclose()
 
     restarted, _trigger = make_service(tmp_path)
@@ -358,13 +394,12 @@ async def test_requests_during_a_run_start_one_follow_up_run_dropping_the_oldest
 ) -> None:
     service, trigger_service = make_service(tmp_path, tz="UTC")
     service.set_webhook_secrets(secret_store(tmp_path))
-    job_id, secret = await _webhook_job(service)
+    job_id, secret = await _webhook_job(service, remaining_runs=2)
     admitted, finish = asyncio.Event(), asyncio.Event()
 
     async def trigger_run(*_args: Any, **_kwargs: Any) -> Any:
-        admitted.set()
-
         async def wait() -> Any:
+            admitted.set()
             await finish.wait()
             return SimpleNamespace(content="[SILENT]")
 
@@ -405,6 +440,9 @@ async def test_requests_during_a_run_start_one_follow_up_run_dropping_the_oldest
     assert [record["body"] for record in _records(note)] == [
         f"update {number}" for number in range(2, 12)
     ]
+    # The follow-up has spent the final Run, even before it returns an answer.
+    assert service.get_job(job_id).remaining_runs == 0
+    assert await service.receive_webhook(job_id, _bearer(secret), b"later") == "refused"
     finish.set()
     await follow_up
     assert trigger_service.trigger_run.await_count == 2
@@ -413,7 +451,43 @@ async def test_requests_during_a_run_start_one_follow_up_run_dropping_the_oldest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read_failure", [None, "io", "corrupt", "invalid-timestamp"])
+async def test_last_webhook_batch_defers_new_deliveries_until_admission_settles(
+    tmp_path: Path,
+) -> None:
+    service, trigger = make_service(tmp_path)
+    service.set_webhook_secrets(secret_store(tmp_path))
+    job_id, secret = await _webhook_job(service, remaining_runs=1)
+    responses: list[str] = []
+
+    async def send(body: bytes) -> str:
+        return await service.receive_webhook(job_id, _signed(secret, body), body)
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> None:
+        responses.append(await send(b"first"))
+        responses.append(await send(b"second"))
+        raise WaitingWorkLimitError("Queue is full")
+
+    try:
+        assert await send(b"first") == "accepted"
+        trigger.trigger_run.side_effect = refuse
+        outcome = await service._execution._trigger_job_run(service.get_job(job_id), inbox=True)
+        assert not outcome.admitted
+        assert responses == ["accepted", "unavailable"]
+        assert [row["body"] for row in _state(service, job_id)["requests"]] == ["first"]
+        # A retry can still join the final batch. No receipt was claimed for it.
+        assert await send(b"second") == "accepted"
+        scripted_runs(trigger, (RunStatus.COMPLETED, "Done."))
+        await service._execution._trigger_job_run(service.get_job(job_id), inbox=True)
+        assert [row["body"] for row in _records(_webhook_note(trigger))] == ["first", "second"]
+        assert service.get_job(job_id).status == "completed"
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read_failure", [None, "io", "corrupt", "invalid-timestamp", "duplicate-seq", "invalid-body"]
+)
 async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -450,6 +524,14 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
                 return "not JSON"
             if read_failure == "invalid-timestamp":
                 return json.dumps({**json.loads(saved), "last_received_at": "yesterday"})
+            if read_failure == "duplicate-seq":
+                payload = json.loads(saved)
+                payload["requests"] *= 2
+                return json.dumps(payload)
+            if read_failure == "invalid-body":
+                payload = json.loads(saved)
+                payload["requests"][0]["body"] = "\udfff"
+                return json.dumps(payload)
         return original_read(target, *args, **kwargs)
 
     with monkeypatch.context() as blocked:

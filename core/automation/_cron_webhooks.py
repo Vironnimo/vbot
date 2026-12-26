@@ -6,7 +6,7 @@ import dataclasses
 import hashlib
 import re
 import shutil
-from contextlib import suppress
+import stat
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -24,6 +24,7 @@ from core.automation._cron_webhook_events import (
 )
 from core.secrets import WEBHOOK_SECRETS, SecretStoreError
 from core.utils.atomic import sync_directory, write_new_bytes
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 
@@ -344,9 +345,18 @@ def _entry_name(job_id: str) -> str:
 
 def _has_receipt(path: Path) -> bool:
     try:
-        path.lstat()
-    except FileNotFoundError:
-        return False
+        # On Windows a file in place of the directory can look like a missing
+        # child. Only a missing directory or marker means a new delivery.
+        directory = stat_or_none(path.parent, follow_symlinks=False)
+        if directory is None:
+            return False
+        if not stat.S_ISDIR(directory.st_mode) or is_link_status(directory):
+            raise CronStorageError("Webhook replay receipt directory is unavailable.")
+        marker = stat_or_none(path, follow_symlinks=False)
+        if marker is None:
+            return False
+        if not stat.S_ISREG(marker.st_mode):
+            raise CronStorageError("Webhook replay receipt is unavailable.")
     except OSError as error:
         raise CronStorageError("Webhook replay receipts could not be read.") from error
     return True
@@ -354,9 +364,14 @@ def _has_receipt(path: Path) -> bool:
 
 def _save_receipt(path: Path) -> None:
     try:
-        # A failed inbox write leaves both the checkpoint and its ledger entry.
-        with suppress(FileExistsError):
+        try:
             write_new_bytes(path, b"")
+        except FileExistsError:
+            # A failed inbox write can leave the marker behind. A conflict
+            # while creating its parent directory is not a saved receipt.
+            if not _has_receipt(path):
+                raise
+            sync_directory(path.parent)
         # Make the newly created receipts directory itself durable before
         # replacing the inbox's copy of this receipt.
         sync_directory(path.parent.parent)

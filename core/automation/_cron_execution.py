@@ -113,6 +113,25 @@ class CronExecution:
         # Only in-flight admitted once Runs, so a failed scheduling edit can
         # restore the consumed budget of the fire it rolls back to.
         self._admitted_once_runs: dict[str, str] = {}
+        # A taken batch can still spend a Run until admission settles, even
+        # while its inbox is being cleared or replaced by a schedule edit.
+        self._pending_inbox_runs: set[str] = set()
+
+    def can_queue_arrival(self, job_id: str) -> bool:
+        """A new arrival needs a Run of its own once the current batch is taken."""
+        job = self._owner._jobs.get(job_id)
+        if job is None or job.remaining_runs == 0:
+            return False
+        if job.remaining_runs == 1 and job_id in self._pending_inbox_runs:
+            # A refused admission leaves the last Run available for a retry.
+            raise CronStorageError("The last Run is awaiting admission. Retry the delivery.")
+        return True
+
+    def _spend_run(self, job: CronJob, firing_once_at: str | None) -> None:
+        """Publish the consumed budget and release any reservation in the same loop turn."""
+        if job.remaining_runs is not None and not _replacement_once_fire(job, firing_once_at):
+            job.remaining_runs = max(job.remaining_runs - 1, 0)
+        self._pending_inbox_runs.discard(job.id)
 
     def _restore_once_budget(self, job: CronJob) -> None:
         """After edit rollback, an admitted fire stays consumed."""
@@ -311,6 +330,7 @@ class CronExecution:
                         or job.id in self._owner._pending_restarts
                     ):
                         return CronRunOutcome(succeeded=False, admitted=admitted)
+                    self._pending_inbox_runs.add(job.id)
                 _LOGGER.info(
                     "Cron job fired (job=%s agent=%s session=%s%s%s%s%s)",
                     latest.id,
@@ -463,10 +483,7 @@ class CronExecution:
                     latest.last_fired_at = _timing._utc_now_iso()
                     run_id = getattr(run, "id", None)
                     latest.last_run_id = run_id if isinstance(run_id, str) else None
-                    if latest.remaining_runs is not None and not _replacement_once_fire(
-                        latest, firing_once_at
-                    ):
-                        latest.remaining_runs = max(latest.remaining_runs - 1, 0)
+                    self._spend_run(latest, firing_once_at)
                     self._owner._jobs[latest.id] = latest
                     await self._persist_after_fire(latest.id)
 
@@ -573,6 +590,7 @@ class CronExecution:
                     await settle_before_cancelling(queue.release(job.id, batch))
             finally:
                 self._admitted_once_runs.pop(job.id, None)
+                self._pending_inbox_runs.discard(job.id)
                 self._owner._executing_jobs.discard(job.id)
 
     async def record_success(
@@ -700,8 +718,7 @@ class CronExecution:
         latest.last_outcome = "success"
         latest.last_error = None
         latest.consecutive_failures = 0
-        if latest.remaining_runs is not None and not _replacement_once_fire(latest, firing_once_at):
-            latest.remaining_runs = max(latest.remaining_runs - 1, 0)
+        self._spend_run(latest, firing_once_at)
         self._owner._jobs[latest.id] = latest
         await self._persist_after_fire(latest.id)
         await self._finalize_exhausted_job(latest.id)
