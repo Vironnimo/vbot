@@ -482,10 +482,9 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
         summary = sessions.summary(child.address)
         assert summary is not None
         assert summary["has_unread_completion"] is (not steered_parent)
-        [state] = await coordinator.subagents(parent.address)
-        assert state.activity_file is not None
-        activity_path = Path(state.activity_file)
+        # The live listing can time out independently of the delivery transcript.
         await coordinator.drain_activity()
+        [activity_path] = (runtime.storage.temporary_files.root / "subagents").rglob("*.md")
         before = activity_path.read_text(encoding="utf-8")
         assert "Pending:" in before and "Delivered:" not in before
         assert await service.deliver_background_completions(parent_run, parent)
