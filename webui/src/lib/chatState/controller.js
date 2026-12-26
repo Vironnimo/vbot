@@ -231,13 +231,14 @@ export function createChatController({
     }
     // Deferred Run events still name the old address.
     applyRunEvents();
-    const renamed = renameAgentInState(
+    const { rename, renamed } = renameAgentInState(
       chatState,
       oldAgentId,
       newAgentId,
       replayActiveRuns,
       area,
     );
+    submitChat.renameAgent?.(rename);
     for (const [oldKey, newKey] of renamed) {
       runStream.closeSubscriptionFor(oldKey);
       history.retireReads(chatState.sessions[newKey]);

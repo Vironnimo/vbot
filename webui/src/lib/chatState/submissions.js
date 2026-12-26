@@ -38,7 +38,30 @@ export function createChatSubmissions(send, storage = browserStorage()) {
       persist(stored.filter((entry) => entry.inputId !== record.inputId));
   }
 
-  return async function submit(scope, params) {
+  // Only the lookup scope follows a confirmed Identity Agent rename. The
+  // server checks the receipt against the original request, old address and all.
+  function renameAgent(rename) {
+    const prefix = `:${rename.fromAgent}::`;
+    function move(entries) {
+      let changed = false;
+      for (const entry of entries) {
+        const boundary = entry.scope.lastIndexOf(prefix) + 1;
+        if (!boundary) continue;
+        const key = entry.scope.slice(boundary);
+        const next = rename.key(key);
+        if (next === key || !canFollowRename(JSON.parse(entry.request)))
+          continue;
+        entry.scope = entry.scope.slice(0, boundary) + next;
+        changed = true;
+      }
+      return changed;
+    }
+    move(pending);
+    const stored = readPending(storage);
+    if (stored && move(stored)) persist(stored);
+  }
+
+  async function submit(scope, params) {
     // Slash input can execute Commands, including a Secret command. Retain its
     // identity only in memory for an explicit retry: ordinary slash text is
     // deduplicated by admission, while Commands ignore the id as before.
@@ -111,7 +134,19 @@ export function createChatSubmissions(send, storage = browserStorage()) {
         throw error;
       }
     }
-  };
+  }
+
+  submit.renameAgent = renameAgent;
+  return submit;
+}
+
+function canFollowRename(params) {
+  return (
+    params.session_id &&
+    typeof params.expected_generation_id === 'string' &&
+    params.expected_generation_id &&
+    !slashCommandText(params.content)
+  );
 }
 
 // UI location is captured by the app for the user's message. A retry made
@@ -120,8 +155,10 @@ export function createChatSubmissions(send, storage = browserStorage()) {
 // continue to distinguish separate inputs.
 function inputIdentity(request) {
   const params = JSON.parse(request);
-  if (!params?.ui_context) return request;
   delete params.ui_context;
+  // The matching scope already pins the current Agent, Session and area.
+  // A renamed request must still name the same Session generation.
+  if (canFollowRename(params)) delete params.agent_id;
   return JSON.stringify(params);
 }
 

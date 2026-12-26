@@ -247,7 +247,7 @@ describe('send and edit admission', () => {
     expect(values.size).toBe(0);
   });
 
-  it('retains separate pending identities for two Chat areas across page restoration', async () => {
+  it('retains separate pending identities for two Chat areas across rename and page restoration', async () => {
     const values = new Map();
     vi.stubGlobal('sessionStorage', {
       getItem: (key) => values.get(key) ?? null,
@@ -257,15 +257,21 @@ describe('send and edit admission', () => {
     const startChatRun = vi
       .fn()
       .mockRejectedValue(new ApiClientError('network_error', 'Disconnected'));
+    const areas = [];
     for (const submissionScope of ['left', 'right']) {
       const { chatState, controller } = setupController({
         submissionScope,
         operationOverrides: { startChatRun },
       });
+      areas.push(controller);
       const session = ensureSessionState(chatState, 'alpha', 'same');
+      session.historyGeneration = 'original';
       await controller.sendMessage(session, 'Same text', {
         uiContext: { view: 'settings', field: submissionScope },
       });
+    }
+    for (const controller of areas) {
+      controller.renameAgent('alpha', 'beta');
       controller.destroy();
     }
     const leftId = startChatRun.mock.calls[0][0].input_id;
@@ -283,13 +289,15 @@ describe('send and edit admission', () => {
         submissionScope,
         operationOverrides: { startChatRun },
       });
-      const session = ensureSessionState(chatState, 'alpha', 'same');
+      const session = ensureSessionState(chatState, 'beta', 'same');
+      session.historyGeneration = 'original';
       expect(
         await controller.sendMessage(session, 'Same text', {
           uiContext: { view: 'settings', field: 'changed' },
         }),
       ).toMatchObject({ kind: 'accepted' });
       expect(startChatRun.mock.lastCall[0]).toMatchObject({
+        agent_id: 'alpha',
         input_id: expectedId,
         ui_context: { view: 'settings', field: submissionScope },
       });
@@ -297,6 +305,62 @@ describe('send and edit admission', () => {
     }
     expect(values.size).toBe(0);
   });
+
+  it('replays only the exact request after renames, even when the server has no receipt', async () => {
+    const startChatRun = vi
+      .fn()
+      .mockRejectedValue(new ApiClientError('network_error', 'Disconnected'));
+    const { chatState, controller } = setupController({
+      operationOverrides: { startChatRun },
+    });
+    const session = ensureSessionState(chatState, 'alpha', 'one');
+    session.historyGeneration = 'original';
+    const send = () =>
+      controller.sendMessage(session, 'Inspect', {
+        fileMentions: ['notes.md'],
+      });
+    expect(await send()).toMatchObject({ kind: 'failed' });
+    const first = startChatRun.mock.calls[0][0];
+    controller.renameAgent('alpha', 'beta');
+    controller.renameAgent('beta', 'gamma');
+    expect(startChatRun).toHaveBeenCalledTimes(2);
+
+    startChatRun.mockRejectedValue(new ApiClientError('domain_error', 'Stale'));
+    expect(await send()).toMatchObject({ kind: 'failed' });
+    expect(startChatRun.mock.calls).toEqual([[first], [first], [first]]);
+  });
+
+  it.each([
+    { reason: 'an unknown generation', before: '' },
+    { reason: 'a replacement Session', after: 'other' },
+    { reason: 'a Command', content: '/status' },
+    { reason: 'an unrelated Agent', rename: false },
+  ])(
+    'keeps a separate input for $reason',
+    async ({
+      before = 'original',
+      after = before,
+      content = 'Inspect',
+      rename = true,
+    }) => {
+      const startChatRun = vi
+        .fn()
+        .mockRejectedValue(new ApiClientError('network_error', 'Disconnected'));
+      const { chatState, controller } = setupController({
+        operationOverrides: { startChatRun },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      session.historyGeneration = before;
+      await controller.sendMessage(session, content);
+      const first = startChatRun.mock.lastCall[0];
+      if (rename) controller.renameAgent('alpha', 'beta');
+      const target = ensureSessionState(chatState, 'beta', 'one');
+      target.historyGeneration = after;
+      await controller.sendMessage(target, content);
+      expect(startChatRun.mock.lastCall[0].agent_id).toBe('beta');
+      expect(startChatRun.mock.lastCall[0].input_id).not.toBe(first.input_id);
+    },
+  );
 
   it('retires the shared retry identity in both an embed and Open in Chat', async () => {
     const values = new Map();
