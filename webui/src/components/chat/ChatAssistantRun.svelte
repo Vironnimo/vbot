@@ -1,17 +1,15 @@
 <script>
   import { getContext } from 'svelte';
   import Banner from '../ui/Banner.svelte';
-  import AudioPlayer from '../ui/AudioPlayer.svelte';
   import Button from '../ui/Button.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
-  import { isContextMenuKey } from '../ui/contextMenu.js';
-  import { qualifyAgentAddress } from '$lib/agentAddress.js';
-  import { revealApprovalCard } from '$lib/permissionApprovals.js';
   import { t } from '$lib/i18n.js';
   import { formatAbsoluteTime, formatMoment } from '$lib/timeText.js';
-  import { INTENTIONAL_HOVER_SHOW_DELAY_MS, tooltip } from '$lib/tooltip.js';
+  import { tooltip } from '$lib/tooltip.js';
+  import RunToolOutput from './RunToolOutput.svelte';
+  import RunApproval from './RunApproval.svelte';
+  import RunSubAgentTool from './RunSubAgentTool.svelte';
   import ChangeStats from './ChangeStats.svelte';
-  import CopyableValueCard from './CopyableValueCard.svelte';
   import ChatReasoning from './ChatReasoning.svelte';
   import CollapseRail from './CollapseRail.svelte';
   import { toolRowMedia, workingGroupMedia } from '$lib/chatToolDetails.js';
@@ -33,25 +31,14 @@
     latestRunActivity,
     isSubAgentSendTool,
     isSubAgentSpawnTool,
-    isTextToSpeechTool,
+    isSubAgentTargetTool,
     isToolPreparing,
     reasoningDurationLabel,
     runsChangeStats,
     runFooterDetails,
     runFooterNotice,
     runFooterParts,
-    showWidgetFromTool,
-    portalFromTool,
-    speechArtifactFromTool,
-    subAgentAgentId,
-    subAgentDescription,
     subAgentDotStatus,
-    subAgentLastToolName,
-    subAgentNavigationTarget,
-    subAgentPreview,
-    subAgentStatusDetails,
-    subAgentTask,
-    subAgentToolStatusLabel,
     timestampForItem,
     toolRowPresentation,
     toolCategory,
@@ -70,9 +57,7 @@
   import MessageContributionSurface from './MessageContributionSurface.svelte';
   import ChatCompactionSeparator from './ChatCompactionSeparator.svelte';
   import ChatSubAgentMessage from './ChatSubAgentMessage.svelte';
-  import ChatWidget from './ChatWidget.svelte';
   import ChatWidgetState from './ChatWidgetState.svelte';
-  import ChatPortal from './ChatPortal.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import { searchHighlight } from './searchHighlight.svelte.js';
   import {
@@ -160,28 +145,6 @@
     return () => runFooterDetails(run, Date.now(), options);
   }
 
-  // The approval requests a Tool row of this Run waits on.
-  function approvalsForTool(child) {
-    if (!child?.toolCallId) return [];
-    return pendingApprovals.filter(
-      (request) =>
-        request.run_id === item.runId &&
-        request.tool_call_id === child.toolCallId,
-    );
-  }
-
-  // The requests waiting in the Session a Sub-Agent row started.
-  function approvalsInSubAgent(child) {
-    const target = subAgentNavigationTarget(child);
-    if (!target) return [];
-    return pendingApprovals.filter(
-      (request) =>
-        request.session_id === target.sessionId &&
-        qualifyAgentAddress(request.agent_id, request.project_id) ===
-          target.agentId,
-    );
-  }
-
   // Disclosure and pending-action state lives in the timeline's view state,
   // so it survives this Run being unmounted and mounted again.
   const viewState = timelineViewState();
@@ -231,23 +194,6 @@
       .join('\n\n');
   }
 
-  async function handleSubAgentNavigate(event, tool) {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const target = subAgentNavigationTarget(tool);
-    if (target) {
-      await onNavigateToSubAgent(target);
-    }
-  }
-
-  function handleSubAgentContextMenu(event, tool) {
-    if (!onSubAgentContextMenu || event.defaultPrevented) return;
-    if (event.type === 'keydown' && !isContextMenuKey(event)) return;
-    const target = subAgentNavigationTarget(tool);
-    if (target) onSubAgentContextMenu(event, target);
-  }
-
   function actionKey(kind, id) {
     return `action:${item?.runId ?? ''}:${kind}:${id ?? ''}`;
   }
@@ -292,16 +238,6 @@
     event.stopPropagation();
     await viewState.runPending(actionKey('command', commandId), () =>
       onStopBackgroundCommand({ commandId }),
-    );
-  }
-
-  async function handleCancelSubAgent(event, tool) {
-    event.preventDefault();
-    event.stopPropagation();
-
-    await viewState.runPending(
-      actionKey('subagent', tool?.toolCallId ?? tool?.id),
-      () => onCancelSubAgent({ tool }),
     );
   }
 
@@ -437,7 +373,8 @@
       {/if}
       {#if child.type === 'tool_call'}
         {@render approvalCards(child)}
-        {@render toolOutput(child)}
+
+        <RunToolOutput {item} {child} {viewState} />
         <!-- Approval requests and user-facing output stay outside the program. -->
         {#if pendingApprovals.length}
           {#each row.calls as call (call.id)}
@@ -445,72 +382,15 @@
           {/each}
         {/if}
         {#each row.outputs as call (call.id)}
-          {@render toolOutput(call)}
+          <RunToolOutput {item} child={call} {viewState} />
         {/each}
-      {/if}
-    {/snippet}
-    {#snippet toolOutput(child)}
-      {#if isTextToSpeechTool(child)}
-        {@const speechArtifact = speechArtifactFromTool(child)}
-        {@const playback = ['running', 'success'].includes(child.status)
-          ? child.speechPlayback
-          : ''}
-        {#if speechArtifact || playback}
-          <!-- App owns speech across navigation. The autoplay claim is a
-               fallback for this renderer without an App speech context. -->
-          <AudioPlayer
-            class="speech-audio-player"
-            speechKey={`${item.runId ?? item.id}:${child.toolCallId ?? child.id}`}
-            src={speechArtifact?.url ?? ''}
-            {playback}
-            cancelled={item.status === 'cancelled'}
-            autoplay={!viewState.readOnly &&
-              speechArtifact?.autoplay !== false &&
-              item.source === 'live' &&
-              item.status !== 'cancelled' &&
-              viewState.claimAutoplay(
-                `${item.runId ?? item.id}:${child.toolCallId ?? child.id}`,
-              )}
-          />
-        {/if}
-      {/if}
-      {@const shownWidget = showWidgetFromTool(child)}
-      {#if shownWidget}
-        {#key shownWidget.id}
-          <ChatWidget widget={shownWidget} />
-        {/key}
-      {/if}
-      {@const shownPortal = portalFromTool(child)}
-      {#if shownPortal}
-        <ChatPortal portal={shownPortal} />
       {/if}
     {/snippet}
     {#snippet approvalCards(child)}
       <!-- A Tool row says it waits for approval, a Sub-Agent row that its
            Session does; the request is answered in the composer tray only. -->
       {#if pendingApprovals.length && !viewState.readOnly}
-        {@const subAgent = isSubAgentSpawnTool(child)}
-        {@const waiting = subAgent
-          ? approvalsInSubAgent(child)
-          : approvalsForTool(child)}
-        {#if waiting.length}
-          <button
-            type="button"
-            class="run-approval-wait"
-            onclick={() => revealApprovalCard(waiting[0].id)}
-          >
-            <span
-              >{subAgent
-                ? t('approvals.subAgentWaiting', {
-                    agent: subAgentAgentId(child),
-                  })
-                : t('approvals.waiting')}</span
-            >
-            <span class="run-approval-wait__action"
-              >{t('approvals.answerBelow')}</span
-            >
-          </button>
-        {/if}
+        <RunApproval {child} runId={item.runId} requests={pendingApprovals} />
       {/if}
     {/snippet}
     {#snippet runChildContent(child, calls = [])}
@@ -527,223 +407,19 @@
           onOpenChange={(open) => onReasoningOpenChange(child.id, open)}
         />
       {:else if child.type === 'tool_call'}
-        {#if !item.inherited && isSubAgentSpawnTool(child)}
-          {@const dotStatus = subAgentDotStatus(child, subAgentStatuses)}
-          {@const subAgentTimeLabel = subAgentToolStatusLabel(
-            child,
-            dotStatus,
-            subAgentStatuses,
-            nowMs,
-          )}
-          {@const lastToolName =
-            dotStatus === 'running'
-              ? subAgentLastToolName(child, subAgentStatuses)
-              : ''}
-          {@const statusDetails = () =>
-            subAgentStatusDetails(
-              child,
-              dotStatus,
-              subAgentStatuses,
-              Date.now(),
-            )}
-          {@const task = subAgentTask(child)}
-          {@const description = subAgentDescription(child)}
-          <details
-            class="tool-event run-tool-event subagent-tool-event"
-            open={viewState.isOpen(toolDisclosureKey(child))}
-            {@attach onDisclosureChange((open) =>
-              viewState.setOpen(toolDisclosureKey(child), open),
-            )}
-          >
-            <summary class="tool-event-line subagent-line">
-              <ToolCategoryIcon category="agent" />
-              <span class="te-fn">
-                {t('chat.subagent.label')}
-              </span>
-              <span class="subagent-agent">
-                {subAgentAgentId(child)}
-              </span>
-              {#if description}
-                <span
-                  class="te-arg subagent-preview"
-                  use:tooltip={{ text: description, whenTruncated: true }}
-                >
-                  {description}
-                </span>
-              {:else if !lastToolName && subAgentPreview(child)}
-                <!-- A call from before titles were required: the preview
-                     must receive focus so the complete task and its Copy
-                     action reach keyboard users. -->
-                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                <span
-                  class="te-arg subagent-preview"
-                  tabindex={task ? 0 : undefined}
-                >
-                  {subAgentPreview(child)}<CopyableValueCard
-                    value={task}
-                    copyLabel={t('chat.subagent.copyTask')}
-                    copiedLabel={t('chat.subagent.taskCopied')}
-                    whenTruncated={subAgentPreview(child) === task}
-                    showDelayMs={INTENTIONAL_HOVER_SHOW_DELAY_MS}
-                  />
-                </span>
-              {/if}
-              {#if lastToolName}
-                <span
-                  class="te-arg subagent-activity"
-                  use:tooltip={statusDetails}
-                >
-                  {lastToolName}
-                </span>
-              {/if}
-              {#if subAgentNavigationTarget(child)}
-                <Button
-                  variant="tertiary"
-                  icon
-                  class="tool-row-action subagent-session-action subagent-link"
-                  tooltip={t('chat.subagent.openSession')}
-                  ariaLabel={t('chat.subagent.openSession')}
-                  onClick={(event) => handleSubAgentNavigate(event, child)}
-                  oncontextmenu={(event) =>
-                    handleSubAgentContextMenu(event, child)}
-                  onkeydown={(event) => handleSubAgentContextMenu(event, child)}
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    width="14"
-                    height="14"
-                    aria-hidden="true"
-                  >
-                    <path d="M2.5 3.5h7v6h-4l-2.5 2v-2h-.5z" />
-                    <path d="M9 6h4.5v4.5M13.5 6 8 11.5" />
-                  </svg>
-                </Button>
-              {/if}
-              <ToolRowStatus
-                status={dotStatus}
-                label={subAgentTimeLabel}
-                details={statusDetails}
-              />
-              {#if !viewState.readOnly && isRowCancellable( { kind: 'sub_agent', dotStatus } )}
-                <Button
-                  variant="danger"
-                  icon
-                  class="tool-row-action row-cancel"
-                  data-cancel="subagent"
-                  loading={viewState.isPending(
-                    actionKey('subagent', child?.toolCallId ?? child?.id),
-                  )}
-                  tooltip={t('chat.cancelSubAgentAria')}
-                  ariaLabel={t('chat.cancelSubAgentAria')}
-                  onClick={(event) => handleCancelSubAgent(event, child)}
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    width="13"
-                    height="13"
-                    aria-hidden="true"
-                  >
-                    <path d="m4 4 8 8M12 4l-8 8" />
-                  </svg>
-                </Button>
-              {/if}
-              <ToolMedia items={toolRowMedia(child)} />
-            </summary>
-            <ToolDetails
-              tool={child}
-              open={viewState.isOpen(toolDisclosureKey(child))}
-              toolName={toolNameForRunTool(child)}
-              args={toolArguments(child)}
-              result={child.result}
-              resultFailed={toolStatus(child) === 'failed'}
-              live={toolStatus(child) === 'running'}
-              viewKey={toolDisclosureKey(child)}
-              loadRaw={rawCallLoader(child)}
-            />
-          </details>
-        {:else if !item.inherited && isSubAgentSendTool(child)}
-          {@const sendStatus = toolStatus(child)}
-          {@const sendTimeLabel = toolStatusLabel(child, nowMs)}
-          {@const sendStatusDetails = () =>
-            toolStatusDetails(child, Date.now())}
-          {@const message = subAgentTask(child)}
-          {@const sendTarget = subAgentNavigationTarget(child)}
-          <details
-            class="tool-event run-tool-event subagent-tool-event"
-            open={viewState.isOpen(toolDisclosureKey(child))}
-            {@attach onDisclosureChange((open) =>
-              viewState.setOpen(toolDisclosureKey(child), open),
-            )}
-          >
-            <summary class="tool-event-line subagent-line">
-              <ToolCategoryIcon category="agent" />
-              <span class="te-fn">
-                {t('chat.subagent.sendLabel')}
-              </span>
-              {#if sendTarget}
-                <span class="subagent-agent">
-                  {sendTarget.agentId}
-                </span>
-              {/if}
-              {#if subAgentPreview(child)}
-                <!-- The preview must receive focus so the complete message
-                     and its Copy action reach keyboard users. -->
-                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                <span
-                  class="te-arg subagent-preview"
-                  tabindex={message ? 0 : undefined}
-                >
-                  {subAgentPreview(child)}<CopyableValueCard
-                    value={message}
-                    copyLabel={t('chat.subagent.copyMessage')}
-                    copiedLabel={t('chat.subagent.messageCopied')}
-                    whenTruncated={subAgentPreview(child) === message}
-                    showDelayMs={INTENTIONAL_HOVER_SHOW_DELAY_MS}
-                  />
-                </span>
-              {/if}
-              {#if sendTarget}
-                <Button
-                  variant="tertiary"
-                  icon
-                  class="tool-row-action subagent-session-action subagent-link"
-                  tooltip={t('chat.subagent.openSession')}
-                  ariaLabel={t('chat.subagent.openSession')}
-                  onClick={(event) => handleSubAgentNavigate(event, child)}
-                  oncontextmenu={(event) =>
-                    handleSubAgentContextMenu(event, child)}
-                  onkeydown={(event) => handleSubAgentContextMenu(event, child)}
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    width="14"
-                    height="14"
-                    aria-hidden="true"
-                  >
-                    <path d="M2.5 3.5h7v6h-4l-2.5 2v-2h-.5z" />
-                    <path d="M9 6h4.5v4.5M13.5 6 8 11.5" />
-                  </svg>
-                </Button>
-              {/if}
-              <ToolRowStatus
-                status={sendStatus}
-                label={sendTimeLabel}
-                details={sendStatusDetails}
-              />
-              <ToolMedia items={toolRowMedia(child)} />
-            </summary>
-            <ToolDetails
-              tool={child}
-              open={viewState.isOpen(toolDisclosureKey(child))}
-              toolName={toolNameForRunTool(child)}
-              args={toolArguments(child)}
-              result={child.result}
-              resultFailed={sendStatus === 'failed'}
-              live={sendStatus === 'running'}
-              viewKey={toolDisclosureKey(child)}
-              loadRaw={rawCallLoader(child)}
-            />
-          </details>
+        {#if !item.inherited && isSubAgentTargetTool(child)}
+          <RunSubAgentTool
+            {child}
+            {subAgentStatuses}
+            {nowMs}
+            {viewState}
+            viewKey={toolDisclosureKey(child)}
+            loadRaw={rawCallLoader(child)}
+            cancelKey={actionKey('subagent', child?.toolCallId ?? child?.id)}
+            {onNavigateToSubAgent}
+            {onSubAgentContextMenu}
+            {onCancelSubAgent}
+          />
         {:else}
           {@const isToolCancellable =
             !item.inherited &&

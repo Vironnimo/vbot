@@ -10,21 +10,8 @@
   import { contextMenuAnchor } from './ui/contextMenu.js';
   import { t } from '$lib/i18n.js';
   import { getContext, onDestroy, tick, untrack } from 'svelte';
-  import {
-    flushComposerMemory,
-    getDraft,
-    getDraftFiles,
-    getHistory,
-    sameDraftFiles,
-    setDraft,
-    subscribeDraft,
-  } from '$lib/composerMemory.js';
-  import {
-    matchesMentionPath,
-    mentionOccurrences,
-    retainedFileSelections,
-  } from '$lib/fileMentions.js';
-  import { isImeComposing } from '$lib/keyboard.js';
+  import { flushComposerMemory } from '$lib/composerMemory.js';
+  import { createComposerInput } from './composer/input.svelte.js';
   import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { namesKnownCommand } from '$lib/chatState/submissions.js';
   import ContextUsageRing from './chat/ContextUsageRing.svelte';
@@ -99,27 +86,28 @@
       return disabled;
     },
     get insertTranscript() {
-      return insertTranscript;
+      return input.insertTranscript;
     },
   });
   const hasAttachments = $derived(
     media.pendingAttachments.length > 0 || captures?.pending.length > 0,
   );
   const queuesMessage = $derived(
-    isRunning && !namesKnownCommand(content, availableSkills, hasAttachments),
+    isRunning &&
+      !namesKnownCommand(input.content, availableSkills, hasAttachments),
   );
   const picker = createComposerPicker({
     get availableSkills() {
       return availableSkills;
     },
     get content() {
-      return content;
+      return input.content;
     },
     set content(value) {
-      content = value;
+      input.content = value;
     },
     get inputElement() {
-      return inputElement;
+      return input.element;
     },
     get onListFiles() {
       return onListFiles;
@@ -128,28 +116,34 @@
       return onLoadModelCatalog;
     },
     get resizeInput() {
-      return resizeInput;
+      return input.resizeInput;
     },
     get noteContentEdited() {
-      return noteContentEdited;
+      return input.noteContentEdited;
     },
     get executeImmediateCommand() {
       return executeImmediateCommand;
     },
   });
-  let content = $state('');
-  let selectedFiles = $state.raw([]);
-  // Input-history navigation. `historyCursor` is -1 while editing the live draft
-  // (the "bottom" slot) and 0..n-1 when a sent message is recalled (newest
-  // first). `navWorkingCopies` keeps a per-slot working copy for the duration of
-  // one navigation session, so editing a recalled message and arrowing away then
-  // back restores the edit instead of discarding it (readline-style).
-  let historyCursor = -1;
-  let navWorkingCopies = {};
-  let lastDraftKey = null;
-  let inputElement = $state(null);
 
-  let inputOrigin = $state('');
+  const input = createComposerInput({
+    picker,
+    media,
+    captures,
+    get disabled() {
+      return disabled;
+    },
+    get focusRequest() {
+      return focusRequest;
+    },
+    get draftKey() {
+      return draftKey;
+    },
+    get historyKey() {
+      return historyKey;
+    },
+    submit: () => submission.submit(),
+  });
   const submission = createComposerSubmission({
     media,
     picker,
@@ -158,20 +152,19 @@
       return disabled;
     },
     get content() {
-      return content;
+      return input.content;
     },
     set content(value) {
-      content = value;
-      selectedFiles = [];
+      input.replaceSubmittedText(value);
     },
     get selectedFiles() {
-      return selectedFiles;
+      return input.selectedFiles;
     },
     get inputOrigin() {
-      return inputOrigin;
+      return input.inputOrigin;
     },
     set inputOrigin(value) {
-      inputOrigin = value;
+      input.inputOrigin = value;
     },
     get draftKey() {
       return draftKey;
@@ -198,27 +191,10 @@
       return onOpenSecretForm;
     },
     get recalled() {
-      return historyCursor !== -1;
+      return input.recalled;
     },
-    resetInputHistory() {
-      const recalled = historyCursor !== -1;
-      historyCursor = -1;
-      if (recalled) applyNavSlot();
-      else resetInputHeight();
-      navWorkingCopies = {};
-    },
-    refreshMovedDraft(toKey) {
-      if (
-        draftKey === toKey &&
-        lastDraftKey === toKey &&
-        (content !== getDraft(toKey) ||
-          !sameDraftFiles(selectedFiles, getDraftFiles(toKey)))
-      ) {
-        content = getDraft(toKey);
-        selectedFiles = getDraftFiles(toKey);
-        tick().then(resizeInput);
-      }
-    },
+    resetInputHistory: input.resetInputHistory,
+    refreshMovedDraft: input.refreshMovedDraft,
   });
 
   // While a Run is active, Stop cancels it and its menu offers Stop all; once
@@ -262,7 +238,7 @@
           ? t('chat.sendUnavailableUploading')
           : media.voiceBusy || media.isRecording || media.retryRecording
             ? t('chat.sendUnavailableVoice')
-            : !content.trim() && !hasAttachments
+            : !input.content.trim() && !hasAttachments
               ? t('chat.sendUnavailableEmpty')
               : '',
   );
@@ -281,51 +257,6 @@
     flushComposerMemory();
   });
 
-  // Load the draft for the displayed session whenever the session changes (and
-  // on first mount). The outgoing session's draft is already persisted on each
-  // edit, so switching never loses it — we only swap in the incoming one and
-  // reset history navigation to its draft slot.
-  $effect(() => {
-    const key = draftKey;
-    if (key === lastDraftKey) {
-      return;
-    }
-    media.leaveDraft(lastDraftKey);
-    lastDraftKey = key;
-    media.hydratePendingAttachments(key);
-    media.restoreMedia(key);
-    historyCursor = -1;
-    navWorkingCopies = {};
-    inputOrigin = '';
-    picker.resetForDraft();
-    content = getDraft(key);
-    selectedFiles = getDraftFiles(key);
-    tick().then(() => {
-      if (content) {
-        resizeInput();
-      } else {
-        resetInputHeight();
-      }
-    });
-  });
-
-  $effect(() =>
-    subscribeDraft(draftKey, (value, previous, files) => {
-      // A recalled entry (or an unpersisted Secret) belongs to the input
-      // editing it. Its live-draft slot still follows the shared draft.
-      if (navWorkingCopies[-1]?.content === previous)
-        navWorkingCopies[-1] = { content: value, inputOrigin: '', files };
-      if (historyCursor !== -1 || content !== previous) return;
-      if (content === value && sameDraftFiles(selectedFiles, files)) return;
-      content = value;
-      selectedFiles = files;
-      inputOrigin = '';
-      picker.triggerContext = null;
-      picker.activeSkillIndex = 0;
-      tick().then(() => (value ? resizeInput() : resetInputHeight()));
-    }),
-  );
-
   // A new file listing (another draft Project) replaces the cached list.
   let lastListFiles = untrack(() => onListFiles);
   $effect(() => {
@@ -337,24 +268,6 @@
     untrack(() => picker.resetFileCandidates());
   });
 
-  // ChatView and Quick Chat issue independent requests. Each waits for the
-  // textarea to become enabled and can be retired before the next DOM tick.
-  function followFocusRequests(current) {
-    let handled = 0;
-    $effect(() => {
-      const request = current();
-      if (!request || request === handled || disabled) return;
-      tick().then(() => {
-        if (current() === request && !disabled && inputElement) {
-          inputElement.focus({ preventScroll: true });
-          handled = request;
-        }
-      });
-    });
-  }
-  followFocusRequests(() => focusRequest);
-  if (captures) followFocusRequests(() => captures.focusRequest);
-
   // A reload fires `beforeunload` while this component is still mounted; flush so
   // an in-progress draft survives it. The listener is removed on unmount.
   $effect(() => {
@@ -365,106 +278,6 @@
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   });
-
-  const insertTranscript = async (transcript) => {
-    const text = typeof transcript === 'string' ? transcript.trim() : '';
-    if (!text) {
-      return;
-    }
-    content = content.trim() ? `${content.trimEnd()}\n${text}` : text;
-    inputOrigin = 'speech_transcription';
-    noteContentEdited();
-    picker.triggerContext = null;
-    picker.activeSkillIndex = 0;
-    await tick();
-    inputElement?.focus();
-    resizeInput();
-  };
-
-  const focusInputFromWrap = (event) => {
-    if (event.target === inputElement) {
-      return;
-    }
-
-    if (event.target?.closest?.('button, input, a')) {
-      return;
-    }
-
-    event.preventDefault();
-    inputElement?.focus();
-  };
-
-  const focusInputFromWrapAction = (node) => {
-    node.addEventListener('mousedown', focusInputFromWrap);
-
-    return {
-      destroy() {
-        node.removeEventListener('mousedown', focusInputFromWrap);
-      },
-    };
-  };
-
-  let inputWidth = $state(0);
-  $effect(() => {
-    // Resizing the observed textarea inside its width notification also
-    // changes its height. Let the browser finish that notification first.
-    if (inputWidth > 0 && inputElement?.value) {
-      const frame = requestAnimationFrame(resizeInput);
-      return () => cancelAnimationFrame(frame);
-    }
-  });
-
-  const resizeInput = () => {
-    if (!inputElement?.value) {
-      resetInputHeight();
-      return;
-    }
-    // Measuring the natural height briefly shrinks the textarea. Reserve
-    // its space so this intermediate layout cannot clamp the chat scroll.
-    const field = inputElement.parentElement;
-    field.style.minHeight = `${field.getBoundingClientRect().height}px`;
-    // An auto-sized flex child would stretch back to the reserved height.
-    inputElement.style.height = '0px';
-    inputElement.style.height = `${inputElement.scrollHeight}px`;
-    field.style.minHeight = '';
-  };
-
-  const resetInputHeight = () => {
-    if (!inputElement) {
-      return;
-    }
-
-    inputElement.style.height = '';
-    inputElement.scrollTop = 0;
-  };
-
-  // Record the current text into the active navigation slot. While editing the
-  // live draft (cursor -1) that also persists it; edits to a recalled history
-  // entry stay a transient working copy that never overwrites the draft.
-  const noteContentEdited = (picked = null) => {
-    selectedFiles = retainedFileSelections(content, selectedFiles, picked);
-    navWorkingCopies[historyCursor] = {
-      content,
-      inputOrigin,
-      files: selectedFiles,
-    };
-    if (historyCursor === -1) {
-      setDraft(draftKey, content, selectedFiles);
-    }
-  };
-
-  // The protocol sends one file per path. Remove the marker at every
-  // matching site, preserving literal examples and the surrounding text.
-  function keepFileAsText(path) {
-    for (const { start, token } of mentionOccurrences(content).reverse()) {
-      if (matchesMentionPath(token, path))
-        content = content.slice(0, start) + content.slice(start + 1);
-    }
-    noteContentEdited();
-    picker.triggerContext = null;
-    tick().then(resizeInput);
-    inputElement?.focus();
-  }
 
   // Only the active main Chat receives a share, never a hidden or embedded
   // composer. Append to the live draft even while browsing input history.
@@ -488,17 +301,10 @@
         (!text && !files.length)
       )
         return;
-      if (historyCursor !== -1) {
-        historyCursor = -1;
-        content = getDraft(draftKey);
-        selectedFiles = getDraftFiles(draftKey);
-      }
-      if (text) content = content ? content + '\n' + text : text;
-      inputOrigin = '';
-      noteContentEdited();
-      picker.triggerContext = null;
+
+      input.appendShare(text);
       void media.addFiles(files);
-      void tick().then(resizeInput);
+      void tick().then(input.resizeInput);
     }
     // The WebView checks this identity again after reading shared files. A
     // change of conversation during a transfer must not redirect that share.
@@ -514,188 +320,6 @@
       }
     };
   });
-
-  // History starts beyond the text's ends, never within a logical line that
-  // may wrap onto several visible lines. A selection belongs to native editing.
-  const caretAt = (position) =>
-    inputElement?.selectionStart === position &&
-    inputElement?.selectionEnd === position;
-
-  const applyNavSlot = (history) => {
-    const slot = navWorkingCopies[historyCursor];
-    content =
-      slot?.content ??
-      (historyCursor === -1
-        ? getDraft(draftKey)
-        : (history[historyCursor] ?? ''));
-    inputOrigin = slot?.inputOrigin ?? '';
-    selectedFiles =
-      slot?.files ?? (historyCursor === -1 ? getDraftFiles(draftKey) : []);
-    picker.triggerContext = null;
-    picker.activeSkillIndex = 0;
-    // Don't auto-open the skill popup from recalled text that begins with `/`.
-    picker._triggerClosed = true;
-    if (historyCursor === -1) {
-      setDraft(draftKey, content, selectedFiles);
-    }
-    tick().then(() => {
-      if (!inputElement) {
-        return;
-      }
-      const caret = content.length;
-      inputElement.setSelectionRange(caret, caret);
-      if (content) {
-        resizeInput();
-      } else {
-        resetInputHeight();
-      }
-    });
-  };
-
-  // Returns true when the key was consumed (caller prevents the default caret
-  // move). Going older stashes the slot we leave so nothing is lost on return.
-  const recallOlderMessage = () => {
-    const history = getHistory(historyKey);
-    if (history.length === 0) {
-      return false;
-    }
-    navWorkingCopies[historyCursor] = {
-      content,
-      inputOrigin,
-      files: selectedFiles,
-    };
-    if (historyCursor >= history.length - 1) {
-      // Already at the oldest entry: hold position, but still swallow the key.
-      return true;
-    }
-    historyCursor += 1;
-    applyNavSlot(history);
-    return true;
-  };
-
-  const recallNewerMessage = () => {
-    const history = getHistory(historyKey);
-    navWorkingCopies[historyCursor] = {
-      content,
-      inputOrigin,
-      files: selectedFiles,
-    };
-    historyCursor -= 1;
-    applyNavSlot(history);
-    return true;
-  };
-
-  // The skill/command, file, and model popups share one keyboard contract;
-  // these pick the popup that is currently open.
-
-  const handleKeydown = (event) => {
-    // An active IME composition owns Enter, arrows and Escape (candidate
-    // navigation/confirmation); none of them may submit, recall or close.
-    if (isImeComposing(event)) {
-      return;
-    }
-    const autocompleteOpen =
-      picker.showSkillAutocomplete ||
-      picker.showFileAutocomplete ||
-      picker.showModelAutocomplete;
-    if (autocompleteOpen) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        picker._suppressSelectionUpdate = true;
-        picker.moveActiveIndex(
-          Math.min(picker.activeSkillIndex + 1, picker.activeMatchCount() - 1),
-        );
-        return;
-      }
-
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        picker._suppressSelectionUpdate = true;
-        picker.moveActiveIndex(Math.max(picker.activeSkillIndex - 1, 0));
-        return;
-      }
-
-      if (event.key === 'Tab') {
-        if (picker.activeAutocompleteElement()?.selectActive()) {
-          event.preventDefault();
-        }
-        return;
-      }
-
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        picker._triggerClosed = true;
-        picker.triggerContext = null;
-        picker.activeSkillIndex = 0;
-        return;
-      }
-    }
-
-    // Input history — only when a popup isn't already using the arrow keys.
-    // Plain Up at the start recalls older messages; plain Down at the end
-    // returns toward the live draft. Modified arrows retain native navigation.
-    if (
-      !autocompleteOpen &&
-      !event.defaultPrevented &&
-      !event.shiftKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.metaKey
-    ) {
-      if (event.key === 'ArrowUp' && caretAt(0) && recallOlderMessage()) {
-        event.preventDefault();
-        return;
-      }
-      if (
-        event.key === 'ArrowDown' &&
-        historyCursor !== -1 &&
-        caretAt(content.length) &&
-        recallNewerMessage()
-      ) {
-        event.preventDefault();
-        return;
-      }
-    }
-
-    if (event.key !== 'Enter' || event.shiftKey) {
-      return;
-    }
-
-    if (autocompleteOpen) {
-      if (picker.activeAutocompleteElement()?.selectActive()) {
-        event.preventDefault();
-        return;
-      }
-      // A picker still loading its catalog has no row to choose yet; Enter
-      // waits for it instead of sending the partial @/model token as text.
-      if (picker.activeAutocompleteLoading()) {
-        event.preventDefault();
-        return;
-      }
-    }
-
-    event.preventDefault();
-    submission.submit();
-  };
-
-  const handleInput = () => {
-    picker._triggerClosed = false;
-    if (!content.trim()) {
-      inputOrigin = '';
-    }
-    noteContentEdited();
-    resizeInput();
-    picker.updateTriggerContext();
-  };
-
-  const handleSelection = () => {
-    if (picker._suppressSelectionUpdate) {
-      picker._suppressSelectionUpdate = false;
-      return;
-    }
-
-    picker.updateTriggerContext();
-  };
 
   // A no-argument built-in command runs the instant it is chosen from the `/`
   // popup — no second Enter is needed. Replace the partial token with the
@@ -730,25 +354,25 @@
         'Draft text must be a string of at most 1000000 characters',
       );
     const capturedKey = draftKey;
-    const start = inputElement?.selectionStart ?? content.length;
-    const end = inputElement?.selectionEnd ?? start;
-    content = insert
-      ? content.slice(0, start) + text + content.slice(end)
+    const start = input.element?.selectionStart ?? input.content.length;
+    const end = input.element?.selectionEnd ?? start;
+    input.content = insert
+      ? input.content.slice(0, start) + text + input.content.slice(end)
       : text;
-    inputOrigin = '';
-    noteContentEdited();
+    input.inputOrigin = '';
+    input.noteContentEdited();
     picker.triggerContext = null;
     await tick();
     if (draftKey === capturedKey) {
-      resizeInput();
-      inputElement?.focus();
+      input.resizeInput();
+      input.element?.focus();
     }
     return {};
   }
   const contributionContext = $derived({
     ...uiContext,
     run_active: isRunning,
-    has_draft: Boolean(content),
+    has_draft: Boolean(input.content),
   });
   const contributionCommands = {
     'composer.insert': ({ text }) => updateContributionDraft(text, true),
@@ -956,7 +580,7 @@
   ondrop={media.handleDrop}
   onsubmit={(event) => {
     event.preventDefault();
-    if (captures) inputElement?.focus({ preventScroll: true });
+    if (captures) input.element?.focus({ preventScroll: true });
     submission.submit();
   }}
 >
@@ -1018,7 +642,7 @@
     class="input-wrap"
     role="group"
     aria-label={t('chat.composerArea')}
-    use:focusInputFromWrapAction
+    use:input.focusInputFromWrapAction
   >
     <div class="msg-input-field">
       {#if picker.commandArgumentHint}
@@ -1032,17 +656,17 @@
         </div>
       {/if}
       <textarea
-        bind:this={inputElement}
-        bind:clientWidth={inputWidth}
-        bind:value={content}
+        bind:this={input.element}
+        bind:clientWidth={input.width}
+        bind:value={input.content}
         class="msg-input"
         {disabled}
         aria-label={t('chat.composerLabel')}
-        oninput={handleInput}
-        onkeydown={handleKeydown}
+        oninput={input.handleInput}
+        onkeydown={input.handleKeydown}
         onpaste={media.handlePaste}
-        onclick={handleSelection}
-        onkeyup={handleSelection}
+        onclick={input.handleSelection}
+        onkeyup={input.handleSelection}
         placeholder={media.voiceBusy ? media.voiceStatus : placeholder}
         rows="1"></textarea>
     </div>
@@ -1093,9 +717,9 @@
       />
     </div>
   </div>
-  {#if media.pendingAttachments.length > 0 || selectedFiles.length > 0}
+  {#if media.pendingAttachments.length > 0 || input.selectedFiles.length > 0}
     <div class="attachment-tray" aria-label={t('chat.attachment.preview')}>
-      {#each selectedFiles as file (file)}
+      {#each input.selectedFiles as file (file)}
         <div class="attachment-item" data-file-mention={file.path}>
           <span class="attachment-file-icon" aria-hidden="true">@</span>
           <div class="attachment-meta">
@@ -1119,7 +743,7 @@
             class="attachment-remove"
             aria-label={t('chat.fileMention.keepText', { name: file.path })}
             use:tooltip={t('chat.fileMention.keepText', { name: file.path })}
-            onclick={() => keepFileAsText(file.path)}
+            onclick={() => input.keepFileAsText(file.path)}
           >
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" />

@@ -17,10 +17,6 @@
   let matchingSkills = $derived(skillAutocompleteRows(skills, query));
   let popup = $state(null);
 
-  export function hasMatches() {
-    return matchingSkills.length > 0;
-  }
-
   export function selectActive() {
     return popup?.selectActive() ?? false;
   }

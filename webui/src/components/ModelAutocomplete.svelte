@@ -25,10 +25,6 @@
   // A changed favorite moves its row once the popup has closed.
   $effect(() => holdModelFavoriteOrder());
 
-  export function hasMatches() {
-    return matchingOptions.length > 0;
-  }
-
   export function selectActive() {
     return popup?.selectActive() ?? false;
   }
