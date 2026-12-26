@@ -9,27 +9,19 @@
   } from '$lib/settingsView/catalog.js';
   import { createSettingsPageNavigation } from '$lib/settingsView/pageNavigation.svelte.js';
   import { getAppChats } from '$lib/appChats.svelte.js';
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { onDestroy } from 'svelte';
+  import { createSettingsSnapshot } from '$lib/settingsView/snapshot.svelte.js';
+  import { createSettingsPanels } from '$lib/settingsView/panels.svelte.js';
 
   import SettingsActivityPanel from './settings/SettingsActivityPanel.svelte';
   import ContributionSurface from './extensions/ContributionSurface.svelte';
   import LazyContent from './ui/LazyContent.svelte';
-  import { loadComponent } from '$lib/lazyContent.js';
   import { settingsPanelLoaders } from '$lib/settingsView/panelLoaders.js';
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
   import Dropdown from './Dropdown.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import InfoHint from './ui/InfoHint.svelte';
-  import { getSettings } from '$lib/api.js';
-  import {
-    settingsInvalidationOrder,
-    predatesSettingsInvalidation,
-  } from '$lib/settingsResponseOrder.js';
-  import { sameSettingsSections } from '$lib/settingsSave.js';
-  import { setApplicationTimeZone } from '$lib/dateTimePrefs.svelte.js';
-  import { applyAppearanceSettings } from '$lib/appearancePrefs.svelte.js';
-  import { applyArchiveSettings } from '$lib/archiveRetention.svelte.js';
   import { t } from '$lib/i18n.js';
   import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
 
@@ -121,24 +113,23 @@
       label: page.label(),
     })),
   );
-  let settings = $state(null);
-  let loading = $state(true);
-  let loadError = $state('');
-  let latestInvalidationRead = null;
-  let savedDuringRead = null;
-  let refreshingSettings = false;
-  let settingsRefreshPending = false;
-  let latestSettingsInvalidation = 0;
-  const serviceKeyCommits = Object.create(null);
-  let disposed = false;
-  let providerRefreshGeneration = 0;
-  let providerRefreshPending = false;
   let providersPanel = $state(null);
-  let lastModelsRefreshToken = untrack(() => modelsRefreshToken);
-  let visitedPages = $state({});
-  let searchPages = $state({});
-  let searchLoading = $state(false);
-  let searchLoadError = $state(false);
+  const snapshot = createSettingsSnapshot({
+    get modelsRefreshToken() {
+      return modelsRefreshToken;
+    },
+    get providersPanel() {
+      return providersPanel;
+    },
+    get subscribeExtensionInvalidations() {
+      return subscribeExtensionInvalidations;
+    },
+    get onSettingsCommit() {
+      return onSettingsCommit;
+    },
+    reportSettingsError,
+  });
+  const settings = $derived(snapshot.settings);
   const pageNavigation = createSettingsPageNavigation({
     get navigation() {
       return navigation;
@@ -147,7 +138,7 @@
       return pages;
     },
     get loading() {
-      return loading;
+      return snapshot.loading;
     },
     get initialScrollPosition() {
       return initialScrollPosition;
@@ -159,6 +150,18 @@
       return onNavigateToAgentDefaults;
     },
   });
+
+  const panels = createSettingsPanels(
+    pageNavigation,
+    () => pages,
+    () => snapshot.loading,
+  );
+
+  function retrySettings() {
+    // The reloaded content shows the current place afresh.
+    pageNavigation.appliedPlaceKey = null;
+    return snapshot.load();
+  }
 
   // Remember where the user was working when focus moves into the chat.
   // Only explicit field and option metadata can reach the specialist.
@@ -213,82 +216,6 @@
     });
   }
 
-  // Keep editors the user has actually opened, including drafts and sign-ins.
-  $effect(() => {
-    visitedPages[pageNavigation.activePageId] = true;
-  });
-
-  $effect(() => {
-    if (!pageNavigation.searchActive || loading) return;
-    const remaining = [...pages];
-    const pending = [];
-    let current = true;
-    searchLoading = true;
-    searchLoadError = false;
-
-    // Quick searches can use the current page immediately. Let the browser
-    // handle input between other pages, without a slow import holding them up.
-    let timer = setTimeout(nextPage, 100);
-    function nextPage() {
-      const page = remaining.shift();
-      searchPages[page.id] = true;
-      for (const id of page.sections) {
-        pending.push(
-          Promise.resolve(loadComponent(settingsPanelLoaders[id])).catch(() => {
-            if (current) searchLoadError = true;
-          }),
-        );
-      }
-      if (remaining.length) {
-        timer = setTimeout(nextPage, 0);
-      } else {
-        void Promise.all(pending).then(async () => {
-          await tick();
-          if (current) {
-            pageNavigation.refreshSearchResults();
-            searchLoading = false;
-          }
-        });
-      }
-    }
-    return () => {
-      current = false;
-      clearTimeout(timer);
-      searchPages = {};
-    };
-  });
-
-  // Before Providers has ever opened there is no panel to handle catalog
-  // invalidations. Refresh its projection here; after mounting, the panel
-  // retains its existing modal-aware refresh gate.
-  $effect(() => {
-    const token = modelsRefreshToken;
-    if (loading) return;
-    if (token !== lastModelsRefreshToken) {
-      if (!providersPanel)
-        void refreshProviderSettings().catch(reportSettingsLoadError);
-    }
-    lastModelsRefreshToken = token;
-  });
-
-  onMount(() => {
-    loadSettings();
-    const unsubscribe = subscribeExtensionInvalidations?.(
-      ({ owner, change }) => {
-        if (owner == null && (!change || change.resource === 'settings')) {
-          latestSettingsInvalidation = settingsInvalidationOrder();
-          requestSettingsRefresh();
-        }
-      },
-    );
-    return () => {
-      unsubscribe?.();
-      disposed = true;
-      providerRefreshGeneration += 1;
-      providerRefreshPending = false;
-    };
-  });
-
   // The single settings error seam: a panel's `onError` funnels here. A
   // non-empty message becomes a sticky error toast (a transport/server failure
   // the user must acknowledge); the empty-string "clear" calls panels make on a
@@ -305,230 +232,6 @@
       variant: 'error',
     });
   }
-
-  function applySettings(nextSettings) {
-    settings = nextSettings;
-    setApplicationTimeZone(nextSettings?.general?.timezone);
-
-    applyAppearanceSettings(nextSettings?.appearance);
-    applyArchiveSettings(nextSettings?.archive);
-  }
-
-  function commitSettings(nextSettings, sections, response = nextSettings) {
-    // Released saves can finish after this view has lost ownership of the
-    // App's preferences. The server invalidation reaches the current owner.
-    if (disposed) return;
-    // A save owns only these sections or bindings; unrelated response values
-    // may predate another editor's completed save.
-    const merged = { ...settings };
-    for (const section of sections) {
-      const [key, child] = section.split('.');
-      if (child) {
-        merged[key] = { ...merged[key], [child]: nextSettings[key]?.[child] };
-      } else {
-        merged[key] = nextSettings[key];
-      }
-    }
-    applySettings(merged);
-    onSettingsCommit(settings);
-    reconcileCommittedSections(response, sections);
-  }
-
-  function commitGeneralSettings(nextSettings, ...fields) {
-    commitSettings(
-      nextSettings,
-      fields.map((field) => `general.${field}`),
-    );
-  }
-
-  function commitWebSettings(nextSettings, section, variable) {
-    if (!variable) {
-      // Autosave and explicit key writes are independent, even within a panel.
-      const fields =
-        section === 'web_search'
-          ? ['provider', 'fallback_provider', 'default_count', 'searxng']
-          : ['provider', 'mode', 'browser'];
-      commitSettings(
-        nextSettings,
-        fields.map((field) => `${section}.${field}`),
-      );
-      return;
-    }
-
-    // Both panels can save the same key. If their requests overlapped, only
-    // a fresh read establishes their order, even when no push arrived.
-    const previousCommit = serviceKeyCommits[variable];
-    serviceKeyCommits[variable] = settingsInvalidationOrder();
-    if (
-      previousCommit &&
-      predatesSettingsInvalidation(nextSettings, previousCommit)
-    ) {
-      requestSettingsRefresh();
-      return;
-    }
-
-    // A single key can appear in both panels. Other services may already
-    // have newer credentials by the time this response arrives.
-    const changes = {};
-    for (const key of ['web_search', 'web_fetch']) {
-      const updated = nextSettings[key]?.services?.find(
-        (service) => service.api_key_env === variable,
-      );
-      if (!updated || !settings[key]?.services) continue;
-      changes[key] = {
-        services: settings[key].services.map((service) =>
-          service.api_key_env === variable ? updated : service,
-        ),
-      };
-    }
-    commitSettings(
-      changes,
-      Object.keys(changes).map((key) => `${key}.services`),
-      nextSettings,
-    );
-  }
-
-  function commitProviderSettings(nextSettings, response = nextSettings) {
-    if (disposed) return;
-    const refreshAfterCommit = providerRefreshPending;
-    providerRefreshGeneration += 1;
-    settings = {
-      ...settings,
-      providers: nextSettings.providers,
-      local_models: nextSettings.local_models,
-    };
-    onSettingsCommit(settings);
-    reconcileCommittedSections(response, ['providers', 'local_models']);
-    if (refreshAfterCommit) {
-      // A Model-refresh result may predate another Provider change. Re-read
-      // after its commit rather than losing the pending invalidation.
-      void refreshProviderSettings().catch(reportSettingsLoadError);
-    }
-  }
-
-  function reconcileCommittedSections(response, sections) {
-    if (savedDuringRead) {
-      savedDuringRead.push(...sections);
-      return;
-    }
-    // The server also publishes an invalidation for our own write. The
-    // resulting read already reconciled it if the saved bindings agree.
-    if (
-      predatesSettingsInvalidation(response, latestSettingsInvalidation) &&
-      !settingsRefreshPending &&
-      !(
-        latestInvalidationRead?.invalidation === latestSettingsInvalidation &&
-        sameSettingsSections(
-          latestInvalidationRead.settings,
-          settings,
-          sections,
-        )
-      )
-    )
-      requestSettingsRefresh();
-  }
-
-  function reportSettingsLoadError(error) {
-    reportSettingsError(`${t('settings.loadError')} ${error.message}`);
-  }
-
-  async function refreshProviderSettings() {
-    const generation = ++providerRefreshGeneration;
-    providerRefreshPending = true;
-    try {
-      const nextSettings = await getSettings();
-      if (generation !== providerRefreshGeneration) return;
-      // Provider invalidations also refresh local Model context limits. Other
-      // editors retain their own baseline and pending draft; a Provider refresh
-      // must neither remount them nor turn remote values into local edits.
-      settings = {
-        ...settings,
-        providers: nextSettings.providers,
-        local_models: nextSettings.local_models,
-      };
-      onSettingsCommit(settings);
-    } catch (error) {
-      if (generation === providerRefreshGeneration) throw error;
-    } finally {
-      if (generation === providerRefreshGeneration)
-        providerRefreshPending = false;
-    }
-  }
-
-  async function loadSettings() {
-    loading = true;
-    loadError = '';
-    // The loaded content shows the current place afresh, also after a retry.
-    pageNavigation.appliedPlaceKey = null;
-
-    const requestedModelsToken = modelsRefreshToken;
-    try {
-      const nextSettings = await getSettings();
-      if (disposed) return;
-      applySettings(nextSettings);
-      lastModelsRefreshToken = modelsRefreshToken;
-      // A Provider panel mounted on this first snapshot has not seen the
-      // token change. Start the refresh here before handing off to its watcher.
-      if (requestedModelsToken !== lastModelsRefreshToken)
-        void refreshProviderSettings().catch(reportSettingsLoadError);
-    } catch (error) {
-      if (!disposed) loadError = `${t('settings.loadError')} ${error.message}`;
-    } finally {
-      if (!disposed) {
-        loading = false;
-        void refreshOpenEditors();
-      }
-    }
-  }
-
-  function requestSettingsRefresh() {
-    settingsRefreshPending = true;
-    void refreshOpenEditors();
-  }
-
-  async function refreshOpenEditors() {
-    if (loading || disposed || refreshingSettings || !settings) return;
-    refreshingSettings = true;
-    try {
-      while (settingsRefreshPending && !disposed) {
-        settingsRefreshPending = false;
-        const invalidation = latestSettingsInvalidation;
-        const providerGeneration = providerRefreshGeneration;
-        savedDuringRead = [];
-        let next;
-        try {
-          next = await getSettings();
-        } catch (error) {
-          if (savedDuringRead.length) settingsRefreshPending = true;
-          if (!disposed && !settingsRefreshPending)
-            reportSettingsLoadError(error);
-          continue;
-        }
-        if (disposed) return;
-        if (!sameSettingsSections(next, settings, savedDuringRead))
-          settingsRefreshPending = true;
-        if (settingsRefreshPending) continue;
-        latestInvalidationRead = { invalidation, settings: next };
-        if (providerGeneration === providerRefreshGeneration) {
-          // This snapshot supersedes any earlier provider-only read.
-          providerRefreshGeneration++;
-          providerRefreshPending = false;
-        } else {
-          // A provider-only read or save started after this full read.
-          next = {
-            ...next,
-            providers: settings.providers,
-            local_models: settings.local_models,
-          };
-        }
-        applySettings(next);
-        onSettingsCommit(settings);
-      }
-    } finally {
-      savedDuringRead = null;
-      refreshingSettings = false;
-    }
-  }
 </script>
 
 {#snippet panelContent(panelId, active, Panel)}
@@ -537,7 +240,7 @@
       page="preferences"
       {settings}
       {onOpenSetupGuide}
-      onCommit={commitGeneralSettings}
+      onCommit={snapshot.commitGeneral}
       onError={reportSettingsError}
     />
   {:else if panelId === 'providers'}
@@ -548,10 +251,10 @@
       {providerAuthEvent}
       {connectProvider}
       {disconnectProvider}
-      onCommitProviderSettings={commitProviderSettings}
+      onCommitProviderSettings={snapshot.commitProviders}
       {onToast}
-      onError={(message) => reportSettingsError(message)}
-      onRefreshProviderSettings={refreshProviderSettings}
+      onError={reportSettingsError}
+      onRefreshProviderSettings={snapshot.refreshProviders}
       {modelsRefreshToken}
     />
   {:else if panelId === 'channels'}
@@ -560,14 +263,14 @@
       {onToast}
       {channelsRefreshToken}
       {agentsRefreshToken}
-      onError={(message) => reportSettingsError(message)}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'extensions'}
     <Panel
       {onToast}
       {subscribeExtensionInvalidations}
       {agentsRefreshToken}
-      onError={(message) => reportSettingsError(message)}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'credentials'}
     <Panel {credentialsRefreshToken} {onToast} />
@@ -577,8 +280,8 @@
     <Panel
       {active}
       {settings}
-      onCommit={(next) => commitSettings(next, ['model_tasks.live_voice'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['model_tasks.live_voice'])}
+      onError={reportSettingsError}
       {onOpenSession}
       {onToast}
       shortcutAvailable={desktopCapabilities?.liveHotkey === true}
@@ -592,26 +295,26 @@
       taskTypes={modelTasksBySection[panelId]}
       {settings}
       onCommit={(next) =>
-        commitSettings(
+        snapshot.commit(
           next,
           modelTasksBySection[panelId].map((task) => `model_tasks.${task}`),
         )}
-      onError={(message) => reportSettingsError(message)}
+      onError={reportSettingsError}
       {modelsRefreshToken}
     />
   {:else if panelId === 'session_titles'}
     <Panel
       {settings}
-      onCommit={(next) => commitSettings(next, ['session_titles'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['session_titles'])}
+      onError={reportSettingsError}
       {modelsRefreshToken}
     />
   {:else if panelId === 'recall'}
     <Panel
       {active}
       {settings}
-      onCommit={(next, section) => commitSettings(next, [section])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next, section) => snapshot.commit(next, [section])}
+      onError={reportSettingsError}
       {modelsRefreshToken}
       {recallIndexStatus}
     />
@@ -632,68 +335,47 @@
       microphoneAvailable={desktopCapabilities?.microphone === true}
       {desktopVoice}
       {onToast}
-      onCommit={(next) => commitSettings(next, ['speech'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['speech'])}
+      onError={reportSettingsError}
     />
-  {:else if panelId === 'web_fetch'}
+  {:else if panelId === 'web_fetch' || panelId === 'web_search'}
     <Panel
       {settings}
-      onCommit={(next, variable) =>
-        commitWebSettings(next, 'web_fetch', variable)}
+      onCommit={(next, variable) => snapshot.commitWeb(next, panelId, variable)}
       {onToast}
-      onError={(message) => reportSettingsError(message)}
+      onError={reportSettingsError}
     />
-  {:else if panelId === 'web_search'}
+  {:else if panelId === 'subagents' || panelId === 'reflection' || panelId === 'notifications'}
     <Panel
       {settings}
-      onCommit={(next, variable) =>
-        commitWebSettings(next, 'web_search', variable)}
-      {onToast}
-      onError={(message) => reportSettingsError(message)}
-    />
-  {:else if panelId === 'subagents'}
-    <Panel
-      {settings}
-      onCommit={(next) => commitSettings(next, ['subagents'])}
-      onError={(message) => reportSettingsError(message)}
-    />
-  {:else if panelId === 'reflection'}
-    <Panel
-      {settings}
-      onCommit={(next) => commitSettings(next, ['reflection'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, [panelId])}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'librarian'}
     <Panel
       {settings}
       {agents}
-      onCommit={(next) => commitSettings(next, ['librarian'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['librarian'])}
+      onError={reportSettingsError}
       {onOpenSession}
       {modelsRefreshToken}
       {agentsRefreshToken}
       {skillsRefreshToken}
-    />
-  {:else if panelId === 'notifications'}
-    <Panel
-      {settings}
-      onCommit={(next) => commitSettings(next, ['notifications'])}
-      onError={(message) => reportSettingsError(message)}
     />
   {:else if panelId === 'appearance'}
     <Panel
       {settings}
       {desktopZoom}
       {active}
-      onCommit={(next) => commitSettings(next, ['appearance'])}
-      onTimezoneCommit={(next) => commitGeneralSettings(next, 'timezone')}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['appearance'])}
+      onTimezoneCommit={(next) => snapshot.commitGeneral(next, 'timezone')}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'archive_retention'}
     <Panel
       {settings}
-      onCommit={(next) => commitSettings(next, ['archive'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['archive'])}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'archive_entries'}
     <Panel
@@ -710,8 +392,8 @@
   {:else if panelId === 'debug_capture'}
     <Panel
       {settings}
-      onCommit={(next) => commitSettings(next, ['debug'])}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={(next) => snapshot.commit(next, ['debug'])}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'debug_speech'}
     <Panel {settings} {active} {debugTracesRefreshToken} />
@@ -727,21 +409,19 @@
       {settings}
       {clientsRefreshToken}
       {onOpenSetupGuide}
-      onCommit={commitGeneralSettings}
-      onError={(message) => reportSettingsError(message)}
+      onCommit={snapshot.commitGeneral}
+      onError={reportSettingsError}
     />
   {:else if panelId === 'access'}
     <Panel {devicesRefreshToken} {onToast} />
   {:else if panelId === 'computers'}
     <Panel {agentsRefreshToken} {onToast} />
-  {:else if panelId === 'desktop_connection'}
+  {:else if panelId === 'desktop_connection' || panelId === 'desktop_dictation'}
     <Panel {onToast} />
   {:else if panelId === 'desktop_quick_chat'}
     <Panel {agents} {projects} revision={quickChatRevision} />
   {:else if panelId === 'computer_sharing'}
     <Panel />
-  {:else if panelId === 'desktop_dictation'}
-    <Panel {onToast} />
   {/if}
 {/snippet}
 
@@ -848,13 +528,13 @@
     onkeydown={pageNavigation.releaseRestore}
   >
     <div class="s-doc" bind:this={pageNavigation.documentRoot}>
-      {#if loading}
+      {#if snapshot.loading}
         <Banner variant="neutral">{t('settings.loading')}</Banner>
-      {:else if loadError}
+      {:else if snapshot.error}
         <Banner variant="error"
-          ><span>{loadError}</span><Button
+          ><span>{snapshot.error}</span><Button
             variant="secondary"
-            onClick={loadSettings}>{t('common.retry')}</Button
+            onClick={retrySettings}>{t('common.retry')}</Button
           ></Banner
         >
       {:else}
@@ -862,7 +542,7 @@
           <header class="settings-page-heading">
             <h2 class="view-header__title">{t('settings.search.results')}</h2>
             <p class="view-header__subtitle" role="status">
-              {#if searchLoading}
+              {#if panels.searching}
                 {t('settings.loading')}
               {:else}
                 {t('settings.search.resultCount', {
@@ -871,7 +551,7 @@
               {/if}
             </p>
           </header>
-          {#if searchLoadError}
+          {#if panels.failed}
             <Banner variant="error" role="alert">
               <span>{t('common.viewLoadError')}</span>
               <Button
@@ -882,7 +562,7 @@
               </Button>
             </Banner>
           {/if}
-          <div class="settings-search-results" aria-busy={searchLoading}>
+          <div class="settings-search-results" aria-busy={panels.searching}>
             {#each pageNavigation.searchResults as result (result.key)}
               <Button
                 class="settings-search-result"
@@ -896,7 +576,7 @@
                 >
               </Button>
             {:else}
-              {#if !searchLoading && !searchLoadError}
+              {#if !panels.searching && !panels.failed}
                 <EmptyState
                   density="compact"
                   description={t('settings.search.noMatches')}
@@ -952,7 +632,7 @@
                 <SettingsActivityPanel
                   activities={backgroundActivity}
                   onOpen={pageNavigation.openDestination}
-                  onError={(message) => reportSettingsError(message)}
+                  onError={reportSettingsError}
                 />
               {/if}
               {#each page.sections as panelId (panelId)}
@@ -985,7 +665,7 @@
                     </header>
                   {/if}
                   <div class="settings-editor-body s-section__body">
-                    {#if visitedPages[page.id] || pageNavigation.activePageId === page.id || searchPages[page.id]}
+                    {#if panels.shouldMount(page.id)}
                       {#snippet builtInPanel()}
                         <LazyContent load={settingsPanelLoaders[panelId]}>
                           {#snippet children(Panel)}
