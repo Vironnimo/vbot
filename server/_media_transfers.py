@@ -79,6 +79,10 @@ class Transfer:
             if self.released:
                 raise HTTPException(410, "Media transfer cancelled") from None
             raise
+        # An admitted operation may finish despite cancellation. A waiter
+        # already attached when the ticket was discarded must not publish it.
+        if self.released:
+            status, payload = 410, {"detail": "Media transfer cancelled"}
         if status != 200:
             raise HTTPException(status, payload["detail"], headers={"X-Vbot-Media-Settled": "1"})
         return payload

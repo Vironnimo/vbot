@@ -189,8 +189,8 @@ def test_transcription_ticket_recovers_stream_result_without_another_inference(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["complete", "discard", "expire"])
-async def test_browser_can_resume_or_discard_transcription_after_disconnect(
+@pytest.mark.parametrize("outcome", ["complete", "discard", "expire", "discard_connected"])
+async def test_browser_can_resume_or_discard_transcription(
     tmp_path: Path, outcome: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     loop = asyncio.get_running_loop()
@@ -225,6 +225,10 @@ async def test_browser_can_resume_or_discard_transcription_after_disconnect(
             try:
                 await finish.wait()
                 return SpeechTranscriptionResult(text="recovered")
+            except asyncio.CancelledError:
+                if outcome == "discard_connected":
+                    return SpeechTranscriptionResult(text="late result")
+                raise
             finally:
                 ended.set()
 
@@ -246,6 +250,10 @@ async def test_browser_can_resume_or_discard_transcription_after_disconnect(
                 await entered.wait()
                 elapse_idle_lifetime()
                 assert not ended.is_set()
+                if outcome == "discard_connected":
+                    assert (await client.delete(url, headers=headers)).status_code == 204
+                    assert (await request).status_code == 410
+                    return
                 request.cancel()
                 await asyncio.gather(request, return_exceptions=True)
                 assert not ended.is_set()
