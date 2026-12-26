@@ -18,10 +18,11 @@ import pytest
 
 import core.extensions._callbacks as extension_callbacks
 from core.chat import CommandDispatcher
-from core.extensions import ExtensionRegistry
+from core.extensions import ExtensionRegistry, PreparedSessionDelivery
 from core.extensions.extensions import SessionCapabilityExpiredError, SessionRequestContext
 from core.extensions.operations import ExtensionHost
-from core.runs import ChatRunManager
+from core.runs import ChatRunManager, RunExecutionOwner
+from core.sessions import SessionAddress, TemporarySessionBinding
 from core.tools import ToolRegistry
 from core.tools.tools import ToolNotFoundError
 from tests.core.extensions.extension_test_support import (
@@ -34,13 +35,13 @@ from tests.core.extensions.extension_test_support import (
     write_extension,
 )
 
-# A session-scoped owner whose quiesce and before_request wait on module-level gates.
+# A Session owner whose callbacks wait on module-level gates.
 _SESSION_OWNER_SOURCE = (
     "import asyncio\n"
     "entered = asyncio.Event()\n"
     "release = asyncio.Event()\n"
     "passed = asyncio.Event()\n"
-    "async def _gate():\n"
+    "async def _gate(*_args, **_kwargs):\n"
     "    entered.set()\n"
     "    await release.wait()\n"
     "    passed.set()\n"
@@ -48,16 +49,17 @@ _SESSION_OWNER_SOURCE = (
     "    from core.extensions.extensions import PreparedSessionDelivery\n"
     "    await _gate()\n"
     "    return PreparedSessionDelivery('receipt', 'hash', ('entry',), '1')\n"
-    "async def _before_tool_call(*_args, **_kwargs):\n"
-    "    await _gate()\n"
     "def register(api):\n"
     "    api.register_session_tool('owned_tool', 'test-sentinel', {'type': 'object'},"
     " lambda *_: {})\n"
     "    api.register_session_runtime(\n"
     "        before_request=_before_request,\n"
-    "        before_tool_call=_before_tool_call,\n"
-    "        before_model_request=_before_tool_call,\n"
-    "        run_finished=lambda *_args, **_kwargs: None,\n"
+    "        before_tool_call=_gate,\n"
+    "        before_model_request=_gate,\n"
+    "        acknowledge_delivery=_gate,\n"
+    "        reconcile_tool_batch=_gate,\n"
+    "        run_finished=_gate,\n"
+    "        input_policy=_gate,\n"
     "        quiesce=_gate,\n"
     "    )\n"
 )
@@ -244,8 +246,10 @@ async def test_required_session_callback_isolates_local_cancellation_and_settles
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["request", "model", "tool"])
-async def test_retired_session_before_request_cannot_return_stale_delivery(
+@pytest.mark.parametrize(
+    "boundary", ["request", "model", "tool", "acknowledge", "batch", "finished", "input"]
+)
+async def test_session_callbacks_reject_retirement_during_and_before_dispatch(
     tmp_path: Path,
     boundary: str,
 ) -> None:
@@ -254,35 +258,47 @@ async def test_retired_session_before_request_cannot_return_stale_delivery(
     tools = ToolRegistry()
     registry.apply_tools(tools)
     gates = sys.modules["vbot_ext.owned"]
-    binding = type(
-        "Binding", (), {"owner_name": "owned", "config": {"tool_access": {"mode": "all"}}}
-    )()
-    context = SessionRequestContext(binding, "run", "agent", "session")
-
-    pending = asyncio.create_task(
-        registry.dispatch_session_before_request(binding, tools, context)
-        if boundary == "request"
-        else registry.dispatch_session_before_model_request(binding, tools, context)
-        if boundary == "model"
-        else registry.dispatch_session_before_tool_call(
-            binding, tools, context, tool_name="owned_tool", tool_call_id="call"
-        )
+    binding = TemporarySessionBinding(
+        SessionAddress(None, "agent", "session"),
+        "generation",
+        "owned",
+        "group",
+        "participant",
+        {"tool_access": {"mode": "all"}},
     )
+    context = SessionRequestContext(binding, "run", "agent", "session")
+    owner = RunExecutionOwner("owned", "group", "participant", "generation", "epoch")
+    policy = registry.session_input_policy(registry.registration_identity("owned"), tools)
+    assert policy is not None
+
+    async def dispatch() -> None:
+        if boundary == "request":
+            await registry.dispatch_session_before_request(binding, tools, context)
+        elif boundary == "model":
+            await registry.dispatch_session_before_model_request(binding, tools, context)
+        elif boundary == "tool":
+            await registry.dispatch_session_before_tool_call(
+                binding, tools, context, tool_name="owned_tool", tool_call_id="call"
+            )
+        elif boundary == "acknowledge":
+            delivery = PreparedSessionDelivery("receipt", "hash", ("entry",), "1")
+            await registry.acknowledge_session_delivery(binding, tools, context, delivery)
+        elif boundary == "batch":
+            await registry.reconcile_session_tool_batch(binding, tools, context, (), (), True)
+        elif boundary == "finished":
+            await registry.dispatch_session_run_finished(binding, tools, context, "success")
+        else:
+            assert boundary == "input"
+            await policy(binding, owner, "check", "input", None)
+
+    pending = asyncio.create_task(dispatch())
     await gates.entered.wait()
     registry.retire_registration()
     gates.release.set()
 
     with pytest.raises(SessionCapabilityExpiredError):
         await pending
+    gates.entered.clear()
     with pytest.raises(SessionCapabilityExpiredError):
-        await registry.dispatch_session_before_request(binding, tools, context)
-    with pytest.raises(SessionCapabilityExpiredError):
-        await registry.dispatch_session_before_model_request(binding, tools, context)
-    with pytest.raises(SessionCapabilityExpiredError):
-        await registry.dispatch_session_before_tool_call(
-            binding, tools, context, tool_name="owned_tool", tool_call_id="call"
-        )
-    with pytest.raises(SessionCapabilityExpiredError):
-        await registry.reconcile_session_tool_batch(binding, tools, context, (), (), True)
-    with pytest.raises(SessionCapabilityExpiredError):
-        await registry.dispatch_session_run_finished(binding, tools, context, "success")
+        await dispatch()
+    assert not gates.entered.is_set()

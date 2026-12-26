@@ -14,7 +14,7 @@ import inspect
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -677,10 +677,9 @@ class ExtensionRegistry:
             input_id: str,
             run_id: str | None,
         ) -> str:
-            capability = self.session_capability(binding, tools)
+            capability, invoke = self._bind_session_callback(binding, tools)
             if (
-                capability is None
-                or capability.identity != identity
+                capability.identity != identity
                 or capability.runtime is not runtime
                 or owner.extension != binding.owner_name
                 or owner.group_id != binding.group_id
@@ -690,11 +689,7 @@ class ExtensionRegistry:
                 raise SessionCapabilityExpiredError("session capability expired")
             if action in ("check", "reserve") and identity.name in self._closing_inputs:
                 return "suspend"
-            result = await self._invoke_session_handler(
-                capability, handler, binding, owner, action, input_id, run_id
-            )
-            if not self._session_capability_current(binding, capability, tools):
-                raise SessionCapabilityExpiredError("session capability expired")
+            result = await invoke(handler, binding, owner, action, input_id, run_id)
             if action in ("release", "admitted") and result is None:
                 return "allow"
             if not isinstance(result, str) or result not in ("allow", "defer", "suspend", "revoke"):
@@ -761,7 +756,7 @@ class ExtensionRegistry:
     def _session_capability_current(
         self, binding: Any, capability: SessionCapability, tool_registry: ToolRegistry
     ) -> bool:
-        """Re-resolve a callback owner after awaits cannot retain stale work."""
+        """Recheck the original registration, runtime and private Tool grants."""
         if not self.is_registration_current(capability.identity):
             return False
         return (
@@ -774,19 +769,30 @@ class ExtensionRegistry:
             and self.session_capability(binding, tool_registry) is not None
         )
 
-    async def _invoke_session_handler(
-        self, capability: SessionCapability, handler: Callable[..., Any], *args: Any, **kwargs: Any
-    ) -> Any:
-        return await invoke_isolated_handler(
-            _guard_current_handler(
-                handler, partial(self.is_registration_current, capability.identity)
-            ),
-            *args,
-            extension_name=capability.identity.name,
-            description="Session callback",
-            settle_on_cancel=True,
-            **kwargs,
-        )
+    def _bind_session_callback(
+        self, binding: Any, tool_registry: ToolRegistry
+    ) -> tuple[SessionCapability, Callable[..., Awaitable[Any]]]:
+        """Resolve one capability and keep its validity checks with the invocation."""
+        capability = self.session_capability(binding, tool_registry)
+        if capability is None:
+            raise SessionCapabilityExpiredError("session capability expired")
+
+        async def invoke(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+            result = await invoke_isolated_handler(
+                _guard_current_handler(
+                    handler, partial(self.is_registration_current, capability.identity)
+                ),
+                *args,
+                extension_name=capability.identity.name,
+                description="Session callback",
+                settle_on_cancel=True,
+                **kwargs,
+            )
+            if not self._session_capability_current(binding, capability, tool_registry):
+                raise SessionCapabilityExpiredError("session capability expired")
+            return result
+
+        return capability, invoke
 
     async def dispatch_session_before_request(
         self,
@@ -795,16 +801,10 @@ class ExtensionRegistry:
         context: SessionRequestContext,
     ) -> PreparedSessionDelivery | None:
         """Ask the current owner for one durable pre-request delivery batch."""
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
+        capability, invoke = self._bind_session_callback(binding, tool_registry)
         if capability.runtime is None:
             return None
-        result = await self._invoke_session_handler(
-            capability, capability.runtime.before_request, context
-        )
-        if not self._session_capability_current(binding, capability, tool_registry):
-            raise SessionCapabilityExpiredError("session capability expired")
+        result = await invoke(capability.runtime.before_request, context)
         if result is None:
             return None
         if not isinstance(result, PreparedSessionDelivery):
@@ -823,17 +823,11 @@ class ExtensionRegistry:
         self, binding: Any, tool_registry: ToolRegistry, context: SessionRequestContext
     ) -> None:
         """Required owner admission immediately before each physical Chat request."""
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
+        capability, invoke = self._bind_session_callback(binding, tool_registry)
         runtime = capability.runtime
         if runtime is None or runtime.before_model_request is None:
             return
-        result = await self._invoke_session_handler(
-            capability, runtime.before_model_request, context
-        )
-        if not self._session_capability_current(binding, capability, tool_registry):
-            raise SessionCapabilityExpiredError("session capability expired")
+        result = await invoke(runtime.before_model_request, context)
         if result is not None:
             raise TypeError("Session before_model_request must return None")
 
@@ -847,21 +841,16 @@ class ExtensionRegistry:
         tool_call_id: str,
     ) -> str | None:
         """A required owner admission check before any Tool handler or hook."""
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
+        capability, invoke = self._bind_session_callback(binding, tool_registry)
         runtime = capability.runtime
         if runtime is None or runtime.before_tool_call is None:
             return None
-        result = await self._invoke_session_handler(
-            capability,
+        result = await invoke(
             runtime.before_tool_call,
             context,
             tool_name=tool_name,
             tool_call_id=tool_call_id,
         )
-        if not self._session_capability_current(binding, capability, tool_registry):
-            raise SessionCapabilityExpiredError("session capability expired")
         if result is not None and (not isinstance(result, str) or not result):
             raise TypeError("Session before_tool_call must return a non-empty reason or None")
         return result
@@ -873,20 +862,10 @@ class ExtensionRegistry:
         context: SessionRequestContext,
         delivery: PreparedSessionDelivery,
     ) -> None:
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
+        capability, invoke = self._bind_session_callback(binding, tool_registry)
         runtime = capability.runtime
         if runtime is not None and runtime.acknowledge_delivery is not None:
-            assert capability is not None
-            await self._invoke_session_handler(
-                capability,
-                runtime.acknowledge_delivery,
-                context,
-                delivery,
-            )
-            if not self._session_capability_current(binding, capability, tool_registry):
-                raise SessionCapabilityExpiredError("session capability expired")
+            await invoke(runtime.acknowledge_delivery, context, delivery)
 
     async def reconcile_session_tool_batch(
         self,
@@ -897,23 +876,17 @@ class ExtensionRegistry:
         persisted_call_ids: tuple[str, ...],
         turn_end_requested: bool,
     ) -> ToolBatchDecision:
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
+        capability, invoke = self._bind_session_callback(binding, tool_registry)
         runtime = capability.runtime
         if runtime is None or runtime.reconcile_tool_batch is None:
             return ToolBatchDecision(end=turn_end_requested)
-        assert capability is not None
-        result = await self._invoke_session_handler(
-            capability,
+        result = await invoke(
             runtime.reconcile_tool_batch,
             context,
             receipts=receipts,
             persisted_call_ids=persisted_call_ids,
             turn_end_requested=turn_end_requested,
         )
-        if not self._session_capability_current(binding, capability, tool_registry):
-            raise SessionCapabilityExpiredError("session capability expired")
         if not isinstance(result, ToolBatchDecision):
             raise TypeError("Session tool-batch reconciliation must return ToolBatchDecision")
         return result
@@ -925,19 +898,10 @@ class ExtensionRegistry:
         context: SessionRequestContext,
         outcome: str,
     ) -> None:
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
+        capability, invoke = self._bind_session_callback(binding, tool_registry)
         if capability.runtime is None:
             return
-        await self._invoke_session_handler(
-            capability,
-            capability.runtime.run_finished,
-            context,
-            outcome=outcome,
-        )
-        if not self._session_capability_current(binding, capability, tool_registry):
-            raise SessionCapabilityExpiredError("session capability expired")
+        await invoke(capability.runtime.run_finished, context, outcome=outcome)
 
     def loaded_extension_names(self) -> set[str]:
         """Return the set of loaded extension names (gate 2's ``extension:<name>``).

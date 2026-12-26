@@ -84,7 +84,9 @@ Live disable removes the Extension's hook and interaction entries, unregisters i
 
 ## Callback execution
 
-`_callbacks.py` isolates Hook, interaction and lifecycle callbacks in separate Tasks. Ordinary dispatch runs in order and continues after a handler failure, including a callback's own cancellation. Cancelling the caller cancels the callback and propagates. Required Session callbacks propagate failures, treat local cancellation as owner failure and recheck the exact registration after awaits. An actual stop waits for the admitted callback's cleanup (`invoke_extension_handler`).
+`_callbacks.py` isolates Hook, interaction and lifecycle callbacks in separate Tasks. Ordinary dispatch runs in order and continues after a handler failure, including a callback's own cancellation. Cancelling the caller cancels the callback and propagates.
+
+`ExtensionRegistry._bind_session_callback` requires a live Session capability even when a hook is optional. Its invocation checks the registration at handler entry and rechecks the original registration, runtime and private Tool grants before accepting a result. The input policy shares these checks and additionally verifies the exact root participant and Session generation (`extensions/host.md` -> Temporary execution groups). Required Session callbacks propagate failures and treat local cancellation as owner failure. An actual stop waits for the admitted callback's cleanup (`invoke_isolated_handler` with `settle_on_cancel=True`).
 
 Synchronous callbacks use up to four daemon workers per Extension name across reloads. This includes blocking Tool handlers, Commands, required Session callbacks and temporary Session prompt renderers. Other Extensions and built-in Tools have independent capacity. A timeout or cancellation leaves the worker occupied until the callback returns. Idle pools retire their threads and blocked workers cannot prevent interpreter shutdown. On the serving Event Loop, detached work prevents new callbacks for its owner until it settles. Queued callbacks recheck availability before starting (`test_dispatch.py`, `test_registration.py`).
 
