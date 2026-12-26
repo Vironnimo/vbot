@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from markdown_it import MarkdownIt
 
 from core.channels._message_chunks import split_message
 
@@ -67,6 +68,14 @@ def test_ordered_lists_restart_after_paragraphs_and_do_not_renumber_code() -> No
     # With a tiny limit even the corrected ordinal might not fit in the post.
     assert split_message("9. a\n1. b", 1, ordered_lists=True) == ["9", ".", "a", "1", ".", "b"]
 
+    # When a continuation needs its own post, list indentation can turn
+    # a reference into code. Real indented code stays literal.
+    message = "10. " + "x" * 45 + "\n\n    See [a]\n\n        [a]\n\n[a]: /alpha"
+    chunks = split_message(message, 50, ordered_lists=True, reference_links=True)
+    rendered = "".join(MarkdownIt("commonmark").render(chunk) for chunk in chunks)
+    assert '<a href="/alpha">a</a>' in rendered
+    assert "<pre><code>" in rendered and "[a]" in rendered
+
 
 def test_tilde_fences_keep_their_marker_length() -> None:
     message = "~~~~ js\n" + "\n".join(f"let v{index} = {index};" for index in range(8)) + "\n~~~~"
@@ -94,6 +103,7 @@ def test_long_unbroken_token_is_hard_cut_at_the_limit() -> None:
     pieces = [chunk.removeprefix("```text\n").removesuffix("\n```") for chunk in fenced]
     assert all(pieces) and "".join(pieces) == token
     assert all(len(chunk) <= 20 for chunk in fenced)
+    assert split_message(f"Intro\n\n```text\n{token}\n```", 20) == ["Intro", *fenced]
 
 
 @pytest.mark.parametrize(

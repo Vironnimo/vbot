@@ -50,6 +50,13 @@ def fit_references(
     seen: set[str] = set()
     in_place: set[str] = set()
     first = bisect_left(refs, -len(rest), key=lambda ref: ref.start)
+    if first < len(refs) and (indent := re.match(r"(?: {4}| {0,3}\t)[ \t]*", rest)):
+        # A continuation of an oversized list item can start its own post.
+        # Four columns there create a code block. Only drop them on a line
+        # the original parser identified as containing inline Markdown.
+        ref = refs[first]
+        if ref.in_place is None and not re.search(r"[\r\n]", rest[: len(rest) + ref.start]):
+            return budget, [], indent.end()
     for index in range(first, len(refs)):
         ref = refs[index]
         start, end = len(rest) + ref.start, len(rest) + ref.end
