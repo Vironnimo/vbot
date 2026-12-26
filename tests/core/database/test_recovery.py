@@ -431,19 +431,41 @@ def test_an_unscoped_snapshot_restore_requires_operator_recovery(data_dir: Path)
         assert read_incident(data_dir, "notes") is None
 
 
-def test_incident_publication_failure_does_not_report_recovery(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("held", ["briefly", "persistently"])
+def test_recovery_requires_incident_publication_even_when_the_file_is_held(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, held: str
 ) -> None:
     snapshot_with_notes(data_dir, "saved")
     path = notes_spec(data_dir).path
     path.write_bytes(b"damaged")
     evidence = incident_path(data_dir, "notes")
-    monkeypatch.setattr(os, "replace", _failing_replace(lambda _source, target: target == evidence))
+    attempts = 0
 
-    with pytest.raises(DatabaseCorruptError):
-        open_database(notes_spec(data_dir))
-    assert path.read_bytes() == b"damaged"
-    assert _quarantine_batches(data_dir) == []
+    class SharingViolationError(PermissionError):
+        winerror = 32
+
+    def held_incident(_source: Path, target: Path) -> bool:
+        nonlocal attempts
+        if target != evidence:
+            return False
+        attempts += 1
+        return attempts == 1 or held == "persistently"
+
+    monkeypatch.setattr(os, "replace", _failing_replace(held_incident, SharingViolationError))
+    monkeypatch.setattr("core.utils.atomic._sleep", lambda _: None)
+
+    if held == "briefly":
+        with closing(open_database(notes_spec(data_dir))) as database:
+            assert note_bodies(database) == ["saved"]
+        incident = read_incident(data_dir, "notes")
+        assert incident is not None and incident["verification"] == "ok"
+    else:
+        with pytest.raises(DatabaseCorruptError):
+            open_database(notes_spec(data_dir))
+        assert path.read_bytes() == b"damaged"
+        assert _quarantine_batches(data_dir) == []
+        assert not evidence.exists()
+    assert attempts > 1
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -863,21 +885,40 @@ def test_acknowledging_acknowledges_exactly_the_observed_incident_durably(
     assert data_store_status(data_dir)["state"] == "healthy"
 
 
-def test_an_unreadable_incident_is_unavailable(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param(
+            "briefly", marks=pytest.mark.skipif(os.name != "nt", reason="Windows read retry")
+        ),
+        "persistently",
+    ],
+)
+def test_acknowledgement_needs_a_readable_incident(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, held: str
 ) -> None:
     incident = _recovered(data_dir)
     target = incident_path(data_dir, "notes")
     real_read_text = Path.read_text
+    attempts = 0
 
     def unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal attempts
         if path == target:
-            raise PermissionError("injected inaccessible incident")
+            attempts += 1
+            if attempts == 1 or held == "persistently":
+                raise PermissionError("injected inaccessible incident")
         return real_read_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", unreadable)
-    with pytest.raises(DatabaseUnavailableError):
-        acknowledge_incident(data_dir, incident["incident_id"])
+    monkeypatch.setattr("core.utils.atomic._sleep", lambda _: None)
+    if held == "briefly":
+        assert acknowledge_incident(data_dir, incident["incident_id"])
+        assert attempts > 1
+    else:
+        with pytest.raises(DatabaseUnavailableError):
+            acknowledge_incident(data_dir, incident["incident_id"])
+    assert json.loads(target.read_bytes()) == {**incident, "acknowledged": held == "briefly"}
 
 
 def test_acknowledging_waits_for_the_operation_lock(
