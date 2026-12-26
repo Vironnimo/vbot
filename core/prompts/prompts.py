@@ -15,8 +15,6 @@ from core.memory import (
 )
 from core.prompts._catalog import (
     PromptBlockCatalog,
-    _normalize_prompt_scope,
-    _require_scope_agent_id,
     load_bundled_default_layout,
 )
 from core.prompts._context import (
@@ -27,13 +25,20 @@ from core.prompts._context import (
     render_soul,
     render_working_project,
 )
+from core.prompts._epoch_blocks import (
+    CHANNEL_CATALOG_TITLE as CHANNEL_CATALOG_TITLE,
+)
+from core.prompts._epoch_blocks import (
+    capture_epoch_blocks,
+    channel_producer,
+    contribution_ids,
+)
 from core.prompts._formatting import (
-    _channel_line,
     _format_skill_catalog,
 )
 from core.prompts._render_inputs import PromptRenderInputs
-from core.prompts._templates import GENERATED_PATTERN, capture_workspace_includes
-from core.prompts._tool_policy import PromptToolPolicy, _tool_names
+from core.prompts._templates import GENERATED_PATTERN
+from core.prompts._tool_policy import PromptToolPolicy
 from core.prompts._types import (
     AGENT_SCOPE_KEY_PREFIX,
     BLOCK_OWNER_ALWAYS,
@@ -41,7 +46,6 @@ from core.prompts._types import (
     BLOCK_OWNER_IDENTITY,
     BLOCK_OWNER_SKILL_MANAGE,
     BLOCK_OWNER_SUBAGENT_SESSION,
-    BUILTIN_SCOPE_KEY,
     CHANNEL_LIST_PRODUCER,
     CORE_AGENT_BODY_BLOCK_ID,
     CORE_CHANNELS_BLOCK_ID,
@@ -80,28 +84,20 @@ from core.prompts._types import (
 )
 from core.prompts.blocks import (
     BLOCK_KIND_DATA,
-    BlockCatalog,
     BlockDefinition,
-    BlockProducer,
     BlockRenderContext,
     BlockStore,
-    CallableOwnerActivity,
     EmptyBlockStore,
     LayoutEntry,
-    OwnerActivity,
     PromptError,
     PromptFileIssue,
     RenderedBlock,
     ToolAvailability,
     assemble_system_prompt,
-    editable_block_template,
-    render_dynamic_block,
-    resolve_block_text,
     resolve_layout,
 )
 from core.storage.prompt_reads import prompt_file_reads
 from core.tools.file_state import FileRead
-from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 
 __all__ = [
@@ -153,20 +149,10 @@ __all__ = [
 ]
 
 PROMPT_WORKER_LIMIT = 4
-_LOGGER = get_logger("prompts")
-# Names the Channels ``core:channels`` lists when a change is told entry by entry:
-# "{title} changed since your System Prompt listed them."
-CHANNEL_CATALOG_TITLE = "Your configured channels"
 _PROMPT_WORKERS = BoundedWorkerPool(
     name="prompt",
     max_workers=PROMPT_WORKER_LIMIT,
 )
-
-
-def _channel_producer(catalog: BlockCatalog) -> BlockProducer:
-    """Render the very same entries as the block snapshot and its change notes."""
-    text = "\n".join(line for _, line in catalog.entries)
-    return lambda _context: text
 
 
 class SystemPromptManager:
@@ -340,19 +326,10 @@ class SystemPromptManager:
         prompt epoch's pinned effort, ``""`` for the provider default); ``None``
         names the Agent's own (previews).
         """
-        prompt_scope = self._resolve_build_scope(agent, scope)
-        scope_key = self._catalog.scope_key(prompt_scope)
-        on_demand = self._tool_policy.on_demand_entries(
+        render = self._inputs.prepare(
+            self._catalog,
             agent,
-            effective_tool_definitions=effective_tool_definitions,
-            on_demand_tools=on_demand_tools,
-            tool_groups=tool_groups,
-            session_tool_grants=session_tool_grants,
-        )
-        effective_tool_names = _tool_names(effective_tool_definitions, on_demand)
-        context = self._render_context(
-            agent,
-            scope_key,
+            scope,
             project_context=project_context,
             working_project_context=working_project_context,
             ssh_directory=ssh_directory,
@@ -360,18 +337,16 @@ class SystemPromptManager:
             memory_files_context=memory_files_context,
             agent_project_id=agent_project_id,
             subagent_session=subagent_session,
-            effective_tool_names=effective_tool_names,
-            session_tool_grants=session_tool_grants,
-            read_observer=read_paths.append if read_paths is not None else None,
-            workspace_includes=workspace_includes,
-        )
-        producers = self._inputs._build_producers(
-            agent,
-            skill_registry,
-            skill_catalog,
             effective_tool_definitions=effective_tool_definitions,
-            on_demand=on_demand,
+            on_demand_tools=on_demand_tools,
+            tool_groups=tool_groups,
             session_tool_grants=session_tool_grants,
+            skill_registry=skill_registry,
+            skill_catalog=skill_catalog,
+            thinking_effort=thinking_effort,
+            model_direct_inputs=model_direct_inputs,
+            read_paths=read_paths,
+            workspace_includes=workspace_includes,
         )
         channels = pinned_blocks.get(CORE_CHANNELS_BLOCK_ID) if pinned_blocks else None
         # A custom template can repeat the channel list. Reuse the catalog
@@ -384,11 +359,10 @@ class SystemPromptManager:
                 for marker in GENERATED_PATTERN.findall(channels.catalog.frame)
             )
         ):
-            producers[CHANNEL_LIST_PRODUCER] = _channel_producer(channels.catalog)
-        layout = self._catalog.resolve_layout(scope_key)
+            render.producers[CHANNEL_LIST_PRODUCER] = channel_producer(channels.catalog)
+        layout = self._catalog.resolve_layout(render.context.scope)
         definitions = self._collect_block_definitions(
-            agent,
-            prompt_scope,
+            render.scope,
             agent_body=agent_body,
             layout=layout,
             pinned_blocks=pinned_blocks,
@@ -408,18 +382,11 @@ class SystemPromptManager:
         return assemble_system_prompt(
             definitions,
             layout,
-            context,
-            owner_activity=self._owner_activity(
-                effective_tool_names,
-                session_tool_grants,
-                subagent_session=subagent_session,
-                project_context=project_context,
-            ),
-            override_resolver=self._catalog.override_resolver(prompt_scope),
-            producers=producers,
-            replacements=self._inputs._runtime_replacements(
-                agent, thinking_effort, context.ssh_directory, model_direct_inputs
-            ),
+            render.context,
+            owner_activity=render.owner_activity,
+            override_resolver=render.overrides,
+            producers=render.producers,
+            replacements=render.replacements(),
             block_details=block_details,
         )
 
@@ -468,19 +435,10 @@ class SystemPromptManager:
         ``static_contributions_only`` captures the contributions older pins did
         not cover, without adding newly visible rendered blocks or Channels.
         """
-        prompt_scope = self._resolve_build_scope(agent, scope)
-        scope_key = self._catalog.scope_key(prompt_scope)
-        on_demand = self._tool_policy.on_demand_entries(
+        render = self._inputs.prepare(
+            self._catalog,
             agent,
-            effective_tool_definitions=effective_tool_definitions,
-            on_demand_tools=on_demand_tools,
-            tool_groups=tool_groups,
-            session_tool_grants=session_tool_grants,
-        )
-        effective_tool_names = _tool_names(effective_tool_definitions, on_demand)
-        context = self._render_context(
-            agent,
-            scope_key,
+            scope,
             project_context=project_context,
             working_project_context=working_project_context,
             ssh_directory=ssh_directory,
@@ -488,17 +446,17 @@ class SystemPromptManager:
             memory_files_context=memory_files_context,
             agent_project_id=agent_project_id,
             subagent_session=subagent_session,
-            effective_tool_names=effective_tool_names,
+            effective_tool_definitions=effective_tool_definitions,
+            on_demand_tools=on_demand_tools,
+            tool_groups=tool_groups,
             session_tool_grants=session_tool_grants,
-            read_observer=read_paths.append if read_paths is not None else None,
+            skill_registry=skill_registry,
+            skill_catalog=skill_catalog,
+            thinking_effort=thinking_effort,
+            model_direct_inputs=model_direct_inputs,
+            read_paths=read_paths,
         )
-        owner_activity = self._owner_activity(
-            effective_tool_names,
-            session_tool_grants,
-            subagent_session=subagent_session,
-            project_context=project_context,
-        )
-        layout = self._catalog.resolve_layout(scope_key)
+        layout = self._catalog.resolve_layout(render.context.scope)
         # Comparing contributions needs only Channels. An epoch capture also
         # examines active editable templates for workspace includes.
         core_text_ids = (
@@ -507,156 +465,26 @@ class SystemPromptManager:
             else ()
         )
         definitions = self._collect_block_definitions(
-            agent,
-            prompt_scope,
+            render.scope,
             agent_body="",
             layout=layout,
             core_text_ids=core_text_ids if workspace_includes is None else None,
             request_block_definitions=request_block_definitions,
         )
-        dynamic_ids = {
-            CORE_CHANNELS_BLOCK_ID,
-            *(definition.id for definition in self._catalog.definitions),
-            *(definition.id for definition in request_block_definitions),
-        }
+        dynamic_ids = contribution_ids(self._catalog.definitions, request_block_definitions)
         layout = _selected_layout(agent, definitions, layout)
         resolved = resolve_layout(definitions, layout)
         if block_order is not None:
             block_order.extend(block.definition.id for block in resolved)
-        rendered: dict[str, RenderedBlock] = {}
-        producers = self._inputs._build_producers(
-            agent,
-            skill_registry,
-            skill_catalog,
-            effective_tool_definitions=effective_tool_definitions,
-            on_demand=on_demand,
-            session_tool_grants=session_tool_grants,
-        )
-        overrides = self._catalog.override_resolver(prompt_scope)
-        replacements: Mapping[str, str] | None = None
-        if workspace_includes is not None:
-            for block in resolved:
-                definition = block.definition
-                if (
-                    block.enabled
-                    and definition.id not in dynamic_ids
-                    and definition.kind == "text"
-                    and definition.render is None
-                    and owner_activity.is_owner_active(definition.owner, agent)
-                ):
-                    template = editable_block_template(definition, context, overrides, producers)
-                    capture_workspace_includes(template, context, workspace_includes)
-        for block in resolved:
-            definition = block.definition
-            if (
-                definition.id not in dynamic_ids
-                or (
-                    static_contributions_only
-                    and (definition.render is not None or definition.id == CORE_CHANNELS_BLOCK_ID)
-                )
-                or not block.enabled
-                or definition.id in skip
-                or (block_ids is not None and definition.id not in block_ids)
-                or not owner_activity.is_owner_active(definition.owner, agent)
-            ):
-                continue
-            if definition.render is None:
-                if replacements is None:
-                    replacements = self._inputs._runtime_replacements(
-                        agent, thinking_effort, context.ssh_directory, model_direct_inputs
-                    )
-                catalog = None
-                if definition.id == CORE_CHANNELS_BLOCK_ID:
-                    catalog = self._channel_catalog(definition, agent, prompt_scope, scope_key)
-                    producers[CHANNEL_LIST_PRODUCER] = _channel_producer(catalog)
-                text = resolve_block_text(
-                    block,
-                    context,
-                    override_resolver=overrides,
-                    producers=producers,
-                    replacements=replacements,
-                )
-                rendered[definition.id] = RenderedBlock(text, catalog)
-                continue
-            value = render_dynamic_block(definition, context)
-            if value is not None:
-                rendered[definition.id] = value
-            elif failed_blocks is not None:
-                failed_blocks.add(definition.id)
-        return rendered
-
-    def _channel_catalog(
-        self,
-        definition: BlockDefinition,
-        agent: PromptAgent,
-        prompt_scope: PromptScope,
-        scope_key: str,
-    ) -> BlockCatalog:
-        """The Channels ``core:channels`` lists, framed by the block's own text."""
-        override = self._catalog.override_resolver(prompt_scope)(definition, scope_key)
-        return BlockCatalog(
-            title=CHANNEL_CATALOG_TITLE,
-            entries=tuple(
-                (channel.id, _channel_line(channel))
-                for channel in self._inputs._agent_enabled_channels(agent)
-            ),
-            frame=override if override is not None else definition.default_text or "",
-        )
-
-    def _render_context(
-        self,
-        agent: PromptAgent,
-        scope_key: str,
-        *,
-        project_context: ProjectPromptContext | None,
-        working_project_context: str | None,
-        ssh_directory: SshDirectory | None,
-        soul_context: str | None,
-        memory_files_context: str | None,
-        agent_project_id: str | None,
-        subagent_session: bool,
-        effective_tool_names: frozenset[str] | None,
-        session_tool_grants: Sequence[str],
-        read_observer: Callable[[FileRead], None] | None = None,
-        workspace_includes: Mapping[str, str] | None = None,
-    ) -> BlockRenderContext:
-        return BlockRenderContext(
-            agent=agent,
-            project_context=project_context,
-            working_project_context=working_project_context,
-            ssh_directory=ssh_directory
-            or (project_context.ssh_directory if project_context else None),
-            soul_context=soul_context,
-            memory_files_context=memory_files_context,
-            agent_project_id=agent_project_id,
-            subagent_session=subagent_session,
-            scope=scope_key,
-            read_observer=read_observer,
+        return capture_epoch_blocks(
+            render,
+            resolved,
+            dynamic_ids,
+            block_ids=block_ids,
+            skip=skip,
+            static_contributions_only=static_contributions_only,
             workspace_includes=workspace_includes,
-            tool_available=self._tool_policy.tool_availability(
-                agent,
-                effective_tool_names=effective_tool_names,
-                session_tool_grants=session_tool_grants,
-            ),
-        )
-
-    def _owner_activity(
-        self,
-        effective_tool_names: frozenset[str] | None,
-        session_tool_grants: Sequence[str],
-        *,
-        subagent_session: bool = False,
-        project_context: ProjectPromptContext | None = None,
-    ) -> OwnerActivity:
-        return CallableOwnerActivity(
-            lambda owner, owner_agent: self._inputs._is_owner_active(
-                owner,
-                owner_agent,
-                effective_tool_names=effective_tool_names,
-                session_tool_grants=session_tool_grants,
-                subagent_session=subagent_session,
-                project_context=project_context,
-            )
+            failed_blocks=failed_blocks,
         )
 
     async def build_system_prompt_async(
@@ -675,7 +503,6 @@ class SystemPromptManager:
 
     def _collect_block_definitions(
         self,
-        agent: PromptAgent,
         prompt_scope: PromptScope,
         *,
         agent_body: str,
@@ -710,12 +537,8 @@ class SystemPromptManager:
         ]
         if pinned_blocks is None:
             return definitions
-        dynamic_ids = {
-            CORE_CHANNELS_BLOCK_ID,
-            *(definition.id for definition in contributed),
-            *(definition.id for definition in request_block_definitions),
-            *pinned_blocks,
-        }
+        dynamic_ids = contribution_ids(contributed, request_block_definitions)
+        dynamic_ids.update(pinned_blocks)
         by_id = {definition.id: definition for definition in definitions}
         return [
             *(definition for definition in definitions if definition.id not in dynamic_ids),
@@ -972,23 +795,6 @@ class SystemPromptManager:
             on_read,
             project_context,
         )
-
-    def _resolve_build_scope(self, agent: PromptAgent, scope: Any = None) -> PromptScope:
-        if scope is None and agent.custom_system_prompt_enabled:
-            return PromptScope("agent", agent.id)
-
-        prompt_scope = _normalize_prompt_scope(scope)
-        if prompt_scope.type == "default":
-            if getattr(agent, "bundled_prompt", False):
-                return PromptScope(BUILTIN_SCOPE_KEY)
-            return prompt_scope
-
-        agent_id = _require_scope_agent_id(prompt_scope)
-        if agent_id != agent.id:
-            raise PromptError("Agent prompt scope must match the preview Agent")
-        if not agent.custom_system_prompt_enabled:
-            raise PromptError(f"Agent prompt scope is not enabled: {agent_id}")
-        return prompt_scope
 
     def list_scopes(self) -> list[JsonObject]:
         """Return prompt scopes available to the System Prompt editor."""

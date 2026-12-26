@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,11 @@ from core.computers.ssh import SshDirectory
 from core.memory import (
     DEFAULT_MEMORY_PROMPT_MODE,
     MEMORY_FILES_PRODUCER_NAME,
+)
+from core.prompts._catalog import (
+    PromptBlockCatalog,
+    _normalize_prompt_scope,
+    _require_scope_agent_id,
 )
 from core.prompts._context import (
     project_memory_visible,
@@ -23,11 +29,12 @@ from core.prompts._formatting import (
     _format_skill_catalog,
     _format_tool_list,
 )
-from core.prompts._tool_policy import OnDemandEntries, PromptToolPolicy
+from core.prompts._tool_policy import OnDemandEntries, PromptToolPolicy, _tool_names
 from core.prompts._types import (
     BLOCK_OWNER_IDENTITY,
     BLOCK_OWNER_SKILL_MANAGE,
     BLOCK_OWNER_SUBAGENT_SESSION,
+    BUILTIN_SCOPE_KEY,
     CHANNEL_LIST_PRODUCER,
     ChannelPromptMetadata,
     ChannelPromptRegistry,
@@ -35,20 +42,39 @@ from core.prompts._types import (
     PinnedSkillCatalog,
     ProjectPromptContext,
     PromptAgent,
+    PromptScope,
     SkillPromptRegistry,
 )
 from core.prompts.blocks import (
     BlockProducer,
     BlockRenderContext,
+    CallableOwnerActivity,
+    OverrideResolver,
+    OwnerActivity,
+    PromptError,
 )
 from core.tools.availability import (
     memory_tool_enabled,
 )
+from core.tools.file_state import FileRead
 from core.tools.on_demand import (
     ON_DEMAND_TOOL_LIST_PRODUCER,
 )
 from core.utils.host_platform import operating_system
 from core.utils.paths import model_path
+
+
+@dataclass(frozen=True)
+class PromptRender:
+    """One render's resolved scope, owner gates and request-local template inputs."""
+
+    scope: PromptScope
+    context: BlockRenderContext
+    owner_activity: OwnerActivity
+    producers: dict[str, BlockProducer]
+    overrides: OverrideResolver
+    replacements: Callable[[], Mapping[str, str]]
+    channels: Callable[[], list[ChannelPromptMetadata]]
 
 
 class PromptRenderInputs:
@@ -80,6 +106,96 @@ class PromptRenderInputs:
         self._operating_system = operating_system
         self._timezone_name = timezone_name
         self._loaded_extensions = frozenset(loaded_extensions)
+
+    def prepare(
+        self,
+        catalog: PromptBlockCatalog,
+        agent: PromptAgent,
+        scope: Any,
+        *,
+        project_context: ProjectPromptContext | None,
+        working_project_context: str | None,
+        ssh_directory: SshDirectory | None,
+        soul_context: str | None,
+        memory_files_context: str | None,
+        agent_project_id: str | None,
+        subagent_session: bool,
+        effective_tool_definitions: Sequence[Mapping[str, Any]] | None,
+        on_demand_tools: Sequence[tuple[str, str]] | None,
+        tool_groups: Collection[str],
+        session_tool_grants: Sequence[str],
+        skill_registry: SkillPromptRegistry | None,
+        skill_catalog: PinnedSkillCatalog | None,
+        thinking_effort: str | None,
+        model_direct_inputs: str,
+        read_paths: list[FileRead] | None,
+        workspace_includes: Mapping[str, str] | None = None,
+    ) -> PromptRender:
+        """Resolve one consistent set of inputs for assembly or an epoch snapshot.
+
+        Leave Runtime substitutions and Channel reads lazy. A change check can
+        select only a few contributed blocks and need neither.
+        """
+        prompt_scope = _resolve_build_scope(agent, scope)
+        scope_key = catalog.scope_key(prompt_scope)
+        on_demand = self._tool_policy.on_demand_entries(
+            agent,
+            effective_tool_definitions=effective_tool_definitions,
+            on_demand_tools=on_demand_tools,
+            tool_groups=tool_groups,
+            session_tool_grants=session_tool_grants,
+        )
+        effective_tool_names = _tool_names(effective_tool_definitions, on_demand)
+        context = BlockRenderContext(
+            agent=agent,
+            project_context=project_context,
+            working_project_context=working_project_context,
+            ssh_directory=ssh_directory
+            or (project_context.ssh_directory if project_context else None),
+            soul_context=soul_context,
+            memory_files_context=memory_files_context,
+            agent_project_id=agent_project_id,
+            subagent_session=subagent_session,
+            scope=scope_key,
+            read_observer=read_paths.append if read_paths is not None else None,
+            workspace_includes=workspace_includes,
+            tool_available=self._tool_policy.tool_availability(
+                agent,
+                effective_tool_names=effective_tool_names,
+                session_tool_grants=session_tool_grants,
+            ),
+        )
+
+        owner_activity = CallableOwnerActivity(
+            lambda owner, owner_agent: self._is_owner_active(
+                owner,
+                owner_agent,
+                effective_tool_names=effective_tool_names,
+                session_tool_grants=session_tool_grants,
+                subagent_session=subagent_session,
+                project_context=project_context,
+            )
+        )
+
+        producers = self._build_producers(
+            agent,
+            skill_registry,
+            skill_catalog,
+            effective_tool_definitions=effective_tool_definitions,
+            on_demand=on_demand,
+            session_tool_grants=session_tool_grants,
+        )
+        return PromptRender(
+            scope=prompt_scope,
+            context=context,
+            owner_activity=owner_activity,
+            producers=producers,
+            overrides=catalog.override_resolver(prompt_scope),
+            replacements=lambda: self._runtime_replacements(
+                agent, thinking_effort, context.ssh_directory, model_direct_inputs
+            ),
+            channels=lambda: self._agent_enabled_channels(agent),
+        )
 
     @cached_property
     def _server_environment(self) -> dict[str, str]:
@@ -295,3 +411,21 @@ class PromptRenderInputs:
             for channel in channel_registry.list_channels()
             if channel.enabled and channel.references_agent(agent.id)
         ]
+
+
+def _resolve_build_scope(agent: PromptAgent, scope: Any = None) -> PromptScope:
+    if scope is None and agent.custom_system_prompt_enabled:
+        return PromptScope("agent", agent.id)
+
+    prompt_scope = _normalize_prompt_scope(scope)
+    if prompt_scope.type == "default":
+        if getattr(agent, "bundled_prompt", False):
+            return PromptScope(BUILTIN_SCOPE_KEY)
+        return prompt_scope
+
+    agent_id = _require_scope_agent_id(prompt_scope)
+    if agent_id != agent.id:
+        raise PromptError("Agent prompt scope must match the preview Agent")
+    if not agent.custom_system_prompt_enabled:
+        raise PromptError(f"Agent prompt scope is not enabled: {agent_id}")
+    return prompt_scope
