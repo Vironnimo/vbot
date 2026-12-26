@@ -721,11 +721,53 @@ async def test_reconnect_restarts_an_enabled_connection_and_refuses_a_disabled_o
         # The old catalog stays callable. Dispatch waits for the new handshake.
         assert registry.get(remote) is not None
         assert remote in await _ready_tool_names(registry)
+
+        # Log a live disconnect once, even though closing resets the old state.
+        service.runners["example"].state = "connected"
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="test.mcp"):
+            for _ in range(2):
+                await service.management.manage("disconnect", {"id": "example"})
+        assert len([record for record in caplog.records if record.name == "test.mcp"]) == 1
+        assert service.runners["example"].state == "disconnected"
+        assert remote in await _ready_tool_names(registry)
+
         await service.management.manage("save", {"connection": {**_CONNECTION, "enabled": False}})
         with pytest.raises(ValueError, match="disabled"):
             await service.management.manage("reconnect", {"id": "example"})
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_management_jobs_retain_the_newest_completion_even_after_a_burst(
+    context_service, monkeypatch
+):
+    service, *_ = context_service
+    jobs = service.jobs
+    monkeypatch.setattr("resources.extensions.mcp._management.MAX_FINISHED_JOBS", 1)
+    release = asyncio.Event()
+
+    async def finish(*, slow=False):
+        if slow:
+            await release.wait()
+        return {}
+
+    first = jobs.start(finish(slow=True))["job_id"]
+    second = jobs.start(finish())["job_id"]
+    third = jobs.start(finish())["job_id"]
+    # An admitted waiter still receives its result when several jobs finish together.
+    assert (await jobs.wait(second))["state"] == "completed"
+    assert (await jobs.wait(third))["state"] == "completed"
+    with pytest.raises(ValueError):
+        jobs.status(second)
+    assert jobs.status(first)["state"] == "running"
+
+    release.set()
+    await jobs.wait(first)
+    with pytest.raises(ValueError):
+        jobs.status(third)
+    assert jobs.status(first)["state"] == "completed"
 
 
 @pytest.mark.asyncio
