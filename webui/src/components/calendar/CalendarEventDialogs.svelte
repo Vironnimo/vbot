@@ -2,6 +2,7 @@
   // The Calendar's event dialogs: the create and edit form, the card with one
   // occurrence's details beside the entry that opened it, and the delete
   // question, which stacks over that card.
+  import { onMount } from 'svelte';
   import { t } from '$lib/i18n.js';
   import {
     monthlyChoice,
@@ -42,6 +43,16 @@
     onOpenSession,
     occurrenceJobs,
   } = $props();
+
+  // The draft keeps its target even while the reminder controls are hidden.
+  onMount(() =>
+    subscribeAgentRenames?.((oldId, newId) => {
+      const values = editor.formValues;
+      if (editor.formMode === 'create' && values.target === oldId) {
+        values.target = newId;
+      }
+    }),
+  );
 
   const WEEKDAY_CODES = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
   // The unit after "Every n", by the repetition's frequency.
@@ -435,6 +446,7 @@
             {#if values.kind === 'reminder' || values.notify}
               <CalendarReminderDelivery
                 {values}
+                {agentsRefreshToken}
                 disabled={editor.submitting}
                 onTarget={(next) => (values.target = next)}
                 onOffset={(next) => (values.minutes_before = next)}

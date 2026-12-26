@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { listAgents, listProjects } from '$lib/api.js';
   import {
     buildAgentTargetOptions,
@@ -11,31 +11,29 @@
   import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
 
-  let { values, disabled, onTarget, onOffset } = $props();
+  let { values, agentsRefreshToken, disabled, onTarget, onOffset } = $props();
   let options = $state([]);
   let loadError = $state('');
+  let targetOptions = $derived(
+    values.target && !options.some((option) => option.value === values.target)
+      ? [{ value: values.target, label: values.target }, ...options]
+      : options,
+  );
 
-  onMount(() => {
-    const catalog = createAgentTargetCatalogLoader({
-      listAgents,
-      listProjects,
-    });
+  const catalog = createAgentTargetCatalogLoader({ listAgents, listProjects });
+  onDestroy(() => catalog.dispose());
+
+  $effect(() => {
+    void agentsRefreshToken;
     catalog.load().then((result) => {
       if (!result) return;
       options = buildAgentTargetOptions(result.agents, result.projectTeams);
-      if (
-        !disabled &&
-        !options.some((option) => option.value === values.target)
-      )
-        onTarget(options[0]?.value ?? '');
-      if (
-        result.agentError ||
-        result.projectError ||
-        result.failedProjects.length
-      )
-        loadError = t('calendar.jobs.targetsPartial');
+      if (!disabled && !values.target) onTarget(options[0]?.value ?? '');
+      loadError =
+        result.agentError || result.projectError || result.failedProjects.length
+          ? t('calendar.jobs.targetsPartial')
+          : '';
     });
-    return () => catalog.dispose();
   });
 </script>
 
@@ -48,7 +46,7 @@
       id="calendar-reminder-target"
       {disabled}
       value={values.target}
-      {options}
+      options={targetOptions}
       placeholder={t('calendar.jobs.chooseAgent')}
       ariaLabel={t('calendar.form.reminderAgent')}
       onValueChange={(next) => !disabled && onTarget(next)}

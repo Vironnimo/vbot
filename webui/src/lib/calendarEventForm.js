@@ -91,15 +91,20 @@ export function eventFormValues(event, systemTimeZone = 'UTC') {
     ...defaultTimes(allDay),
     ...times,
     ...(!allDay ? { timezone: zone } : {}),
-    ...exactSpan(event, times, zone),
+    ...sourceSpan(event, times, zone),
     ...parseRrule(event.rrule, times.start_date),
   };
 }
 
 // One occurrence's values: its own title, place, notes and times.
-export function occurrenceFormValues(occurrence, systemTimeZone = 'UTC') {
+export function occurrenceFormValues(
+  occurrence,
+  systemTimeZone = 'UTC',
+  series = null,
+) {
   const allDay = Boolean(occurrence.all_day);
   const zone = occurrence.timezone || systemTimeZone;
+  const override = series?.overrides?.[occurrence.original_start];
   const times = allDay
     ? allDayTimes(occurrence.start, occurrence.end)
     : {
@@ -115,7 +120,7 @@ export function occurrenceFormValues(occurrence, systemTimeZone = 'UTC') {
     ...defaultTimes(allDay),
     ...times,
     ...(!allDay ? { timezone: zone } : {}),
-    ...exactSpan(occurrence, times, zone),
+    ...sourceSpan(occurrence, times, zone, override?.start ? override : series),
     ...recurrenceDefaults(),
   };
 }
@@ -124,23 +129,35 @@ function clockKey(values) {
   return `${values.start_date}T${values.start_time}/${values.end_date}T${values.end_time}`;
 }
 
-function exactSpan(source, times, zone) {
+function sourceSpan(source, times, zone, stored = source) {
+  if (source.all_day) return {};
   const first = Date.parse(source.start_utc);
   const last = Date.parse(source.end_utc);
-  if (
-    !Number.isFinite(first) ||
-    (source.kind === 'reminder' ? last !== first : !(last > first))
-  )
-    return {};
+  const exact =
+    Number.isFinite(first) &&
+    (source.kind === 'reminder' ? last === first : last > first);
+  const duration =
+    naiveWallMilliseconds(stored?.end) - naiveWallMilliseconds(stored?.start);
   return {
     _source_times: {
-      start: source.start_utc,
-      end: source.end_utc,
+      ...(exact ? { start: source.start_utc, end: source.end_utc } : {}),
       timezone: zone,
+      duration: duration > 0 ? duration : null,
       start_clock: `${times.start_date}T${times.start_time}`,
       end_clock: `${times.end_date}T${times.end_time}`,
     },
   };
+}
+
+// A spring gap can push the displayed end forward. Moving an otherwise
+// untouched appointment keeps its stored length, including a moved occurrence.
+function storedDuration(values) {
+  const original = values._source_times;
+  return !values.all_day &&
+    original?.duration &&
+    clockKey(values) === `${original.start_clock}/${original.end_clock}`
+    ? original.duration
+    : null;
 }
 
 function defaultTimes(allDay) {
@@ -258,9 +275,22 @@ export function eventFormPayload(
           : start + zoneOffset(start, zone) - startWall;
         const exactEnd = shift === 0 ? unchangedEndpoint(values, 'end') : null;
         const endWall = naiveWallMilliseconds(payload.end);
-        payload.end =
-          exactEnd ??
-          new Date(zoneInstant(endWall + shift, zone, start)).toISOString();
+        const end = exactEnd
+          ? Date.parse(exactEnd)
+          : zoneInstant(endWall + shift, zone, start);
+        // UTC alone loses a nominal end in a gap. For a move of the same
+        // length, Calendar can derive that end from the stored duration.
+        if (
+          baseline &&
+          !exactStart &&
+          !exactEnd &&
+          storedDuration(baseline) === endWall - startWall &&
+          end + zoneOffset(end, zone) !== endWall + shift
+        ) {
+          delete payload.end;
+        } else {
+          payload.end = exactEnd ?? new Date(end).toISOString();
+        }
       }
       if (repeats) payload.timezone = values.timezone;
     }
@@ -276,8 +306,8 @@ export function eventFormPayload(
   if (baseline) {
     const previous = eventFormPayload(baseline, { repeats });
     // A title-only edit must keep the nominal series times, rule and seconds
-    // the form may display differently. A deliberate time edit writes both
-    // ends: a resolved DST-gap start now anchors the entered duration.
+    // the form may display differently. A deliberate time edit normally writes
+    // both ends so a resolved DST-gap start anchors the entered duration.
     if (payload.start === previous.start && payload.end === previous.end) {
       delete payload.start;
       delete payload.end;
@@ -302,13 +332,22 @@ export function moveEventStart(values, patch) {
     Object.assign(values, patch);
     return;
   }
-  const before = spanMilliseconds(values);
+  const before = storedDuration(values) ?? spanMilliseconds(values);
   Object.assign(values, patch);
   if (before === null) {
     return;
   }
   if (values.all_day) {
     values.end_date = addDaysToKey(values.start_date, before / 86400000);
+    return;
+  }
+  // Undoing a move restores the exact displayed end, including gaps and folds.
+  const original = values._source_times;
+  if (
+    original?.duration === before &&
+    original.start_clock === `${values.start_date}T${values.start_time}`
+  ) {
+    [values.end_date, values.end_time] = original.end_clock.split('T');
     return;
   }
   const start = clockMilliseconds(values.start_date, values.start_time);

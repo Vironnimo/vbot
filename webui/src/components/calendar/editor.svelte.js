@@ -132,18 +132,12 @@ export function createCalendarEventEditor(context) {
       return;
     }
     const zone = context.viewState.systemTimeZone;
-    if (scope === 'occurrence') {
-      formValues = occurrenceFormValues(formOccurrence, zone);
-    } else {
-      const event = eventById(
-        context.viewState.events,
-        formOccurrence.event_id,
-      );
-      if (!event) {
-        return;
-      }
-      formValues = eventFormValues(event, zone);
-    }
+    const event = eventById(context.viewState.events, formOccurrence.event_id);
+    if (!event) return;
+    formValues =
+      scope === 'occurrence'
+        ? occurrenceFormValues(formOccurrence, zone, event)
+        : eventFormValues(event, zone);
     replaceForm();
     formBaseline = $state.snapshot(formValues);
     editScope = scope;
@@ -215,8 +209,11 @@ export function createCalendarEventEditor(context) {
     const generation = formGeneration;
     const isCurrent = () => generation === formGeneration;
     const submitted = $state.snapshot(formValues);
+    // Delivery is locked during submission. An Agent rename moves the target
+    // for a possible retry but is not a new edit after a successful save.
     const unchanged = () =>
-      JSON.stringify(formValues) === JSON.stringify(submitted);
+      JSON.stringify({ ...formValues, target: submitted.target }) ===
+      JSON.stringify(submitted);
     try {
       const payload = eventFormPayload(submitted, {
         repeats,
