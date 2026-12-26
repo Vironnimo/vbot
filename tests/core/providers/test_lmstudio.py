@@ -14,7 +14,7 @@ from PIL import Image
 from core.attachments.images import ImageConverter
 from core.chat.block_resolver import ContentBlockResolver
 from core.models.models import REASONING_CONTROL_ON_OFF
-from core.providers.errors import CatalogEntrySkipped
+from core.providers.errors import CatalogEntrySkipped, ProviderError
 from core.providers.lmstudio import LMStudioAdapter
 from core.providers.providers import (
     REQUEST_ESTIMATE_MIN_MARGIN_TOKENS,
@@ -100,9 +100,10 @@ def test_native_embedding_entry_becomes_a_local_embedding_model() -> None:
     assert model.metadata["lmstudio"] == {"local": True}
 
 
-def test_entry_of_another_type_is_skipped() -> None:
+@pytest.mark.parametrize("kind", ["tts", {}])
+def test_entry_of_another_type_is_skipped(kind: object) -> None:
     with pytest.raises(CatalogEntrySkipped):
-        LMStudioAdapter.normalize_catalog_entry({"type": "tts", "key": "kokoro"})
+        LMStudioAdapter.normalize_catalog_entry({"type": kind, "key": "kokoro"})
 
 
 @pytest.mark.parametrize(
@@ -113,6 +114,12 @@ def test_entry_of_another_type_is_skipped() -> None:
             {"model": MODEL_ID, "context_length": 32768},
             16384,
             id="unloaded-is-loaded-and-read-back",
+        ),
+        pytest.param(
+            [[], []],
+            {"model": MODEL_ID, "context_length": 32768},
+            None,
+            id="no-inference-if-load-left-the-model-unloaded",
         ),
         pytest.param(
             [
@@ -132,7 +139,7 @@ def test_entry_of_another_type_is_skipped() -> None:
 async def test_chat_runs_against_the_window_of_the_loaded_instance(
     listings: list[list[dict[str, object]]],
     load_payload: dict[str, object] | None,
-    served_window: int,
+    served_window: int | None,
 ) -> None:
     reported: list[tuple[str, int | None]] = []
     adapter = LMStudioAdapter(
@@ -156,6 +163,12 @@ async def test_chat_runs_against_the_window_of_the_loaded_instance(
 
     try:
         assert adapter.reported_context_window(MODEL_ID) is None
+        if served_window is None:
+            with pytest.raises(ProviderError):
+                await adapter.send([{"role": "user", "content": "Hello"}], model_id=MODEL_ID)
+            assert json.loads(load_route.calls.last.request.content) == load_payload
+            assert chat_route.call_count == 0
+            return
         response = await adapter.send(
             [{"role": "user", "content": "Hello"}], model_id=MODEL_ID, max_tokens=60000
         )
@@ -205,15 +218,21 @@ async def test_admission_forgets_a_missing_instance_only_after_a_valid_listing(m
         loaded_context_reporter=lambda model_id, window: reported.append((model_id, window)),
     )
     loaded = {**NATIVE_MODEL, "loaded_instances": [{"config": {"context_length": 4096}}]}
+    partial = [{"key": MODEL_ID}]
+    listings = ([loaded], None, [{}], [{"key": MODEL_ID, "loaded_instances": [None]}], partial)
     listing = respx.get("http://localhost:1234/api/v1/models").mock(
         side_effect=[
-            httpx.Response(200, json={"models": entries}) for entries in ([loaded], None, [{}])
+            httpx.Response(200, json={"models": entries}) for entries in (*listings, partial)
         ]
     )
     try:
-        for _ in range(3):
+        for _ in listings:
             await adapter.refresh_admission_context(MODEL_ID)
             assert adapter.admission_context_window(MODEL_ID) == 4096
+        # An incomplete listing must not trigger a duplicate native load.
+        with pytest.raises(ProviderError):
+            await adapter.send([{"role": "user", "content": "Hello"}], model_id=MODEL_ID)
+        assert all(call.request.method == "GET" for call in respx.calls)
         listing.mock(side_effect=failure("offline"))
         await adapter.refresh_admission_context(MODEL_ID)
         assert adapter.admission_context_window(MODEL_ID) == 4096

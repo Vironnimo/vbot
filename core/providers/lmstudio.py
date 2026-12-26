@@ -107,7 +107,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
 
         del defaults
         model_type = raw.get("type")
-        if model_type not in {_LLM_TYPE, _EMBEDDING_TYPE}:
+        if model_type not in (_LLM_TYPE, _EMBEDDING_TYPE):
             raise CatalogEntrySkipped("LM Studio entry is neither a chat nor an embedding model")
 
         model_id = raw.get("key")
@@ -219,12 +219,12 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
             return
         async with self._model_load_lock:
             try:
-                model = await self._native_model(bare)
+                instances = await self._loaded_instances(bare)
             except ProviderError, NetworkError:
                 # Keep the last confirmed value. The normal request handles an
                 # unavailable server through the Model-step error/fallback path.
                 return
-            self._record_loaded_context_window(bare, _loaded_context_length(model))
+            self._record_loaded_context_window(bare, _loaded_context_length(instances))
 
     @override
     def admission_context_window(self, model_id: str) -> int | None:
@@ -261,9 +261,8 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
             return request_floor(self, model_id, messages, options, payload)
 
         async with self._model_load_lock:
-            model = await self._native_model(bare_model_id)
-            loaded_instances = model.get("loaded_instances")
-            if not (isinstance(loaded_instances, list) and loaded_instances):
+            instances = await self._loaded_instances(bare_model_id)
+            if not instances:
                 # Forget the window of an instance that is gone before resolving
                 # the one to load with, so the local setting decides again.
                 self._record_loaded_context_window(bare_model_id, None)
@@ -301,8 +300,13 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                         if candidate >= current:
                             raise
                         payload["context_length"] = candidate
-                model = await self._native_model(bare_model_id)
-                served = _loaded_context_length(model)
+                instances = await self._loaded_instances(bare_model_id)
+                if not instances:
+                    raise ProviderError(
+                        f"LM Studio reported no loaded instance of '{bare_model_id}' after loading",
+                        retryable=False,
+                    )
+                served = _loaded_context_length(instances)
                 if floor is not None and (served is None or served < floor):
                     self._record_loaded_context_window(bare_model_id, served)
                     raise ProviderError(
@@ -314,7 +318,9 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                     self.wire.remember_route(
                         bare_model_id, "load_window", served, setting=configured
                     )
-            self._record_loaded_context_window(bare_model_id, _loaded_context_length(model))
+            else:
+                served = _loaded_context_length(instances)
+            self._record_loaded_context_window(bare_model_id, served)
 
     def _record_loaded_context_window(self, model_id: str, window: int | None) -> None:
         if window is None:
@@ -324,8 +330,10 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
         if self._loaded_context_reporter is not None:
             self._loaded_context_reporter(model_id, window)
 
-    async def _native_model(self, model_id: str) -> Mapping[str, Any]:
-        async def _request() -> Mapping[str, Any]:
+    async def _loaded_instances(self, model_id: str) -> list[Mapping[str, Any]]:
+        """Only a valid empty list confirms that a cold load is needed."""
+
+        async def _request() -> list[Mapping[str, Any]]:
             try:
                 response = await self._client.get(
                     f"{self._native_base_url}{NATIVE_MODELS_ENDPOINT}"
@@ -339,7 +347,15 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                 raise ProviderError("LM Studio models response has no models list", retryable=False)
             for model in models:
                 if isinstance(model, Mapping) and model.get("key") == model_id:
-                    return model
+                    instances = model.get("loaded_instances")
+                    if not isinstance(instances, list) or not all(
+                        isinstance(instance, Mapping) for instance in instances
+                    ):
+                        raise ProviderError(
+                            "LM Studio returned an invalid loaded_instances list",
+                            retryable=False,
+                        )
+                    return instances
             # A complete listing can confirm removal. An unidentifiable
             # record might be the requested Model, so keep the last reading.
             if all(
@@ -386,21 +402,17 @@ def _positive_int(value: Any) -> int | None:
     return value
 
 
-def _loaded_context_length(model: Mapping[str, Any]) -> int | None:
+def _loaded_context_length(instances: list[Mapping[str, Any]]) -> int | None:
     """The ``context_length`` LM Studio reports for the Model's loaded instances.
 
     Each entry of ``loaded_instances`` carries the window it was loaded with in
     ``config.context_length``. With several instances any of them may serve a
     request, so the smallest reported window holds; ``None`` when none reports one.
     """
-    instances = model.get("loaded_instances")
-    if not isinstance(instances, list):
-        return None
     windows = [
         window
         for instance in instances
-        if isinstance(instance, Mapping)
-        and isinstance(config := instance.get("config"), Mapping)
+        if isinstance(config := instance.get("config"), Mapping)
         and (window := _positive_int(config.get("context_length"))) is not None
     ]
     return min(windows) if windows else None
