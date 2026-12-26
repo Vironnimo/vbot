@@ -362,17 +362,24 @@ export function createPromptEditor(context) {
   // and send it to `prompt.set_layout`, which persists immediately (T6).
   async function persistLayout() {
     const target = context.editTarget;
+    const layout = blocks.map(({ id, enabled, source }) => ({
+      id,
+      enabled,
+      source,
+    }));
     try {
-      await setPromptLayout(
-        context.scopedParams({
-          layout: blocks.map((block) => ({
-            id: block.id,
-            enabled: block.enabled,
-            source: block.source,
-          })),
-        }),
-      );
-      if (context.editTarget === target) context.schedulePreviewRefresh();
+      const result = await setPromptLayout(context.scopedParams({ layout }));
+      if (context.editTarget !== target) return;
+      // The server prunes vanished blocks and appends omitted custom blocks.
+      // Only a fresh list has their editable text and inheritance metadata.
+      if (
+        result.layout.length !== layout.length ||
+        result.layout.some(({ id }, index) => id !== layout[index].id)
+      ) {
+        await context.reloadBlocks();
+      } else {
+        context.schedulePreviewRefresh();
+      }
     } catch {
       if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.error.layoutFailed'), 'error');
