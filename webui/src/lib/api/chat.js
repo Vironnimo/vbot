@@ -1,4 +1,5 @@
 import {
+  permanentFlag,
   rpc,
   requirePlainObject,
   RPC_ERROR_INVALID_CLIENT_REQUEST,
@@ -511,7 +512,7 @@ export function deleteSession(
     {
       agent_id: agentId,
       session_id: sessionId,
-      ...(permanent === true ? { permanent: true } : {}),
+      ...permanentFlag(permanent),
     },
     options,
   );
