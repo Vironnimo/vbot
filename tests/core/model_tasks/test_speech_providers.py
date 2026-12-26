@@ -781,6 +781,37 @@ async def test_streamed_tts_plays_before_provider_completion_and_closes_without_
             ],
             id="diarized-word-times",
         ),
+        pytest.param(
+            {"word_timestamps": True},
+            {"wordTimestamp": True},
+            [{"audioTranscription": {"text": "", "words": []}}],
+            "",
+            [],
+            id="silence",
+        ),
+        pytest.param(
+            {"word_timestamps": True},
+            {"wordTimestamp": True},
+            [
+                {
+                    "text": "Hi.",
+                    "audioTranscription": {
+                        "text": None,
+                        "words": [{"word": "Hi", "startOffset": "0s", "endOffset": "1s"}],
+                    },
+                },
+            ],
+            "Hi.",
+            [
+                {
+                    "text": "Hi.",
+                    "start": 0,
+                    "end": 1,
+                    "words": [{"word": "Hi", "start": 0, "end": 1}],
+                }
+            ],
+            id="part-text-with-word-times",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -820,6 +851,43 @@ async def test_google_transcription_sends_inline_audio_and_reads_transcription_p
     usage = {"input_tokens": 130, "output_tokens": 12, "cache_read_tokens": 0}
     assert result.usage == usage
     assert observer.finish.await_args.kwargs["usage"] == usage
+
+
+@pytest.mark.parametrize(
+    "prefix,fields",
+    [
+        ([], {}),
+        ([{"audioTranscription": {"text": "First."}}], {"text": None}),
+        ([], {"text": 1}),
+    ],
+)
+@pytest.mark.asyncio
+@respx.mock
+async def test_google_transcription_rejects_words_without_utterance_text(
+    prefix: list[dict[str, Any]], fields: dict[str, Any]
+) -> None:
+    words = [{"word": "private", "startOffset": "0s", "endOffset": "1s"}]
+    parts = [*prefix, {"audioTranscription": {**fields, "words": words}}]
+    route = respx.post(f"{GOOGLE_BASE}/models/gemini-3.5-transcribe:generateContent").respond(
+        200,
+        json={
+            "candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 130, "candidatesTokenCount": 12},
+        },
+    )
+    observer = AsyncMock()
+    observer.start.return_value = "test-call"
+    with pytest.raises(ProviderOutcomeUnknownError) as exc_info:
+        await _client("google", "gemini-3.5-transcribe", usage_observer=observer).transcribe(
+            b"recording",
+            filename="clip.webm",
+            media_type="audio/webm",
+            options={"word_timestamps": True},
+        )
+    assert route.call_count == 1
+    assert "private" not in str(exc_info.value)
+    assert observer.finish.await_args.kwargs["usage"]["input_tokens"] == 130
+    assert observer.finish.await_args.kwargs["status"] == "failed"
 
 
 @pytest.mark.parametrize(

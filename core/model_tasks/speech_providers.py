@@ -961,24 +961,32 @@ def _google_transcription_result(payload: Any) -> SpeechTranscriptionResult:
     for part in _google_parts(candidate):
         transcription = part.get("audioTranscription")
         details = transcription if isinstance(transcription, Mapping) else {}
-        text = details.get("text", part.get("text"))
+        text = details.get("text")
         if not isinstance(text, str) or not text.strip():
-            continue
-        texts.append(text.strip())
+            text = part.get("text")
+        text = text.strip() if isinstance(text, str) else ""
         words: list[JsonObject] = []
         raw_words = details.get("words")
         for word in raw_words if isinstance(raw_words, list) else ():
             if not isinstance(word, Mapping):
                 continue
             label = word.get("word")
+            if not text and isinstance(label, str) and label.strip():
+                raise ProviderError(
+                    "The provider recognized words but omitted the text of a speech segment",
+                    retryable=False,
+                )
             start = _google_offset(word.get("startOffset"))
             end = _google_offset(word.get("endOffset"))
             if isinstance(label, str) and start is not None and end is not None and start <= end:
                 words.append({"word": label, "start": start, "end": end})
+        if not text:
+            continue
+        texts.append(text)
         speaker = details.get("speakerLabel")
         if not words and not isinstance(speaker, str):
             continue
-        segment: JsonObject = {"text": text.strip()}
+        segment: JsonObject = {"text": text}
         if words:
             segment.update(start=words[0]["start"], end=words[-1]["end"], words=words)
         if isinstance(speaker, str):
