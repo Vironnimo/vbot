@@ -6,7 +6,7 @@ import base64
 import hashlib
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,10 +25,12 @@ from core.providers.providers import (
     resolve_minimax_oauth_expiry,
 )
 from core.providers.token_getter import (
-    COPILOT_EDITOR_VERSION,
-    COPILOT_INTEGRATION_ID,
     OAUTH_SCOPE_EXTRA_KEY,
-    copilot_token_extra,
+    TOKEN_EXCHANGE_FALLBACK_MINUTES,
+    _decode_copilot_token,
+    _parse_token_expiry,
+    _request_copilot_token,
+    _token_response_object,
     oauth_failure_details,
     oauth_scope_value,
     validate_nous_oauth_scope,
@@ -43,7 +45,7 @@ _LOGGER = get_logger("providers.auth_flow")
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 DEFAULT_DEVICE_FLOW_INTERVAL_SECONDS = 5
 DEFAULT_OPENAI_DEVICE_FLOW_EXPIRES_IN_SECONDS = 600
-DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES = 25
+DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES = TOKEN_EXCHANGE_FALLBACK_MINUTES
 HTTP_TIMEOUT_SECONDS = 60.0
 OPENAI_DEVICE_CALLBACK_URI = "https://auth.openai.com/deviceauth/callback"
 OPENAI_DEVICE_PENDING_STATUS_CODES = frozenset({403, 404})
@@ -545,19 +547,12 @@ async def _exchange_copilot_token(
         token_exchange_url,
         github_oauth_token,
     )
-    data = response.json()
-    expires_at = _parse_expires_at(data.get("expires_at"))
-    if expires_at is None:
-        expires_at = datetime.now(UTC) + timedelta(minutes=DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES)
-        _LOGGER.warning("Copilot token exchange response did not include expires_at")
-
-    access_token = str(data["token"])
-    return OAuthToken(
-        access_token=access_token,
-        refresh_token=None,
-        expires_at=expires_at,
-        extra=copilot_token_extra(data, github_oauth_token, access_token),
-    )
+    token = _decode_copilot_token(_token_response_object(response), github_oauth_token)
+    if token.expires_at is not None:
+        return token
+    expires_at = datetime.now(UTC) + timedelta(minutes=DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES)
+    _LOGGER.warning("Copilot token exchange response did not include expires_at")
+    return replace(token, expires_at=expires_at)
 
 
 async def _get_token_exchange(
@@ -566,15 +561,7 @@ async def _get_token_exchange(
     github_oauth_token: str,
 ) -> httpx.Response:
     try:
-        response = await client.get(
-            token_exchange_url,
-            headers={
-                "Accept": "application/json",
-                "Authorization": f"Bearer {github_oauth_token}",
-                "Copilot-Integration-Id": COPILOT_INTEGRATION_ID,
-                "Editor-Version": COPILOT_EDITOR_VERSION,
-            },
-        )
+        response = await _request_copilot_token(client, token_exchange_url, github_oauth_token)
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from transport_error_cause(error)
 
@@ -617,7 +604,7 @@ def _is_xai_flow(oauth_config: OAuthConfig) -> bool:
 
 
 def _expires_at_from_response(data: dict[str, Any]) -> datetime | None:
-    expires_at = _parse_expires_at(data.get("expires_at"))
+    expires_at = _parse_token_expiry(data.get("expires_at"))
     if expires_at is not None:
         return expires_at
 
@@ -625,27 +612,3 @@ def _expires_at_from_response(data: dict[str, Any]) -> datetime | None:
     if expires_in is None:
         return None
     return datetime.now(UTC) + timedelta(seconds=int(expires_in))
-
-
-def _parse_expires_at(value: Any) -> datetime | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, int | float):
-        try:
-            return datetime.fromtimestamp(float(value), tz=UTC)
-        except OverflowError, OSError, ValueError:
-            return None
-    if not isinstance(value, str) or not value:
-        return None
-    if value.isdecimal():
-        try:
-            return datetime.fromtimestamp(float(value), tz=UTC)
-        except OverflowError, OSError, ValueError:
-            return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)

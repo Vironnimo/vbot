@@ -475,9 +475,16 @@ async def test_minimax_authorization_with_foreign_state_is_rejected(
 
 @respx.mock
 @pytest.mark.asyncio
-@pytest.mark.parametrize("exchange_succeeds", [True, False])
+@pytest.mark.parametrize(
+    ("status", "api_token"),
+    [(200, "copilot-api-secret"), (403, None), (200, None), (200, "")],
+)
 async def test_copilot_flow_exchanges_the_github_token_before_storing(
-    engine: DeviceFlowEngine, store: TokenStore, poll_waits: list[float], exchange_succeeds: bool
+    engine: DeviceFlowEngine,
+    store: TokenStore,
+    poll_waits: list[float],
+    status: int,
+    api_token: str | None,
 ) -> None:
     expires_at = datetime(2026, 5, 12, 12, 0, tzinfo=UTC)
     respx.post(GITHUB_DEVICE_AUTH_URL).mock(
@@ -490,13 +497,13 @@ async def test_copilot_flow_exchanges_the_github_token_before_storing(
         return_value=httpx.Response(
             200,
             json={
-                "token": "copilot-api-secret",
+                "token": api_token,
                 "expires_at": expires_at.timestamp(),
                 "endpoints": {"api": "https://api.business.githubcopilot.com"},
             },
         )
-        if exchange_succeeds
-        else httpx.Response(403, json={"message": "forbidden"})
+        if status == 200
+        else httpx.Response(status, json={"message": "forbidden"})
     )
     completion = Completion()
 
@@ -504,7 +511,9 @@ async def test_copilot_flow_exchanges_the_github_token_before_storing(
         Account("github-copilot", "oauth"), github_oauth_config(token_exchange=True), completion
     )
 
+    exchange_succeeds = status == 200 and bool(api_token)
     assert await completion.wait() is exchange_succeeds
+    assert exchange.call_count == 1
     headers = exchange.calls.last.request.headers
     assert headers["Authorization"] == "Bearer github-oauth-secret"
     assert headers["Copilot-Integration-Id"] == "vscode-chat"

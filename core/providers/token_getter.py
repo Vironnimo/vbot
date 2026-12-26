@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
@@ -262,7 +262,7 @@ class OAuthTokenGetter:
     ) -> str:
         now = datetime.now(UTC)
         try:
-            response_data = await retry_async(
+            data = await retry_async(
                 self._exchange_token,
                 token_exchange_url,
                 github_oauth_token,
@@ -270,15 +270,13 @@ class OAuthTokenGetter:
         except ProviderError as exc:
             self._log_refresh_failure(exc)
             raise
-        access_token = _required_token_string(response_data.get("token"))
+        exchanged = _decode_copilot_token(data, github_oauth_token)
         refreshed_token = OAuthToken(
-            access_token=access_token,
+            access_token=exchanged.access_token,
             refresh_token=token.refresh_token,
-            expires_at=_parse_exchange_expiry(response_data.get("expires_at"), now),
-            extra={
-                **token.extra,
-                **copilot_token_extra(response_data, github_oauth_token, access_token),
-            },
+            expires_at=exchanged.expires_at
+            or now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES),
+            extra={**token.extra, **exchanged.extra},
         )
         return await settle_before_cancelling(self._save_refreshed_token(token, refreshed_token))
 
@@ -377,41 +375,27 @@ class OAuthTokenGetter:
             exc,
         )
 
+    def _refresh_client(self) -> httpx.AsyncClient | nullcontext[httpx.AsyncClient]:
+        if self._client is not None:
+            return nullcontext(self._client)
+        return httpx.AsyncClient(timeout=60.0, verify=shared_ssl_context())
+
     async def _exchange_token(
         self, token_exchange_url: str, github_oauth_token: str
     ) -> dict[str, object]:
-        client = self._client
-        close_client = False
-        if client is None:
-            client = httpx.AsyncClient(timeout=60.0, verify=shared_ssl_context())
-            close_client = True
-        try:
+        async with self._refresh_client() as client:
             try:
-                response = await client.get(
-                    token_exchange_url,
-                    headers={
-                        "Accept": "application/json",
-                        "Authorization": f"Bearer {github_oauth_token}",
-                        "Copilot-Integration-Id": COPILOT_INTEGRATION_ID,
-                        "Editor-Version": COPILOT_EDITOR_VERSION,
-                    },
+                response = await _request_copilot_token(
+                    client, token_exchange_url, github_oauth_token
                 )
             except httpx.TransportError as exc:
                 raise wrap_network_error(exc) from transport_error_cause(exc)
-        finally:
-            if close_client:
-                await client.aclose()
 
         _classify_token_exchange_status(response.status_code, response.text)
         return _token_response_object(response)
 
     async def _post_refresh_token(self, refresh_token: str) -> dict[str, object]:
-        client = self._client
-        close_client = False
-        if client is None:
-            client = httpx.AsyncClient(timeout=60.0, verify=shared_ssl_context())
-            close_client = True
-        try:
+        async with self._refresh_client() as client:
             try:
                 data: dict[str, object] = {
                     "grant_type": "refresh_token",
@@ -436,9 +420,6 @@ class OAuthTokenGetter:
                     )
             except httpx.TransportError as exc:
                 raise wrap_network_error(exc) from transport_error_cause(exc)
-        finally:
-            if close_client:
-                await client.aclose()
 
         if self._oauth_config.device_flow == NOUS_OAUTH_DEVICE_FLOW:
             _classify_nous_refresh_status(response.status_code, response.text)
@@ -454,29 +435,24 @@ def _is_expiring(token: OAuthToken) -> bool:
     return token.expires_at <= expiry_threshold
 
 
-def _parse_exchange_expiry(value: object, now: datetime) -> datetime:
-    fallback = now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES)
-    if isinstance(value, bool) or value is None:
-        return fallback
-    if isinstance(value, int | float):
+def _parse_token_expiry(value: object) -> datetime | None:
+    """Parse an absolute Unix or ISO timestamp without imposing a fallback lifetime."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float) or (isinstance(value, str) and value.isdecimal()):
         try:
             return datetime.fromtimestamp(float(value), tz=UTC)
         except OverflowError, OSError, ValueError:
-            return fallback
+            return None
     if not isinstance(value, str) or not value:
-        return fallback
-    if value.isdecimal():
-        try:
-            return datetime.fromtimestamp(float(value), tz=UTC)
-        except OverflowError, OSError, ValueError:
-            return fallback
+        return None
     try:
         parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
     except OverflowError, ValueError:
-        return fallback
+        return None
 
 
 def _parse_oauth_expiry(data: dict[str, object], now: datetime) -> datetime:
@@ -639,6 +615,33 @@ def _oauth_error_code(response_body: str) -> str | None:
     if isinstance(error, str) and _OAUTH_ERROR_CODE_PATTERN.fullmatch(error):
         return error
     return None
+
+
+async def _request_copilot_token(
+    client: httpx.AsyncClient,
+    token_exchange_url: str,
+    github_oauth_token: str,
+) -> httpx.Response:
+    """Issue one exchange GET. Login and refresh classify failed statuses separately."""
+    return await client.get(
+        token_exchange_url,
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {github_oauth_token}",
+            "Copilot-Integration-Id": COPILOT_INTEGRATION_ID,
+            "Editor-Version": COPILOT_EDITOR_VERSION,
+        },
+    )
+
+
+def _decode_copilot_token(data: dict[str, object], github_oauth_token: str) -> OAuthToken:
+    """Validate the successful exchange before either caller can persist credentials."""
+    access_token = _required_token_string(data.get("token"))
+    return OAuthToken(
+        access_token=access_token,
+        expires_at=_parse_token_expiry(data.get("expires_at")),
+        extra=copilot_token_extra(data, github_oauth_token, access_token),
+    )
 
 
 def copilot_token_extra(
