@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
 
 from core.permissions import PermissionBoundary
 from core.tools._background_tasks_arguments import (
@@ -45,11 +44,6 @@ from core.tools.tools import (
 from core.utils.paths import model_path
 
 from ._background_subagents import _WORKING, _Tree
-
-if TYPE_CHECKING:
-    # Imported for annotations only: ``core.subagents`` imports the Tool package.
-    pass
-
 
 # The unknown-id error names at most this many of the caller's running tasks.
 _YOURS_SHOWN = 5
