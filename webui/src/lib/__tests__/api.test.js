@@ -945,6 +945,19 @@ describe('RPC wrappers', () => {
       { agent_id: 'builder@vbot', session_id: 'session-1' },
     ],
     [
+      'chat.stop_all (displayed generation)',
+      (o) =>
+        api.stopAll('builder@vbot', 'session-1', {
+          ...o,
+          expectedGenerationId: 'original',
+        }),
+      {
+        agent_id: 'builder@vbot',
+        session_id: 'session-1',
+        expected_generation_id: 'original',
+      },
+    ],
+    [
       'chat.stop_command',
       (o) => api.stopCommand('session-1', 'cmd_one', o),
       { session_id: 'session-1', command_id: 'cmd_one' },

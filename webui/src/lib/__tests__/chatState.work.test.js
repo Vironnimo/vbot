@@ -65,11 +65,9 @@ describe('Session work projection', () => {
     const getSessionWork = vi
       .fn()
       .mockResolvedValue({ run_active: false, background_work_running: true });
+    const stopAll = vi.fn().mockResolvedValue({ stopped: 1 });
     const setup = setupController({
-      operationOverrides: {
-        getSessionWork,
-        stopAll: vi.fn().mockResolvedValue({ stopped: 1 }),
-      },
+      operationOverrides: { getSessionWork, stopAll },
     });
     controller = setup.controller;
     const session = ensureSessionState(setup.chatState, 'alpha', 'one');
@@ -85,7 +83,11 @@ describe('Session work projection', () => {
       run_active: false,
       background_work_running: false,
     });
+    session.historyGeneration = 'original';
     await controller.stopAll(session);
+    expect(stopAll).toHaveBeenCalledWith('alpha', 'one', {
+      expectedGenerationId: 'original',
+    });
     await vi.advanceTimersByTimeAsync(0);
     expect(getSessionWork).toHaveBeenCalledTimes(4);
     expect(session.workProjection.background_work_running).toBe(false);
