@@ -137,8 +137,6 @@ async def test_review_distinguishes_workspace_from_the_agent_default_without_rep
 @pytest.mark.asyncio
 async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() -> None:
     class ReplacingServer(Server):
-        generation = "original"
-
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             if method == "chat.stream":
@@ -146,12 +144,10 @@ async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() 
                 self.calls.append((method, copy.deepcopy(params)))
                 assert params["expected_generation_id"] == "original"
                 raise ClientError("Original Session replaced", code="domain_error")
-            result = await super().rpc(method, params)
-            if method == "chat.timeline":
-                result["history_generation"] = self.generation
-            return result
+            return await super().rpc(method, params)
 
     server = ReplacingServer()
+    server.generation = "original"
     app = ConversationApp(server, agent_id="main")
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.pause()
