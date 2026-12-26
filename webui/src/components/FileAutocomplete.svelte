@@ -17,14 +17,6 @@
 
   let popup = $state(null);
 
-  export function matchCount() {
-    return candidates.length;
-  }
-
-  export function hasMatches() {
-    return candidates.length > 0;
-  }
-
   export function selectActive() {
     return popup?.selectActive() ?? false;
   }
