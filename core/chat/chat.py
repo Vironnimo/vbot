@@ -22,7 +22,7 @@ from core.chat._secret_capture import masked_context_note, prepare_run_input
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.compaction_host import ChatCompactionHost
-from core.chat.content_blocks import ContentBlock, masked_content
+from core.chat.content_blocks import ContentBlock
 from core.chat.errors import (
     ChatError,
     ChatSessionError,
@@ -763,54 +763,6 @@ class ChatLoop:
             if steering:
                 executor.prepare_media(item)
             return item
-
-    async def build_queue_update(
-        self,
-        agent_id: str,
-        session_id: str,
-        content: str | list[ContentBlock],
-        queued_item: QueuedRunItem,
-        input_origin: InputOrigin | None = None,
-        project_id: str | None = None,
-        reply_surface: ReplySurface | None = None,
-    ) -> tuple[str, RunExecutor, str]:
-        """Build replacement data for a queued run without mutating queue state."""
-        executor = queued_item.executor
-        if not isinstance(executor, _QueuedRunExecutor) or executor.loop is not self:
-            raise ChatError("queued item is not an editable chat request")
-        await executor.check_target(SessionAddress(project_id, agent_id, session_id), "edit")
-        resolver = self._dependencies.agent_resolver
-        if executor.request.extension_app_chat or executor.request.owned_chat:
-            address = SessionAddress(project_id, agent_id, session_id)
-            if executor.request.owned_chat:
-                await self.check_queued_owner(address, queued_item)
-                assert queued_item.admission.owner is not None
-                binding = await self.owned_chat_binding(address, queued_item.admission.owner)
-            else:
-                binding = await executor.app_chat_binding(
-                    address, queued_item.admission.expected_session_generation_id
-                )
-            agent = await resolver.resolve_temporary_agent_async(
-                address, generation_id=binding.generation_id, session=address
-            )
-        else:
-            agent = await resolver.resolve_agent_async(
-                project_id,
-                agent_id,
-                session_id=session_id,
-                run_overrides=executor.request.run_overrides,
-            )
-        await _CHAT_TRANSFORM_WORKERS.run(validate_run_model, self._dependencies, agent)
-        session = await self._get_session_async(agent_id, session_id, project_id=project_id)
-        masker = self._dependencies.secret_masker_for(
-            session.address, passed_only=await self._dependencies.input_passed_only(session.address)
-        )
-        content = masked_content(content, masker)
-        return (
-            session.id,
-            executor.with_edited_content(content, input_origin, reply_surface),
-            _display_content_preview(content),
-        )
 
     async def start_compaction_run(
         self,

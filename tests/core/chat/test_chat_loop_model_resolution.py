@@ -394,11 +394,8 @@ async def test_run_overrides_leave_session_defaults_for_the_next_run(
                     "coder", "Automated", session_id=session_id, run_overrides=overrides
                 )
                 assert not queued.steerable
-                _, executor, display = await loop.build_queue_update(
-                    "coder", session_id, "Updated automated task", queued
-                )
-                assert runtime.chat_runs.update_queued(
-                    "coder", session_id, queued.item_id, executor, display, project_id=None
+                assert await loop.update_accessor_queued(
+                    session_address("coder", session_id), queued.item_id, "Updated automated task"
                 )
             finally:
                 release.set()

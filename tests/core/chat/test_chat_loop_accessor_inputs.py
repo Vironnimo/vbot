@@ -460,6 +460,35 @@ async def test_restored_input_refuses_repointed_project(
 
 
 @pytest.mark.asyncio
+async def test_queue_edit_keeps_authority_and_surface_changed_during_preflight(
+    tmp_path, monkeypatch
+):
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        active = await _submit(loop, "active", "active", new_session=True)
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        address = active.record.address
+        queued = await _submit(loop, "queue", "original", session_id=address.session_id)
+        item_id = queued.record.queue_id
+        resolve = runtime.agent_resolver.resolve_agent_async
+
+        async def resolve_after_other_edit(*args, **kwargs):
+            monkeypatch.setattr(runtime.agent_resolver, "resolve_agent_async", resolve)
+            with ssh_work_scope(False):
+                assert await loop.update_accessor_queued(
+                    address, item_id, "intermediate", reply_surface=ReplySurface.tui()
+                )
+            return await resolve(*args, **kwargs)
+
+        monkeypatch.setattr(runtime.agent_resolver, "resolve_agent_async", resolve_after_other_edit)
+        assert await loop.update_accessor_queued(address, item_id, "final")
+        record = await runtime.chat_sessions.lookup_accessor_input_async("queue")
+        assert record.payload["allow_ssh"] is False
+        assert record.payload["reply_surface"] == "tui"
+        assert record.payload["message"]["content"] == queued.queued_item.display_content == "final"
+
+
+@pytest.mark.asyncio
 async def test_queue_edit_records_the_accepted_file_snapshot(tmp_path):
     from core.chat.file_mentions import expand_file_mentions
     from core.tools.file_state import StaleReason
@@ -1056,12 +1085,18 @@ async def test_human_input_captures_before_durable_admission_and_retry(tmp_path)
             loop, "queued-capture", "later", session_id=first.record.address.session_id
         )
         second = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+        with pytest.raises(QueueItemChangedError):
+            await loop.update_accessor_queued(
+                first.record.address, queued.record.queue_id, second, expected_content="stale"
+            )
+        assert len(secrets.usable(first.record.address)) == 1
         assert await loop.update_accessor_queued(
             first.record.address, queued.record.queue_id, second
         )
         updated = await runtime.chat_sessions.lookup_accessor_input_async("queued-capture")
         assert second not in json.dumps(updated.payload)
         assert "{{secret:GITHUB_TOKEN_2}}" in json.dumps(updated.payload)
+        assert queued.queued_item.display_content == "{{secret:GITHUB_TOKEN_2}}"
         adapter.release.set()
         await first.run.wait()
 

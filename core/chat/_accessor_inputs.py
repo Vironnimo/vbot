@@ -120,15 +120,17 @@ class AccessorInputs:
             return None
         return await groups.reserve_input(binding, owner, input_id)
 
-    async def check_queued_owner(self, address: SessionAddress, item: QueuedRunItem) -> None:
+    async def check_queued_owner(
+        self, address: SessionAddress, item: QueuedRunItem
+    ) -> TemporarySessionBinding | None:
         if item.admission.reserve_start is None:
-            return
+            return None
         owner = item.admission.owner
-        if (
-            owner is None
-            or await self.chat_owner(await self.owned_binding(address, owner)) != owner
-        ):
-            raise ChatError("The Extension no longer owns this queued input.")
+        if owner is not None:
+            binding = await self.owned_binding(address, owner)
+            if await self.chat_owner(binding) == owner:
+                return binding
+        raise ChatError("The Extension no longer owns this queued input.")
 
     async def lookup(
         self, input_id: str, request_hash: str, *, owned_operator: bool = False
@@ -690,6 +692,39 @@ class AccessorInputs:
 
             return await settle_before_cancelling(change())
 
+    def _edit_executor(self, item: QueuedRunItem) -> QueuedChatInput:
+        executor = item.executor
+        if not isinstance(executor, QueuedChatInput) or executor.loop is not self.loop:
+            raise ChatError("queued item is not an editable chat request")
+        return executor
+
+    async def _validate_edit(self, address: SessionAddress, item: QueuedRunItem) -> None:
+        """Resolve the target before taking the Queue lock. Another edit can still win."""
+        executor = self._edit_executor(item)
+        await executor.check_target(address, "edit")
+        deps = self.loop._dependencies
+        resolver = deps.agent_resolver
+        if executor.request.owned_chat or executor.request.extension_app_chat:
+            if executor.request.owned_chat:
+                binding = await self.check_queued_owner(address, item)
+                assert binding is not None
+            else:
+                binding = await executor.app_chat_binding(
+                    address, item.admission.expected_session_generation_id
+                )
+            agent = await resolver.resolve_temporary_agent_async(
+                address, generation_id=binding.generation_id, session=address
+            )
+        else:
+            agent = await resolver.resolve_agent_async(
+                address.project_id,
+                address.agent_id,
+                session_id=address.session_id,
+                run_overrides=executor.request.run_overrides,
+            )
+        await _CHAT_TRANSFORM_WORKERS.run(validate_run_model, deps, agent)
+        await deps.sessions.get_async(address)
+
     async def update(
         self,
         address: SessionAddress,
@@ -704,16 +739,7 @@ class AccessorInputs:
         item = self._item(address, item_id)
         if item is None:
             return False
-        _, executor, _ = await self.loop.build_queue_update(
-            address.agent_id,
-            address.session_id,
-            content,
-            item,
-            input_origin=input_origin,
-            project_id=address.project_id,
-            reply_surface=reply_surface,
-        )
-        assert isinstance(executor, QueuedChatInput)
+        await self._validate_edit(address, item)
 
         manager = self.loop._dependencies.run_manager
         async with manager.queued_input_mutation(address):
@@ -733,18 +759,16 @@ class AccessorInputs:
                 await self.check_queued_owner(address, current)
                 if current.admission.reserve_start is not None and input_origin == "live_voice":
                     raise ChatError("A Live relay cannot edit this queued input.")
-                current_executor = current.executor
-                if not isinstance(current_executor, QueuedChatInput):
-                    raise ChatError("queued input is not an editable Chat request")
+                current_executor = self._edit_executor(current)
                 safe_content = await capture_user_input(self.loop._dependencies, address, content)
                 replacement = current_executor.with_edited_content(
                     safe_content, input_origin, reply_surface
                 )
-                if item.admission.accessor_input_id is not None:
-                    payload = _payload(replacement.request, item.admission.working_project_id)
+                if current.admission.accessor_input_id is not None:
+                    payload = _payload(replacement.request, current.admission.working_project_id)
                     await self.loop._dependencies.sessions.update_accessor_input_async(
                         address,
-                        item.admission.accessor_input_id,
+                        current.admission.accessor_input_id,
                         payload_patch=payload,
                         attachment_ids=_attachment_ids(payload),
                         fallback_input=ChatMessage.from_dict(payload["message"]),

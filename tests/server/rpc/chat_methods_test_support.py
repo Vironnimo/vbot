@@ -9,7 +9,6 @@ from typing import Any, cast
 from weakref import WeakValueDictionary
 
 from core.chat import ChatMessage, CommandDispatcher
-from core.chat.messages import queue_content_is_editable
 from core.runs import ActiveRunError, ChatRunManager, QueuedRunItem, Run, RunCancelledError
 from core.sessions import SessionAddress, SessionWorkingProject
 from core.sessions.errors import AccessorInputConflictError
@@ -54,19 +53,17 @@ class _RecordingLoop:
         busy: bool = False,
         queued_run: Run | None = None,
         cancel_queued: bool = False,
-        resolved_session_id: str | None = None,
     ) -> None:
         self.start_calls: list[JsonObject] = []
         self.queue_calls: list[JsonObject] = []
         self.edit_calls: list[JsonObject] = []
-        self.build_calls: list[JsonObject] = []
+        self.queue_update_calls: list[JsonObject] = []
         self.start_error: Exception | None = (
             ActiveRunError("session already has an active run") if busy else None
         )
         self.queued_items: list[QueuedRunItem] = []
         self._queued_run = queued_run
         self._cancel_queued = cancel_queued
-        self._resolved_session_id = resolved_session_id
         self.submissions: dict[str, Any] = {}
         self.submission_calls: list[JsonObject] = []
         self.manager: Any = None
@@ -140,33 +137,10 @@ class _RecordingLoop:
     async def update_accessor_queued(
         self, address: SessionAddress, item_id: str, content: Any, **kwargs: Any
     ) -> bool:
-        kwargs.pop("file_reads", None)
-        kwargs.pop("expected_content", None)
-        items = getattr(self.manager, "items", None)
-        if items is None:
-            items = self.manager.list_queued(
-                address.agent_id, address.session_id, project_id=address.project_id
-            )
-        item = next(item for item in items if item.item_id == item_id)
-        resolved_id, executor, display = await self.build_queue_update(
-            address.agent_id,
-            address.session_id,
-            content,
-            item,
-            project_id=address.project_id,
-            **kwargs,
+        self.queue_update_calls.append(
+            {"address": address, "item_id": item_id, "content": content, **kwargs}
         )
-        return bool(
-            self.manager.update_queued(
-                address.agent_id,
-                resolved_id,
-                item_id,
-                executor,
-                display,
-                project_id=address.project_id,
-                editable=queue_content_is_editable(content),
-            )
-        )
+        return True
 
     async def start_run(self, agent_id: str, content: Any, **kwargs: Any) -> Run:
         if self.start_error is not None:
@@ -206,25 +180,6 @@ class _RecordingLoop:
             session_id=kwargs["session_id"],
             project_id=kwargs.get("project_id"),
         )
-
-    async def build_queue_update(
-        self,
-        agent_id: str,
-        session_id: str,
-        content: Any,
-        queued_item: QueuedRunItem,
-        **kwargs: Any,
-    ) -> tuple[str, Any, str]:
-        self.build_calls.append(
-            {
-                "agent_id": agent_id,
-                "session_id": session_id,
-                "content": content,
-                "queued_item": queued_item,
-                **kwargs,
-            }
-        )
-        return self._resolved_session_id or session_id, _unused_executor, "Edited preview"
 
 
 class _InlineSessionPool:

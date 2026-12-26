@@ -23,7 +23,7 @@ from core.chat import (
     ReplySurface,
 )
 from core.chat._secret_history import with_secret_catalog
-from core.chat.content_blocks import ContentBlock, FileBlock
+from core.chat.content_blocks import ContentBlock, FileBlock, TextBlock
 from core.chat.messages import SubAgentMessage
 from core.extensions import ExtensionRegistry
 from core.prompts import BlockCatalog, RenderedBlock
@@ -405,12 +405,7 @@ async def test_cron_approval_belongs_only_to_its_original_input(
     )
     try:
         # Even an edit indistinguishable from the masked original has a different source.
-        session_id, executor, display = await loop.build_queue_update(
-            "coder", first.session_id, prompt, queued
-        )
-        assert runtime.chat_runs.update_queued(
-            "coder", session_id, queued.item_id, executor, display, project_id=None
-        )
+        assert await loop.update_accessor_queued(address, queued.item_id, prompt)
         # Caller-supplied JSON cannot stamp a later message of the same Run.
         message = ChatMessage.from_dict(
             {**ChatMessage.user(prompt).to_dict(), "cron_approval_scope": scope}
@@ -677,6 +672,13 @@ async def test_queued_input_shows_its_full_text_and_only_text_stays_editable(
     ]
     queued = runtime.chat_run_manager.list_queued("coder", "session-one", project_id=None)
     assert queued == items
+    assert await loop.update_accessor_queued(SESSION, items[0].item_id, "edited")
+    assert (items[0].display_content, items[0].editable) == ("edited", True)
+    assert await loop.update_accessor_queued(
+        SESSION, items[0].item_id, [TextBlock(type="text", text="structured")]
+    )
+    assert (items[0].display_content, items[0].editable) == ("structured", False)
+    assert not await loop.update_accessor_queued(SESSION, items[0].item_id, "overwrite")
     for item in items:
         assert runtime.chat_run_manager.remove_queued(
             "coder", "session-one", item.item_id, project_id=None
@@ -791,16 +793,8 @@ async def test_queue_edit_preserves_sender_reply_surface_and_tool_restriction(
         tool_restriction=("memory",),
         context_note_factory=lambda: f"Context at start: {adapter.release_first_request.is_set()}",
     )
-    resolved_session_id, updated_executor, updated_display = await loop.build_queue_update(
-        "coder", "session-one", "edited channel text", queued, reply_surface=edit_surface
-    )
-    assert runtime.chat_runs.update_queued(
-        "coder",
-        resolved_session_id,
-        queued.item_id,
-        updated_executor,
-        updated_display,
-        project_id=None,
+    assert await loop.update_accessor_queued(
+        SESSION, queued.item_id, "edited channel text", reply_surface=edit_surface
     )
 
     adapter.release_first_request.set()
