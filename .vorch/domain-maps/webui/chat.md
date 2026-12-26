@@ -308,6 +308,8 @@ Errors normalize at the transport boundary, then attach to their Session/Run/Que
 
 ## Source and tests
 
+Within `lib/chatState/`, `send.js` prepares draft and Session requests, `submissions.js` tracks pending receipts and retries, and `outcomes.js` resolves the created Session and command actions. The controller owns admission.
+
 Owners live in `webui/src/lib/chatState.js`, `chatRunStream.js`, `api.js`, `chatTimeline.js`, `chatScroll.js` (internals in `lib/chatScroll/`), composed in `webui/src/components/ChatView.svelte`, `ChatTimeline.svelte`, `ChatComposer.svelte` and the chat component folder; focused coverage sits in the `chatState.test.js` and `chatState.<behavior>.test.js` suites plus `chatRunStream`, `chatTimeline`, and composer/component tests under the mirrored `__tests__` folders. Windowing runs only against the fake block layout of `ChatTimeline.layout.support.js` (`ChatTimeline.virtualization.test.js`); the other ChatTimeline suites have no layout and mount every row.
 
 ### Notification settings and Schedule results
