@@ -60,6 +60,7 @@ from core.recall.passage_index import (
     IndexCounts,
     IndexSpent,
     PassageIndex,
+    SpaceMovedError,
     SpentMeasure,
     VectorHeader,
     space_change_reason,
@@ -207,10 +208,6 @@ class _HaltError(Exception):
 
 class _RestartError(Exception):
     """The binding or requested index generation changed during the pass."""
-
-
-class _SpaceMovedError(Exception):
-    """The index left the space the pass embeds for; re-read it and continue."""
 
 
 @dataclass
@@ -690,7 +687,7 @@ class SemanticIndexer:
                         if not await self._index.record_skipped(
                             header, outcome.rejected, at=self._clock(), binding=binding
                         ):
-                            raise _SpaceMovedError()
+                            raise SpaceMovedError()
                     totals.skipped += len(outcome.rejected)
                 elif outcome.largest_request < len(batch) and len(outcome.routes) == 1:
                     # All texts from the rejected batch succeeded on the very same endpoint/account.
@@ -699,7 +696,7 @@ class SemanticIndexer:
                         self._batch_hint = _BatchHint(
                             binding, route, outcome.largest_request, self._monotonic() + 86400
                         )
-            except _SpaceMovedError:
+            except SpaceMovedError:
                 totals.moved_space()
                 header = await self._pinned(binding)
                 continue
@@ -740,7 +737,9 @@ class SemanticIndexer:
     async def _pinned(self, binding: VectorHeader) -> VectorHeader | None:
         """The pinned header when it belongs to the binding's space."""
         stored = await self._index.read_header()
-        return stored if stored is not None and stored.same_space(binding) else None
+        if stored is not None and not stored.same_space(binding):
+            raise _RestartError()
+        return stored
 
     async def _enter_space(self, binding: VectorHeader, revision: int) -> VectorHeader | None:
         """The binding's pinned header; another space's vectors are dropped.
@@ -757,7 +756,11 @@ class SemanticIndexer:
             if stored is None:
                 await self._index.clear_obsolete_provisional_skips(binding)
                 return None
-            await self._index.reset_vectors()
+            try:
+                if not await self._index.use_observed_space(None, stored):
+                    return None
+            except SpaceMovedError:
+                return await self._pinned(binding)
             self._completed_once = False
         self._log_info(
             "Reset Recall Passage vectors (reason=%s)", space_change_reason(stored, binding)
@@ -822,10 +825,8 @@ class SemanticIndexer:
         async with self._rebuild_lock:
             self._require_current_pass(totals.revision)
             if header != resolved:
-                previous = await self._index.read_header()
-                self._require_current_pass(totals.revision)
-                if await self._index.use_space(resolved):
-                    if previous is not None:
+                if await self._index.use_observed_space(resolved, header):
+                    if header is not None:
                         totals.moved_space()
                     self._log_info(
                         "Pinned Recall embedding space "
@@ -833,15 +834,19 @@ class SemanticIndexer:
                         resolved.provider_id,
                         resolved.response_model_id or resolved.model_id,
                         resolved.dimension,
-                        space_change_reason(previous, resolved),
+                        space_change_reason(header, resolved),
                     )
-                header = resolved
+                # Keep the physical generation for the next batch, including
+                # a pin made by a concurrent query in the same space.
+                header = await self._index.read_header()
+                if header is None or header != resolved:
+                    raise SpaceMovedError()
             characters = sum(len(text) for _text_hash, text in items)
             self._require_current_pass(totals.revision)
             if not await self._index.store_vectors(
                 header, vectors, usage=result.usage, characters=characters
             ):
-                raise _SpaceMovedError()
+                raise SpaceMovedError()
         outcome.routes.add(result.request_route)
         outcome.largest_request = max(outcome.largest_request, len(items))
         outcome.embedded += len(vectors)

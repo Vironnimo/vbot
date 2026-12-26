@@ -24,7 +24,7 @@ Read this reference when you change semantic indexing: triggers, passes, batchin
 
 ## Embedding space changes
 
-A pass whose binding names another space than the pinned header drops every vector first (`reset_vectors`, logged with `reason=binding`), so a change of embedding identity re-embeds everything even when nothing was waiting; equivalent target spellings keep their space (`model_tasks/embeddings.md` -> Interfaces). A dimension that differs from the pinned header re-pins (`use_space`), which requeues everything. If a concurrent search changes the pin before a vector or skip can be saved, the indexer reloads the header before retrying; a pass that moves space more than `_MAX_SPACE_MOVES` (3) times stops as `space_unstable`. A response from a binding other than the one the pass started with restarts the pass.
+A pass whose binding names another space than the pinned header drops every vector first (logged with `reason=binding`), so a change of embedding identity re-embeds everything even when nothing was waiting. Equivalent target spellings keep their space (`model_tasks/embeddings.md` -> Interfaces). A dimension that differs from the pinned header re-pins and requeues everything. Both operations check the observed pin generation in the write transaction (`use_observed_space`). If a concurrent search changes the pin before a reset, re-pin, vector or skip can be saved, the indexer reloads the header before retrying. A pass that moves space more than `_MAX_SPACE_MOVES` (3) times stops as `space_unstable`. A response or competing pin from another binding restarts the pass.
 
 ## Status and logs
 
