@@ -15,7 +15,6 @@ from server.rpc._extension_catalog import (
     _reload_extensions,
 )
 from server.rpc._extension_catalog import PAGE_CATALOG_WORKERS as PAGE_CATALOG_WORKERS
-from server.rpc._extension_catalog import _extensions_payload as _extensions_payload
 from server.rpc._extension_pages import (
     _extension_page_cancel_tool,
     _extension_page_history,

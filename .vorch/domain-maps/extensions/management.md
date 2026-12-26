@@ -164,7 +164,7 @@ Coverage: `test_lifecycle_handlers_fire_in_load_order_and_fail_open` (`test_regi
 
 - Discovery/import/registration deadlines: `core/extensions/_loading.py`; records: `_declarations.py`; schema declarations: `_api.py` and `settings_schema.py`; lifecycle and public API: `extensions.py` (internal files under `core/extensions/`).
 - Serialized lifecycle mutation: `core/extensions/runtime.py`; Runtime readiness and service teardown: `core/runtime/runtime.py`
-- RPC catalog/secrets and Settings persistence: `server/rpc/extensions_methods.py`, `server/rpc/settings_methods.py`; post-write live Settings coordination: `core/runtime/_settings.py`
+- `server/rpc/_extension_catalog.py` reads the catalog and coordinates reloads. `server/rpc/extensions_methods.py` handles secrets, `server/rpc/settings_methods.py` persists Settings and `core/runtime/_settings.py` applies live changes.
 - `tests/core/extensions/test_loader.py` covers discovery and manifest rejection, `test_registration.py` registration deadlines and `test_deactivate.py` owner retirement. `tests/core/runtime/test_runtime_extension_reload.py` guards restart-equivalent reload, cancellation settlement and cleanup after complete discovery.
 
 ## Managed operations and live catalogs

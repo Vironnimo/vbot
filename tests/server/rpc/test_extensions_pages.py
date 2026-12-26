@@ -28,9 +28,9 @@ from server.rpc.extensions_methods import (
     _extension_page_session_draft,
     _extension_pages,
     _extension_requests,
-    _extensions_payload,
 )
 from tests.core.extensions.extension_test_support import write_package
+from tests.server.rpc_test_support import rpc_result
 
 
 @pytest.mark.asyncio
@@ -322,17 +322,21 @@ async def test_missing_page_and_dependent_views_recover_in_the_catalog_without_r
     )
     try:
         assert (await _contributions(state, {}))["contributions"] == []
-        unavailable = (await _extensions_payload(state))["extensions"][0]["capability_errors"]
+        unavailable = (await rpc_result(state, "extensions.list"))["extensions"][0][
+            "capability_errors"
+        ]
         assert len(unavailable) == 3
         assert all("unavailable" in message for message in unavailable)
         assert any("contribution 'first'" in message for message in unavailable)
         assert any("contribution 'second'" in message for message in unavailable)
         (package / "index.html").write_text("<!doctype html>", encoding="utf-8")
-        assert (await _extensions_payload(state))["extensions"][0]["capability_errors"] == []
+        assert (await rpc_result(state, "extensions.list"))["extensions"][0][
+            "capability_errors"
+        ] == []
         assert len((await _contributions(state, {}))["contributions"]) == 2
         assert registry.registration_identity("fixture") == identity
         (package / "index.html").unlink()
-        assert (await _extensions_payload(state))["extensions"][0][
+        assert (await rpc_result(state, "extensions.list"))["extensions"][0][
             "capability_errors"
         ] == unavailable
         assert (await _contributions(state, {}))["contributions"] == []
