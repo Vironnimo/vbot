@@ -15,40 +15,20 @@
   import Dropdown from './Dropdown.svelte';
   import SessionPicker from './sessions/SessionPicker.svelte';
   import ConfirmDialog from './ui/ConfirmDialog.svelte';
-  import { onDestroy, untrack } from 'svelte';
   import {
-    createAutosaveParticipant,
-    useAutosaveContext,
-  } from '$lib/autosave.js';
-  import {
-    addWakewordModel,
-    cancelWakewordModelDownload,
-    desktopErrorCode,
-    deleteWakewordModel,
-    importWakewordModel,
     isDesktopAccessor,
-    isDesktopDeclined,
-    listWakewordModels,
     retryVoice,
     setVoiceEnabled,
-    startVoiceCalibration,
-    stopVoiceCalibration,
-    updateVoiceConfig,
   } from '$lib/desktopBridge.js';
-  import {
-    buildVoiceConfigChanges,
-    cloneVoiceConfig,
-    overlappingPhraseConflicts,
-    rebaseVoiceConfig,
-    voiceConfigFromStatus,
-  } from '$lib/wakewordSettings.js';
+  import { overlappingPhraseConflicts } from '$lib/wakewordSettings.js';
+  import { createWakewordDraft } from './voice/wakewordDraft.svelte.js';
+  import { createWakewordModels } from './voice/wakewordModels.svelte.js';
+  import { createWakewordCalibration } from './voice/wakewordCalibration.svelte.js';
   import WakewordCatalog from './voice/WakewordCatalog.svelte';
   import VoicePhraseCard from './voice/VoicePhraseCard.svelte';
   import VoiceUnavailablePhraseCard from './voice/VoiceUnavailablePhraseCard.svelte';
   import WakewordCalibration from './voice/WakewordCalibration.svelte';
 
-  const MAX_CUSTOM_WAKEWORD_MODEL_BYTES = 20 * 1024 * 1024;
-  const VOICE_LIST_RETRY_MS = 3000;
   const SESSION_BEHAVIOR_OPTIONS = Object.freeze([
     {
       value: 'active',
@@ -72,51 +52,37 @@
     onToast = () => {},
   } = $props();
 
-  // The Desktop status is authoritative. `baseline` is the configuration of
-  // the last applied snapshot, `draft` the edited one; `appliedSequence`
-  // keeps an older snapshot from replacing a newer one.
-  let draft = $state(null);
-  let baseline = $state(null);
-  let appliedSequence = -1;
-  let wakewordModels = $state([]);
-  let listsLoaded = $state(false);
-  let listsError = $state(false);
-  let listsLoading = false;
-  let listsRetryTimer = null;
-  let destroyed = false;
-  let saving = $state(false);
+  const editor = createWakewordDraft(() => desktopVoice, errorToast);
+  const catalog = createWakewordModels(
+    editor,
+    (notice) => onToast(notice),
+    errorToast,
+  );
+  const tuning = createWakewordCalibration(editor, () => active, errorToast);
+  const voiceReady = $derived(editor.ready);
+  const draft = $derived(editor.draft);
+  const status = $derived(editor.status);
+  const wakewordModels = $derived(catalog.models);
+  const modelActionBusy = $derived(catalog.busy);
+  const calibration = $derived(tuning.current);
   let modelFileInput = $state();
-  let modelActionState = $state('idle');
   let enablePending = $state(null);
   let enableError = $state(null);
-  let calibrationStarting = $state(null);
-  let calibrationStopping = null;
   let deleteConfirmModel = $state(null);
   let catalogOpen = $state(false);
-  let addingModelId = $state(null);
-  let catalogError = $state(null);
   let selectedModels = $derived(
     (draft?.selected_model_ids ?? [])
       .map((id) => wakewordModels.find((model) => model.id === id))
       .filter(Boolean),
   );
 
-  let voiceReady = $derived(
-    isDesktopAccessor() && desktopVoice?.available === true,
-  );
   let updateRequired = $derived(
     !voiceReady && isDesktopAccessor() && wakewordAvailable,
   );
-  let status = $derived(voiceReady ? desktopVoice.status : null);
-  let loaded = $derived(status !== null && draft !== null && listsLoaded);
+  let loaded = $derived(status !== null && draft !== null && catalog.loaded);
   let limits = $derived(status?.limits ?? null);
   let maxActivePhrases = $derived(limits?.max_active_phrases ?? null);
-  let calibration = $derived(status?.calibration ?? null);
   let calibrating = $derived(calibration !== null);
-  let modelActionBusy = $derived(
-    modelActionState !== 'idle' || Boolean(status?.model_download),
-  );
-  let downloadWasRunning = false;
   let enableBusy = $derived(enablePending !== null);
   let enabled = $derived(enablePending ?? status?.enabled ?? false);
   let indicator = $derived(voiceIndicator(status));
@@ -137,7 +103,7 @@
   // Active phrases whose model is not in the catalog (its file was removed
   // or no longer loads): they cannot be tuned, only deactivated.
   let unavailablePhrases = $derived.by(() => {
-    if (!listsLoaded || !draft) return [];
+    if (!catalog.loaded || !draft) return [];
     const statusLabels = new Map(
       (status?.selected_phrases ?? status?.phrases ?? []).map((phrase) => [
         phrase.model_id,
@@ -252,123 +218,16 @@
     }
   });
 
-  let dirty = $derived(
-    draft !== null &&
-      baseline !== null &&
-      Object.keys(buildVoiceConfigChanges(draft, baseline)).length > 0,
-  );
   // Changes that restart listening wait while a calibration or a model
   // action runs.
   let captureLocked = $derived(
     !loaded ||
       calibrating ||
-      calibrationStarting !== null ||
+      tuning.starting !== null ||
       modelActionBusy ||
       enableBusy,
   );
   let routingLocked = $derived(!loaded || modelActionBusy);
-
-  const autosaveContext = useAutosaveContext();
-  const voiceAutosave = createAutosaveParticipant({
-    getSnapshot: () => (draft ? cloneVoiceConfig(draft) : null),
-    hasChanges: () => voiceReady && dirty,
-    save: persistDraft,
-  });
-  const unregisterVoiceAutosave = autosaveContext.register(voiceAutosave);
-
-  // Apply a status snapshot to the draft: unedited values follow it, edits
-  // stay. Idempotent per sequence.
-  function syncFromStatus(snapshot) {
-    if (!snapshot || (baseline && snapshot.sequence <= appliedSequence)) return;
-    const next = voiceConfigFromStatus(snapshot);
-    draft =
-      draft && baseline
-        ? rebaseVoiceConfig(draft, baseline, next)
-        : cloneVoiceConfig(next);
-    baseline = next;
-    appliedSequence = snapshot.sequence;
-  }
-
-  // A snapshot a bridge call returned: hand it to the app-level owner, which
-  // keeps the newest one, and apply whatever is current.
-  function adoptStatus(snapshot) {
-    desktopVoice?.adopt(snapshot);
-    syncFromStatus(desktopVoice?.status ?? snapshot);
-  }
-
-  $effect(() => {
-    const snapshot = status;
-    untrack(() => syncFromStatus(snapshot));
-  });
-
-  $effect(() => {
-    const running = Boolean(status?.model_download);
-    untrack(() => {
-      if (downloadWasRunning && !running) void loadLists();
-      downloadWasRunning = running;
-    });
-  });
-
-  $effect(() => {
-    if (!voiceReady) return;
-    untrack(() => {
-      if (!listsLoaded) void loadLists();
-    });
-  });
-
-  $effect(() => {
-    // Settings keeps visited sections mounted while another section is shown.
-    if (!active && calibration !== null) {
-      untrack(() => void releaseCalibration().catch(errorToast));
-    }
-  });
-
-  function releaseCalibration() {
-    if (calibrationStopping) return calibrationStopping;
-    calibrationStopping = stopVoiceCalibration()
-      .then((snapshot) => {
-        desktopVoice?.adopt(snapshot);
-        if (!destroyed) syncFromStatus(desktopVoice?.status ?? snapshot);
-      })
-      .finally(() => {
-        calibrationStopping = null;
-      });
-    return calibrationStopping;
-  }
-
-  onDestroy(() => {
-    destroyed = true;
-    unregisterVoiceAutosave();
-    if (listsRetryTimer !== null) {
-      clearTimeout(listsRetryTimer);
-      listsRetryTimer = null;
-    }
-    // Commands stay paused while a calibration runs; leaving the panel ends it.
-    if (untrack(() => calibrating)) void releaseCalibration().catch(errorToast);
-  });
-
-  async function loadLists() {
-    if (destroyed || listsLoading) return;
-    listsLoading = true;
-    try {
-      const availableModels = await listWakewordModels();
-      if (destroyed) return;
-      wakewordModels = availableModels;
-      listsLoaded = true;
-      listsError = false;
-    } catch {
-      if (destroyed) return;
-      listsError = true;
-      if (listsRetryTimer === null) {
-        listsRetryTimer = setTimeout(() => {
-          listsRetryTimer = null;
-          void loadLists();
-        }, VOICE_LIST_RETRY_MS);
-      }
-    } finally {
-      listsLoading = false;
-    }
-  }
 
   function errorToast(error, title = null) {
     onToast({
@@ -394,55 +253,21 @@
     }
   }
 
-  async function persistDraft() {
-    if (!draft || !baseline) return true;
-    const changes = buildVoiceConfigChanges(draft, baseline);
-    if (Object.keys(changes).length === 0) return true;
-    const submitted = cloneVoiceConfig(draft);
-    saving = true;
-    try {
-      const snapshot = await updateVoiceConfig(changes);
-      if (destroyed) return true;
-      desktopVoice?.adopt(snapshot);
-      const current = desktopVoice?.status;
-      const latest =
-        current && current.sequence >= snapshot.sequence ? current : snapshot;
-      // Everything submitted is saved as the Desktop reports it; edits made
-      // while the save ran stay in the draft.
-      const saved = voiceConfigFromStatus(latest);
-      draft = rebaseVoiceConfig(draft, submitted, saved);
-      baseline = saved;
-      appliedSequence = latest.sequence;
-      return true;
-    } catch (error) {
-      if (!destroyed) errorToast(error);
-      return false;
-    } finally {
-      saving = false;
-    }
-  }
-
-  function saveConfig() {
-    return voiceAutosave.runSave('manual', { force: true });
-  }
-
-  function editDraft(changes) {
-    draft = { ...draft, ...changes };
-    void saveConfig();
-  }
-
   function changeDefaultSession(behavior) {
     if (behavior === 'fixed') {
       defaultFixedPending = draft.default_session_behavior !== 'fixed';
       return;
     }
     defaultFixedPending = false;
-    editDraft({ default_session_behavior: behavior, default_session_id: null });
+    editor.edit({
+      default_session_behavior: behavior,
+      default_session_id: null,
+    });
   }
 
   function pickDefaultSession(sessionId) {
     defaultFixedPending = false;
-    editDraft({
+    editor.edit({
       default_session_behavior: 'fixed',
       default_session_id: sessionId,
     });
@@ -458,7 +283,7 @@
     )
       return;
 
-    editDraft({
+    editor.edit({
       active_model_ids: checked
         ? [...ids, modelId]
         : ids.filter((activeId) => activeId !== modelId),
@@ -466,7 +291,7 @@
   }
 
   function removeSelection(modelId) {
-    editDraft({
+    editor.edit({
       selected_model_ids: draft.selected_model_ids.filter(
         (id) => id !== modelId,
       ),
@@ -474,96 +299,10 @@
     });
   }
 
-  async function addModel(modelId) {
-    if (modelActionBusy) return;
-    addingModelId = modelId;
-    modelActionState = 'adding';
-    catalogError = null;
-    try {
-      if (!(await voiceAutosave.flush())) return;
-      await addWakewordModel(modelId);
-      await refreshAfterModelChange();
-    } catch (error) {
-      if (
-        !isDesktopDeclined(error) &&
-        desktopErrorCode(error) !== 'wakeword_model_download_cancelled'
-      )
-        catalogError =
-          bridgeErrorMessage(error) ||
-          t('settings.voice.error.modelDownloadFailed');
-    } finally {
-      addingModelId = null;
-      modelActionState = 'idle';
-    }
-  }
-
-  async function cancelDownload() {
-    try {
-      await cancelWakewordModelDownload();
-    } catch (error) {
-      errorToast(error);
-    }
-  }
-
-  function handleSensitivityInput(modelId, value) {
-    draft = {
-      ...draft,
-      model_sensitivities: { ...draft.model_sensitivities, [modelId]: value },
-    };
-  }
-
-  function handlePhraseActionChange(modelId, action) {
-    editDraft({
-      phrase_actions: { ...draft.phrase_actions, [modelId]: action },
-    });
-  }
-
-  async function handleCalibrate(modelId) {
-    if (calibrationStarting) return;
-    calibrationStarting = modelId;
-    try {
-      if (!(await voiceAutosave.flush())) return;
-      if (destroyed || !active) return;
-      const snapshot = await startVoiceCalibration(modelId);
-      // The native request can finish after navigation destroyed this panel.
-      // Its calibration still needs an owner to release the command pause.
-      if (destroyed || !active) {
-        const current = desktopVoice?.status;
-        // A push may already have caused the hidden panel to stop it.
-        if (
-          current?.sequence > snapshot.sequence &&
-          current.calibration === null
-        )
-          return;
-        await releaseCalibration();
-        return;
-      }
-      adoptStatus(snapshot);
-    } catch (error) {
-      errorToast(error, t('settings.voice.calibrationStartFailed'));
-    } finally {
-      calibrationStarting = null;
-    }
-  }
-
-  // Calibration stops first: a new sensitivity may restart listening.
-  async function applyCalibration(modelId, value) {
-    adoptStatus(await stopVoiceCalibration());
-    draft = {
-      ...draft,
-      model_sensitivities: { ...draft.model_sensitivities, [modelId]: value },
-    };
-    return saveConfig();
-  }
-
   function calibrateDisabled(modelId) {
     if (!savedActiveIds.has(modelId)) return null;
     return (
-      !loaded ||
-      calibrating ||
-      calibrationStarting !== null ||
-      modelActionBusy ||
-      enableBusy ||
+      captureLocked ||
       status.mode !== 'real' ||
       !status.enabled ||
       status.state !== 'listening' ||
@@ -572,7 +311,7 @@
   }
 
   function calibrateDisabledReason() {
-    if (calibrationStarting !== null || calibrating)
+    if (tuning.starting !== null || calibrating)
       return t('settings.voice.calibrationAlreadyRunning');
     if (status?.recording) return t('settings.voice.calibrationCommandBusy');
     if (
@@ -584,88 +323,14 @@
     return null;
   }
 
-  async function refreshAfterModelChange() {
-    wakewordModels = await listWakewordModels();
-    syncFromStatus(await desktopVoice?.refresh());
-  }
-
   function chooseWakewordModelFile() {
     modelFileInput?.click();
-  }
-
-  async function handleWakewordModelFile(event) {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-
-    if (file.size > MAX_CUSTOM_WAKEWORD_MODEL_BYTES) {
-      onToast({
-        title: t('settings.voice.importTooLargeTitle'),
-        message: t('settings.voice.importTooLargeMessage'),
-        variant: 'error',
-      });
-      return;
-    }
-
-    modelActionState = 'importing';
-    try {
-      if (!(await voiceAutosave.flush())) return;
-      const contentBase64 = await readFileAsBase64(file);
-      const imported = await importWakewordModel(file.name, contentBase64);
-      await refreshAfterModelChange();
-      onToast({
-        title: imported?.activated
-          ? t('settings.voice.importSuccessActive')
-          : t('settings.voice.importSuccessInactive'),
-        variant: 'success',
-      });
-    } catch (error) {
-      // The user declined the install in the Desktop's own dialog.
-      if (!isDesktopDeclined(error)) errorToast(error);
-    } finally {
-      modelActionState = 'idle';
-    }
   }
 
   async function confirmDeleteWakewordModel() {
     const model = deleteConfirmModel;
     deleteConfirmModel = null;
-    if (!model?.removable) return;
-
-    modelActionState = 'deleting';
-    try {
-      if (!(await voiceAutosave.flush())) return;
-      await deleteWakewordModel(model.id);
-      await refreshAfterModelChange();
-      onToast({
-        title: t('settings.voice.deleteSuccess'),
-        variant: 'success',
-      });
-    } catch (error) {
-      errorToast(error);
-      await refreshAfterModelChange().catch(() => {});
-    } finally {
-      modelActionState = 'idle';
-    }
-  }
-
-  function readFileAsBase64(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || '');
-        const separator = result.indexOf(',');
-        if (separator < 0) {
-          reject(new Error(t('settings.voice.importReadFailed')));
-          return;
-        }
-        resolve(result.slice(separator + 1));
-      };
-      reader.onerror = () =>
-        reject(reader.error || new Error(t('settings.voice.importReadFailed')));
-      reader.readAsDataURL(file);
-    });
+    await catalog.remove(model);
   }
 
   async function handleRetry() {
@@ -697,7 +362,7 @@
       </div>
     </div>
   {:else}
-    {#if status === null || listsError}
+    {#if status === null || catalog.loadFailed}
       <Banner variant="error" class="voice-attention-banner" role="alert">
         <div class="voice-attention-copy">
           <strong>
@@ -740,7 +405,7 @@
               enableBusy ||
               modelActionBusy ||
               calibrating ||
-              calibrationStarting !== null ||
+              tuning.starting !== null ||
               (!status.enabled && status.mode === 'unavailable')}
             ariaLabel={t('settings.voice.enabledAria')}
           />
@@ -843,27 +508,26 @@
                 removeDisabled={captureLocked}
                 onToggle={(checked) => handlePhraseToggle(model.id, checked)}
                 onSensitivityInput={(value) =>
-                  handleSensitivityInput(model.id, value)}
-                onSensitivityCommit={() => void saveConfig()}
+                  editor.setSensitivity(model.id, value)}
+                onSensitivityCommit={() => void editor.save()}
                 onActionChange={(action) =>
-                  handlePhraseActionChange(model.id, action)}
-                onCalibrate={() => handleCalibrate(model.id)}
+                  editor.setPhraseAction(model.id, action)}
+                onCalibrate={() => tuning.start(model.id)}
                 onRemove={() => removeSelection(model.id)}
                 onDownload={() => {
                   catalogOpen = true;
-                  void addModel(model.id);
+                  void catalog.add(model.id);
                 }}
-                downloading={addingModelId === model.id}
+                downloading={catalog.addingModelId === model.id}
                 calibration={phraseCalibration ? calibrationPanel : null}
               />
               {#snippet calibrationPanel()}
                 <WakewordCalibration
                   calibration={phraseCalibration}
                   label={model.label}
-                  currentSensitivity={baseline?.model_sensitivities[model.id] ??
-                    null}
-                  onStatus={adoptStatus}
-                  onApply={(value) => applyCalibration(model.id, value)}
+                  currentSensitivity={editor.savedSensitivity(model.id)}
+                  onStatus={editor.adopt}
+                  onApply={(value) => tuning.apply(model.id, value)}
                   {onToast}
                 />
               {/snippet}
@@ -872,15 +536,15 @@
           {#if selectedModels.length === 0 && unavailablePhrases.length === 0}
             <p class="voice-model-help">{t('settings.voice.selectionEmpty')}</p>
           {/if}
-          {#if catalogError && !catalogOpen}
-            <Banner variant="error">{catalogError}</Banner>
+          {#if catalog.error && !catalogOpen}
+            <Banner variant="error">{catalog.error}</Banner>
           {/if}
           <div class="voice-model-actions">
             <Button
               variant="secondary"
               disabled={captureLocked && !status?.model_download}
               onClick={() => {
-                catalogError = null;
+                catalog.clearError();
                 catalogOpen = true;
               }}
             >
@@ -899,7 +563,7 @@
               class="voice-model-file"
               type="file"
               accept=".tflite,application/octet-stream"
-              onchange={handleWakewordModelFile}
+              onchange={catalog.importFile}
             />
           </div>
         </div>
@@ -927,7 +591,7 @@
             options={defaultAgentOptions}
             ariaLabel={t('settings.voice.defaultAgent')}
             onValueChange={(value) =>
-              editDraft({ default_agent_id: value || null })}
+              editor.edit({ default_agent_id: value || null })}
             disabled={routingLocked}
           />
         </div>
@@ -1022,9 +686,9 @@
      changes. -->
 <div class="s-footer">
   <SaveStatus
-    {saving}
-    pending={voiceAutosave.hasChanges()}
-    onClick={() => voiceAutosave.runSave('manual')}
+    saving={editor.saving}
+    pending={editor.participant.hasChanges()}
+    onClick={() => editor.participant.runSave('manual')}
   />
 </div>
 
@@ -1034,16 +698,16 @@
     selectedIds={draft?.selected_model_ids ?? []}
     activeIds={draft?.active_model_ids ?? []}
     busy={modelActionBusy}
-    {addingModelId}
+    addingModelId={catalog.addingModelId}
     download={status?.model_download}
-    onCancelDownload={cancelDownload}
-    error={catalogError}
-    onAdd={addModel}
+    onCancelDownload={catalog.cancelDownload}
+    error={catalog.error}
+    onAdd={catalog.add}
     onImport={chooseWakewordModelFile}
     onDelete={(model) => (deleteConfirmModel = model)}
     onClose={() => {
       catalogOpen = false;
-      catalogError = null;
+      catalog.clearError();
     }}
   />
 {/if}

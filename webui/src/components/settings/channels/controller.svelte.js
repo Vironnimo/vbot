@@ -1,51 +1,21 @@
 import { agentDisplayOrder, agentDisplayName } from '$lib/agentPlacement.js';
-import { onDestroy, onMount } from 'svelte';
+import { onMount } from 'svelte';
 import {
-  createChannel,
   deleteChannel as deleteChannelRequest,
   disableChannel,
   enableChannel,
-  getChannelAccess,
   grantChannelAdmin,
-  listAgents,
-  listChannels,
-  listTools,
   revokeTelegramChat,
-  setChannelMemberTools,
   revokeChannelAdmin,
   setChannelIdentity,
   updateChannel,
 } from '$lib/api.js';
-import { createDebouncedAutosave, useAutosaveContext } from '$lib/autosave.js';
+import { useAutosaveContext } from '$lib/autosave.js';
 import { t } from '$lib/i18n.js';
-import {
-  CHANNEL_DM_SCOPES,
-  CHANNEL_FORM_MODE_CREATE,
-  CHANNEL_FORM_MODE_EDIT,
-  EMAIL_SMTP_SECURITIES,
-  applyChannelPanelList,
-  buildChannelCreatePayload,
-  buildChannelUpdatePayload,
-  createChannelFormValues,
-  createChannelPanelState,
-  getAgentItems,
-  mergeChannelStatuses,
-  restrictTelegramGrants,
-} from '$lib/settingsView.js';
+import { CHANNEL_DM_SCOPES, EMAIL_SMTP_SECURITIES } from '$lib/settingsView.js';
 
-// A grant applies to the Agent and mail connection the operator selected.
-const MAILBOX_GRANT_BINDING_FIELDS = [
-  'platform',
-  'agent_id',
-  'token_env_var',
-  'email_address',
-  'email_username',
-  'imap_host',
-  'imap_port',
-  'smtp_host',
-  'smtp_port',
-  'smtp_security',
-];
+import { createChannelForm } from './form.svelte.js';
+import { createChannelList } from './list.svelte.js';
 
 // A Channel platform's display name; an unknown platform shows its id.
 export function channelPlatformLabel(platformId) {
@@ -68,89 +38,34 @@ export function channelPlatformLabel(platformId) {
 }
 
 export function createChannelsSettings(context) {
-  let channelPanelState = $state(createChannelPanelState());
-  let channelAgents = $state([]);
-  let channelTools = $state([]);
-  let channelPlatforms = $state([]);
-  let channelFormVisible = $state(false);
-  let channelFormMode = $state(CHANNEL_FORM_MODE_CREATE);
-  let channelFormValues = $state(createChannelFormValues());
-  let channelBusy = $state(false);
+  const autosaveContext = useAutosaveContext();
+  const form = createChannelForm(context, autosaveContext, () =>
+    channels.load(),
+  );
+  const channels = createChannelList(context, form);
   let channelActionChannelId = $state('');
-  // Local form-validation message only (e.g. "select an agent"). Operation and
-  // server errors go to `context.onError` (a sticky error toast); success feedback goes
-  // to `context.onToast`.
-  let channelFormError = $state('');
   // The channel awaiting delete confirmation (null = dialog closed). The delete
   // only runs once the confirm dialog resolves.
   let deleteConfirmChannel = $state(null);
   let telegramDialog = $state(null);
   let lastChannelsRefreshToken = $state(null);
-  let lastAgentsRefreshToken = null;
-  // Agent list reads are numbered; a response older than the shown Agents is
-  // dropped, also when a newer read failed.
-  let channelAgentsRequested = 0;
-  let channelAgentsShown = 0;
-  let channelsRequested = 0;
-  let disposed = false;
   let pendingExternalReload = $state(false);
-  let accessRevision = 0;
   let lastPanelActive = null;
 
-  let channelBaseline = $state('');
-  let mailboxGrantBasis = $state(null);
-  let telegramGrantsBasis = $state(null);
-  let telegramGrantsEdit = null;
-  // Capture the basis at opt-in. A list refresh may update the saved
-  // configuration while the unsaved grant is still in the form.
-  let pendingMailboxGrant = null;
-  // Re-enabling after a revocation was submitted is a new grant.
-  let revokingMailboxAccess = false;
-  const autosaveContext = useAutosaveContext();
-  const autosave = createDebouncedAutosave({
-    getSnapshot: () => channelFormValues,
-    hasChanges: () =>
-      channelFormVisible &&
-      channelFormMode === CHANNEL_FORM_MODE_EDIT &&
-      JSON.stringify(channelFormValues) !== channelBaseline,
-    save: persistChannelForm,
-  });
-  const unregisterAutosave = autosaveContext.register(autosave.participant);
-  $effect(() => {
-    if (channelBusy || !autosave.participant.hasPending()) return;
-    autosave.scheduleRun();
-    return autosave.cancelPendingTimer;
-  });
-  onDestroy(() => {
-    disposed = true;
-    ++channelsRequested;
-    ++accessRevision;
-    unregisterAutosave();
-    autosave.cancelPendingTimer();
-  });
-  function submitChannelForm(event) {
-    event.preventDefault();
-    if (channelFormMode === CHANNEL_FORM_MODE_CREATE)
-      return persistChannelForm();
-    return autosave.participant.runSave('manual');
-  }
-
   let channelPlatformOptions = $derived([
-    ...channelPlatforms.map((platform) => ({
-      value: platform.id,
-      label:
-        channelPlatformLabel(platform.id) === platform.id
-          ? platform.label
-          : channelPlatformLabel(platform.id),
-    })),
-    ...(channelFormValues.platform &&
-    !channelPlatforms.some(
-      (platform) => platform.id === channelFormValues.platform,
-    )
+    ...channels.platforms.map((platform) => {
+      const label = channelPlatformLabel(platform.id);
+      return {
+        value: platform.id,
+        label: label === platform.id ? platform.label : label,
+      };
+    }),
+    ...(form.values.platform &&
+    !channels.platforms.some((platform) => platform.id === form.values.platform)
       ? [
           {
-            value: channelFormValues.platform,
-            label: channelFormValues.platform,
+            value: form.values.platform,
+            label: form.values.platform,
             disabled: true,
           },
         ]
@@ -174,22 +89,17 @@ export function createChannelsSettings(context) {
     })),
   );
   let channelAgentOptions = $derived(
-    agentDisplayOrder(channelAgents).map((agent) => ({
+    agentDisplayOrder(channels.agents).map((agent) => ({
       value: agent.id,
-      label: agentDisplayName(agent, channelAgents),
+      label: agentDisplayName(agent, channels.agents),
     })),
   );
-  let creatingChannel = $derived(
-    channelFormVisible && channelFormMode === CHANNEL_FORM_MODE_CREATE,
-  );
   let channelPanelBusy = $derived(
-    channelBusy ||
-      channelPanelState.loading ||
-      channelActionChannelId.length > 0,
+    form.busy || channels.panel.loading || channelActionChannelId.length > 0,
   );
 
   onMount(() => {
-    void loadChannelsPanel();
+    void channels.load();
   });
 
   $effect(() => {
@@ -211,86 +121,32 @@ export function createChannelsSettings(context) {
     pendingExternalReload = true;
   });
 
-  // Agent names and the Agent picker follow the roster at once: rereading the
-  // Agents changes no form value or selection.
-  $effect(() => {
-    const token = context.agentsRefreshToken;
-    if (lastAgentsRefreshToken === null) {
-      lastAgentsRefreshToken = token;
-      return;
-    }
-    if (token === lastAgentsRefreshToken) {
-      return;
-    }
-    lastAgentsRefreshToken = token;
-    void reloadChannelAgents();
-  });
-
   // An open row's edit form does not hold outside changes back; only a new
   // Channel form and unsaved edits do.
   $effect(() => {
     if (
       !pendingExternalReload ||
-      creatingChannel ||
+      form.creating ||
       channelPanelBusy ||
-      autosave.participant.hasChanges()
+      form.participant.hasChanges()
     ) {
       return;
     }
     pendingExternalReload = false;
-    void loadChannelsPanel();
+    void channels.load();
   });
 
-  function clearChannelFeedback() {
-    channelFormError = '';
-    context.onError('');
-  }
-
   function startCreateChannel() {
-    return autosaveContext.requestTransition(() => startCreateChannelNow());
-  }
-  function startCreateChannelNow() {
-    channelFormMode = CHANNEL_FORM_MODE_CREATE;
-    channelFormValues = createChannelFormValues();
-    mailboxGrantBasis = null;
-    pendingMailboxGrant = null;
-    telegramGrantsBasis = null;
-    telegramGrantsEdit = null;
-    channelFormVisible = true;
-    clearChannelFeedback();
-  }
-
-  function startEditChannel(channel) {
-    return autosaveContext.requestTransition(() =>
-      startEditChannelNow(channel),
-    );
-  }
-  function startEditChannelNow(channel) {
-    channelFormMode = CHANNEL_FORM_MODE_EDIT;
-    channelFormValues = createChannelFormValues(channel);
-    channelBaseline = JSON.stringify(channelFormValues);
-    mailboxGrantBasis = channel.mailbox_grant_basis;
-    pendingMailboxGrant = null;
-    telegramGrantsBasis = channel.telegram_grants_basis;
-    telegramGrantsEdit = null;
-    channelFormVisible = true;
-    clearChannelFeedback();
-    void loadChannelAccess(channel.id);
+    return autosaveContext.requestTransition(() => form.open());
   }
 
   function cancelChannelForm() {
-    return autosaveContext.requestTransition(() => cancelChannelFormNow());
-  }
-  function cancelChannelFormNow() {
-    channelFormMode = CHANNEL_FORM_MODE_CREATE;
-    channelFormValues = createChannelFormValues();
-    channelFormVisible = false;
-    clearChannelFeedback();
+    return autosaveContext.requestTransition(form.close);
   }
 
   function openTelegramDialog(mode, channel, chat) {
     return autosaveContext.requestTransition(() => {
-      if (disposed || telegramDialog) return;
+      if (channels.disposed || telegramDialog) return;
       telegramDialog = {
         mode,
         channelId: channel?.id,
@@ -308,8 +164,8 @@ export function createChannelsSettings(context) {
 
   async function completeTelegramSetup() {
     closeTelegramDialog();
-    if (creatingChannel) cancelChannelFormNow();
-    await loadChannelsPanel();
+    if (form.creating) form.close();
+    await channels.load();
   }
 
   async function confirmRevokeTelegramChat() {
@@ -322,121 +178,6 @@ export function createChannelsSettings(context) {
       });
     });
     closeTelegramDialog();
-  }
-
-  // An action outside the form saved the edited Channel: fields the user has
-  // not touched adopt the saved values, so the next autosave cannot send the
-  // old ones back.
-  function rebaseChannelForm(channel) {
-    if (!isEditingChannel(channel)) return;
-    const baseline = JSON.parse(channelBaseline);
-    const saved = createChannelFormValues(channel);
-    const next = { ...channelFormValues };
-    for (const [field, value] of Object.entries(saved)) {
-      if (JSON.stringify(next[field]) === JSON.stringify(baseline[field]))
-        next[field] = value;
-    }
-    if (!next.mailbox_access) pendingMailboxGrant = null;
-    const sameTelegramBot =
-      next.platform === saved.platform && next.agent_id === saved.agent_id;
-    next.telegram_grants =
-      next.platform === 'telegram' && (sameTelegramBot || telegramGrantsEdit)
-        ? restrictTelegramGrants(
-            next.telegram_grants,
-            next.allowed_chat_ids,
-            next.agent_id,
-          )
-        : {};
-    channelFormValues = next;
-    channelBaseline = JSON.stringify(saved);
-    mailboxGrantBasis = channel.mailbox_grant_basis;
-    telegramGrantsBasis = channel.telegram_grants_basis;
-    if (
-      sameTelegramBot &&
-      JSON.stringify(next.telegram_grants) ===
-        JSON.stringify(saved.telegram_grants)
-    ) {
-      telegramGrantsEdit = null;
-    }
-  }
-
-  function setChannelFormField(fieldName, value) {
-    const bindingChanged =
-      MAILBOX_GRANT_BINDING_FIELDS.includes(fieldName) &&
-      channelFormValues[fieldName] !== value;
-    const previous = channelFormValues;
-    channelFormValues = {
-      ...previous,
-      [fieldName]: value,
-    };
-    if (fieldName === 'mailbox_access') {
-      const baseline =
-        channelFormMode === CHANNEL_FORM_MODE_EDIT
-          ? JSON.parse(channelBaseline)
-          : null;
-      const restoringSavedGrant =
-        baseline?.mailbox_access &&
-        !revokingMailboxAccess &&
-        MAILBOX_GRANT_BINDING_FIELDS.every(
-          (field) => channelFormValues[field] === baseline[field],
-        );
-      pendingMailboxGrant =
-        value && !restoringSavedGrant ? { basis: mailboxGrantBasis } : null;
-    } else if (pendingMailboxGrant && bindingChanged) {
-      pendingMailboxGrant = null;
-      channelFormValues.mailbox_access = false;
-    }
-    if (
-      (fieldName === 'platform' || fieldName === 'agent_id') &&
-      previous[fieldName] !== value
-    ) {
-      const baseline =
-        channelFormMode === CHANNEL_FORM_MODE_EDIT
-          ? JSON.parse(channelBaseline)
-          : null;
-      channelFormValues.telegram_grants =
-        baseline?.platform === 'telegram' &&
-        channelFormValues.platform === baseline.platform &&
-        channelFormValues.agent_id === baseline.agent_id
-          ? restrictTelegramGrants(
-              baseline.telegram_grants,
-              channelFormValues.allowed_chat_ids,
-              channelFormValues.agent_id,
-            )
-          : {};
-      telegramGrantsEdit = null;
-    } else if (
-      channelFormValues.platform === 'telegram' &&
-      (fieldName === 'telegram_grants' || fieldName === 'allowed_chat_ids')
-    ) {
-      channelFormValues.telegram_grants = restrictTelegramGrants(
-        channelFormValues.telegram_grants,
-        channelFormValues.allowed_chat_ids,
-        channelFormValues.agent_id,
-      );
-      if (
-        JSON.stringify(previous.telegram_grants) !==
-        JSON.stringify(channelFormValues.telegram_grants)
-      ) {
-        telegramGrantsEdit = {
-          basis: telegramGrantsEdit
-            ? telegramGrantsEdit.basis
-            : telegramGrantsBasis,
-        };
-      }
-    }
-    if (fieldName === 'platform') {
-      channelFormValues.settings = {};
-      channelFormValues.app_token_env_var = '';
-      channelFormValues.server_url = '';
-      if (value === 'whatsapp') {
-        channelFormValues.token_env_var = '';
-        channelFormValues.allowed_chat_ids = 'self';
-      } else if (channelFormValues.allowed_chat_ids === 'self') {
-        channelFormValues.allowed_chat_ids = '';
-      }
-    }
-    clearChannelFeedback();
   }
 
   function channelDmScopeLabel(dmScope) {
@@ -455,8 +196,8 @@ export function createChannelsSettings(context) {
 
   function channelAgentName(agentId) {
     return agentDisplayName(
-      channelAgents.find((agent) => agent.id === agentId) ?? { id: agentId },
-      channelAgents,
+      channels.agents.find((agent) => agent.id === agentId) ?? { id: agentId },
+      channels.agents,
     );
   }
 
@@ -482,18 +223,12 @@ export function createChannelsSettings(context) {
   // Expanding a Channel row opens its settings for editing; collapsing it
   // closes the form. Both go through the autosave transition, so pending
   // edits are flushed first.
-  function isEditingChannel(channel) {
-    return (
-      channelFormVisible &&
-      channelFormMode === CHANNEL_FORM_MODE_EDIT &&
-      channelFormValues.id === channel.id
-    );
-  }
-
   function toggleChannelDetails(channel) {
-    return isEditingChannel(channel)
-      ? cancelChannelForm()
-      : startEditChannel(channel);
+    if (form.isEditing(channel)) return cancelChannelForm();
+    return autosaveContext.requestTransition(() => {
+      form.open(channel);
+      void channels.loadAccess(channel.id);
+    });
   }
 
   // A stray click on a row must not discard a new Channel form; the chevron
@@ -501,283 +236,13 @@ export function createChannelsSettings(context) {
   function handleChannelHeadClick(event, channel, rowBusy) {
     if (
       rowBusy ||
-      creatingChannel ||
+      form.creating ||
       event.target.closest('button, a, input, select, textarea') ||
       window.getSelection()?.toString()
     ) {
       return;
     }
     toggleChannelDetails(channel);
-  }
-
-  async function loadChannelsPanel() {
-    if (disposed) return;
-    const request = ++channelsRequested;
-    channelPanelState = {
-      ...channelPanelState,
-      loading: true,
-      error: null,
-    };
-
-    const agentsRequest = ++channelAgentsRequested;
-    try {
-      const [agentsResult, channelsResult] = await Promise.all([
-        listAgents(),
-        listChannels(),
-      ]);
-      if (request !== channelsRequested) return;
-      showChannelAgents(agentsRequest, agentsResult);
-      channelPlatforms = Array.isArray(channelsResult.platforms)
-        ? channelsResult.platforms
-        : [];
-
-      const nextState = applyChannelPanelList(
-        channelPanelState,
-        channelsResult,
-      );
-      const previousById = Object.fromEntries(
-        channelPanelState.channels.map((channel) => [channel.id, channel]),
-      );
-      channelPanelState = {
-        ...nextState,
-        channels: mergeChannelStatuses(
-          nextState.channels,
-          channelsResult.channels,
-        ).map((channel) => ({
-          ...channel,
-          access:
-            previousById[channel.id]?.platform === channel.platform
-              ? (previousById[channel.id]?.access ?? channel.access)
-              : channel.access,
-        })),
-        loading: false,
-        error: null,
-      };
-      const editedChannel = channelPanelState.channels.find((channel) =>
-        isEditingChannel(channel),
-      );
-      if (editedChannel) {
-        rebaseChannelForm(editedChannel);
-        await loadChannelAccess(editedChannel.id);
-      }
-      if (request !== channelsRequested) return;
-      // A Channel removed elsewhere takes its open edit form with it.
-      if (
-        channelFormVisible &&
-        channelFormMode === CHANNEL_FORM_MODE_EDIT &&
-        !channelPanelState.channels.some(
-          (channel) => channel.id === channelFormValues.id,
-        )
-      ) {
-        cancelChannelFormNow();
-      }
-    } catch (error) {
-      if (request !== channelsRequested) return;
-      channelPanelState = {
-        ...channelPanelState,
-        loading: false,
-        error: `${t('settings.loadError')} ${error.message}`,
-      };
-    }
-  }
-
-  async function loadChannelAccess(channelId) {
-    if (disposed) return;
-    const request = ++accessRevision;
-    try {
-      const [access, catalog] = await Promise.all([
-        getChannelAccess(channelId),
-        listTools(),
-      ]);
-      if (request !== accessRevision) return;
-      channelTools = catalog.tools;
-      const channel = channelPanelState.channels.find(
-        (entry) => entry.id === channelId && isEditingChannel(entry),
-      );
-      if (!channel) return;
-      channelPanelState = {
-        ...channelPanelState,
-        channels: mergeChannelStatuses(channelPanelState.channels, [
-          { ...channel, access },
-        ]),
-      };
-    } catch (error) {
-      if (request === accessRevision)
-        context.onError(`${t('settings.loadError')} ${error.message}`);
-    }
-  }
-
-  async function saveChannelMemberTools(channelId, scopeId, policy) {
-    ++accessRevision;
-    const access = await setChannelMemberTools(channelId, scopeId, policy);
-    ++accessRevision;
-    const channel = channelPanelState.channels.find(
-      (entry) => entry.id === channelId,
-    );
-    if (channel) {
-      // Editors for different scopes save independently. A response contains a
-      // whole projection from its own commit, so publish only its edited leaf.
-      const current = channel.access;
-      const memberTools =
-        scopeId === null ? access.member_tools : current.member_tools;
-      const savedGroup = access.groups.find(
-        (group) => group.access_scope_id === scopeId,
-      );
-      const groups = current.groups.map((group) => {
-        const policy =
-          group.access_scope_id === scopeId
-            ? (savedGroup?.member_tools ?? null)
-            : group.member_tools;
-        return {
-          ...group,
-          member_tools: policy,
-          effective_member_tools: policy ?? memberTools,
-        };
-      });
-      channelPanelState = {
-        ...channelPanelState,
-        channels: mergeChannelStatuses(channelPanelState.channels, [
-          {
-            ...channel,
-            access: { ...current, member_tools: memberTools, groups },
-          },
-        ]),
-      };
-    }
-    return access;
-  }
-
-  async function reloadChannelAgents() {
-    const request = ++channelAgentsRequested;
-    try {
-      showChannelAgents(request, await listAgents());
-    } catch {
-      // The shown names stay until the next roster change or panel load.
-    }
-  }
-
-  function showChannelAgents(request, result) {
-    if (disposed || request < channelAgentsShown) return;
-    channelAgentsShown = request;
-    channelAgents = getAgentItems(result);
-  }
-
-  async function persistChannelForm() {
-    if (channelBusy) return false;
-
-    if (!channelFormValues.agent_id) {
-      clearChannelFeedback();
-      channelFormError = t('settings.channels.agent.required');
-      return false;
-    }
-
-    const creating = channelFormMode === CHANNEL_FORM_MODE_CREATE;
-    const submitted = JSON.stringify(channelFormValues);
-    const submittedMailboxGrant = pendingMailboxGrant;
-    const submittedTelegramGrants = telegramGrantsEdit;
-    if (!creating && submitted === channelBaseline) return true;
-    channelBusy = true;
-    clearChannelFeedback();
-
-    try {
-      if (channelFormMode === CHANNEL_FORM_MODE_CREATE) {
-        await createChannel(buildChannelCreatePayload(channelFormValues));
-        context.onToast({
-          title: t('settings.channels.createSuccess'),
-          variant: 'success',
-        });
-      } else {
-        const payload = buildChannelUpdatePayload(
-          channelFormValues,
-          JSON.parse(channelBaseline),
-        );
-        if (Object.keys(payload).length > 1) {
-          if (
-            channelFormValues.platform === 'email' &&
-            channelFormValues.mailbox_access &&
-            (submittedMailboxGrant || payload.email?.mailbox_access === true)
-          ) {
-            if (!submittedMailboxGrant?.basis) {
-              channelFormError = t(
-                'settings.channels.email.mailbox_access.save_first',
-              );
-              return false;
-            }
-            // An explicit grant after a binding edit also applies when the
-            // previously saved binding already had access.
-            payload.email = { ...payload.email, mailbox_access: true };
-            payload.mailbox_grant_basis = submittedMailboxGrant.basis;
-          }
-          if (Object.hasOwn(payload, 'telegram_grants')) {
-            if (submittedTelegramGrants?.basis) {
-              payload.telegram_grants_basis = submittedTelegramGrants.basis;
-            } else {
-              return await reloadAfterTelegramGrantsConflict();
-            }
-          }
-          revokingMailboxAccess = payload.email?.mailbox_access === false;
-          const saved = await updateChannel(payload);
-          if (
-            Object.hasOwn(payload, 'telegram_grants') &&
-            telegramGrantsEdit &&
-            telegramGrantsEdit !== submittedTelegramGrants &&
-            telegramGrantsEdit.basis === submittedTelegramGrants?.basis &&
-            saved?.telegram_grants_basis
-          ) {
-            // A newer draft of the same edit follows this successful write.
-            telegramGrantsEdit = { basis: saved.telegram_grants_basis };
-          }
-        }
-      }
-
-      if (telegramGrantsEdit === submittedTelegramGrants) {
-        telegramGrantsEdit = null;
-      }
-      if (pendingMailboxGrant === submittedMailboxGrant) {
-        pendingMailboxGrant = null;
-      }
-      if (creating) {
-        channelFormVisible = false;
-        channelFormMode = CHANNEL_FORM_MODE_CREATE;
-        channelFormValues = createChannelFormValues();
-      } else {
-        channelBaseline = submitted;
-      }
-      await loadChannelsPanel();
-      return true;
-    } catch (error) {
-      if (error?.code === 'channel_telegram_grants_conflict') {
-        return await reloadAfterTelegramGrantsConflict();
-      }
-      if (error?.code === 'channel_mailbox_grant_conflict') {
-        // Drop only the rejected grant so the refresh reconciles it to the
-        // saved value and autosave cannot retry it with the new basis.
-        channelFormValues.mailbox_access =
-          JSON.parse(channelBaseline).mailbox_access;
-        pendingMailboxGrant = null;
-        context.onError(t('settings.channels.email.mailbox_access.conflict'));
-        await loadChannelsPanel();
-      } else {
-        context.onError(`${t('settings.saveError')} ${error.message}`);
-      }
-      return false;
-    } finally {
-      revokingMailboxAccess = false;
-      channelBusy = false;
-    }
-  }
-
-  async function reloadAfterTelegramGrantsConflict(
-    channelId = channelFormValues.id,
-  ) {
-    if (isEditingChannel({ id: channelId })) {
-      channelFormValues.telegram_grants =
-        JSON.parse(channelBaseline).telegram_grants;
-      telegramGrantsEdit = null;
-    }
-    context.onError(t('settings.channels.telegram.grants.conflict'));
-    await loadChannelsPanel();
-    return false;
   }
 
   async function toggleChannelEnabled(channel) {
@@ -819,37 +284,7 @@ export function createChannelsSettings(context) {
         payload.telegram_grants_basis = channel.telegram_grants_basis;
       }
       const saved = await updateChannel(payload);
-      // Carry a draft across our own allowlist addition only. Another
-      // change to the bot or its grants still requires a fresh review.
-      if (
-        isEditingChannel(channel) &&
-        channel.telegram_grants_basis &&
-        telegramGrantsEdit?.basis === channel.telegram_grants_basis &&
-        saved.telegram_grants_basis &&
-        saved.agent_id === channel.agent_id &&
-        saved.token_env_var === channel.token_env_var &&
-        JSON.stringify(saved.allowed_chat_ids) ===
-          JSON.stringify(allowedChatIds) &&
-        JSON.stringify(saved.telegram_grants ?? {}) ===
-          JSON.stringify(channel.telegram_grants ?? {})
-      ) {
-        telegramGrantsEdit = { basis: saved.telegram_grants_basis };
-      }
-      const draftIds = channelFormValues.allowed_chat_ids;
-      rebaseChannelForm(saved);
-      // A list the user is still editing keeps their text and gains the chat.
-      if (
-        isEditingChannel(channel) &&
-        channelFormValues.allowed_chat_ids === draftIds &&
-        !draftIds.split(/[\s,]+/).includes(chatId)
-      ) {
-        channelFormValues = {
-          ...channelFormValues,
-          allowed_chat_ids: draftIds.trim()
-            ? `${draftIds.trim()}, ${chatId}`
-            : chatId,
-        };
-      }
+      form.adoptAllowedChat(channel, saved, allowedChatIds, chatId);
       context.onToast({
         title: t('settings.channels.denied.allowSuccess'),
         variant: 'success',
@@ -916,7 +351,7 @@ export function createChannelsSettings(context) {
     await runChannelAction(channel.id, async () => {
       await deleteChannelRequest(channel.id);
       // The edits of a deleted Channel have nowhere to go.
-      if (isEditingChannel(channel)) cancelChannelFormNow();
+      if (form.isEditing(channel)) form.close();
       context.onToast({
         title: t('settings.channels.deleteSuccess'),
         variant: 'success',
@@ -930,14 +365,14 @@ export function createChannelsSettings(context) {
     }
 
     channelActionChannelId = channelId;
-    clearChannelFeedback();
+    form.clearFeedback();
 
     try {
       await action();
-      await loadChannelsPanel();
+      await channels.load();
     } catch (error) {
       if (error?.code === 'channel_telegram_grants_conflict') {
-        await reloadAfterTelegramGrantsConflict(channelId);
+        await form.reloadAfterTelegramGrantsConflict(channelId);
         return;
       }
       context.onError(`${t('settings.saveError')} ${error.message}`);
@@ -947,38 +382,38 @@ export function createChannelsSettings(context) {
   }
   return {
     get channelPanelState() {
-      return channelPanelState;
+      return channels.panel;
     },
     get channelTools() {
-      return channelTools;
+      return channels.tools;
     },
-    saveChannelMemberTools,
+    saveChannelMemberTools: channels.saveMemberTools,
     get channelAgents() {
-      return channelAgents;
+      return channels.agents;
     },
     get creatingChannel() {
-      return creatingChannel;
+      return form.creating;
     },
     get channelFormMode() {
-      return channelFormMode;
+      return form.mode;
     },
     get channelFormValues() {
-      return channelFormValues;
+      return form.values;
     },
     get channelBusy() {
-      return channelBusy;
+      return form.busy;
     },
     get mailboxGrantAvailable() {
-      return mailboxGrantBasis !== null;
+      return form.mailboxGrantAvailable;
     },
     get telegramGrantsBasis() {
-      return telegramGrantsBasis;
+      return form.telegramGrantsBasis;
     },
     get channelActionChannelId() {
       return channelActionChannelId;
     },
     get channelFormError() {
-      return channelFormError;
+      return form.error;
     },
     get deleteConfirmChannel() {
       return deleteConfirmChannel;
@@ -990,11 +425,11 @@ export function createChannelsSettings(context) {
     closeTelegramDialog,
     completeTelegramSetup,
     confirmRevokeTelegramChat,
-    participant: autosave.participant,
+    participant: form.participant,
     get channelSettingsSchema() {
       return (
-        channelPlatforms.find(
-          (platform) => platform.id === channelFormValues.platform,
+        channels.platforms.find(
+          (platform) => platform.id === form.values.platform,
         )?.settings_schema ?? {}
       );
     },
@@ -1013,17 +448,17 @@ export function createChannelsSettings(context) {
     get channelPanelBusy() {
       return channelPanelBusy;
     },
-    submitChannelForm,
+    submitChannelForm: form.submit,
     startCreateChannel,
     cancelChannelForm,
-    setChannelFormField,
+    setChannelFormField: form.setField,
     channelPlatformLabel,
     channelAgentName,
     channelStatusChip,
-    isEditingChannel,
+    isEditingChannel: form.isEditing,
     toggleChannelDetails,
     handleChannelHeadClick,
-    loadChannelsPanel,
+    loadChannelsPanel: channels.load,
     toggleChannelEnabled,
     allowDeniedChat,
     setOwnIdentity,

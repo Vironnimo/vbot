@@ -2,8 +2,9 @@
   import '../../styles/settings.css';
   import '$lib/i18n/installViews.js';
   import SecondaryPane from '../ui/SecondaryPane.svelte';
-  import { onMount, onDestroy, tick, untrack } from 'svelte';
-  import { inspectSkill, skillInventory, skillUsage } from '$lib/api.js';
+  import { tick, untrack } from 'svelte';
+  import { createSkillInventory } from './inventory.svelte.js';
+  import { createSkillInspection } from './inspection.svelte.js';
   import { t } from '$lib/i18n.js';
   import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
   import { isImeComposing } from '$lib/keyboard.js';
@@ -37,10 +38,9 @@
     libraryRowMenu,
     projectRowMenu,
   } from './skillMenus.js';
-  import { filterArchivedSkills, withSkillUsage } from './skillRecords.js';
+  import { filterArchivedSkills } from './skillRecords.js';
   import {
     ARCHIVED_COLLECTION,
-    bindSkillOwners,
     filterSkills,
     LIBRARY_SCOPES,
     OVERVIEW,
@@ -48,7 +48,6 @@
     skillCollectionText,
     skillCollections,
   } from './skillsView.js';
-  import { useViewMemory } from '$lib/viewMemory.svelte.js';
   import './skills.css';
 
   // The Skills manager: collection navigation (library filters, archived
@@ -77,34 +76,34 @@
     projectsRefreshToken = 0,
   } = $props();
 
-  // The last inventory this view showed, so a revisit starts from it and
-  // refreshes silently (lib/viewMemory.svelte.js).
-  const memory = useViewMemory('skills');
-  const remembered = memory.read();
-  let inventory = $state(remembered?.inventory ?? []);
-  let archived = $state(remembered?.archived ?? []);
-  let unavailableArchives = $state(remembered?.unavailableArchives ?? []);
-  let agents = $state(remembered?.agents ?? []);
-  let projects = $state(remembered?.projects ?? []);
-  let staleShared = $state(remembered?.staleShared ?? []);
-  let policyDiagnostics = $state(remembered?.policyDiagnostics ?? []);
-  let loading = $state(true);
-  let loaded = $state(Boolean(remembered));
-  let fresh = $state(false);
-  let loadError = $state('');
-  let usage = $state(remembered?.usage ?? null);
-  let usageError = $state(false);
+  const catalog = createSkillInventory(
+    () => [skillsRefreshToken, agentsRefreshToken, projectsRefreshToken],
+    reconcileCollection,
+  );
+  const { loadInventory, loadUsage } = catalog;
+  const {
+    inventory,
+    inventoryWithUsage,
+    archived,
+    unavailableArchives,
+    agents,
+    projects,
+    staleShared,
+    policyDiagnostics,
+    loading,
+    loaded,
+    loadError,
+    usageError,
+    overviewVersion,
+  } = $derived(catalog);
+  const inspection = createSkillInspection(loadInventory);
 
   let scope = $state(OVERVIEW);
   let returnScope = OVERVIEW;
-  let overviewVersion = $state(0);
   let statusFilter = $state('all');
   let searchQuery = $state('');
   let page = $state(0);
   let selectedId = $state(null);
-  let inspected = $state(null);
-  let inspectLoading = $state(false);
-  let inspectError = $state('');
   let contentTab = $state('instructions');
 
   let showDirectories = $state(false);
@@ -120,11 +119,6 @@
   let resultsElement = $state();
   let directoryEditor = $state();
 
-  let inventoryVersion = 0;
-  let usageVersion = 0;
-  let usageInventoryVersion = 0;
-  let inspectVersion = 0;
-  let disposed = false;
   let pendingInstallSelection = null;
   // The collection page's scroll offset when a package page replaced it.
   let returnScrollTop = null;
@@ -142,7 +136,7 @@
       return agents;
     },
     get inspected() {
-      return inspected;
+      return inspection.inspected;
     },
     get onToast() {
       return onToast;
@@ -198,9 +192,6 @@
       (currentPage + 1) * SKILL_PAGE_SIZE,
     ),
   );
-  let inventoryWithUsage = $derived(
-    usage === null ? inventory : withSkillUsage(inventory, usage),
-  );
   let selected = $derived(
     inventoryWithUsage.find((entry) => entry.id === selectedId) ?? null,
   );
@@ -211,38 +202,10 @@
     { value: 'available', label: t('skills.status.available') },
   ]);
 
-  onMount(() => {
-    void loadInventory();
-  });
-
-  onDestroy(() => {
-    disposed = true;
-    inventoryVersion++;
-    inspectVersion++;
-  });
-
-  // Skills, Agent and Project resource events (our own writes included) bump
-  // these tokens; refresh server truth without tearing down open drafts.
-  let lastTokens = null;
-  $effect(() => {
-    const tokens = [
-      skillsRefreshToken,
-      agentsRefreshToken,
-      projectsRefreshToken,
-    ];
-    const changed =
-      lastTokens && tokens.some((token, index) => token !== lastTokens[index]);
-    lastTokens = tokens;
-    if (changed) void loadInventory();
-  });
-
   function clearSelection() {
     pendingInstallSelection = null;
     selectedId = null;
-    inspected = null;
-    inspectError = '';
-    inspectLoading = false;
-    inspectVersion++;
+    inspection.clear();
   }
 
   function changeScope(next) {
@@ -262,7 +225,7 @@
     const [collectionKey = '', skillId = ''] = navigation.place;
     // A remembered inventory can open a known page, but its omissions
     // cannot invalidate a link to a package or collection added since.
-    const ready = fresh;
+    const ready = catalog.fresh;
     untrack(() => {
       placeApplied = applyPlace(collectionKey, skillId, ready);
     });
@@ -404,54 +367,19 @@
     leaveSkill();
   }
 
-  function inspectedPackage(entry) {
-    return (
-      inspected?.id === entry.id &&
-      inspected.ownerBinding?.expected_incarnation ===
-        entry.ownerBinding?.expected_incarnation
-    );
-  }
-
-  async function inspect(entry, quiet) {
-    const version = ++inspectVersion;
-    inspectLoading = true;
-    inspectError = '';
-    try {
-      const result = await inspectSkill(entry.id, entry.ownerBinding);
-      if (!disposed && version === inspectVersion) {
-        inspected = { ...result, ownerBinding: entry.ownerBinding };
-        inspectError = '';
-        if (!quiet && entry.status === 'last_scanned') {
-          await loadInventory(entry.id);
-        }
-      }
-    } catch (error) {
-      if (!disposed && version === inspectVersion) {
-        inspected = null;
-        inspectError = error.message;
-      }
-    } finally {
-      if (!disposed && version === inspectVersion) inspectLoading = false;
-    }
-  }
-
   async function openSkill(entry, focus = true) {
     pendingInstallSelection = null;
-    const quiet = !focus && inspectedPackage(entry);
     if (!selected) returnScrollTop = collectionScroller()?.scrollTop ?? null;
     if (isLibrary) lastOpenedId = entry.id;
     selectedId = entry.id;
-    if (!quiet) inspected = null;
+    const request = inspection.inspect(entry, !focus);
     if (focus) {
       contentTab = pendingContentTab ?? 'instructions';
       pendingContentTab = null;
-      const request = inspect(entry, false);
       await tick();
       skillPage?.focus();
-      await request;
-      return;
     }
-    await inspect(entry, quiet);
+    await request;
   }
 
   function openPackage(item) {
@@ -470,102 +398,33 @@
     navigation.navigate([ARCHIVED_COLLECTION]);
   }
 
-  async function loadInventory(alreadyInspectedId = null) {
-    const version = ++inventoryVersion;
-    loading = true;
-    loadError = '';
-    usageError = false;
-    usageVersion++;
-    // Both Overview and the package page use the same per-package counts.
-    // Never block navigation or changes on Statistics.
-    void loadUsage(version);
-    try {
-      const result = await skillInventory();
-      if (disposed || version !== inventoryVersion) return;
-      agents = Array.isArray(result?.agents) ? result.agents : [];
-      inventory = bindSkillOwners(
-        Array.isArray(result?.skills) ? result.skills : [],
-        agents,
+  function reconcileCollection(alreadyInspectedId) {
+    if (scope !== 'directories' && !collection) {
+      navigation.replace([OVERVIEW]);
+      return;
+    }
+    const installedEntry =
+      pendingInstallSelection &&
+      inventory.find(
+        (entry) =>
+          entry.name === pendingInstallSelection.name &&
+          entry.editable_scope === pendingInstallSelection.scope,
       );
-      archived = Array.isArray(result?.archived) ? result.archived : [];
-      unavailableArchives = result?.unavailable_archives ?? [];
-      projects = Array.isArray(result?.projects) ? result.projects : [];
-      staleShared = result?.stale_shared ?? [];
-      policyDiagnostics = result?.policy_diagnostics ?? [];
-      loaded = true;
-      fresh = true;
-      overviewVersion = version;
-      if (usageInventoryVersion !== version) usage = null;
-      remember();
-      if (scope !== 'directories' && !collection) {
-        navigation.replace([OVERVIEW]);
-        return;
-      }
-      const installedEntry =
-        pendingInstallSelection &&
-        inventory.find(
-          (entry) =>
-            entry.name === pendingInstallSelection.name &&
-            entry.editable_scope === pendingInstallSelection.scope,
-        );
-      if (installedEntry) {
-        pendingInstallSelection = null;
-        const index = filtered.findIndex(
-          (entry) => entry.id === installedEntry.id,
-        );
-        page = Math.max(0, Math.floor(index / SKILL_PAGE_SIZE));
-        // The install itself was the step; its package page takes that place.
-        navigation.replace([scope, installedEntry.id]);
-      } else if (selectedId) {
-        const entry = inventory.find((item) => item.id === selectedId);
-        if (!entry) navigation.replace([scope]);
-        // The dialog owns its draft separately. Refresh the underlying page
-        // even while it is open so Cancel cannot restore obsolete text.
-        else if (entry.id !== alreadyInspectedId) void openSkill(entry, false);
-      }
-    } catch (error) {
-      if (!disposed && version === inventoryVersion)
-        loadError = `${t('skills.loadError')} ${error.message}`;
-    } finally {
-      if (!disposed && version === inventoryVersion) loading = false;
+    if (installedEntry) {
+      pendingInstallSelection = null;
+      const index = filtered.findIndex(
+        (entry) => entry.id === installedEntry.id,
+      );
+      page = Math.max(0, Math.floor(index / SKILL_PAGE_SIZE));
+      // The install itself was the step; its package page takes that place.
+      navigation.replace([scope, installedEntry.id]);
+    } else if (selectedId) {
+      const entry = inventory.find((item) => item.id === selectedId);
+      if (!entry) navigation.replace([scope]);
+      // The dialog owns its draft separately. Refresh the underlying page
+      // even while it is open so Cancel cannot restore obsolete text.
+      else if (entry.id !== alreadyInspectedId) void openSkill(entry, false);
     }
-  }
-
-  async function loadUsage(version = inventoryVersion) {
-    const request = ++usageVersion;
-    usageError = false;
-    try {
-      const result = await skillUsage({ includeOverview: true });
-      if (disposed || version !== inventoryVersion || request !== usageVersion)
-        return;
-      if (!Array.isArray(result?.usage))
-        throw new Error('Invalid Skill usage response');
-      usage = result.usage;
-      usageInventoryVersion = version;
-      if (loaded) remember();
-    } catch {
-      if (
-        !disposed &&
-        version === inventoryVersion &&
-        request === usageVersion
-      ) {
-        usage = null;
-        usageError = true;
-      }
-    }
-  }
-
-  function remember() {
-    memory.write({
-      inventory,
-      archived,
-      unavailableArchives,
-      agents,
-      projects,
-      staleShared,
-      policyDiagnostics,
-      usage,
-    });
   }
 
   function ownScope() {
@@ -626,12 +485,7 @@
     showSkill(entry);
     await tick();
     await placeApplied;
-    if (
-      !disposed &&
-      !inspectLoading &&
-      selectedId === entry.id &&
-      inspectedPackage(entry)
-    )
+    if (selectedId === entry.id && inspection.canEdit(entry))
       await actions.startEdit(entry);
   }
 
@@ -760,9 +614,9 @@
         bind:this={skillPage}
         entry={selected}
         collectionLabel={collection?.label || t('skills.title')}
-        {inspected}
-        {inspectLoading}
-        {inspectError}
+        inspected={inspection.inspected}
+        inspectLoading={inspection.loading}
+        inspectError={inspection.error}
         {contentTab}
         {agents}
         {projects}
@@ -909,7 +763,7 @@
                 {actions}
                 {onOpenSession}
                 refreshToken={overviewVersion}
-                usagePending={usage === null && !usageError}
+                usagePending={catalog.usagePending}
                 {usageError}
                 onOpenSkill={openFromOverview}
                 onOpenArchive={openArchived}
