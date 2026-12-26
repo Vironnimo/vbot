@@ -73,7 +73,7 @@
     }
   }
 
-  // Next to the sidebar when there is room, else above the opening button.
+  // The button is near the bottom in the sidebar and at the top on phones.
   function place() {
     const rect = anchor?.getBoundingClientRect?.();
     if (!rect) return;
@@ -82,14 +82,17 @@
       rect.right + PANEL_GAP + width <= window.innerWidth - PANEL_GAP;
     const left = besideFits
       ? rect.right + PANEL_GAP
-      : Math.max(PANEL_GAP, Math.min(rect.left, window.innerWidth - width));
-    const bottom = besideFits
-      ? Math.max(PANEL_GAP, window.innerHeight - rect.bottom)
-      : window.innerHeight - rect.top + PANEL_GAP;
-    placement = `left: ${left}px; bottom: ${bottom}px; width: ${width}px; max-height: ${Math.max(
-      160,
-      Math.min(560, window.innerHeight - bottom - 2 * PANEL_GAP),
-    )}px;`;
+      : Math.max(
+          PANEL_GAP,
+          Math.min(rect.left, window.innerWidth - width - PANEL_GAP),
+        );
+    const top = besideFits ? rect.top : rect.bottom + PANEL_GAP;
+    const bottom =
+      window.innerHeight - (besideFits ? rect.bottom : rect.top - PANEL_GAP);
+    const edge = top < bottom ? 'top' : 'bottom';
+    const offset = Math.max(PANEL_GAP, Math.min(top, bottom));
+    const maxHeight = Math.min(560, window.innerHeight - offset - PANEL_GAP);
+    placement = `left: ${left}px; ${edge}: ${offset}px; width: ${width}px; max-height: ${maxHeight}px;`;
   }
 
   function handleKeydown(event) {
