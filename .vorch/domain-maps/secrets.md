@@ -6,7 +6,7 @@
 
 Use `StorageManager` for data-directory credentials, including Skill environment requirements, Extension and MCP writes and credential RPCs (`storage.md`). Consumers choose their environment-variable names. Runtime resolves process environment first (`runtime/service-properties.md`). Provider `TokenStore`, doctor validation and offline CLI commands can use the Secret Store directly.
 
-`store.py` owns the public store API, key access, transactions and locking. `_document.py` owns the schema and structural checks. `AgentSecrets` (`agent_secrets.py`) owns records, grants and masking. Tools declare sinks and dispatch substitutes values (`tools.md` -> Contracts). Chat and Compaction apply the masker. Extensions contribute Secret Sources. The `secrets` Tool, `/secret` and RPCs live with their callers (`secrets/agent-secrets.md` -> Source).
+`store.py` coordinates reads and writes through the public store API (`secrets/store-internals.md`). `_document.py` owns the schema and structural checks. `AgentSecrets` (`agent_secrets.py`) owns records, grants and masking. Tools declare sinks and dispatch substitutes values (`tools.md` -> Contracts). Chat and Compaction apply the masker. Extensions contribute Secret Sources. The `secrets` Tool, `/secret` and RPCs live with their callers (`secrets/agent-secrets.md` -> Source).
 
 ## Terms
 
@@ -84,7 +84,7 @@ Whole-set restores leave the live store in place, so a format change needs its o
 
 ## Agent-facing text
 
-This domain owns the `secrets` Tool definition, results and errors and the `## Secrets` System Prompt block with its Secret lines (`core/tools/secrets.py`), the note `/secret` and its form add to a Session (`core/chat/secret_giving.py`), the substitution refusals (`SecretUseError` in `core/secrets/agent_secrets.py`) and the capture-failure result (`core/chat/_tool_registry.py`). Before editing these texts, read their reasons in `secrets/agent-facing-text.md` and update its rows with every changed or added sentence. Shell and Sub-Agent Secret texts: `tools/shell/agent-facing-text.md`, `subagents/agent-facing-text.md`.
+This domain owns the `secrets` Tool definition, results and errors and the `## Secrets` System Prompt block with its Secret lines (`core/tools/secrets.py`), the note `/secret` and its form add to a Session (`core/chat/secret_giving.py`), the substitution refusals (`SecretUseError` in `core/secrets/agent_secrets.py` and `_agent_secret_grants.py`) and the capture-failure result (`core/chat/_tool_registry.py`). Before editing these texts, read their reasons in `secrets/agent-facing-text.md` and update its rows with every changed or added sentence. Shell and Sub-Agent Secret texts: `tools/shell/agent-facing-text.md`, `subagents/agent-facing-text.md`.
 
 ## References
 

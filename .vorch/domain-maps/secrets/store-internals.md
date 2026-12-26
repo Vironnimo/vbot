@@ -2,6 +2,8 @@
 
 Read when changing the Secret Store's encryption, key protection and lookup, read states, caching, `reset()` or inter-process locking. The document sections, interfaces and value rules are in `../secrets.md`.
 
+`_store_views.py` opens keys, validates reads and projects status. `_transaction.py` edits a private copy. `store.py` holds the re-entrant lock from `_store_lock.py` across the fresh read and publication.
+
 ## Store document and status
 
 `SECRET_STORE_FORMAT` in `core/secrets/_document.py` declares sorted keys. `write_json_document` preserves unknown fields and enforces owner-only publication (0o600 on POSIX). `store_id` is a random 128-bit identifier encoded in hex. The key record names the key and its protection (`dpapi` or `key_file`). Its sealed `check` constant proves key ownership. Only DPAPI embeds a wrapped data key. `plaintext_import` exists only during an unfinished conversion (`secrets/plaintext-conversion.md`).

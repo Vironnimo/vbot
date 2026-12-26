@@ -404,7 +404,7 @@ async def test_activity_allocation_retries_after_a_temporary_failure(
 async def test_delayed_activity_allocation_leaves_other_starts_and_answers_available(
     harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("core.subagents.forwarding._ACTIVITY_CREATE_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr("core.subagents._activity_files._ACTIVITY_CREATE_TIMEOUT_SECONDS", 0)
     abandoned = asyncio.get_running_loop().create_future()
     release = SubAgentActivity.release
 

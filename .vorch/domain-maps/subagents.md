@@ -53,7 +53,7 @@ The recipient of a Sub-Agent's final answers, either its Parent or the user. Cha
 
 ## Agent-facing text
 
-This domain owns the Sub-Agent role block (`resources/prompts/subagent_role.md`, a Storage-allowlisted prompt fragment, `storage/prompt-files.md`), the System Reminders in `core/chat/_message_records.py` (re-exported by `messages.py`), and in `_constants.py` the delegation Tool start and send results, activity receipts, forwarded sections, the Secret pass-through note, and the target, depth and limit refusals (with the `secrets` refusals in `subagents.py`). Before you change, add or delete a sentence of them, read `subagents/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
+This domain owns the Sub-Agent role block (`resources/prompts/subagent_role.md`, a Storage-allowlisted prompt fragment, `storage/prompt-files.md`), the System Reminders in `core/chat/_message_records.py` (re-exported by `messages.py`), and in `_constants.py` the delegation Tool start and send results, activity receipts, forwarded sections, the Secret pass-through note, and the target, depth and limit refusals (with the `secrets` refusals in `_start.py`). Before you change, add or delete a sentence of them, read `subagents/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
 
 ## References
 

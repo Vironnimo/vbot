@@ -2,7 +2,7 @@
 
 A Run can message only the Parent linked to its own Session generation. Once delivery is accepted, only that Child generation can switch its reply target back to Parent.
 
-Runtime registers `SubAgentForwarding` (`forwarding.py`) on the Run manager. Its live watchers and silence signals are process-local. Sessions owns recovery records.
+Runtime registers `SubAgentForwarding` (`forwarding.py`) on the Run manager. Its live watchers and silence signals are process-local. `_answers.py` selects Parent-directed answers using the same Assistant text and completion checks as peer replies (`core/chat/messages.py`). Sessions owns recovery records.
 
 ## Forwarding
 
@@ -24,7 +24,7 @@ On Run start and steering, Chat selects `parent` for Parent input and `user` for
 
 ## message_parent
 
-`message_parent` submits a section to Parent (waking it) without ending the turn. Nonblank message text reaches the Parent verbatim, including whitespace and symbol-only replies. After acceptance the Tool attempts to restore Parent replies under the Session write lock, even if the calling Run is cancelled during that write. A storage failure still returns the accepted delivery id and warns that the final-answer destination is unconfirmed. Success returns `status: "queued"`, a `delivery_id` shared with the Parent section and activity log, and a note announcing the target. Acceptance is distinct from confirmed persistence. The submission also carries a `SubAgentMessage` display record (Sub-Agent id and title, message text, delivery id, the Sub-Agent's Session address); the note that delivers the message stores it, so the Parent's conversation shows a "Message from Subagent" row where the message arrived, inside the Run that read it or between Runs, with the text and a link to the Sub-Agent Session (`automation/completion-delivery.md` -> Submission and delivery). Forwarded final answers carry none: the `subagent` Tool row already shows them. A missing link (`not_a_subagent`), changed caller generation (`session_changed`), absent Parent (`parent_not_found`) or immediate rejection (`delivery_unavailable`) leaves the target unchanged.
+`message_parent` (`_parent_delivery.py`) submits a section to Parent (waking it) without ending the turn. Nonblank message text reaches the Parent verbatim, including whitespace and symbol-only replies. After acceptance the Tool attempts to restore Parent replies under the Session write lock, even if the calling Run is cancelled during that write. A storage failure still returns the accepted delivery id and warns that the final-answer destination is unconfirmed. Success returns `status: "queued"`, a `delivery_id` shared with the Parent section and activity log, and a note announcing the target. Acceptance is distinct from confirmed persistence. The submission also carries a `SubAgentMessage` display record (Sub-Agent id and title, message text, delivery id, the Sub-Agent's Session address); the note that delivers the message stores it, so the Parent's conversation shows a "Message from Subagent" row where the message arrived, inside the Run that read it or between Runs, with the text and a link to the Sub-Agent Session (`automation/completion-delivery.md` -> Submission and delivery). Forwarded final answers carry none: the `subagent` Tool row already shows them. A missing link (`not_a_subagent`), changed caller generation (`session_changed`), absent Parent (`parent_not_found`) or immediate rejection (`delivery_unavailable`) leaves the target unchanged.
 
 ## Delivery notices
 
@@ -36,7 +36,7 @@ Continuation provenance is independent of the child Run used for cancellation. E
 
 ## Activity file
 
-`SubAgentActivities` retains active watchers. A process-local key gives each Session generation a repeatable filename in its Parent's artifact folder. A replacement generation or restart gets a fresh file. `activity.py` writes the transcript. Listing transcripts checks which files remain on disk off the Event Loop. A later Run can append to the same file after the watcher leaves memory.
+`SubAgentActivities` (`_activity_files.py`) retains active watchers. A process-local key gives each Session generation a repeatable filename in its Parent's artifact folder. A replacement generation or restart gets a fresh file. `activity.py` writes the transcript. Listing transcripts checks which files remain on disk off the Event Loop. A later Run can append to the same file after the watcher leaves memory.
 
 The writer skips appends when it cannot reopen the lease. It remembers up to 512 transcripts with a failed reopen or append, so resuming a retained file marks the gap. Recreating an expired file starts a fresh transcript.
 
