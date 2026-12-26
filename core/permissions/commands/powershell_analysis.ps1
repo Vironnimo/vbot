@@ -478,7 +478,7 @@ function Get-LiteralList($Reference) {
                 (Get-ReferenceName $n.Expression) -eq (Get-ReferenceName $next.Variable))
         }
         $n -is [System.Management.Automation.Language.CommandAst] -and
-            $n.GetCommandName() -notin 'Get-Content', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'Select-Object', 'Write-Output', 'Write-Host', 'echo', 'rg'
+            $n.GetCommandName() -notin 'Get-Content', 'Get-ChildItem', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'Select-Object', 'Write-Output', 'Write-Host', 'echo', 'rg'
     }, $true)
     if (-not $unknown) { return $list.value }
     return $null

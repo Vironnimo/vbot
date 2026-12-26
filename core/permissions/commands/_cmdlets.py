@@ -658,16 +658,26 @@ def _register_listing(
             context.listings[(raw.pipeline.id, raw.pipeline.index)] = incoming
             return
         values = [Word.literal(".", source=raw.source)]
-    listing = analysis.resolve_listing(
-        context,
-        raw,
-        values,
-        recursive=_recursive(lowered, binding),
-        children=lowered == "get-childitem",
-    )
-    listing.filesystem_items = all(
-        _filesystem_operand(analysis.literal_of(context, raw, value)) for value in values
-    )
+    recursive = _recursive(lowered, binding)
+    children = lowered == "get-childitem"
+    glob = "LiteralPath" not in binding.bound
+    target = values[0].target if len(values) == 1 else None
+    if children and target is not None and target.kind == "paths":
+        # The loop names one search root per iteration. Its output lists the
+        # children of each root, not just the roots checked for the command.
+        bounded = target_listing(
+            analysis, context, raw, target, recursive=recursive, glob=glob, children=True
+        )
+        if bounded is None:
+            return
+        listing = bounded
+    else:
+        listing = analysis.resolve_listing(
+            context, raw, values, recursive=recursive, children=children, glob=glob
+        )
+        listing.filesystem_items = all(
+            _filesystem_operand(analysis.literal_of(context, raw, value)) for value in values
+        )
     context.produced[raw.offset] = listing
     if raw.pipeline is not None:
         context.listings[(raw.pipeline.id, raw.pipeline.index)] = listing

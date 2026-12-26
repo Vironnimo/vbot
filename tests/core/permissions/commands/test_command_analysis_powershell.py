@@ -98,6 +98,23 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/src", "read w/p/src/*"),
         ),
         case(
+            "$prefixes='aa','bb'; foreach ($p in $prefixes) { "
+            'Get-ChildItem "src/$p*.md" | ForEach-Object { Get-Content $_.FullName } }',
+            id="assigned prefixes preserve every filtered listing",
+            paths=("read w/p/src/aa*.md", "read w/p/src/bb*.md"),
+        ),
+        case(
+            "$dirs='src','docs'; foreach ($d in $dirs) { "
+            'Get-ChildItem "$d/*.txt" -Recurse; Get-ChildItem -LiteralPath "$d/[abc]" }',
+            id="loop listing roots respect recursion and literal paths",
+            paths=(
+                "read w/p/src/**",
+                "read w/p/docs/**",
+                "read w/p/src/[abc]",
+                "read w/p/docs/[abc]",
+            ),
+        ),
+        case(
             "foreach ($f in @(Get-Item src/*.py)) { Get-Content $f.FullName }; "
             "foreach ($p in @('docs/a','docs/b')) { Get-Content $p }",
             id="bounded loop array expressions keep literal and listing targets",
