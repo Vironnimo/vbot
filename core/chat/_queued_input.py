@@ -118,7 +118,7 @@ class QueuedChatInput:
         self, address: SessionAddress, generation_id: str | None
     ) -> TemporarySessionBinding:
         """Resolve the registered profile admitted by this queued operator input."""
-        binding = await self.loop._input_binding(address, allow_app_chat=True)
+        binding = await self.loop._owned_runs.input_binding(address, allow_app_chat=True)
         if binding is None or binding.generation_id != generation_id:
             raise ChatError("This Extension chat was replaced. Open it again in its page.")
         return binding
