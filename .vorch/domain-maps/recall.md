@@ -59,8 +59,10 @@ name alone does not identify the space (`recall/passage-index.md` -> Index stora
 - A page is a deterministic slice of ranked Messages or Passages with
   canonical identifiers, continuation state, candidate Session count and
   explicit degradation when applicable. Keep scores internal. Built-in
-  hits preserve canonical Message sequence. Passage hits also retain
-  character offset and full source length. Literal match spans must refer
+  hits preserve the reported Session's generation from the ranking snapshot
+  and the canonical Message sequence. Extensions can omit `generation_id`.
+  Passage hits also retain character offset and full source length.
+  Literal match spans must refer
   to original text even when case folding or whitespace normalization
   changes length.
 - Continuations bind the backend, scope, query, filters, order and

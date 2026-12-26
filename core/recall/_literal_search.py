@@ -51,7 +51,7 @@ class PreparedLiteralSearch:
             await self._index.discard_if_damaged(error)
             raise
         hits = tuple(
-            _literal_hit(passage, session_id, rank)
+            _literal_hit(passage, session_id, candidates.versions[session_id][0], rank)
             for passage, session_id, rank in matches[offset : offset + limit]
         )
         return RecallSearchPage(
@@ -83,10 +83,13 @@ def highlight_literal_hits(
     return tuple(result)
 
 
-def _literal_hit(passage: StoredPassage, session_id: str, rank: float) -> RecallSearchHit:
+def _literal_hit(
+    passage: StoredPassage, session_id: str, generation_id: str, rank: float
+) -> RecallSearchHit:
     return RecallSearchHit(
         result_type="passage",
         session_id=session_id,
+        generation_id=generation_id,
         message_id=passage.start_message_id,
         role=passage.start_role,
         timestamp=passage.start_timestamp,

@@ -11,6 +11,7 @@ from core.chat import ChatMessage
 from core.chat.messages import ToolCall
 from core.external_history.records import ExternalEntry
 from core.recall import (
+    CanonicalSessionRecallBackend,
     HybridRecallBackend,
     RecallBackendContext,
     RecallSearchError,
@@ -26,7 +27,7 @@ from scripts.provider_probe.recall_cases import FixtureEmbeddings
 from tests.core.recall.recall_test_support import StubEmbeddings, embed_documents
 from tests.core.secrets.secrets_test_support import open_store
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture
-from tests.core.tools.session_search_test_support import failure, search, success
+from tests.core.tools.session_search_test_support import failure, search, success, timestamp
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
 
@@ -98,6 +99,55 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
     assert hit["context_is_partial"] is True
     assert data["sessions"] == [{"agent_id": "coder", "session_id": session.id}]
     assert missing["items"] == []
+
+
+@pytest.mark.parametrize("before", ["descriptor", "first_context", "second_context"])
+async def test_search_drops_hits_for_a_reused_session_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str
+) -> None:
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    old = sessions.create("coder", session_id="reused")
+    messages = [
+        ChatMessage.user("needle question", timestamp=timestamp(2)),
+        ChatMessage.assistant(model="test", content="needle answer", timestamp=timestamp(3)),
+    ]
+    old.append_many(messages)
+    stable = sessions.create("coder", session_id="stable")
+    stable.append(ChatMessage.user("needle without neighbors", timestamp=timestamp(1)))
+    backend = CanonicalSessionRecallBackend(sessions)
+    # The newest hit plus its neighbor fits, but leaves too little room for the
+    # stable Session unless the discarded hit also releases its byte budget.
+    monkeypatch.setattr("core.tools._session_recall_results.MAX_RESPONSE_BYTES", 32)
+
+    def replace_session() -> None:
+        sessions._store.archive(old.address)
+        new = sessions.create("coder", session_id=old.id, metadata={"title": "new title"})
+        # Both public ids and canonical positions can coincide after replacement.
+        new.append_many([replace(message, content="new content") for message in messages])
+
+    descriptors = sessions.descriptor_sources
+    context = sessions.recall_context
+    reads = 0
+
+    def read_descriptors(addresses):
+        if before == "descriptor":
+            replace_session()
+        return descriptors(addresses)
+
+    def read_context(address, *args, **kwargs):
+        nonlocal reads
+        if address == old.address:
+            reads += 1
+            if (before, reads) in {("first_context", 1), ("second_context", 2)}:
+                replace_session()
+        return context(address, *args, **kwargs)
+
+    monkeypatch.setattr(sessions, "descriptor_sources", read_descriptors)
+    monkeypatch.setattr(sessions, "recall_context", read_context)
+    data = success(await search(tmp_path, {"query": "needle"}, backend))
+    assert reads == {"descriptor": 0, "first_context": 1, "second_context": 2}[before]
+    assert [(hit["session_id"], hit["context"]) for hit in data["items"]] == [(stable.id, [])]
+    assert data["sessions"] == [{"agent_id": "coder", "session_id": stable.id}]
 
 
 async def test_only_conversation_text_matches_before_candidate_limit(tmp_path: Path) -> None:

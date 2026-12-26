@@ -152,7 +152,8 @@ async def test_keyword_continuations_follow_the_whole_bm25_corpus(
 ) -> None:
     recall = backend_type(RecallBackendContext(tmp_path, sessions))
     try:
-        sessions.create("coder").append_many(
+        session = sessions.create("coder")
+        session.append_many(
             [
                 ChatMessage.user("apple", timestamp=timestamp(2)),
                 ChatMessage.user("grape", timestamp=timestamp(1)),
@@ -166,6 +167,7 @@ async def test_keyword_continuations_follow_the_whole_bm25_corpus(
         await recall.search_page(replace(query, agent_id="other"))
         first = await recall.search_page(query)
         assert first.has_more
+        assert first.hits[0].generation_id == session.generation_id
 
         foreign.append_many([ChatMessage.user(first.hits[0].text) for _ in range(20)])
         if isinstance(recall, SqliteFtsRecallBackend):
@@ -195,16 +197,16 @@ async def test_project_scope_isolates_sessions_that_share_an_id(
     sessions: ChatSessionManager, open_backend: OpenBackend, backend_name: str
 ) -> None:
     shared_id = "11111111-1111-1111-1111-111111111111"
-    sessions.create("coder", session_id=shared_id).append(
-        ChatMessage.user("global carrots", timestamp=timestamp(1))
-    )
-    sessions.create("coder", session_id=shared_id, project_id="alpha").append(
-        ChatMessage.user("project bananas", timestamp=timestamp(2))
-    )
+    personal = sessions.create("coder", session_id=shared_id)
+    personal.append(ChatMessage.user("global carrots", timestamp=timestamp(1)))
+    project = sessions.create("coder", session_id=shared_id, project_id="alpha")
+    project.append(ChatMessage.user("project bananas", timestamp=timestamp(2)))
     recall = await open_backend(backend_name)
 
-    for project_id, text in ((None, "global carrots"), ("alpha", "project bananas")):
+    for session, text in ((personal, "global carrots"), (project, "project bananas")):
         page = await recall.search_page(
-            request("carrots bananas", project_id=project_id, match_mode="any_term")
+            request("carrots bananas", project_id=session.address.project_id, match_mode="any_term")
         )
-        assert [(hit.session_id, hit.text) for hit in page.hits] == [(shared_id, text)]
+        assert [(hit.session_id, hit.generation_id, hit.text) for hit in page.hits] == [
+            (shared_id, session.generation_id, text)
+        ]

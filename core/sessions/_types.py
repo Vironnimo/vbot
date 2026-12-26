@@ -677,6 +677,7 @@ class SessionDescriptorSource:
 
     metadata: JsonObject
     recall_visibility: SessionRecallVisibility
+    generation_id: str | None = None
 
 
 @dataclass(frozen=True)

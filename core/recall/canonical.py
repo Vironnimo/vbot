@@ -181,7 +181,15 @@ class CanonicalSessionRecallBackend:
         else:
             ranking = f"message_time_{time_order}"
         return RecallSearchPage(
-            hits=tuple(message_hit(hit, request, use_fts=use_fts) for hit in selected),
+            hits=tuple(
+                message_hit(
+                    hit,
+                    request,
+                    use_fts=use_fts,
+                    generation_id=scope.candidates[hit.address.session_id][0],
+                )
+                for hit in selected
+            ),
             result_type="message",
             ranking=ranking,
             snapshot_id=snapshot_id,
@@ -273,7 +281,11 @@ def _check_snapshot(request: RecallSearchRequest, snapshot_id: str) -> None:
 
 
 def message_hit(
-    hit: SessionSearchHit, request: RecallSearchRequest, *, use_fts: bool = False
+    hit: SessionSearchHit,
+    request: RecallSearchRequest,
+    *,
+    use_fts: bool = False,
+    generation_id: str | None = None,
 ) -> RecallSearchHit:
     """Present one exact Session search hit as a Recall Message hit."""
 
@@ -288,6 +300,7 @@ def message_hit(
     return RecallSearchHit(
         result_type="message",
         session_id=hit.address.session_id,
+        generation_id=generation_id,
         message_id=hit.message_id,
         role=hit.role,
         timestamp=hit.timestamp,

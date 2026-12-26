@@ -989,6 +989,7 @@ def recall_context(
     address: SessionAddress,
     message_id: str,
     *,
+    expected_generation_id: str | None = None,
     message_index: int | None = None,
     include_source: bool = False,
     full_text_bytes: int | None = None,
@@ -1001,10 +1002,12 @@ def recall_context(
     return the full anchor and neighbors so the reader can mask before clipping.
     full_text_bytes requests complete neighbors within the supplied byte limit.
     """
-    state = _store_values._find_live(connection, address)
-    if state is None:
+    try:
+        _, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
+    except SessionNotFoundError:
+        if expected_generation_id is not None:
+            raise
         return []
-    ranges = _store_lineage.view_ranges(connection, int(state["session_key"]))
     anchor = _store_lineage.ordered_rows(
         connection,
         ranges,

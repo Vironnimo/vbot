@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.storage.temp_files import artifact_owner
 from core.tools import _web_fetch_pages as pages
 from core.tools.contracts import ToolContractError
 from core.utils.tokens import estimate_json_tokens, estimate_tokens
@@ -713,18 +714,26 @@ async def test_refs_are_refused_across_sessions_agents_projects_expiry_and_trave
     tmp_path, monkeypatch
 ):
     install_http_get(monkeypatch, lambda url: make_result(text="A real page", url=url))
-    tool, context = web_fetch_registry(), make_context(tmp_path)
+    tool = web_fetch_registry()
+    context = replace(make_context(tmp_path), session_generation_id="original")
     first = await tool.dispatch(context, {"url": "https://example.com/"})
     ref = first["data"]["ref"]
+    assert (await tool.dispatch(replace(context, run_id="run-2"), {"ref": ref}))["ok"]
     for changed in (
         replace(context, session_id="other"),
         replace(context, agent_id="other"),
         replace(context, project_id="other"),
+        replace(context, session_generation_id="replacement"),
+        replace(context, session_generation_id=None),
     ):
         result = await tool.dispatch(changed, {"ref": ref, "find": "real"})
         assert result["error"]["code"] == "invalid_ref"
         # Another conversation's page is never offered or named.
         assert "example.com" not in result["error"]["message"]
+        unknown = await tool.dispatch(changed, {"ref": mistyped(ref)})
+        assert unknown["error"]["code"] == "invalid_ref"
+        assert ref not in unknown["error"]["message"]
+        assert "example.com" not in unknown["error"]["message"]
     result = await tool.dispatch(context, {"ref": "../settings"})
     assert result["error"]["code"] == "invalid_ref"
     # A mistyped ref offers the conversation's page with the closest ref as a ready call.
@@ -771,6 +780,13 @@ async def test_an_unusable_ref_beside_url_fetches_the_url_and_says_why(tmp_path,
 
     path = context.data_root / "artifacts" / "temp" / "web_fetch" / f"{ref}.json"
     snapshot = json.loads(path.read_text(encoding="utf-8"))
+    # An address-only snapshot from before generation binding cannot establish ownership.
+    old_owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
+    path.write_text(json.dumps({**snapshot, "owner": old_owner}), encoding="utf-8")
+    for reader in (context, replace(context, session_generation_id="current")):
+        rejected = await tool.dispatch(reader, {"ref": ref})
+        assert rejected["error"]["code"] == "invalid_ref"
+        assert url not in rejected["error"]["message"]
     for bad_field in (
         {"ref": mistyped(ref)},
         {"content": "\ud800"},

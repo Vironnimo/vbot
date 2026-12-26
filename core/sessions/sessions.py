@@ -1603,14 +1603,20 @@ class ChatSessionManager:
         address: SessionAddress,
         message_id: str,
         *,
+        expected_generation_id: str | None = None,
         message_index: int | None = None,
         include_source: bool = False,
         full_text_bytes: int | None = None,
     ) -> builtins.list[JsonObject]:
-        """Return the bounded question/final-answer context for a past Message."""
+        """Return the bounded question/final-answer context for a past Message.
+
+        A missing expected generation raises SessionNotFoundError even when
+        the hit would have no neighbors.
+        """
         return self._store.recall_context(
             address,
             message_id,
+            expected_generation_id=expected_generation_id,
             message_index=message_index,
             include_source=include_source,
             full_text_bytes=full_text_bytes,
