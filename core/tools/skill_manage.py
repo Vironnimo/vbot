@@ -7,35 +7,25 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from itertools import islice
 from pathlib import Path
 
-from core.projects import ProjectNotFoundError
 from core.runs import RunKind
 from core.skills.authoring import (
     SkillAuthoringError,
     SkillAuthoringService,
-    SkillFileMissingError,
-    SkillMergeAccessError,
     SkillProtectedError,
     SkillReference,
     SkillWriter,
     SkillWriteResult,
 )
 from core.skills.policy import SkillPolicyError, SkillPolicyPreflightError
-from core.skills.requirements import RequirementParseError
 from core.skills.skill_validator import MALFORMED_YAML_FALLBACK_WARNING
-from core.skills.skills import (
-    RESOURCE_DIRECTORIES,
-    SKILL_FILENAME,
-    SKILL_ORIGIN_AGENT,
-    find_skill_package_dir,
-    scan_skill_names,
-    scan_skill_resources,
-)
+from core.skills.skills import find_skill_package_dir
 from core.tools._skill_conventions import skill_manage_hints
 from core.tools._skill_manage_calls import (
-    _LISTED_NAME_LIMIT,
+    _SHARED_TARGET_ACTIONS,
     _UNADVERTISED_PARAMETERS,
     _Call,
     _normalize_skill_manage_arguments,
@@ -46,12 +36,39 @@ from core.tools._skill_manage_calls import (
 from core.tools._skill_manage_calls import (
     SKILL_MANAGE_TOOL_PARAMETERS as SKILL_MANAGE_TOOL_PARAMETERS,
 )
+from core.tools._skill_manage_failures import (
+    _authoring_failure,
+    _scope_rejection_message,
+    _unknown_skill_message,
+    _write_failure,
+)
+from core.tools._skill_manage_merge import (
+    SKILL_MANAGE_ABSORBED_INTO_SELF as SKILL_MANAGE_ABSORBED_INTO_SELF,
+)
+from core.tools._skill_manage_merge import (
+    SKILL_MANAGE_ABSORBED_INTO_UNKNOWN as SKILL_MANAGE_ABSORBED_INTO_UNKNOWN,
+)
+from core.tools._skill_manage_merge import SKILL_MANAGE_FOLLOWED_NOTE as SKILL_MANAGE_FOLLOWED_NOTE
+from core.tools._skill_manage_merge import (
+    SKILL_MANAGE_MERGE_ACCESS_REFUSAL as SKILL_MANAGE_MERGE_ACCESS_REFUSAL,
+)
+from core.tools._skill_manage_merge import (
+    SKILL_MANAGE_NOT_FOLLOWED_WARNING as SKILL_MANAGE_NOT_FOLLOWED_WARNING,
+)
+from core.tools._skill_manage_merge import (
+    SKILL_MANAGE_ORPHANED_WARNING as SKILL_MANAGE_ORPHANED_WARNING,
+)
+from core.tools._skill_manage_merge import (
+    SkillMergeFollower,
+    _check_absorbed_into,
+    _follow_delete,
+    _merge,
+)
 from core.tools._skill_manage_patch import _apply
 from core.tools.availability import SKILL_MANAGE_TOOL_NAME
 from core.tools.skill import (
     LIBRARIAN_SKILL_ACTOR,
     SkillRegistryResolver,
-    similar_skill_names,
     skill_writer,
 )
 from core.tools.tools import (
@@ -65,7 +82,6 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import ssh_work_scope
 from core.utils.timestamps import parse_timestamp
 
 SKILL_MANAGE_TOOL_DESCRIPTION = (
@@ -77,29 +93,7 @@ SKILL_MANAGE_TOOL_DESCRIPTION = (
     'global skills", which other Agents use too. publish turns one of your own Skills '
     "into a global Skill."
 )
-# After a merge: the deleted Skill's shares and the automations that loaded it
-# now use the Skill that absorbed it, so nobody has to change them by hand. One
-# that could not be changed still names the deleted Skill and finds nothing, so
-# the Agent passes it on to the user.
-SKILL_MANAGE_FOLLOWED_NOTE = "These now use Skill '{target}' in place of '{name}': {items}."
-SKILL_MANAGE_NOT_FOLLOWED_WARNING = (
-    "These could not be changed and still name '{name}', which no longer exists: {items}. "
-    "Name them in your reply so the user can change them to '{target}'."
-)
-# After a delete without absorbed_into: nothing holds the instructions, so what
-# named the Skill now finds nothing, and the Agent passes it on to the user.
-SKILL_MANAGE_ORPHANED_WARNING = (
-    "These still name '{name}', which no longer exists: {items}. Name them in your reply so "
-    "the user can change or remove them."
-)
-_REFERENCE_LABELS = {
-    "automation": "Automation '{name}'",
-    "agent": "Agent '{name}'",
-    "shared": "the share with Agent '{name}'",
-    "bootstrap": "Bootstrap job '{name}'",
-    "cron": "Cron job '{name}'",
-    "calendar": "Calendar event '{name}'",
-}
+
 # Refusals of a background writer: a Reflection, or the Librarian, also while
 # the user talks with it in a Librarian Session. It never changes a Skill the
 # user pinned. The reply is where it reports what it could not change; the
@@ -153,39 +147,12 @@ SKILL_MANAGE_GLOBAL_CREATE = (
     "create adds one of your own Skills; nothing changed. Omit scope to create it, and use "
     "action publish to make one of your own Skills global."
 )
-SKILL_MANAGE_ABSORBED_INTO_SELF = (
-    "absorbed_into names '{name}' itself; nothing changed. Name the other Skill that now holds "
-    "its instructions."
-)
-SKILL_MANAGE_ABSORBED_INTO_UNKNOWN = (
-    "absorbed_into names '{target}', which is not one of your own Skills; nothing changed. "
-    "Name one of your own Skills that now holds the instructions of '{name}'."
-)
+
 SKILL_MANAGE_POLICY_REFUSAL = (
     "Nothing was changed. The Skill Policy could not be read or is invalid. "
     "Ask the user to check the Skill Policy before retrying."
 )
-SKILL_MANAGE_MERGE_ACCESS_REFUSAL = (
-    "Nothing was changed. Skill '{target}' cannot replace '{name}' for {blocked}. "
-    "Keep '{name}' and name the blocked merge in your reply so the user can resolve "
-    "the Skill access."
-)
-_MERGE_ACCESS_REASONS = {
-    "disabled": "the successor is disabled",
-    "shadowed": "the name loads a different Skill",
-    "unavailable": "the successor's requirements are not met",
-    "unknown_project_access": "an SSH Project Skill catalog is unavailable to verify access",
-}
-# follow_merge(owner_id, name, target, delete) -> the references that could not move.
-SkillMergeFollower = Callable[
-    [str, str, str | None, Callable[[tuple[SkillReference, ...]], bool]],
-    Awaitable[tuple[SkillReference, ...]],
-]
-# Actions that may operate on a Skill shared into the caller (maintained in the
-# owner's package), by every writer, and on a global Skill by an attended Agent.
-# ``create`` and ``publish`` are own-home-only by definition; ``delete`` stays
-# owner/human-only so an Agent cannot remove someone else's playbook.
-_SHARED_TARGET_ACTIONS = frozenset({"edit", "patch", "write_file", "remove_file"})
+
 _PROTECTED_MESSAGES = {
     "pinned": SKILL_MANAGE_PINNED_REFUSAL,
     "unknown": SKILL_MANAGE_HISTORY_UNREADABLE_REFUSAL,
@@ -355,14 +322,7 @@ def make_skill_manage_handler(
                 or target == "own"
                 and visible_scope not in (None, "own")
             ):
-                if target == "global":
-                    raise _RefusalError(
-                        "skill_not_found",
-                        _unknown_skill_message(
-                            call, own_root, global_root, context, resolve_registry
-                        ),
-                    )
-                scope = visible_scope
+                scope = None if target == "global" else visible_scope
                 if scope == "global" and call.scope == "own":
                     guidance = "Choose one of your own Skills."
                     if (
@@ -542,90 +502,6 @@ def _after(timestamp: str, moment: datetime) -> bool:
         return False
 
 
-def _write_failure(arguments: JsonObject, error: OSError | SkillPolicyError) -> str:
-    name = arguments.get("name")
-    if getattr(error, "winerror", None) in (32, 33):
-        detail = "A Skill file is locked. Close the program using it."
-    elif isinstance(error, PermissionError):
-        detail = "Access to a Skill file was denied. Ask the user to restore access."
-    elif isinstance(error, FileNotFoundError):
-        detail = "A file needed for the operation is missing."
-    elif isinstance(error, IsADirectoryError):
-        detail = "A directory occupies the requested file path."
-    else:
-        detail = "The filesystem could not complete the operation."
-    return (
-        f"The final state of Skill {name!r} is unconfirmed. {detail} "
-        "Check the Skill before retrying."
-    )
-
-
-def _authoring_failure(error: SkillAuthoringError, call: _Call) -> str:
-    detail = "; ".join(error.diagnostics)
-    if isinstance(error, SkillFileMissingError):
-        try:
-            paths = [
-                path
-                for path in scan_skill_resources(error.package)
-                if path.split("/", 1)[0] in RESOURCE_DIRECTORIES
-            ]
-        except OSError:
-            paths = []
-        suggestions = similar_skill_names(
-            Path(error.relative_path).stem, [Path(p).stem for p in paths]
-        )
-        choices = [p for p in paths if Path(p).stem in suggestions] or paths
-        next_step = (
-            f"Available support files include {', '.join(choices[:8])}. Use the intended file_path."
-            if choices
-            else "No support files were found. Use write_file if you intend to add one."
-        )
-        return (
-            f"Nothing was changed. Skill '{call.name}' has no file {error.relative_path!r}. "
-            f"{next_step}"
-        )
-    if isinstance(error.__cause__, UnicodeDecodeError):
-        action = "edit" if call.file_path in (None, SKILL_FILENAME) else "write_file"
-        return (
-            f"Nothing was changed. {detail}. To replace this file, "
-            f"use {action} with its complete text."
-        )
-    if isinstance(error.__cause__, RequirementParseError):
-        return (
-            f"Nothing was changed. {detail}. Use one of all, any, binary, env or skill "
-            "for each requirement, with optional at the root."
-        )
-    if call.action == "create" and detail == f"Skill '{call.name}' already exists.":
-        return f"Nothing was changed. {detail} Use patch or edit, or choose another name."
-    # Publication failures name the preserved source and the operator recovery
-    # for a partially published destination. Keep that verified state intact.
-    if detail.startswith(f"Skill '{call.name}' is still at its source.") or detail.startswith(
-        "Nothing changed."
-    ):
-        return detail
-    if isinstance(error.__cause__, OSError):
-        return _write_failure({"name": call.name}, error.__cause__)
-    return f"Nothing was changed. {detail.rstrip('.')}. Check the Skill and the requested change."
-
-
-def _check_absorbed_into(call: _Call, own_root: Path) -> None:
-    """A delete's ``absorbed_into``, when given, names another own Skill."""
-    target = call.absorbed_into
-    if target is None:
-        return
-    if target == call.name:
-        raise _RefusalError(
-            "invalid_arguments", SKILL_MANAGE_ABSORBED_INTO_SELF.format(name=call.name)
-        )
-    if find_skill_package_dir(own_root, target) is None:
-        names = sorted(scan_skill_names(own_root) - {call.name})
-        raise _RefusalError(
-            "invalid_arguments",
-            SKILL_MANAGE_ABSORBED_INTO_UNKNOWN.format(target=target, name=call.name)
-            + _name_choices(target, names),
-        )
-
-
 def _hints(
     authoring: SkillAuthoringService, target_root: Path, call: _Call, result: SkillWriteResult
 ) -> list[str]:
@@ -668,115 +544,6 @@ def _record_display_details(context: ToolContext, result: SkillWriteResult) -> N
         context.add_display_notice(
             "info" if warning == MALFORMED_YAML_FALLBACK_WARNING else "warning", warning
         )
-
-
-def _name_choices(name: str, names: list[str]) -> str:
-    suggestions = similar_skill_names(name, names)
-    if suggestions:
-        quoted = ", ".join(f"'{candidate}'" for candidate in suggestions)
-        return f" Did you mean {quoted}?"
-    if names:
-        return f" Available names include {', '.join(names[:_LISTED_NAME_LIMIT])}."
-    return ""
-
-
-def _unknown_skill_message(
-    call: _Call,
-    own_root: Path,
-    global_root: Path | None,
-    context: ToolContext,
-    resolve_registry: SkillRegistryResolver | None,
-) -> str:
-    own_names = scan_skill_names(own_root)
-    if call.scope == "global":
-        lead = f"There is no global Skill named '{call.name}'; nothing changed."
-        if call.name in own_names:
-            return f"{lead} Omit scope to address your own Skill of that name."
-        names = scan_skill_names(global_root) if global_root is not None else frozenset()
-    else:
-        lead = f"You have no Skill named '{call.name}'; nothing changed."
-        names = own_names
-        if (
-            call.scope is None
-            and call.action in _SHARED_TARGET_ACTIONS
-            and resolve_registry is not None
-            and not context.permissions.limits_writes
-        ):
-            try:
-                registry = resolve_registry(context.skill_project_id, context.skill_subject_id)
-            except ProjectNotFoundError:
-                pass  # The missing Project has no visible packages to suggest.
-            else:
-                allowed = ["*"] if context.allowed_skills is None else list(context.allowed_skills)
-                include_global = not skill_writer(context).background
-                names |= {
-                    skill.name
-                    for skill in registry.filter_allowed(allowed)
-                    if skill.origin == SKILL_ORIGIN_AGENT
-                    or include_global
-                    and skill.path.parent.parent == global_root
-                }
-    return lead + (
-        _name_choices(call.name, sorted(names))
-        or (
-            " Check the intended name with the skill Tool."
-            if call.can_read
-            else " Check the intended name in your Skill list."
-        )
-    )
-
-
-def _scope_rejection_message(name: str, scope: str, action: str = "delete") -> str:
-    if action == "create":
-        labels = {
-            "shared": "a Skill shared with you",
-            "global": "a global Skill",
-            "bundled": "a bundled Skill",
-            "project": "a Project Skill",
-            "external": "a Skill from a configured folder or an Extension",
-        }
-        return (
-            f"Nothing was changed. Skill '{name}' already exists as "
-            f"{labels.get(scope, 'a Skill outside your own Skills')}. "
-            "Use that Skill instead of creating a private copy."
-        )
-    if scope == "shared":
-        if action in _SHARED_TARGET_ACTIONS:
-            return (
-                f"Nothing was changed. Skill '{name}' resolves outside your private Skills. "
-                "Choose one of your own Skills."
-            )
-        if action == "publish":
-            return (
-                f"Nothing was changed. Skill '{name}' is shared with you. "
-                "Only its owner can make it global."
-            )
-        return (
-            f"Nothing was changed. Skill '{name}' is shared with you. "
-            "Only its owner or the user can delete it."
-        )
-    if scope == "global":
-        if action == "publish":
-            return f"Skill '{name}' is already a global Skill; nothing changed."
-        return (
-            f"Skill '{name}' is a global Skill, which only the user can delete in the Skill "
-            "controls; nothing changed."
-        )
-    if scope == "external":
-        return (
-            f"Skill '{name}' comes from a skill folder or an Extension and is read-only; "
-            "nothing changed. Tell the user which change it needs; do not edit its files "
-            "with file or shell Tools."
-        )
-    if scope == "project":
-        return (
-            f"Nothing was changed. Skill '{name}' is a Project Skill. "
-            "Ask the user to update its Project source."
-        )
-    return (
-        f"Nothing was changed. Skill '{name}' is a bundled Skill and is read-only here. "
-        "Tell the user which change it needs."
-    )
 
 
 def register_skill_manage_tool(
@@ -830,8 +597,8 @@ def register_skill_manage_tool(
         context: ToolContext,
         arguments: JsonObject,
         started: str | None,
-        followed: tuple[SkillReference, ...],
         global_changes: list[bool],
+        followed: tuple[SkillReference, ...],
         validate_delete_only: bool = False,
     ) -> JsonObject:
         with lifecycle_guard():
@@ -869,51 +636,15 @@ def register_skill_manage_tool(
         merge = _merge(arguments)
         if follow_merge is None or merge is None:
             return await run_tool_worker(
-                guarded_handler, context, arguments, started, (), global_changes
+                guarded_handler, context, arguments, started, global_changes, ()
             )
-        name, target = merge
-        results: list[JsonObject] = []
-        planned: list[SkillReference] = []
-
-        def delete(followed: tuple[SkillReference, ...]) -> bool:
-            result = guarded_handler(context, arguments, started, followed, global_changes)
-            results.append(result)
-            planned.extend(followed)
-            return result.get("ok") is True
-
-        try:
-            if context.ssh_directory is not None:
-                context.permissions.require_ssh_access()
-            with ssh_work_scope(context.ssh_directory or False):
-                if target is not None:
-                    # Diagnose invalid or protected targets before the access simulation.
-                    # The delete checks again under the mutation lock.
-                    checked = await run_tool_worker(
-                        guarded_handler, context, arguments, started, (), global_changes, True
-                    )
-                    if not checked["ok"]:
-                        return checked
-                failed = await follow_merge(context.skill_subject_id, name, target, delete)
-        except SkillMergeAccessError as error:
-            blocked = "; ".join(
-                f"Agent '{agent}'"
-                + (f" in Project '{project}'" if project is not None else "")
-                + f" ({_MERGE_ACCESS_REASONS[reason]})"
-                for agent, project, reason in error.blocked
-            )
-            return tool_failure(
-                "skill_merge_blocked",
-                SKILL_MANAGE_MERGE_ACCESS_REFUSAL.format(name=name, target=target, blocked=blocked),
-                retryable=False,
-            )
-        except OSError as error:
-            return tool_failure("skill_write_error", _write_failure(arguments, error))
-        result = results[0]
-        if result.get("ok") is True and target is None and failed:
-            _note_orphaned(result, name, failed)
-        elif result.get("ok") is True and (planned or failed):
-            _note_followed(result, name, target or name, planned, failed)
-        return result
+        return await _follow_delete(
+            context,
+            arguments,
+            merge,
+            follow_merge,
+            partial(guarded_handler, context, arguments, started, global_changes),
+        )
 
     registry.register(
         SKILL_MANAGE_TOOL_NAME,
@@ -934,54 +665,6 @@ def register_skill_manage_tool(
             details=True,
         ),
     )
-
-
-def _merge(arguments: JsonObject) -> tuple[str, str | None] | None:
-    """The Skill name and the absorbing Skill (``None`` without one) of a delete.
-
-    ``None`` for another action, and for a delete the handler refuses anyway
-    because ``absorbed_into`` names the Skill itself.
-    """
-    name, target = arguments.get("name"), arguments.get("absorbed_into")
-    if arguments.get("action") != "delete" or not isinstance(name, str):
-        return None
-    if not isinstance(target, str) or not target:
-        return name, None
-    if target == name:
-        return None
-    return name, target
-
-
-def _note_orphaned(result: JsonObject, name: str, references: tuple[SkillReference, ...]) -> None:
-    """Add what still names the deleted Skill ``name`` (a warning)."""
-    items = "; ".join(_reference_label(reference) for reference in references)
-    warning = SKILL_MANAGE_ORPHANED_WARNING.format(name=name, items=items)
-    result["data"]["content"] = "\n".join((result["data"]["content"], f"Warning: {warning}"))
-
-
-def _note_followed(
-    result: JsonObject,
-    name: str,
-    target: str,
-    planned: list[SkillReference],
-    failed: tuple[SkillReference, ...],
-) -> None:
-    """Add what now uses ``target`` (a note), and what still names ``name`` (a warning)."""
-    lines = [result["data"]["content"]]
-    moved = [reference for reference in planned if reference not in failed]
-    if moved:
-        items = "; ".join(_reference_label(reference) for reference in moved)
-        note = SKILL_MANAGE_FOLLOWED_NOTE.format(target=target, name=name, items=items)
-        lines.append(f"Note: {note}")
-    if failed:
-        items = "; ".join(_reference_label(reference) for reference in failed)
-        warning = SKILL_MANAGE_NOT_FOLLOWED_WARNING.format(name=name, target=target, items=items)
-        lines.append(f"Warning: {warning}")
-    result["data"]["content"] = "\n".join(lines)
-
-
-def _reference_label(reference: SkillReference) -> str:
-    return _REFERENCE_LABELS[reference.kind].format(name=reference.name)
 
 
 def _skill_manage_display_parts(arguments: JsonObject) -> tuple[ToolDisplayPart, ...]:

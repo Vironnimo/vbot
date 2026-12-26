@@ -156,10 +156,6 @@ class KnownTools:
         self._visible = {name: object() for name in self._pending}
         self._completed_migrations: set[str] = set((data or {}).get("completed_migrations", []))
 
-    def set_changed(self, changed: Callable[[], None] | None) -> None:
-        """Install the callback told when the new Tools change."""
-        self._changed = changed
-
     def migrate_once(self, name: str, migrate: Callable[[], None]) -> None:
         """Apply an idempotent policy migration during startup before observing Tools."""
         self._writer.call(partial(self._run_migration, name, migrate))

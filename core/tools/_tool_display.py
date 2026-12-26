@@ -5,15 +5,19 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
+from core.tools._display_diff import display_diff_line_count, display_file_diff
 from core.tools.contracts import JsonObject
 from core.utils.paths import model_path
 
 if TYPE_CHECKING:
+    from core.tools._line_diff import TextLineDiff
     from core.tools._tool_context import ToolContext
+
 
 ToolSummaryBuilder = Callable[[JsonObject], str | None]
 ToolDisplayFactBuilder = Callable[[JsonObject, JsonObject | None], Sequence[JsonObject]]
@@ -746,3 +750,58 @@ def _normalize_display_fact(value: Any) -> JsonObject | None:
         "unit": unit,
         "at_least": at_least,
     }
+
+
+_DISPLAY_MEDIA_KINDS = ("image", "video", "audio")
+
+
+def display_media(
+    path: Path | str,
+    media_type: str,
+    *,
+    filename: str | None = None,
+    source: bool = False,
+) -> JsonObject | None:
+    kind = media_type.partition("/")[0] if isinstance(media_type, str) else ""
+    if kind not in _DISPLAY_MEDIA_KINDS:
+        return None
+    absolute = Path(path).absolute()
+    item: JsonObject = {
+        "path": str(absolute),
+        "kind": kind,
+        "filename": filename or absolute.name,
+    }
+    if source:
+        item["role"] = "source"
+    return item
+
+
+def record_file_diff(
+    details: list[JsonObject],
+    path: str,
+    change: str,
+    before: str | None,
+    after: str | None,
+    *,
+    line_limit: int,
+    mask: Callable[[str], str],
+    destination: str | None = None,
+    line_diff: TextLineDiff | None = None,
+) -> JsonObject:
+    block = next((item for item in details if item["type"] == "file_changes"), None)
+    if block is None:
+        block = {"type": "file_changes", "files": []}
+        details.append(block)
+    shown = sum(display_diff_line_count(item) for item in block["files"])
+    recorded = display_file_diff(
+        path,
+        change,
+        before,
+        after,
+        destination=destination,
+        line_budget=max(0, line_limit - shown),
+        mask=mask,
+        line_diff=line_diff,
+    )
+    block["files"].append(recorded)
+    return recorded
