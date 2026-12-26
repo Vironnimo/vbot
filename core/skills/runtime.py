@@ -7,7 +7,6 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -16,7 +15,6 @@ from core.agents import AgentStore, app_chat_profile
 from core.extensions import ExtensionRegistry
 from core.projects import (
     Project,
-    ProjectError,
     ProjectNotFoundError,
     ProjectStore,
     effective_project_allowed_skills,
@@ -34,12 +32,13 @@ from core.skills._global_scanning import (
     load_global_skill_registry,
 )
 from core.skills._inventory import SkillInventory
+from core.skills._merge_access import check_merge_access, verify_projects
+from core.skills._share_resolution import SharedPackages
 from core.skills._shares import ShareBinding
 from core.skills._ssh_requirements import UNCHECKED, SshRequirements, probe_requirements
 from core.skills.authoring import (
     ArchivedSkill,
     SkillAuthoringService,
-    SkillMergeAccessError,
     SkillWriter,
     SkillWriteResult,
 )
@@ -48,8 +47,6 @@ from core.skills.skills import (
     MAILBOX_SKILL,
     SKILL_ORIGIN_AGENT,
     SKILL_ORIGIN_BUNDLED,
-    SKILL_ORIGIN_GLOBAL,
-    SKILL_ORIGIN_PROJECT_PREFIX,
     SkillMetadata,
     SkillRegistry,
     SkillScan,
@@ -59,8 +56,7 @@ from core.skills.skills import (
     project_skill_origin,
 )
 from core.storage import StorageManager
-from core.utils.log_conditions import LoggedConditions
-from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
+from core.utils.ssh_authority import ssh_work_authority
 
 _SSH_REQUIREMENTS_RETRY_SECONDS = 15.0
 
@@ -154,9 +150,7 @@ class SkillRuntime:
         self._logger = logger
         self._reload = reload_skills
         self._mailbox_access = mailbox_access
-        # Every receiver's registry build meets the same stale policy entries:
-        # warn once per entry until it is resolved, not once per build.
-        self._stale_shared = LoggedConditions()
+        self._shared = SharedPackages(self)
         self._project_skills: dict[str, _ProjectSkillBundle] = {}
         self._agent_skills: dict[tuple[str | None, str], _AgentSkillBundle] = {}
         # Scans run in workers as well as on the Event Loop. Hold this lock only
@@ -335,45 +329,12 @@ class SkillRuntime:
         ):
             yield
 
-    def _private_merge_is_project_independent(
-        self, registry: SkillRegistry, policy: SkillPolicy, owner_id: str, name: str, target: str
-    ) -> bool:
-        owner = self._agents.find(owner_id)
-        return (
-            owner is not None
-            and name not in owner.excluded_skills
-            and not policy.shared.get(owner_id, {}).get(name)
-            and registry.get(name).requirements.required is None
-            and registry.get(target).requirements.required is None
-            and SkillPackageRef("agent", target, owner_id) not in policy.disabled_packages
-        )
-
     def verify_merge_projects(self, owner: str, name: str, target: str) -> dict[str, Project]:
         """Verify relevant authorized SSH catalogs before taking mutation locks."""
         authority = ssh_work_authority()
         if authority is False:
             return {}
-        own = SkillRegistry.load(self.agent_skills_dir(owner))
-        try:
-            if self._private_merge_is_project_independent(
-                own, self._policy.load(), owner, name, target
-            ):
-                return {}
-        except KeyError:
-            return {}
-        verified = {}
-        for project in self._projects.list():
-            directory = project.ssh_directory
-            if directory is None or (authority is not True and authority != directory):
-                continue
-            try:
-                with ssh_work_scope(directory):
-                    checked = self._projects.refresh_sources(project.project_id)
-                    self.refresh_project_skills(checked)
-                    verified[project.project_id] = checked
-            except (OSError, ValueError, ProjectError) as error:
-                raise SkillMergeAccessError([(owner, None, "unknown_project_access")]) from error
-        return verified
+        return verify_projects(self, owner, name, target, authority)
 
     def prepare_skill_merge(
         self, owner_id: str, name: str, target: str, *, verified: dict[str, Project] | None = None
@@ -386,123 +347,7 @@ class SkillRuntime:
         this exact source package require access to its exact successor.
         """
         with self._agents.lifecycle_guard():
-            scan = SkillScan()
-            own = SkillRegistry.load(self.agent_skills_dir(owner_id), scan=scan)
-            try:
-                document = own.get(name).path
-                successor = own.get(target).path
-            except KeyError:
-                # The authoring Tool reports an absent source or invalid target.
-                return ()
-            policy = self._policy.load_for_update()
-            owner_shares = dict(policy.shared.get(owner_id, {}))
-            receivers = owner_shares.pop(name, frozenset())
-            owner_shares[target] = owner_shares.get(target, frozenset()) | receivers
-            proposed = replace(
-                policy,
-                shared={**policy.shared, owner_id: owner_shares},
-                # Simulate deletion for name resolution and Skill dependencies.
-                disabled_packages=policy.disabled_packages
-                | {SkillPackageRef("agent", name, owner_id)},
-            )
-            projects: list[Project | None] = [None]
-            candidates = self._projects.list()
-            # Private packages outrank every Project package. If both packages
-            # are independently usable by their owner, a remote Project cannot
-            # change this replacement's access and it never needs to be contacted.
-            private_merge = self._private_merge_is_project_independent(
-                own, policy, owner_id, name, target
-            )
-            local = [project for project in candidates if project.ssh_directory is None]
-            projects.extend(self._inventory.available_projects(scan, candidates=local))
-            if not private_merge:
-                for remote in candidates:
-                    if remote.ssh_directory is not None:
-                        checked = (verified or {}).get(remote.project_id)
-                        if checked is None or (
-                            remote.ssh_directory != checked.ssh_directory
-                            or remote.sources != checked.sources
-                        ):
-                            raise SkillMergeAccessError(
-                                [(owner_id, None, "unknown_project_access")]
-                            )
-                        projects.append(replace(remote, source_snapshot=checked.source_snapshot))
-            permitted: set[str] = set()
-            blocked: list[tuple[str, str | None, str]] = []
-            for agent_id in sorted({owner_id, *receivers}):
-                agent = self._agents.find(agent_id)
-                if agent is None or agent.builtin is not None:
-                    continue
-                exclusions = frozenset(agent.excluded_skills)
-                allowed = agent.allowed_skills
-                proposed_allowed = None if allowed is None else [*allowed, target]
-                for project in projects:
-                    project_id = project.project_id if project is not None else None
-                    bundle = (
-                        self._build_project_skill_bundle(
-                            project_id, project=project, scan=scan, probe_ssh=False
-                        )
-                        if project_id is not None
-                        else None
-                    )
-                    registry = self._build_agent_skill_registry(
-                        project_id,
-                        agent_id,
-                        exclusions,
-                        project=project,
-                        project_bundle=bundle,
-                        scan=scan,
-                        policy=policy,
-                    )
-                    if not self._can_load_package(registry, name, document, allowed):
-                        continue
-                    permitted.add(agent_id)
-                    after = self._build_agent_skill_registry(
-                        project_id,
-                        agent_id,
-                        exclusions - {target},
-                        project=project,
-                        project_bundle=bundle,
-                        scan=scan,
-                        policy=proposed,
-                        removed_own_names=frozenset({name})
-                        if agent_id == owner_id
-                        else frozenset(),
-                    )
-                    if self._can_load_package(after, target, successor, proposed_allowed):
-                        continue
-                    if SkillPackageRef("agent", target, owner_id) in policy.disabled_packages:
-                        reason = "disabled"
-                    elif any(
-                        skill.name == target and skill.path != successor
-                        for skill in after.list_all()
-                    ):
-                        reason = "shadowed"
-                    else:
-                        reason = "unavailable"
-                    blocked.append(
-                        (agent.name or agent_id, project.display_name if project else None, reason)
-                    )
-                    # One inaccessible context is enough to refuse this Agent's
-                    # merge; repeating it adds no recovery information.
-                    break
-            if blocked:
-                raise SkillMergeAccessError(blocked)
-            return tuple(sorted(permitted))
-
-    @staticmethod
-    def _can_load_package(
-        registry: SkillRegistry, name: str, path: Path, allowed: list[str] | None
-    ) -> bool:
-        try:
-            skill = registry.get(name)
-        except KeyError:
-            return False
-        return (
-            skill.path == path
-            and registry.is_allowed(name, allowed)
-            and registry.availability_for(name, allowed).state == "available"
-        )
+            return check_merge_access(self, owner_id, name, target, verified)
 
     def preserve_merged_skill_access(self, agent_id: str, target: str) -> None:
         """Keep a prior grant after the Skill's share moved to its successor."""
@@ -534,33 +379,7 @@ class SkillRuntime:
         names = tuple(names)
         if not names:
             return {}
-        environment = self._skill_environment(self._storage.load_environment())
-        homes: dict[Path, dict[str, str]] = {}
-        protection: dict[str, str] = {}
-        own_root = self.agent_skills_dir(agent_id)
-        own_packages = {
-            skill.name: skill.path.parent
-            for skill in SkillRegistry.load(
-                own_root, environment=environment, excluded_packages=self._disabled_packages([])
-            ).list_all()
-        }
-        shared_packages = self._resolve_shared_skill_packages(
-            agent_id, set(names).difference(own_packages)
-        )
-        for name in names:
-            home = own_root
-            package = own_packages.get(name)
-            if package is None:
-                package = shared_packages.get(name)
-                if package is None:
-                    continue
-                home = package.parent
-            if home not in homes:
-                homes[home] = dict(self._authoring.background_protection(home))
-            reason = homes[home].get(package.name)
-            if reason is not None:
-                protection[name] = reason
-        return protection
+        return self._shared.background_protection(self._authoring, agent_id, names)
 
     @ssh_source_resolution()
     def skills_for(
@@ -608,7 +427,7 @@ class SkillRuntime:
                 project_id is not None
                 or exclusions
                 or self.agent_skills_dir(agent.id).is_dir()
-                or self._receives_shared_skills(agent.id)
+                or self._shared.receives(agent.id)
             ):
                 return self._agent_skill_registry(project_id, agent.id, exclusions)
         if project_bundle is None:
@@ -938,7 +757,7 @@ class SkillRuntime:
         # indistinguishably among "Your own skills", and they are NOT added to
         # ``always_allowed``: they pass through the receiver's ``allowed_skills``
         # filter exactly like global skills.
-        shared_package_dirs = self._shared_package_dirs(agent_id, scan=scan, policy=policy)
+        shared_package_dirs = self._shared.directories(agent_id, scan=scan, policy=policy)
         roots.extend(shared_package_dirs)
         package_sources.extend(
             ("agent", package.parent.parent.name) for package in shared_package_dirs
@@ -990,33 +809,8 @@ class SkillRuntime:
             registry.bind_ssh_resources(
                 project.repository_root(), project.ssh_directory, project_bundle.ssh_requirements
             )
-        for grant in policy.bindings:
-            if grant.receiver != agent_id:
-                continue
-            try:
-                package = registry.get(grant.name).package_ref
-            except KeyError:
-                continue
-            if package and package.source == "agent" and package.location == grant.owner:
-                registry.guard_package_reads(
-                    grant.name, partial(self._policy.shared_read_guard, grant)
-                )
+        self._shared.guard_reads(registry, agent_id, policy)
         return self._scope_mailbox_skill(registry, agent_id)
-
-    def _receives_shared_skills(self, receiver_agent_id: str) -> bool:
-        """Whether any other Identity Agent has shared Skills to this receiver.
-
-        Part of the ``skills_for`` scoping decision: an agent with no private home
-        and no Project must still get a scoped registry when others share to it.
-        """
-        shared = self._policy.load().shared
-        for owner_id, skills in shared.items():
-            if owner_id == receiver_agent_id:
-                continue
-            for receivers in skills.values():
-                if receiver_agent_id in receivers:
-                    return True
-        return False
 
     def _resolve_shared_skills_dir(self, receiver_agent_id: str, name: str) -> Path | None:
         """Return the owning skills home of the effective shared Skill instance.
@@ -1025,56 +819,8 @@ class SkillRuntime:
         ``skill_manage`` mutation lands in exactly the package activation serves.
         ``None`` when no other agent shares that name with the receiver.
         """
-        package = self._resolve_shared_skill_packages(receiver_agent_id, [name]).get(name)
+        package = self._shared.resolve(receiver_agent_id, [name]).get(name)
         return package.parent if package is not None else None
-
-    def _resolve_shared_skill_packages(
-        self, receiver_agent_id: str, names: Iterable[str]
-    ) -> dict[str, Path]:
-        """Resolve named shared packages with at most one scan of each owner.
-
-        This lookup is local to one operation, so authoring and explicit refreshes
-        keep their existing freshness and cache-invalidation boundaries.
-        """
-        unresolved = set(names)
-        if not unresolved:
-            return {}
-        policy = self._policy.load()
-        shared = policy.shared
-        if not shared:
-            return {}
-        disabled = _package_exclusions([], self.agent_skills_dir, policy.disabled_packages)
-        environment = self._skill_environment(self._storage.load_environment())
-        packages: dict[str, Path] = {}
-        for owner_id, skills in sorted(shared.items()):
-            if owner_id == receiver_agent_id:
-                continue
-            candidates = [
-                name
-                for name in sorted(unresolved)
-                if receiver_agent_id in skills.get(name, frozenset())
-            ]
-            if not candidates or not self._agents.exists(owner_id):
-                continue
-            owner_root = self.agent_skills_dir(owner_id)
-            registry = SkillRegistry.load(
-                owner_root,
-                environment=environment,
-                excluded_packages=disabled,
-            )
-            for name in candidates:
-                try:
-                    skill = registry.get(name)
-                except KeyError:
-                    continue
-                # The document path has already followed links. Keep the
-                # original entry so authoring checks it in the winning home.
-                assert skill.package_ref is not None
-                packages[name] = owner_root / skill.package_ref.name
-                unresolved.remove(name)
-            if not unresolved:
-                break
-        return packages
 
     def _resolve_external_skill_scope(
         self, agent_id: str, name: str, project_id: str | None
@@ -1095,21 +841,7 @@ class SkillRuntime:
             skill = self.skills_for(project_id, agent_id).get(name)
         except KeyError, ProjectNotFoundError:
             return None
-        origin = skill.origin
-        if origin == SKILL_ORIGIN_AGENT:
-            return (
-                "own"
-                if skill.package_ref is not None and skill.package_ref.location == agent_id
-                else "shared"
-            )
-        if origin == SKILL_ORIGIN_BUNDLED:
-            return "bundled"
-        if origin == SKILL_ORIGIN_GLOBAL:
-            home = self.global_skills_dir.resolve()
-            return "global" if skill.path.parent.parent == home else "external"
-        if origin is not None and origin.startswith(SKILL_ORIGIN_PROJECT_PREFIX):
-            return "project"
-        return None
+        return self._shared.scope(skill, agent_id)
 
     def publish_agent_skill(
         self, agent_id: str, name: str, *, writer: SkillWriter
@@ -1145,66 +877,6 @@ class SkillRuntime:
             finally:
                 # The package moved even if a later policy or selection write failed.
                 self.invalidate_agent_skills(None)
-
-    def _shared_package_dirs(
-        self,
-        receiver_agent_id: str,
-        *,
-        scan: SkillScan | None = None,
-        policy: SkillPolicy | None = None,
-    ) -> list[Path]:
-        """Resolve every owner's shared private Skill packages for one receiver.
-
-        Deterministic order — sorted by owner id, then skill name — so first-found
-        collision handling matches activation exactly. Only existing Identity
-        Agents contribute; stale entries (an unknown owner id or a vanished package
-        directory) are ignored at load with a warning, once per entry until it
-        resolves, and stay in the policy file for the human manager to clean up.
-        Only skills whose receiver list
-        includes this receiver are inserted.
-        """
-        policy = policy or self._policy.load()
-        shared = policy.shared
-        if not shared and not policy.unconfirmed:
-            return []
-        environment = self._skill_environment(self._storage.load_environment())
-        directories: list[Path] = []
-        for owner_id in sorted(shared.keys() | policy.unconfirmed.keys()):
-            skills = shared.get(owner_id, {})
-            if owner_id == receiver_agent_id:
-                # The owner keeps its own copy via its private-home layer.
-                continue
-            if not self._agents.exists(owner_id):
-                if self._stale_shared.started(("owner", owner_id)) and self._logger is not None:
-                    self._logger.warning(
-                        "Ignored shared skills of an unknown agent (owner=%s)", owner_id
-                    )
-                continue
-            self._stale_shared.ended(("owner", owner_id))
-            owner_root = self.agent_skills_dir(owner_id)
-            owner_registry: SkillRegistry | None = None
-            for name, receivers in sorted(skills.items()):
-                if receiver_agent_id not in receivers:
-                    continue
-                if owner_registry is None:
-                    owner_registry = SkillRegistry.load(
-                        owner_root, environment=environment, scan=scan
-                    )
-                entry = ("skill", owner_id, name)
-                try:
-                    skill = owner_registry.get(name)
-                except KeyError:
-                    if self._stale_shared.started(entry) and self._logger is not None:
-                        self._logger.warning(
-                            "Ignored shared skill without a private package (owner=%s skill=%s)",
-                            owner_id,
-                            name,
-                        )
-                    continue
-                self._stale_shared.ended(entry)
-                assert skill.package_ref is not None
-                directories.append(owner_root / skill.package_ref.name)
-        return directories
 
     def _project_skill_bundle(self, project_id: str) -> _ProjectSkillBundle:
         while True:
