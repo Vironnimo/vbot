@@ -118,7 +118,7 @@ export function createSwarmPageModel(host) {
 
   let changesRequest = 0;
 
-  let profilesRequest = 0;
+  let profilesRequest = null;
 
   let swarmsRequest = 0;
 
@@ -147,7 +147,7 @@ export function createSwarmPageModel(host) {
   // A profile route that arrived before the profiles waits for them.
   let routeWaits = false;
 
-  let lastProfilesRead = 0;
+  let lastProfilesRead = null;
 
   const currentProfile = (id) => profiles.find((item) => item.id === id);
 
@@ -598,40 +598,48 @@ export function createSwarmPageModel(host) {
   }
 
   async function loadProfiles() {
-    const request = ++profilesRequest;
-    const before = profiles;
-    let result = await call('profiles.list', { limit: 100 });
-    let loadedProfiles = mergeProfiles([], page(result));
-    while (
-      result.cursor &&
-      (loadedProfiles.length < before.length ||
-        (start.selectedProfile &&
-          !loadedProfiles.some((item) => item.id === start.selectedProfile.id)))
-    ) {
+    const request = { createdIds: [] };
+    profilesRequest = request;
+    const wanted = profiles.length;
+    try {
+      let result = await call('profiles.list', { limit: 100 });
+      let loadedProfiles = mergeProfiles([], page(result));
+      const missing = (id) =>
+        id && !loadedProfiles.some((item) => item.id === id);
+      // A direct route can be waiting for its catalog before it is selected.
+      while (
+        result.cursor &&
+        (loadedProfiles.length < wanted ||
+          missing(start.selectedProfile?.id) ||
+          (pending === 'profile' && missing(routeTarget(route)?.profile)))
+      ) {
+        if (disposed || request !== profilesRequest) return;
+        result = await call('profiles.list', {
+          limit: 100,
+          cursor: result.cursor,
+        });
+        loadedProfiles = mergeProfiles(loadedProfiles, page(result));
+      }
       if (disposed || request !== profilesRequest) return;
-      result = await call('profiles.list', {
-        limit: 100,
-        cursor: result.cursor,
-      });
-      loadedProfiles = mergeProfiles(loadedProfiles, page(result));
+      applyProfiles(loadedProfiles, { reload: request });
+      profilesCursor = result.cursor ?? null;
+      lastProfilesRead = request;
+      if (routeWaits) void applyRoute(route);
+    } finally {
+      if (request === profilesRequest) profilesRequest = null;
     }
-    if (disposed || request !== profilesRequest) return;
-    applyProfiles(loadedProfiles, { replacing: before });
-    profilesCursor = result.cursor ?? null;
-    lastProfilesRead = request;
-    if (routeWaits) void applyRoute(route);
   }
 
-  function applyProfiles(rows, { replacing, selectId } = {}) {
+  function applyProfiles(rows, { reload, selectId } = {}) {
     const previousProfile = start.selectedProfile;
-    profiles = replacing
-      ? mergeProfiles(rows, profiles, replacing)
+    profiles = reload
+      ? mergeProfiles(rows, profiles, reload.createdIds)
       : mergeProfiles(profiles, rows);
     const selectedId = selectId ?? previousProfile?.id;
     // Only a reload can establish that a selection outside this page is gone.
     start.selectedProfile =
       currentProfile(selectedId) ??
-      (replacing ? (profiles[0] ?? null) : previousProfile);
+      (reload ? (profiles[0] ?? null) : previousProfile);
     // Another chosen Swarm, or on the start page a default directory that
     // changed or failed to load and that the user has not edited, loads the
     // form's directory again.
@@ -712,7 +720,7 @@ export function createSwarmPageModel(host) {
   // added twice.
   async function loadMoreProfiles() {
     if (!profilesCursor || moreProfilesLoading) return;
-    const request = profilesRequest;
+    const request = lastProfilesRead;
     moreProfilesLoading = true;
     error = '';
     try {
@@ -720,7 +728,7 @@ export function createSwarmPageModel(host) {
         limit: 100,
         cursor: profilesCursor,
       });
-      if (disposed || request !== profilesRequest) return;
+      if (disposed || request !== lastProfilesRead) return;
       applyProfiles(page(result));
       profilesCursor = result.cursor ?? null;
     } catch (cause) {
@@ -758,6 +766,7 @@ export function createSwarmPageModel(host) {
     });
     // A reload may have removed this profile after our write committed.
     if (profile.id && !currentProfile(profile.id)) return saved.profile;
+    if (!profile.id) profilesRequest?.createdIds.push(saved.profile.id);
     const created = !profile.id && editor === 'new' && key === editorKey;
     applyProfiles([saved.profile], {
       selectId: created ? saved.profile.id : null,

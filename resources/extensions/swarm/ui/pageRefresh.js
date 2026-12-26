@@ -99,15 +99,15 @@ export function createPageRefresh(refresh) {
   };
 }
 
-// A reload determines membership for every id known when it started. A
-// concurrent creation can add an id, but an update cannot undo a deletion.
-export function mergeProfiles(rows, updates, replaced = []) {
-  const previous = new Set(replaced.map((row) => row.id));
+// A reload determines membership. Only a creation that overtook it can
+// supply an absent id. Direct reads and updates cannot undo a deletion.
+export function mergeProfiles(rows, updates, createdDuringRead = null) {
   const byId = new Map(rows.map((row) => [row.id, row]));
   for (const row of updates) {
     const current = byId.get(row.id);
-    if (current ? row.revision > current.revision : !previous.has(row.id))
-      byId.set(row.id, row);
+    if (!current && createdDuringRead && !createdDuringRead.includes(row.id))
+      continue;
+    if (!current || row.revision > current.revision) byId.set(row.id, row);
   }
   return [...byId.values()];
 }

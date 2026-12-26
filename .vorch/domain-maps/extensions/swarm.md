@@ -78,11 +78,12 @@ The in-memory wait after a participant's completed Run in which it used no Tool 
   Profile refreshes retain the loaded page depth and fetch through the selected
   profile, so a selection beyond the first 100 entries survives invalidation.
   `mergeProfiles` in `pageRefresh.js` reconciles list pages, direct profile
-  reads and save replies by ID. A reload can remove a previously known ID
-  even during an update. A concurrent creation can add a new ID. The editor
-  opens and the Run form selects the latest listed revision after catalog
-  loads and autosave flushes. A mounted editor advances its write base only
-  from its own save reply, even if the list already shows a newer revision.
+  reads and save replies by ID. Only an ID assigned by a concurrent creation
+  can survive its absence from a complete reload. A direct read or update
+  cannot restore a deleted profile. The editor opens and the Run form selects
+  the latest listed revision after catalog loads and autosave flushes. A
+  mounted editor advances its write base only from its own save reply, even
+  if the list already shows a newer revision.
 - The profile editor is one continuous configuration page in the shared
   section grammar (`webui/design.md` -> Settings, Agents, Projects, and
   Schedules): Swarm, Participants, Working directory, Instructions, Tool access,

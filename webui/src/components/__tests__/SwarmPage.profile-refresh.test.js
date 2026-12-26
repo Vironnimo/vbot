@@ -16,8 +16,8 @@ import { t } from '../../lib/i18n.js';
 
 const row = (id) => document.querySelector(`[data-profile-id="${id}"]`);
 
-async function refreshProfiles(bridge) {
-  bridge.invalidate({ resource: 'profiles', ids: [profile.id] });
+async function refreshProfiles(bridge, id = profile.id) {
+  bridge.invalidate({ resource: 'profiles', ids: [id] });
   await vi.advanceTimersByTimeAsync(100);
 }
 
@@ -107,6 +107,83 @@ describe('Swarm profile refresh during navigation', () => {
     );
     await startRun(operation, direct.id, 2);
   });
+
+  it('reads through a direct profile on a later page while its catalog loads', async () => {
+    const { bridge, operation } = createBridge();
+    const direct = { ...profile, id: 'prf-later', name: 'Other' };
+    const updated = { ...direct, revision: 2, name: 'Updated' };
+    const catalog = Promise.withResolvers();
+    const firstPage = Promise.withResolvers();
+    await render(bridge);
+    overrideOperations(operation, {
+      'profiles.get': () => ({ profile: direct }),
+      'profiles.list': ({ cursor }) =>
+        cursor ? { entries: [updated] } : firstPage.promise,
+      catalog: async (_args, fallback) => {
+        await catalog.promise;
+        return fallback();
+      },
+    });
+    vi.useFakeTimers();
+    await refreshProfiles(bridge, direct.id);
+    bridge.goTo(`/profiles/${direct.id}`);
+    await settle();
+    firstPage.resolve({ entries: [profile], cursor: 'later' });
+    await settle();
+    expect(operation).toHaveBeenCalledWith('profiles.list', {
+      limit: 100,
+      cursor: 'later',
+    });
+    vi.useRealTimers();
+    catalog.resolve();
+    await settle();
+    await vi.dynamicImportSettled();
+    await settle();
+    expect(document.getElementById('swarm-profile-name').value).toBe(
+      updated.name,
+    );
+  });
+
+  it.each(['direct read', 'reload'])(
+    'drops a deleted profile outside the first page when the %s finishes first',
+    async (first) => {
+      const { bridge, operation } = createBridge();
+      const direct = { ...profile, id: 'prf-later', name: 'Other' };
+      const read = Promise.withResolvers();
+      const reload = Promise.withResolvers();
+      overrideOperations(operation, {
+        'profiles.get': () => read.promise,
+        'profiles.list': () => ({ entries: [profile], cursor: 'later' }),
+      });
+      await render(bridge);
+      overrideOperations(operation, { 'profiles.list': () => reload.promise });
+      vi.useFakeTimers();
+      bridge.goTo(`/profiles/${direct.id}`);
+      await refreshProfiles(bridge, direct.id);
+      expect(callsTo(operation, 'profiles.get')).toHaveLength(1);
+      expect(callsTo(operation, 'profiles.list')).toHaveLength(2);
+      vi.useRealTimers();
+      if (first === 'direct read') {
+        read.resolve({ profile: direct });
+        await settle();
+        await vi.dynamicImportSettled();
+        await settle();
+        expect(row(direct.id).getAttribute('aria-current')).toBe('page');
+        reload.resolve({ entries: [profile] });
+      } else {
+        reload.resolve({ entries: [profile] });
+        await settle();
+        read.resolve({ profile: direct });
+      }
+      await settle();
+      expect(row(direct.id)).toBeNull();
+      if (bridge.route) {
+        button(t('swarm.newRun')).click();
+        await settle();
+      }
+      await startRun(operation, profile.id, profile.revision);
+    },
+  );
 
   it.each(['save', 'reload'])(
     'keeps a deleted profile absent when the %s finishes first',
