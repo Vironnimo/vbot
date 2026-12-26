@@ -92,6 +92,11 @@ def test_rejects_incomplete_or_unusable_provider_answers(answer):
         (0, [0, 0, 1], False),
         (1, [0.5, 0, 0.5], True),
         (0.67, [0.333, 0.667, 0], True),
+        (0.98, [0, 1, 0], True),
+        (1.02, [0, 1, 0], True),
+        (1.02001, [0, 1, 0], False),
+        (1, [0.51, 0, 0.51], True),
+        (1, [0.51001, 0, 0.51001], False),
     ],
 )
 def test_score_must_agree_with_its_distribution(score, weights, valid):
