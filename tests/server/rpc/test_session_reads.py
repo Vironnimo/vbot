@@ -60,6 +60,8 @@ async def test_session_reads_resolve_ids_and_page_across_agents(tmp_path: Path) 
     assert exact["session"]["agent_address"] == "main"
     missing = await rpc_error(state, "session.show", session_id="missing")
     assert missing["code"] == "session_not_found"
+    malformed = await rpc_error(state, "session.show", session_id=root.id, agent_id="main@@team")
+    assert malformed["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio

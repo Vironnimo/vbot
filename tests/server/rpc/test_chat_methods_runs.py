@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.chat import ChatMessage
+from core.chat import ChatMessage, ToolCall
 from core.chat.commands import CommandDispatcher
 from core.database import write_bootstrap_marker
 from core.extensions import ExtensionRegistrationIdentity
@@ -783,6 +783,16 @@ async def test_run_result_reads_the_exact_run_after_the_session_continued(tmp_pa
                     run_id=run_id, status="completed", timing=timing, iteration_count=1
                 ),
             )
+        interrupted = session.start_run("interrupted")
+        interrupted.append(ChatMessage.assistant(model="test/primary", content="Checking"))
+        interrupted.append(
+            ChatMessage.assistant(
+                model="test/fallback",
+                content=None,
+                tool_calls=[ToolCall(id="read-one", name="read", arguments={})],
+            )
+        )
+        manager.recover_interrupted_runs()
         state, live = await _held_run(session.address)
         state.runtime = SimpleNamespace(chat_sessions=manager)
         target = {"agent_id": "joel@project", "session_id": session.id, "run_id": "first"}
@@ -809,6 +819,11 @@ async def test_run_result_reads_the_exact_run_after_the_session_continued(tmp_pa
             assert persisted["result"]["status"] == "completed"
             assert persisted["result"]["content"] == "Which option?"
             assert persisted["result"]["timing"]["duration_ms"] == timing["duration_ms"]
+            saved = await call(
+                state, "chat.run_result", **{**target, "run_id": "interrupted"}, include_live=True
+            )
+            assert saved["result"]["content"] == "Checking"
+            assert saved["result"]["model"] == "test/fallback"
         finally:
             await state.chat_runs.cancel(live.id)
         cancelled = await call(

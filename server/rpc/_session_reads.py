@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.projects import format_agent_address, parse_agent_address
+from core.projects import format_agent_address
 from core.sessions import ChatSessionManager, SessionAddress, SessionListFilters
 from core.sessions.errors import SessionNotFoundError
 from server.rpc.error_mapping import _map_expected_error
@@ -14,6 +14,7 @@ from server.rpc.validation import (
     _optional_positive_integer,
     _optional_string,
     _reject_unsupported,
+    _required_agent_address,
     _required_string,
     rpc_request_fields,
 )
@@ -31,7 +32,7 @@ def resolve_session(
     """Resolve exact ids on the Session worker; ambiguity never selects a target."""
     sessions: ChatSessionManager = state.runtime.chat_sessions
     if agent is not None:
-        agent_id, project_id = parse_agent_address(agent)
+        agent_id, project_id = _required_agent_address({"agent_id": agent}, "agent_id")
         address = SessionAddress(project_id, agent_id, session_id)
         if sessions.summary(address) is None:
             raise RpcError("session_not_found", f"Session does not exist: {session_id}")
