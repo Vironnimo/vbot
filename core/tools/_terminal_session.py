@@ -26,14 +26,12 @@ from core.utils.workers import settle_before_cancelling
 
 from ._process_wait import wait_or_sleep
 from ._terminal_activity import (
-    PROCESS_SAMPLE_SECONDS,
-    ProcessSample,
     QuietRestart,
     TerminalActivity,
 )
 from ._terminal_attention import TerminalNotices
 from ._terminal_log import TerminalLog
-from ._terminal_notices import notice_output_limit
+from ._terminal_monitor import TerminalMonitor, _cancel_task
 from ._terminal_output import TerminalOutput
 from ._terminal_render_host import TerminalScreen
 from ._terminal_shell_state import ShellState
@@ -51,15 +49,14 @@ from ._terminal_state import (
     TerminalStreamEvent,
     WaitEnded,
     _log_task_failure,
-    _new_terminal_stream,
     _utc_now,
     _validate_dimensions,
 )
-from ._terminal_updates import TerminalUpdate
+from ._terminal_stream import TerminalStream
 from ._terminal_waits import TerminalWaits
 from ._terminal_workers import TerminalWorkers, lifecycle_workers
 from ._terminal_writing import TerminalWriting
-from .process_tree import TREE_POLL_SECONDS, ProcessTree, sample_process_tree
+from .process_tree import ProcessTree
 
 _LOGGER = get_logger("tools.terminal_manager")
 _OPERATOR_READ_HISTORY_LINES = 30
@@ -118,7 +115,6 @@ class TerminalSession:
         self._lock = asyncio.Lock()
         self._termination_lock = asyncio.Lock()
         self._remote_stop: asyncio.Event | None = None
-        self._observer = observer
         self._activity = TerminalActivity(
             repaint_window=TERMINAL_REPAINT_WINDOW_SECONDS,
             quiet_seconds=services.activity_quiet_seconds,
@@ -127,8 +123,6 @@ class TerminalSession:
         self._title = ""
         self._alternate_screen = False
         self._output_count = 0
-        self._settles = 0
-        self._quiet_pending = False
         self._shown_outputs = 0
         self._snapshot_on_settle = False
         self._suppress_exit_attention = False
@@ -137,10 +131,6 @@ class TerminalSession:
         self._termination_targets: list[Any] = []
         self._output_event = asyncio.Event()
         self._reader_task: asyncio.Task[None] | None = None
-        self._settle_task: asyncio.Task[None] | None = None
-        self._sample_task: asyncio.Task[None] | None = None
-        self._stream_sequence = 0
-        self._stream = _new_terminal_stream()
         self._cleanup = cleanup
         self._tree_killed = asyncio.Event()
         self._output = TerminalOutput(
@@ -153,21 +143,38 @@ class TerminalSession:
             background=self._background,
             replaced=self._screen_replaced,
         )
+        self._stream = TerminalStream(terminal_id, services, self.info)
         self._notices = TerminalNotices(
             terminal_id,
             output=self._output,
             services=services,
             info=self.info,
+            attached=lambda: self.attachment is not None,
             origin=lambda: (
                 self._writing.origin_run_id or self.origin_run_id,
                 self._writing.execution_owner,
             ),
             background=self._background,
-            publish=self._publish_state,
+            publish=self._stream.publish_state,
             signal=lambda: self._waits.signal_change(),
         )
         self._waits = TerminalWaits(
             self._output, self._notices, self._activity, services, self._lock
+        )
+        self._monitor = TerminalMonitor(
+            terminal_id,
+            observer=observer,
+            workers=self._workers,
+            activity=self._activity,
+            output=self._output,
+            notices=self._notices,
+            waits=self._waits,
+            stream=self._stream,
+            services=services,
+            lock=self._lock,
+            attached=lambda: self.attachment is not None,
+            observe=self._observe_unchanged,
+            background=self._background,
         )
         self._writing = TerminalWriting(
             terminal_id,
@@ -181,8 +188,8 @@ class TerminalSession:
             lock=self._lock,
             info=self.info,
             before_input=self._running_before_input,
-            restart=self._restart_quiet,
-            publish=self._publish_state,
+            restart=self._monitor.restart,
+            publish=self._stream.publish_state,
             output_event=self._output_event,
             execution_owner=execution_owner,
         )
@@ -251,7 +258,7 @@ class TerminalSession:
     def start(self) -> None:
         """Start reading output."""
         self._reader_task = self._background(self._read(), "reader")
-        self._publish_state()
+        self._stream.publish_state()
 
     async def terminate(self, *, suppress_attention: bool) -> None:
         """Stop the process tree; a failure leaves the Session unfinished for a retry."""
@@ -267,8 +274,7 @@ class TerminalSession:
             self._notices.cancel()
         if not self.finished:
             self._stopped = True
-        self._cancel_task(self._settle_task)
-        self._cancel_task(self._sample_task)
+        self._monitor.cancel()
 
     async def _terminate(self, suppress_attention: bool) -> None:
         if self._termination_pending or not self.finished:
@@ -329,7 +335,7 @@ class TerminalSession:
             self._adapter.detach()
             self._workers.close()
             for pending in self.pending_tasks():
-                self._cancel_task(pending)
+                _cancel_task(pending)
             self._finish_files()
             return True
         if self._termination_pending or not self.finished:
@@ -343,11 +349,10 @@ class TerminalSession:
         self._workers.close()
         for task in (
             self._reader_task,
-            self._settle_task,
-            self._sample_task,
+            *self._monitor.tasks,
             self._output.redraw_task,
         ):
-            self._cancel_task(task)
+            _cancel_task(task)
         self._finish_files()
         return True
 
@@ -373,8 +378,7 @@ class TerminalSession:
             task
             for task in (
                 self._reader_task,
-                self._settle_task,
-                self._sample_task,
+                *self._monitor.tasks,
                 self._notices.task,
                 self._output.redraw_task,
                 self._writing.writer_task,
@@ -386,42 +390,13 @@ class TerminalSession:
         """Drop a finished Session's retained resources when it leaves the catalog."""
         self._workers.close()
         self._notices.cancel(abandon=True)
-        self._cancel_task(self._output.redraw_task)
+        _cancel_task(self._output.redraw_task)
         self._finish_files()
         self._output.screen.close()
         for kind in ("render", "skipped", "end_check", "process_sample"):
             _CONDITIONS.ended((self.terminal_id, kind))
 
     # Waiting
-
-    async def _await_end(self) -> None:
-        """Wait until the Session's process has ended, or vBot killed it.
-
-        Output has ended or can no longer be read, so the process is polled
-        until it exits.
-        """
-        while not self._tree_killed.is_set():
-            if await self._processes_ended():
-                return
-            await wait_or_sleep(self._tree_killed, TREE_POLL_SECONDS, self._services.sleep)
-
-    async def _processes_ended(self) -> bool:
-        """Whether the Session's process has ended; False while that is unknown."""
-        key = (self.terminal_id, "end_check")
-        try:
-            ended = not await self._workers.query(self._adapter.is_alive)
-        except Exception:
-            if _CONDITIONS.started(key):
-                _LOGGER.warning(
-                    "Terminal process check failed; the Session stays live until its "
-                    "processes are confirmed ended (terminal=%s)",
-                    self.terminal_id,
-                    exc_info=True,
-                )
-            return False
-        if _CONDITIONS.ended(key):
-            _LOGGER.info("Terminal process check recovered (terminal=%s)", self.terminal_id)
-        return ended
 
     async def wait_for_program(
         self,
@@ -470,9 +445,9 @@ class TerminalSession:
         self._notices.acknowledged_revision = self._notices.revision
         restart = self._activity.attach(delivery_pending=self._notices.pending())
         if restart is not None:
-            self._restart_quiet(restart)
+            self._monitor.restart(restart)
         if changed:
-            self._publish_state()
+            self._stream.publish_state()
         return changed
 
     def follow_from(self, run_id: str, execution_owner: RunExecutionOwner | None) -> None:
@@ -487,7 +462,7 @@ class TerminalSession:
         self._writing.origin_run_id = None
         self._writing.execution_owner = None
         self._activity.detach()
-        self._publish_state()
+        self._stream.publish_state()
 
     def transfer(self, source: TerminalOwner, target: TerminalOwner) -> bool:
         """Move matching lifecycle and attachment scopes; reroute a pending delivery."""
@@ -504,7 +479,7 @@ class TerminalSession:
         if attachment_matches:
             self.attachment = target
             self._output.attachment_generation += 1
-        self._publish_state()
+        self._stream.publish_state()
         if pending and attention is not None:
             self._notices.schedule(attention)
         return True
@@ -576,11 +551,11 @@ class TerminalSession:
             self._writing.require_live()
             if (columns, rows) == (self._output.screen.columns, self._output.screen.rows):
                 return False
-            settles, shown = self._settles, self._shown_outputs
+            settles, shown = self._monitor.settles, self._shown_outputs
             await settle_before_cancelling(self._resize_screen(columns, rows, restart_quiet=True))
         services = self._services
         silent_until = services.monotonic() + TERMINAL_REPAINT_WINDOW_SECONDS
-        while not self.finished and self._settles == settles:
+        while not self.finished and self._monitor.settles == settles:
             change = self._waits.change
             now = services.monotonic()
             silent = self._shown_outputs == shown
@@ -605,10 +580,10 @@ class TerminalSession:
             self._output.last_view = None
             self._output.resize_count += 1
             self._activity.expect_redraw(self._services.monotonic(), resize=contents)
-            self._publish_state()
+            self._stream.publish_state()
             if restart_quiet and self._activity.state == "working":
                 # Work in progress settles after its redraw.
-                self._restart_quiet(QuietRestart(self._activity.generation, False))
+                self._monitor.restart(QuietRestart(self._activity.generation, False))
 
     # Observation
 
@@ -706,7 +681,7 @@ class TerminalSession:
     async def watch(self) -> AsyncGenerator[TerminalStreamEvent]:
         """Yield an authoritative VT snapshot followed by sequenced live events."""
         async with self._lock:
-            after_sequence = self._stream_sequence
+            after_sequence = self._stream.sequence
             ready: TerminalStreamEvent = {
                 "type": "terminal_ready",
                 "sequence": after_sequence,
@@ -736,7 +711,7 @@ class TerminalSession:
         ended = False
         try:
             await self._output.read(self._adapter, self._workers, self._render_output)
-            await self._await_end()
+            await self._monitor.await_end(self._adapter, self._tree_killed)
             ended = True
         except asyncio.CancelledError:
             # Only a kill or a shutdown cancels the reader, after it stopped the processes.
@@ -758,7 +733,7 @@ class TerminalSession:
             self.shell_state.feed(received)
             shell_changed = self.shell_state.cwd != previous_cwd
         update = await self._output.append(
-            received, alternate=self._alternate_screen, publish=self._publish_output
+            received, alternate=self._alternate_screen, publish=self._stream.publish_output
         )
         modes_changed = update is not None and (
             update.application_cursor != self._writing.application_cursor
@@ -784,9 +759,9 @@ class TerminalSession:
         if effect.restart is not None:
             self._writing.last_output_at = self._services.monotonic()
             self._shown_outputs += 1
-            self._restart_quiet(effect.restart)
+            self._monitor.restart(effect.restart)
         if effect.state_changed or facts_changed:
-            self._publish_state()
+            self._stream.publish_state()
         self._output_count += 1
         self._output_event.set()
         self._waits.signal_change()
@@ -803,14 +778,8 @@ class TerminalSession:
         self._output.revision += 1
         if _CONDITIONS.ended((self.terminal_id, "render")):
             _LOGGER.info("Terminal screen drawn anew from its log (terminal=%s)", self.terminal_id)
-        settle = self._settle_task
-        if self.finished_at is None and (settle is None or settle.done()):
-            # The quiet boundary the screen missed while it was behind.
-            generation = self._activity.generation
-            self._settle_task = self._background(
-                self._settle_after_quiet(generation), f"settle:{generation}"
-            )
-        self._publish_state()
+        self._monitor.screen_replaced()
+        self._stream.publish_state()
         self._waits.signal_change()
 
     async def _apply_update(self, update: EmulatorUpdate) -> bool:
@@ -838,161 +807,11 @@ class TerminalSession:
             self._snapshot_on_settle = True
         return facts_changed
 
-    def _restart_quiet(self, restart: QuietRestart) -> None:
-        if self.finished_at is not None:
-            return
-        if restart.supersede_delivery:
-            self._notices.cancel()
-        self._cancel_task(self._settle_task)
-        generation = restart.generation
-        self._quiet_pending = True
-        self._settle_task = self._background(
-            self._settle_after_quiet(generation), f"settle:{generation}"
-        )
-        sampler = self._sample_task
-        if (
-            self._observer is not None
-            and self._activity.cycle_open
-            and (sampler is None or sampler.done())
-        ):
-            self._sample_task = self._background(self._sample_cycle(), "sample")
-
-    async def _settle_after_quiet(self, generation: int) -> None:
-        """Run the quiet boundary of one activity generation, then its idle boundary
-        when the program declared or showed the end of its work, or else at the
-        latest at the fallback (``TerminalActivity``)."""
-        services = self._services
-        try:
-            await services.sleep(self._activity.settle_delay(services.monotonic()))
-            async with self._lock:
-                observation = await self._observe_unchanged(generation)
-                if observation is None:
-                    return
-                previous = self.state
-                settled = self._activity.settle(
-                    generation,
-                    observation,
-                    attached=self.attachment is not None,
-                    seen=self._screen_seen(),
-                )
-                if settled is None:
-                    return
-                if self.state != previous:
-                    self._publish_state()
-                self._quiet_pending = False
-                self._settles += 1
-                self._waits.signal_change()
-                if (observation.screen or observation.ansi_prefix) and not self._waits.screen_shown:
-                    # The first visible output can arrive during a resize.
-                    self._waits.screen_shown = True
-                    self._waits.signal_change()
-                if settled == "activity":
-                    self._waits.quiet_boundaries += 1
-                    self._waits.signal_change()
-                if settled == "repaint" or await self._settle_idle(generation, observation):
-                    return
-            # Process samples can end the cycle earlier; without them, nothing
-            # but the fallback can.
-            fallback_at = self._activity.fallback_at(generation)
-            if fallback_at is None:
-                return
-            await services.sleep(max(0.0, fallback_at - services.monotonic()))
-            async with self._lock:
-                observation = await self._observe_unchanged(generation)
-                if observation is not None:
-                    await self._settle_idle(generation, observation)
-        except asyncio.CancelledError:
-            return
-
-    async def _sample_cycle(self) -> None:
-        """Sample the program's processes while a cycle of work runs; once its output
-        is quiet, each sample can end the cycle."""
-        services = self._services
-        try:
-            while True:
-                await services.sleep(PROCESS_SAMPLE_SECONDS)
-                sample = await self._process_sample()
-                async with self._lock:
-                    activity = self._activity
-                    if self.finished or not activity.cycle_open:
-                        return
-                    now = services.monotonic()
-                    if sample is not None:
-                        activity.sample(now, sample)
-                    # Only the quiet timer records the first visible screen
-                    # and wakes reply/resize waiters. A sample at the same
-                    # deadline must not retire that cycle before the timer.
-                    if self._quiet_pending or not activity.quiet(now):
-                        continue
-                    generation = activity.generation
-                    observation = await self._observe_unchanged(generation)
-                    if observation is not None and await self._settle_idle(generation, observation):
-                        return
-        except asyncio.CancelledError:
-            return
-
-    def _screen_seen(self) -> bool:
-        observed = self._output.observed
-        return observed is not None and observed.screen_revision == self._output.revision
-
-    async def _settle_idle(self, generation: int, observation: ScreenObservation) -> bool:
-        """End the cycle of *generation* if its program is idle; the lock is held.
-
-        Records and delivers the idle screen when the Agent has not seen it.
-        """
-        reason = self._activity.idle_reason_at(generation, self._services.monotonic())
-        if reason is None:
-            return False
-        update = await self._notice_update(running=True)
-        effect = self._activity.idle(
-            generation,
-            reason,
-            observation.signature,
-            seen=self._screen_seen(),
-            blank=not (observation.screen or observation.ansi_prefix),
-        )
-        if effect is None:
-            return False
-        if effect.record:
-            self._notices.set(
-                kind="idle",
-                summary="The program is idle.",
-                details={"screen_revision": self._output.revision, "reason": effect.reason},
-                deliver=effect.deliver,
-                observation=observation,
-                update=update,
-            )
-        else:
-            self._publish_state()
-            self._waits.signal_change()
-        return True
-
-    async def _process_sample(self) -> ProcessSample | None:
-        """The program's processes now; None without a process tree or when it failed."""
-        tree = self._observer
-        if tree is None:
-            return None
-        key = (self.terminal_id, "process_sample")
-        try:
-            sample = await self._workers.query(sample_process_tree, tree)
-        except Exception:
-            if _CONDITIONS.started(key):
-                _LOGGER.warning(
-                    "Terminal process sampling failed; its activity relies on output and "
-                    "declared signals (terminal=%s)",
-                    self.terminal_id,
-                    exc_info=True,
-                )
-            return None
-        if _CONDITIONS.ended(key):
-            _LOGGER.info("Terminal process sampling recovered (terminal=%s)", self.terminal_id)
-        return ProcessSample(*sample)
-
     async def _running_before_input(self) -> frozenset[int] | None:
         """The processes that run before input starts a cycle: a process started
         later is the cycle's work. The sample also starts the CPU measurement,
         so CPU work shows from the cycle's first periodic sample on."""
-        sample = await self._process_sample()
+        sample = await self._monitor.process_sample()
         if sample is None:
             return None
         async with self._lock:
@@ -1022,30 +841,6 @@ class TerminalSession:
             self._output.render_failed(error, self._output.log.size)
             return None
 
-    async def _notice_update(self, *, running: bool) -> TerminalUpdate:
-        # Attachment changes do not wait on the render lock. If the recipient
-        # changed during projection, take the new attachment's own interval.
-        while True:
-            generation = self._output.attachment_generation
-            end = self._output.updates.end
-            if self.attachment is None or self._services.trigger_service is None:
-                return TerminalUpdate(text="", start=end, end=end, omitted=False)
-            try:
-                update = await self._output.read_update(
-                    running=running, limit=notice_output_limit()
-                )
-            except Exception:
-                _LOGGER.warning(
-                    "Could not prepare terminal output for delivery (terminal=%s)",
-                    self.terminal_id,
-                    exc_info=True,
-                )
-                update = TerminalUpdate(
-                    text="", start=self._output.delivered_offset, end=end, omitted=True
-                )
-            if generation == self._output.attachment_generation:
-                return update
-
     async def _mark_finished(self) -> None:
         """Record the end once no process of the Session runs any longer.
 
@@ -1064,8 +859,7 @@ class TerminalSession:
             return
         self.finished_at = _utc_now()
         self._workers.close()
-        self._cancel_task(self._settle_task)
-        self._cancel_task(self._sample_task)
+        self._monitor.finish()
         if self._output.failure is not None and self._output.redrawable() and not self.finished:
             await self._output.final_redraw()
         lifecycle = lifecycle_workers.for_owner(self)
@@ -1098,14 +892,14 @@ class TerminalSession:
             if not self._suppress_exit_attention:
                 with contextlib.suppress(Exception):
                     observation = await self._output.screen.observe()
-                update = await self._notice_update(running=False)
+                update = await self._notices.prepare_update(running=False)
             # All potentially asynchronous final reads complete before a caller can see
             # the terminal as finished without its corresponding attention.
             self._activity.finish(error=error is not None)
             if final_ansi is not None:
-                self._emit_snapshot(final_ansi)
+                self._stream.publish_snapshot(final_ansi)
             if update is None or self._suppress_exit_attention:
-                self._publish_state()
+                self._stream.publish_state()
             else:
                 summary = "The program exited."
                 if error is not None:
@@ -1127,48 +921,13 @@ class TerminalSession:
             self._finish_files()
             await self._output.log.wait_closed()
 
-    # Attention and delivery
-
-    # Stream
-
-    def _publish_output(self, text: str) -> None:
-        self._stream_sequence += 1
-        self._stream.publish(
-            {"type": "terminal_output", "sequence": self._stream_sequence, "data": text}
-        )
-
     async def _publish_snapshot(self) -> None:
-        self._emit_snapshot(await self._output.screen.ansi_snapshot())
-
-    def _emit_snapshot(self, ansi: str) -> None:
-        self._stream_sequence += 1
-        self._stream.publish(
-            {
-                "type": "terminal_snapshot",
-                "sequence": self._stream_sequence,
-                "terminal": self._services.operator_summary(self.info()),
-                "ansi": ansi,
-            }
-        )
-
-    def _publish_state(self) -> None:
-        self._stream_sequence += 1
-        self._stream.publish(
-            {
-                "type": "terminal_state",
-                "sequence": self._stream_sequence,
-                "terminal": self._services.operator_summary(self.info()),
-            }
-        )
-        self._services.changed(self.terminal_id)
+        self._stream.publish_snapshot(await self._output.screen.ansi_snapshot())
 
     # Helpers
 
     def _finish_files(self) -> None:
-        observer, self._observer = self._observer, None
-        if observer is not None:
-            with contextlib.suppress(Exception):
-                observer.close()
+        self._monitor.close()
         self._output.log.close()
         cleanup, self._cleanup = self._cleanup, None
         if cleanup is not None:
@@ -1187,12 +946,3 @@ class TerminalSession:
             )
         )
         return task
-
-    @staticmethod
-    def _cancel_task(task: asyncio.Task[Any] | None) -> None:
-        if task is not None and task is not asyncio.current_task() and not task.done():
-            task.cancel()
-
-
-# A UTF-16 surrogate: a byte that was no UTF-8 (POSIX decodes such bytes as
-# lone surrogates, surrogateescape), or half of a character that never came.

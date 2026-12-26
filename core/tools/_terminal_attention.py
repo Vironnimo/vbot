@@ -56,6 +56,7 @@ class TerminalNotices:
         output: TerminalOutput,
         services: TerminalSessionServices,
         info: Callable[[], TerminalInfo],
+        attached: Callable[[], bool],
         origin: Callable[[], tuple[str | None, RunExecutionOwner | None]],
         background: Callable[[Coroutine[Any, Any, None], str], asyncio.Task[None]],
         publish: Callable[[], None],
@@ -65,6 +66,7 @@ class TerminalNotices:
         self._output = output
         self._services = services
         self._info = info
+        self._attached = attached
         self._origin = origin
         self._background = background
         self._publish_state = publish
@@ -78,6 +80,30 @@ class TerminalNotices:
         self.exit_acknowledged = False
         # The attached Session lost this terminal's computer and was told once.
         self.revocation_delivered = False
+
+    async def prepare_update(self, *, running: bool) -> TerminalUpdate:
+        # Attachment changes do not wait on the render lock. If the recipient
+        # changed during projection, take the new attachment's own interval.
+        while True:
+            generation = self._output.attachment_generation
+            end = self._output.updates.end
+            if not self._attached() or self._services.trigger_service is None:
+                return TerminalUpdate(text="", start=end, end=end, omitted=False)
+            try:
+                update = await self._output.read_update(
+                    running=running, limit=notice_output_limit()
+                )
+            except Exception:
+                _LOGGER.warning(
+                    "Could not prepare terminal output for delivery (terminal=%s)",
+                    self.terminal_id,
+                    exc_info=True,
+                )
+                update = TerminalUpdate(
+                    text="", start=self._output.delivered_offset, end=end, omitted=True
+                )
+            if generation == self._output.attachment_generation:
+                return update
 
     def set(
         self,

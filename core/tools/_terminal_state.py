@@ -22,7 +22,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath
 from typing import Any, Literal
 
-from core.event_stream import ReplayEventStream, retained_event_size
 from core.sessions import SessionAddress
 from core.storage.temp_files import TERMINAL_TEMPORARY_CATEGORY as TERMINAL_TEMPORARY_CATEGORY
 from core.utils.errors import VBotError
@@ -114,21 +113,6 @@ AttentionKind = Literal["idle", "exited", "error"]
 WaitEnded = Literal["exited", "matched", "quiet", "idle", "timeout", "pattern_timeout"]
 TerminalStreamEvent = dict[str, Any]
 TerminalChangedCallback = Callable[[str], None]
-
-
-def _new_terminal_stream() -> ReplayEventStream[TerminalStreamEvent]:
-    return ReplayEventStream(
-        event_retention_limit=TERMINAL_STREAM_RETENTION_EVENTS,
-        subscriber_queue_limit=TERMINAL_STREAM_SUBSCRIBER_QUEUE_EVENTS,
-        byte_limit=TERMINAL_STREAM_BYTE_LIMIT,
-        size_of=retained_event_size,
-        sequence_of=lambda event: int(event.get("sequence", 0)),
-        terminal_when=lambda event: (
-            event.get("type") == "terminal_state"
-            and event.get("terminal", {}).get("state") in {"exited", "error"}
-        ),
-        on_lagged=lambda: _LOGGER.warning("Evicted lagging Terminal stream subscriber"),
-    )
 
 
 class TerminalManagerError(VBotError):

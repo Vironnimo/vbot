@@ -16,11 +16,10 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from core.computers import normalize_execution
 from core.runs import RunExecutionOwner
@@ -42,11 +41,8 @@ from core.tools.terminal_store import (
     TerminalLaunchHistoryEntry,
     TerminalOperatorStore,
 )
-from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.processes import process_tree_runs
-from core.utils.timestamps import format_canonical_timestamp
-from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 from ._terminal_catalog import (
     TERMINAL_CALL_NAMES,
@@ -55,9 +51,11 @@ from ._terminal_catalog import (
     resolve_root_view,
     session_group_id,
 )
+from ._terminal_checkpoints import TerminalCheckpoints
+from ._terminal_checkpoints import TerminalCheckpointStore as TerminalCheckpointStore
+from ._terminal_lifecycle import TerminalLifecycle
 from ._terminal_notices import screen_behind_note, unseen_lines_note
 from ._terminal_render_host import TerminalRenderHost
-from ._terminal_scopes import TerminalScopes
 from ._terminal_session import (
     TerminalLaunch,
     TerminalObservation,
@@ -103,14 +101,12 @@ from ._terminal_state import (
     TerminalState,
     TerminalStreamEvent,
     WaitEnded,
-    _log_task_failure,
-    _utc_now,
     _validate_owner,
 )
 from ._terminal_state import (
     TERMINAL_MAX_LIVE_GLOBAL as TERMINAL_MAX_LIVE_GLOBAL,
 )
-from ._terminal_workers import launch_workers, renderer_workers
+from ._terminal_workers import launch_workers
 from .process_tree import ProcessTreeTracker, observe_process_tree
 
 _LOGGER = get_logger("tools.terminal_manager")
@@ -118,27 +114,6 @@ _LOGGER = get_logger("tools.terminal_manager")
 if TYPE_CHECKING:
     from core.computers import ComputerInfo, ComputerRegistry
     from core.computers.ssh import SshDirectory
-
-
-class TerminalCheckpointStore(Protocol):
-    """Durable store for live Agent-attached Terminals across restarts."""
-
-    def open_terminal_put(
-        self,
-        address: SessionAddress,
-        *,
-        terminal_id: str,
-        call_name: str,
-        program: str,
-        computer_id: str,
-        started_at: str,
-    ) -> None: ...
-
-    def open_terminal_delete(self, terminal_id: str) -> None: ...
-
-    async def run_async[Result](
-        self, function: Callable[..., Result], *args: Any, **kwargs: Any
-    ) -> Result: ...
 
 
 class TerminalManager:
@@ -208,20 +183,9 @@ class TerminalManager:
             data_dir=data_dir,
         )
         self.computers = computers
-        # A host passed in belongs to the caller, which closes it.
-        self._owns_render_host = render_host is None
-        self._render_host = render_host or TerminalRenderHost()
-        self._finished_session_ttl = finished_session_ttl
-        self._sweep_interval_seconds = sweep_interval_seconds
+        renderer = render_host or TerminalRenderHost()
         self._start_wait_seconds = start_wait_seconds
         self._sessions: dict[str, TerminalSession] = {}
-        self._pending_spawns: dict[asyncio.Task[TerminalSession], TerminalOwner | None] = {}
-        self._pending_execution_spawns: dict[asyncio.Task[TerminalSession], RunExecutionOwner] = {}
-        self._scopes = TerminalScopes(
-            self._sessions, self._pending_spawns, self._pending_execution_spawns
-        )
-        self._closed = False
-        self._program_probe = program_probe
         self._catalog = TerminalCatalog(
             self._operator_store,
             lambda: [session.info() for session in self._sessions.values()],
@@ -232,7 +196,7 @@ class TerminalManager:
         self._factory = TerminalSessionFactory(
             temporary_files=temporary_files,
             adapter_factory=adapter_factory or spawn_terminal_adapter,
-            render_host=self._render_host,
+            render_host=renderer,
             scrollback_lines=scrollback_lines,
             process_observer=process_observer,
             validate_pin=self._catalog.validate_pin,
@@ -242,8 +206,7 @@ class TerminalManager:
         )
         self._credential_names = credential_names
         self._cli_launchers = cli_launchers
-        self._checkpoint_store = checkpoint_store
-        self._checkpoint_tasks: dict[str, asyncio.Task[None]] = {}
+        self._checkpoints = TerminalCheckpoints(checkpoint_store, self._sessions)
         self._services = TerminalSessionServices(
             trigger_service=trigger_service,
             activity_quiet_seconds=activity_quiet_seconds,
@@ -258,70 +221,22 @@ class TerminalManager:
             output_allowed=output_allowed,
             output_masker=output_masker,
         )
-        self._sweeper_task: asyncio.Task[None] | None = None
+
+        self._lifecycle = TerminalLifecycle(
+            sessions=self._sessions,
+            services=self._services,
+            factory=self._factory,
+            catalog=self._catalog,
+            operator_store=self._operator_store,
+            checkpoints=self._checkpoints,
+            owned_renderer=renderer if render_host is None else None,
+            finished_session_ttl=finished_session_ttl,
+            sweep_interval_seconds=sweep_interval_seconds,
+        )
 
     def _on_terminal_changed(self, terminal_id: str) -> None:
         self._catalog.notify_changed(terminal_id)
-        self._sync_open_terminal(terminal_id)
-
-    def _sync_open_terminal(self, terminal_id: str) -> None:
-        store = self._checkpoint_store
-        if store is None or self._closed:
-            return
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        session = self._sessions.get(terminal_id)
-        if (
-            session is not None
-            and not session.finished
-            and session.attachment is not None
-            and session.execution_owner is None
-        ):
-            info = session.info()
-            address = session.attachment.address
-            started_at = format_canonical_timestamp(info.started_at)
-
-            async def write() -> None:
-                await store.run_async(
-                    store.open_terminal_put,
-                    address,
-                    terminal_id=info.terminal_id,
-                    call_name=info.call_name,
-                    program=info.program,
-                    computer_id=info.computer_id,
-                    started_at=started_at,
-                )
-
-        else:
-
-            async def write() -> None:
-                await store.run_async(store.open_terminal_delete, terminal_id)
-
-        previous = self._checkpoint_tasks.get(terminal_id)
-
-        async def run_serialized() -> None:
-            if previous is not None:
-                with contextlib.suppress(Exception):
-                    await previous
-            try:
-                await write()
-            except Exception:
-                _LOGGER.warning(
-                    "Open-terminal checkpoint write failed (terminal=%s)",
-                    terminal_id,
-                    exc_info=True,
-                )
-
-        task = asyncio.create_task(run_serialized(), name=f"terminal-checkpoint:{terminal_id}")
-        self._checkpoint_tasks[terminal_id] = task
-
-        def cleanup(done: asyncio.Task[None]) -> None:
-            if self._checkpoint_tasks.get(terminal_id) is done:
-                self._checkpoint_tasks.pop(terminal_id, None)
-
-        task.add_done_callback(cleanup)
+        self._checkpoints.sync(terminal_id)
 
     # Operator catalog
 
@@ -414,87 +329,15 @@ class TerminalManager:
 
     def start(self) -> None:
         """Start bounded retention cleanup when an event loop is available."""
-        if self._sweeper_task is not None and not self._sweeper_task.done():
-            return
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self._sweeper_task = asyncio.create_task(self._sweep_loop(), name="terminal-manager-sweep")
+        self._lifecycle.start()
 
     def stop(self) -> None:
         """Synchronously stop every child and close the manager's renderer."""
-        try:
-            self._stop_sessions()
-        finally:
-            if self._pending_spawns:
-                # The owning loop must drain native launches before closing the renderer.
-                task = next(iter(self._pending_spawns)).get_loop().create_task(self.aclose())
-                task.add_done_callback(
-                    lambda done: _log_task_failure(done, "Terminal shutdown failed")
-                )
-            elif self._owns_render_host:
-                self._render_host.close()
-
-    def _begin_shutdown(self) -> None:
-        self._closed = True
-        if self._sweeper_task is not None:
-            self._sweeper_task.cancel()
-            self._sweeper_task = None
-
-    def _stop_sessions(self) -> None:
-        self._begin_shutdown()
-        failures = [
-            session.terminal_id
-            for session in list(self._sessions.values())
-            if not session.stop_now()
-        ]
-        if failures:
-            raise TerminalManagerError(
-                "Could not terminate terminal process trees: " + ", ".join(failures)
-            )
+        self._lifecycle.stop()
 
     async def aclose(self) -> None:
         """Stop all children, await their tasks, then release the renderer."""
-        await settle_before_cancelling(self._aclose())
-
-    async def _aclose(self) -> None:
-        try:
-            await self._shutdown_sessions()
-        finally:
-            if self._checkpoint_tasks:
-                await asyncio.gather(
-                    *tuple(self._checkpoint_tasks.values()), return_exceptions=True
-                )
-            await self._operator_store.drain_writes()
-            if self._owns_render_host:
-                await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
-
-    async def _shutdown_sessions(self) -> None:
-        sweeper = self._sweeper_task
-        self._begin_shutdown()
-        if self._pending_spawns:
-            await asyncio.gather(*self._pending_spawns, return_exceptions=True)
-        sessions = tuple(self._sessions.values())
-        results = await asyncio.gather(
-            *(session.shutdown() for session in sessions), return_exceptions=True
-        )
-        failures = [
-            session.terminal_id
-            for session, result in zip(sessions, results, strict=True)
-            if isinstance(result, BaseException)
-        ]
-        tasks: list[asyncio.Task[Any]] = []
-        if sweeper is not None and not sweeper.done():
-            tasks.append(sweeper)
-        for session in self._sessions.values():
-            tasks.extend(session.pending_tasks())
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        if failures:
-            raise TerminalManagerError(
-                "Could not terminate terminal process trees: " + ", ".join(failures)
-            )
+        await self._lifecycle.aclose()
 
     # Starting terminals
 
@@ -541,7 +384,7 @@ class TerminalManager:
             raise ValueError("Terminal command must not be empty")
         if any(not isinstance(token, str) for token in argv):
             raise ValueError("Terminal command and arguments must be strings")
-        session = await self._spawn(
+        session = await self._lifecycle.spawn(
             owner,
             argv,
             launch=TerminalLaunch(
@@ -576,7 +419,7 @@ class TerminalManager:
     ) -> TerminalInfo:
         """Retain the remote program identity while a local SSH client owns the PTY."""
         _validate_owner(owner)
-        session = await self._spawn(
+        session = await self._lifecycle.spawn(
             owner,
             argv,
             launch=TerminalLaunch(
@@ -622,7 +465,7 @@ class TerminalManager:
             if self.computers is None:
                 raise ValueError("No Desktop computers are available")
             computer = self.computers.get(computer_id)
-            session = await self._spawn_remote(
+            session = await self._lifecycle.spawn_remote(
                 None,
                 computer,
                 command=command,
@@ -640,7 +483,7 @@ class TerminalManager:
         shell_argv = await launch_pool.run(default_terminal_argv, environment)
         if command is None:
             shell_argv = [*shell_argv, *arguments]
-        session = await self._spawn(
+        session = await self._lifecycle.spawn(
             None,
             shell_argv,
             launch=TerminalLaunch(
@@ -676,7 +519,7 @@ class TerminalManager:
     ) -> TerminalInfo:
         """Start an Agent program on an explicitly resolved Desktop computer."""
         _validate_owner(owner)
-        session = await self._spawn_remote(
+        session = await self._lifecycle.spawn_remote(
             owner,
             computer,
             command=command,
@@ -689,147 +532,6 @@ class TerminalManager:
         )
         return session.info()
 
-    async def _spawn_remote(
-        self,
-        owner: TerminalOwner | None,
-        computer: ComputerInfo,
-        *,
-        command: str | None,
-        arguments: Sequence[str],
-        workdir: str | None,
-        columns: int,
-        rows: int,
-        origin_run_id: str | None,
-        execution_owner: RunExecutionOwner | None = None,
-        group_id: str | None = None,
-        operator: bool = False,
-    ) -> TerminalSession:
-        if computer.id == "server":
-            raise ValueError("A Desktop computer is required for remote terminal execution")
-        if not computer.online or "terminal" not in computer.capabilities:
-            raise ValueError("The selected computer is not offering Terminal right now")
-        return await self._spawn(
-            owner,
-            [command or "default shell", *arguments],
-            launch=TerminalLaunch(
-                command=command or "default shell",
-                arguments=tuple(arguments),
-                cwd=(PureWindowsPath if computer.platform == "win32" else PurePosixPath)(
-                    workdir or "~"
-                ),
-                launch_command=command if operator else None,
-                launch_arguments=tuple(arguments) if operator else (),
-                computer_id=computer.id,
-                computer_name=computer.name,
-                computer_instance_id=computer.instance_id,
-            ),
-            env=None,
-            columns=columns,
-            rows=rows,
-            origin_run_id=origin_run_id,
-            execution_owner=execution_owner,
-            group_id=group_id,
-            launch_workdir=workdir,
-            remote={
-                "command": command,
-                "args": list(arguments),
-                "workdir": workdir,
-                "operator": operator,
-            },
-        )
-
-    async def _spawn(
-        self,
-        owner: TerminalOwner | None,
-        argv: Sequence[str],
-        *,
-        execution_owner: RunExecutionOwner | None = None,
-        **kwargs: Any,
-    ) -> TerminalSession:
-        """Reserve capacity before starting work and retain ownership through cancellation."""
-        if self._closed or (self._scopes.closing(owner)):
-            raise TerminalClosedError("Terminal Session is no longer running")
-        if execution_owner is not None and self._scopes.execution_closed(execution_owner):
-            raise TerminalClosedError("Terminal Session is no longer running")
-        self._scopes.enforce_capacity(owner)
-        task = asyncio.create_task(
-            self._spawn_admitted(owner, argv, execution_owner=execution_owner, **kwargs)
-        )
-        self._pending_spawns[task] = owner
-        if execution_owner is not None:
-            self._pending_execution_spawns[task] = execution_owner
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # A worker cannot be cancelled once process creation has started. Keep
-            # its result owned until it has either failed or been stopped, even if
-            # the caller receives repeated cancellation requests during cleanup.
-            await finish_despite_cancel(self._discard_cancelled_spawn(task))
-            raise
-        finally:
-            self._pending_spawns.pop(task, None)
-            self._pending_execution_spawns.pop(task, None)
-
-    async def _discard_cancelled_spawn(self, task: asyncio.Task[TerminalSession]) -> None:
-        try:
-            session = await task
-        except Exception:
-            return
-        await session.terminate(suppress_attention=True)
-
-    async def _spawn_admitted(
-        self,
-        owner: TerminalOwner | None,
-        argv: Sequence[str],
-        *,
-        group_id: str | None = None,
-        launch_workdir: str | None = None,
-        **options: Any,
-    ) -> TerminalSession:
-        session = await self._factory.start(
-            owner,
-            argv,
-            group_id=group_id,
-            services=self._services,
-            can_start=lambda: not self._closed and not (self._scopes.closing(owner)),
-            allocate_id=lambda: new_id(
-                "term", claim=lambda candidate: candidate not in self._sessions
-            ),
-            allocate_call_name=self._catalog.allocate_call_name,
-            **options,
-        )
-        if self._closed or (self._scopes.closing(owner)):
-            try:
-                await session.terminate(suppress_attention=True)
-            except Exception:
-                # An unconfirmed stop must retain the process and captured
-                # descendant identities under the normal retryable owner.
-                self._sessions[session.terminal_id] = session
-                session.start()
-                raise
-            session.release()
-            raise TerminalClosedError("Terminal Session is no longer running")
-        durable_order = self._catalog.pinned(group_id, session.terminal_id)
-        self._sessions[session.terminal_id] = session
-        # The published Session now owns its capacity and lifecycle scope.
-        # Operator saves can still be pending when another start or stop arrives.
-        launch = asyncio.current_task()
-        assert launch is not None
-        self._pending_spawns.pop(launch, None)
-        self._pending_execution_spawns.pop(launch, None)
-        session.start()
-        self._sync_open_terminal(session.terminal_id)
-        if owner is None:
-            await self._operator_store.remember_launch(
-                command=session.launch.launch_command,
-                arguments=session.launch.launch_arguments,
-                workdir=launch_workdir,
-                computer_id=session.launch.computer_id,
-            )
-        if durable_order:
-            await self._operator_store.persist_groups()
-        return session
-
     # Finding and attaching terminals
 
     def list_terminals(self) -> list[TerminalInfo]:
@@ -841,13 +543,7 @@ class TerminalManager:
 
     def busy_addresses(self) -> set[SessionAddress]:
         """Sessions whose Agent Terminal is live or waiting for its launch."""
-        owners = {owner for owner in self._pending_spawns.values() if owner is not None}
-        owners.update(
-            session.lifecycle_owner
-            for session in self._sessions.values()
-            if not session.finished and session.lifecycle_owner is not None
-        )
-        return {owner.address for owner in owners}
+        return self._lifecycle.busy_addresses()
 
     def terminal(self, terminal_id: str, owner: TerminalOwner) -> TerminalInfo:
         """Return a Terminal Session attached to the exact vBot Session."""
@@ -872,7 +568,7 @@ class TerminalManager:
             attachment, origin_run_id=origin_run_id, execution_owner=execution_owner
         )
         if changed:
-            self._sync_open_terminal(terminal_id)
+            self._checkpoints.sync(terminal_id)
             _LOGGER.info(
                 "Attached Terminal Session (terminal=%s agent=%s session=%s project=%s)",
                 terminal_id,
@@ -888,7 +584,7 @@ class TerminalManager:
         if session.attachment != attachment:
             raise TerminalNotAttachedError("Terminal Session is not attached to this vBot Session.")
         session.detach()
-        self._sync_open_terminal(terminal_id)
+        self._checkpoints.sync(terminal_id)
         _LOGGER.info(
             "Detached Terminal Session (terminal=%s agent=%s session=%s project=%s)",
             terminal_id,
@@ -966,7 +662,7 @@ class TerminalManager:
         if not info.finished or info.finished_at is None:
             raise ValueError("A running Terminal Session must be stopped before removal")
         summary = self._catalog.summary(info)
-        self._forget(session)
+        self._lifecycle.forget(session)
         return summary
 
     # Agent access (attachment required)
@@ -1154,13 +850,10 @@ class TerminalManager:
     # Scope lifecycle
 
     def has_execution_work(self, owner: RunExecutionOwner) -> bool:
-        return any(value == owner for value in self._pending_execution_spawns.values()) or any(
-            session.execution_owner == owner and not session.finished
-            for session in self._sessions.values()
-        )
+        return self._lifecycle.has_execution_work(owner)
 
     async def close_execution_group(self, extension: str, group_id: str, epoch: str) -> None:
-        await self._scopes.close_execution_group(extension, group_id, epoch)
+        await self._lifecycle.scopes.close_execution_group(extension, group_id, epoch)
 
     async def close_scope(self, owner: TerminalOwner) -> int:
         """Stop a Session's live and launching terminals, and detach its other bindings.
@@ -1174,27 +867,23 @@ class TerminalManager:
     async def close_scopes(self, owners: Collection[TerminalOwner]) -> int:
         """Close a captured Session tree under one fence, counting each terminal once."""
         scopes = frozenset(owners)
-        return await self._scopes.close_matching(scopes.__contains__)
+        return await self._lifecycle.scopes.close_matching(scopes.__contains__)
 
     async def close_agent_scope(self, agent_id: str, project_id: str | None) -> int:
         """Apply Terminal lifecycle and attachment cleanup for a removed Agent scope."""
-        return await self._scopes.close_matching(
+        return await self._lifecycle.scopes.close_matching(
             lambda scope: scope.agent_id == agent_id and scope.project_id == project_id
         )
 
     async def close_project_scope(self, project_id: str) -> int:
         """Apply Terminal lifecycle and attachment cleanup for a removed Project."""
-        return await self._scopes.close_matching(lambda scope: scope.project_id == project_id)
+        return await self._lifecycle.scopes.close_matching(
+            lambda scope: scope.project_id == project_id
+        )
 
     async def transfer_scope(self, source: TerminalOwner, target: TerminalOwner) -> int:
         """Transfer lifecycle and attachment scopes after a successful Session move."""
-        await self._scopes.settle_transfers(lambda owner: owner == source)
-        moved = 0
-        for session in self._sessions.values():
-            if session.transfer(source, target):
-                moved += 1
-                self._sync_open_terminal(session.terminal_id)
-        return moved
+        return await self._lifecycle.transfer_scope(source, target)
 
     async def transfer_agent_scope(self, agent_id: str, new_agent_id: str) -> int:
         """Move every lifecycle and attachment scope of a renamed Identity Agent to its new id.
@@ -1203,48 +892,13 @@ class TerminalManager:
         attachment; immutable provenance keeps the old id. Returns how many
         Terminal Sessions changed.
         """
-        await self._scopes.settle_transfers(
-            lambda owner: owner.project_id is None and owner.agent_id == agent_id
-        )
-        moved = 0
-        for session in list(self._sessions.values()):
-            scopes = {
-                scope
-                for scope in (session.lifecycle_owner, session.attachment)
-                if scope is not None and scope.project_id is None and scope.agent_id == agent_id
-            }
-            for scope in scopes:
-                session.transfer(scope, replace(scope, agent_id=new_agent_id))
-            if scopes:
-                moved += 1
-                self._sync_open_terminal(session.terminal_id)
-        return moved
+        return await self._lifecycle.transfer_agent_scope(agent_id, new_agent_id)
 
     # Retention
 
     async def sweep_finished(self) -> None:
         """Forget terminal metadata after the bounded inspection window."""
-        cutoff = _utc_now() - self._finished_session_ttl
-        expired = [
-            session
-            for session in self._sessions.values()
-            if session.finished_at is not None and session.finished_at < cutoff
-        ]
-        for session in expired:
-            self._forget(session)
-
-    def _forget(self, session: TerminalSession) -> None:
-        self._sessions.pop(session.terminal_id, None)
-        session.release()
-        self._catalog.notify_changed(session.terminal_id)
-
-    async def _sweep_loop(self) -> None:
-        try:
-            while True:
-                await asyncio.sleep(self._sweep_interval_seconds)
-                await self.sweep_finished()
-        except asyncio.CancelledError:
-            return
+        await self._lifecycle.sweep_finished()
 
     # Helpers
 
