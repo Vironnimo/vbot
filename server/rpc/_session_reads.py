@@ -71,7 +71,7 @@ async def show_session(state: Any, params: JsonObject) -> JsonObject:
     offset = _nonnegative(params, "offset") or 0
 
     def read() -> JsonObject:
-        from server.rpc.session_methods import _SessionListProjection
+        from server.rpc._session_lists import _SessionListProjection
 
         sessions: ChatSessionManager = state.runtime.chat_sessions
         address = resolve_session(state, session_id, agent)
