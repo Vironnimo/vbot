@@ -37,7 +37,9 @@ from __future__ import annotations
 import functools
 import logging
 import queue
+import re
 import threading
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -314,7 +316,8 @@ class DictationController:
 
     def status(self) -> dict[str, Any]:
         """Return ``{supported, enabled, hotkey, mode, error_code, state, last_failure}``."""
-        return self._compose(self._hotkey.status())
+        with self._mutation_lock:
+            return self._compose(self._hotkey.status())
 
     def update(self, changes: object) -> dict[str, Any]:
         """Apply a partial change of the shortcut (``enabled``, ``ctrl``, ``alt``,
@@ -327,29 +330,33 @@ class DictationController:
             _MODE_KEY in changes
             and (not isinstance(changes[_MODE_KEY], str) or changes[_MODE_KEY] not in MODES)
         ):
-            return self._compose(self._hotkey.status(), ERROR_DICTATION_CONFIG_INVALID)
+            return {**self.status(), "error_code": ERROR_DICTATION_CONFIG_INVALID}
         hotkey_changes = {name: changes[name] for name in _HOTKEY_FIELDS if name in changes}
+        mode_change = {_MODE_KEY: changes[_MODE_KEY]} if _MODE_KEY in changes else {}
         with self._mutation_lock:
-            hotkey_status = (
-                self._update_shortcut(hotkey_changes) if hotkey_changes else self._hotkey.status()
-            )
-            if hotkey_status["error_code"] == HOTKEY_ERROR_INVALID:
-                return self._compose(hotkey_status)
-            if _MODE_KEY in changes:
-                mode = changes[_MODE_KEY]
-                desktop_settings.update_section(
-                    desktop_settings.DICTATION_KEY,
-                    lambda section: {**section, _MODE_KEY: mode},
-                    self._settings_path,
-                )
-                logger.info("Dictation mode set to %s", mode)
-        return self._compose(hotkey_status)
+            if hotkey_changes:
+                hotkey_status = self._update_shortcut(hotkey_changes, mode_change)
+            else:
+                hotkey_status = self._hotkey.status()
+            if mode_change and hotkey_status["error_code"] != HOTKEY_ERROR_INVALID:
+                if not hotkey_changes:
+                    desktop_settings.update_section(
+                        desktop_settings.DICTATION_KEY,
+                        lambda section: {**section, **mode_change},
+                        self._settings_path,
+                    )
+                logger.info("Dictation mode set to %s", mode_change[_MODE_KEY])
+            return self._compose(hotkey_status)
 
-    def _update_shortcut(self, changes: dict[str, Any]) -> dict[str, Any]:
+    def _update_shortcut(
+        self, changes: dict[str, Any], mode_change: dict[str, Any]
+    ) -> dict[str, Any]:
         with self._lock:
             self._switching = True
         try:
-            status = self._hotkey.update(changes, before_reregister=self._changing_shortcut)
+            status = self._hotkey.update(
+                changes, section_changes=mode_change, before_reregister=self._changing_shortcut
+            )
             if status["error_code"] not in (None, HOTKEY_ERROR_INVALID):
                 self._shortcut_failed()
             return status
@@ -382,16 +389,13 @@ class DictationController:
         mode = section.get(_MODE_KEY)
         return mode if isinstance(mode, str) and mode in MODES else MODE_TOGGLE
 
-    def _compose(
-        self, hotkey_status: Mapping[str, Any], error_code: str | None = None
-    ) -> dict[str, Any]:
+    def _compose(self, hotkey_status: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
             state = self._state
             last_failure = dict(self._last_failure) if self._last_failure else None
         return {
             **hotkey_status,
             "mode": self._mode(self._settings()),
-            "error_code": error_code or hotkey_status["error_code"],
             "state": state,
             "last_failure": last_failure,
         }
@@ -685,6 +689,45 @@ class DictationController:
         return self._inserter_instance
 
 
+# Word boundaries in these scripts normally have no separator. Hangul uses spaces.
+_UNSPACED = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff"
+    r"\u3400-\u9fff\uf900-\ufaff\uff01-\uff9f\U00020000-\U000323af]"
+)
+# German low quotes close with English opening marks. Guillemets can face either way.
+_QUOTE_PAIRS = {"„": "“", "‚": "‘", "“": "”", "‘": "’", "«": "»", "»": "«", "‹": "›", "›": "‹"}
+
+
+def _join_transcripts(texts: list[str]) -> str:
+    """Separate words at upload cuts without changing text inside each piece."""
+    parts: list[str] = []
+    expected_quotes: list[str] = []
+    ends_with_opener = False
+    for text in texts:
+        if not text:
+            continue
+        if parts:
+            left, right = parts[-1][-1], text[0]
+            if not (
+                right in ".,?!:;…。，、？！：；،؛؟”’"
+                or (expected_quotes and right == expected_quotes[-1])
+                or unicodedata.category(right) in {"Pe", "Mn", "Mc"}
+                or unicodedata.category(left) == "Ps"
+                or ends_with_opener
+                or (_UNSPACED.match(left) and _UNSPACED.match(right))
+            ):
+                parts.append(" ")
+        parts.append(text)
+        for char in text:
+            ends_with_opener = False
+            if expected_quotes and char == expected_quotes[-1]:
+                expected_quotes.pop()
+            elif char in _QUOTE_PAIRS:
+                expected_quotes.append(_QUOTE_PAIRS[char])
+                ends_with_opener = True
+    return "".join(parts)
+
+
 class _Transcriber:
     """Transcribes a take's pieces in order on one thread while the take records.
 
@@ -722,7 +765,7 @@ class _Transcriber:
             raise _Cancelled
         if self.failure is not None:
             raise _Failed(self.failure)
-        return " ".join(text for text in self._texts if text)
+        return _join_transcripts(self._texts)
 
     def stop(self) -> None:
         """Send no further piece (the take ended without :meth:`finish`)."""

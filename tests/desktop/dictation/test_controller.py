@@ -16,7 +16,7 @@ from typing import Any, override
 import numpy as np
 import pytest
 
-from desktop import hotkey
+from desktop import hotkey, settings
 from desktop.dictation import controller as dictation
 from desktop.dictation.controller import (
     DictationController,
@@ -110,8 +110,8 @@ class FakeServer:
         self.uploads: list[bytes] = []
         self.urls: list[str] = []
         self.cancel: threading.Event | None = None
-        # Answer "Teil <n>" per upload that holds sound, "" for silence.
-        self.numbered = False
+        # Supply a transcript per upload that holds sound, "" for silence.
+        self.numbered: Callable[[int], str] | None = None
         self.budget_bytes: int | SpeechServerError = 10_000_000
         self.release_budget = threading.Event()
         self.release_budget.set()
@@ -146,9 +146,9 @@ class _FakeClient:
         self.server.transcribed.set()
         if isinstance(self.server.transcript, Exception):
             raise self.server.transcript
-        if self.server.numbered:
+        if self.server.numbered is not None:
             heard = [upload for upload in self.server.uploads if _energy(upload) > 0]
-            return f"Teil {len(heard)}" if _energy(audio) > 0 else ""
+            return self.server.numbered(len(heard)) if _energy(audio) > 0 else ""
         return self.server.transcript
 
     def close(self) -> None:
@@ -630,7 +630,10 @@ def test_a_long_take_is_transcribed_in_pieces_and_inserted_as_one_text(
 ) -> None:
     """No length limit: pieces keep every upload within the server's limit and lose no audio."""
     rig = make_rig(server_url="http://other.lan:8420", **options)
-    rig.server.numbered = True
+    if whole_words:
+        rig.server.numbered = lambda n: ("Hallo", ", Welt. 你", "好！")[n - 1]
+    else:
+        rig.server.numbered = lambda n: f"Teil {n}"
     rig.server.budget_bytes = budget
     if budget_ready != "immediate":
         rig.server.release_budget.clear()
@@ -671,20 +674,38 @@ def test_a_long_take_is_transcribed_in_pieces_and_inserted_as_one_text(
 
     heard = [upload for upload in rig.server.uploads if _energy(upload) > 0]
     assert len(heard) >= 2
-    assert rig.inserted_text() == " ".join(f"Teil {n}" for n in range(1, len(heard) + 1))
     assert sum(_energy(upload) for upload in heard) == sum(_energy(part) for part in script)
     assert all(len(upload) <= budget for upload in rig.server.uploads)
     if whole_words:
         assert [_energy(upload) for upload in heard] == [_energy(WORD)] * 3
+        assert rig.inserted_text() == "Hallo, Welt. 你好！"
+    else:
+        assert rig.inserted_text() == " ".join(f"Teil {n}" for n in range(1, len(heard) + 1))
     assert rig.server.urls == [SERVER_URL]
     assert rig.cues.played == ["listen", "done"]
+
+
+@pytest.mark.parametrize(
+    ("pieces", "joined"),
+    [
+        (["Er sagt „Hallo“", "und geht."], "Er sagt „Hallo“ und geht."),
+        (["Er sagt „Hallo", "“ und geht."], "Er sagt „Hallo“ und geht."),
+        (["Er sagt ‚", "Hallo", "‘", "und geht."], "Er sagt ‚Hallo‘ und geht."),
+        (["He says", "“", "hi", "”", "and leaves."], "He says “hi” and leaves."),
+        (["مرحبا", "، كيف الحال", "؟"], "مرحبا، كيف الحال؟"),
+    ],
+)
+def test_dictation_preserves_quote_pairs_and_punctuation_across_upload_cuts(
+    pieces: list[str], joined: str
+) -> None:
+    assert dictation._join_transcripts(pieces) == joined
 
 
 def test_dictation_learns_a_proxy_limit_and_only_transcribes_each_sample_once(
     make_rig: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rig = make_rig()
-    rig.server.numbered = True
+    rig.server.numbered = lambda n: f"Teil {n}"
     refused: list[int] = []
     original = _FakeClient.transcribe
 
@@ -788,6 +809,31 @@ def test_settings_persist_mode_and_shortcut_and_reject_invalid_changes(
     stored = json.loads(rig.path.read_text(encoding="utf-8"))["dictation"]
     assert stored["mode"] == "hold"
     assert stored["hotkey"]["key"] == "KeyJ"
+
+
+def test_combined_shortcut_and_mode_change_is_atomic(
+    make_rig: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig()
+    before = rig.path.read_bytes()
+    change = {"key": "KeyJ", "mode": "hold"}
+    write = settings._write_settings_unlocked
+
+    def fail_mode_save(document: dict[str, Any], path: Path) -> None:
+        if document["dictation"]["mode"] == "hold":
+            raise OSError("write refused")
+        write(document, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "_write_settings_unlocked", fail_mode_save)
+        with pytest.raises(OSError):
+            rig.controller.update(change)
+    assert rig.path.read_bytes() == before
+    assert len(rig.apis) == 1
+    saved = rig.controller.update(change)
+    assert saved["mode"] == "hold"
+    assert saved["hotkey"]["key"] == "KeyJ"
+    assert len(rig.apis) == 2
 
 
 @pytest.mark.parametrize(
