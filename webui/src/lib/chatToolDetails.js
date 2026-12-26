@@ -1,6 +1,11 @@
 import { attachmentUrl, isSignedFileUrl } from '$lib/mediaUrls.js';
 import { t } from '$lib/i18n.js';
 import { isPlainObject } from '$lib/values.js';
+import {
+  toolDisplay,
+  toolNameForRunTool,
+} from './chatTimelinePresentation/toolFacts.js';
+import { parseJsonValue } from './chatTimelinePresentation/values.js';
 
 const TOOL_DETAIL_HIDDEN_KEYS = ['artifacts'];
 // `edit`, `write`, `glob` and `grep` are retired Tools; Sessions recorded before
@@ -159,15 +164,6 @@ function hiddenArgumentKeysForTool(toolOrName, fallbackName = '') {
   }
 
   return keys.length > 0 ? keys : null;
-}
-
-function toolDisplay(tool) {
-  const display = tool?.display ?? tool?.toolCall?.display;
-  return isPlainObject(display) ? display : null;
-}
-
-function toolNameForRunTool(tool) {
-  return tool.name || tool.toolCall?.name || t('chat.toolPendingName');
 }
 
 function sanitizeToolDetailNode(
@@ -421,18 +417,6 @@ function toolDetailValueKind(value) {
     return 'object';
   }
   return typeof value;
-}
-
-function parseJsonValue(value) {
-  if (typeof value !== 'string') {
-    return value;
-  }
-
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
 }
 
 const FILE_CHANGE_KINDS = new Set([

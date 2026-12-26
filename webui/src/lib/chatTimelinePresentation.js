@@ -35,21 +35,25 @@ export {
   isRunChildWorking,
   latestRunActivity,
   reasoningDurationLabel,
+  latestLiveClockStart,
+  isRowCancellable,
+  backgroundTasks,
+  activitySections,
+} from './chatTimelinePresentation/activity.js';
+export {
   runSpanGroups,
   createRunSpanLookup,
   runFooterParts,
   runFooterDetails,
   runFooterNotice,
-  latestLiveClockStart,
-  isRowCancellable,
-  backgroundTasks,
-  activitySections,
+} from './chatTimelinePresentation/runFooter.js';
+export {
   backgroundCommandRowState,
   backgroundCommandToolStatusLabel,
   backgroundCommandStatusDetails,
   laterCommandState,
   runningSubAgentCommands,
-} from './chatTimelinePresentation/activity.js';
+} from './chatTimelinePresentation/backgroundCommands.js';
 export {
   groupRunChildren,
   workingGroupDetails,
