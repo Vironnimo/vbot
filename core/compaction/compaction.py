@@ -192,9 +192,10 @@ class ContextRatioTrigger:
     def should_compact(
         self, context: CompactionTriggerContext, settings: CompactionSettings
     ) -> bool:
-        if context.context_window <= 0:
-            return False
-        ratio_reached = (context.input_tokens / context.context_window) >= settings.threshold
+        ratio_reached = (
+            context.context_window > 0
+            and context.input_tokens / context.context_window >= settings.threshold
+        )
         cap_reached = (
             settings.max_input_tokens is not None
             and context.input_tokens >= settings.max_input_tokens
@@ -1055,6 +1056,13 @@ _REFERENCE_PREFIXES = (
     COMPACTION_CONTINUATION_REFERENCE_PREFIX,
     _LEGACY_COMPACTION_REFERENCE_PREFIX,
 )
+_SUMMARY_FRAMING_LINES = (
+    "",
+    SYSTEM_REMINDER_OPEN_TAG,
+    SYSTEM_REMINDER_CLOSE_TAG,
+    *_REFERENCE_PREFIXES,
+    COMPACTION_SUMMARY_END_MARKER,
+)
 
 
 def compaction_summary_text(content: str) -> str:
@@ -1069,30 +1077,30 @@ def compaction_summary_text(content: str) -> str:
 def _summary_body(summary: str) -> str:
     """Return the Model's summary without framing or delimiters it copied from its request."""
 
-    body = _strip_outer_system_reminder_tags(summary)
+    body = _strip_outer_summary_framing(summary)
+    # A copied checkpoint prefix or marker can also share a line with text.
     for prefix in _REFERENCE_PREFIXES:
         if body.startswith(prefix):
             body = body.removeprefix(prefix).lstrip()
-    if body.endswith(COMPACTION_SUMMARY_END_MARKER):
-        body = body.removesuffix(COMPACTION_SUMMARY_END_MARKER).rstrip()
-    return _strip_outer_system_reminder_tags(body)
+    return _strip_outer_summary_framing(body.removesuffix(COMPACTION_SUMMARY_END_MARKER))
+
+
+def _strip_outer_summary_framing(summary: str) -> str:
+    # A Model can repeat or nest complete frames without writing any summary.
+    # Keep examples in the body, stripping only the outer standalone lines.
+    lines = summary.splitlines()
+    first, end = 0, len(lines)
+    while first < end and lines[first].strip() in _SUMMARY_FRAMING_LINES:
+        first += 1
+    while first < end and lines[end - 1].strip() in _SUMMARY_FRAMING_LINES:
+        end -= 1
+    return "\n".join(lines[first:end]).strip()
 
 
 def _reference_summary(body: str, *, prefix: str = COMPACTION_REFERENCE_PREFIX) -> str:
     """Frame the cutoff and continuation semantics of one historical summary."""
 
     return f"{prefix}\n{body}\n{COMPACTION_SUMMARY_END_MARKER}"
-
-
-def _strip_outer_system_reminder_tags(summary: str) -> str:
-    """Discard reminder delimiters copied from the summary request boundary."""
-
-    lines = summary.strip().splitlines()
-    while lines and lines[0].strip() == SYSTEM_REMINDER_OPEN_TAG:
-        lines.pop(0)
-    while lines and lines[-1].strip() == SYSTEM_REMINDER_CLOSE_TAG:
-        lines.pop()
-    return "\n".join(lines).strip()
 
 
 def is_compacted_tool_result_content(content: Any) -> bool:
