@@ -33,6 +33,8 @@ Saving `application.json` creates a record only when it is absent; an unreadable
 
 ## Update operation
 
+`packages.py` selects releases and stages version directories. `_release_validation.py` checks signatures, manifests and payloads and holds activation handles. `_release_download.py` transfers archives and signatures.
+
 - Package and signature downloads can recover from a broken connection within the active operation (three GETs per asset at most). The updater resumes an identity-encoded transfer using its strong ETag and verifies the byte range against the stored prefix. A changed asset or unusable range restarts the download. Existing release and signature checks still precede activation.
 
 - With `split_package_protocol: 1` in the release identity, fetch the signed `-app.zip` first. It contains the complete target manifest and the application, including version-specific launchers. The updater assembles an independent version directory using matching runtime files from the active installation. If those files cannot supply the signed target content, it fetches the signed `-runtime.zip`. A cached channel runtime that fails package verification is downloaded again once. On Linux the signed app manifest also binds the executable-file set for the reusable runtime. The package partition in `cli/application/package_parts.py` is shared with the builders. Older updaters and first installations retain the full signed ZIP.
