@@ -177,7 +177,10 @@ class SessionArchiveLedger:
         session_id: str | None = None,
         strip_channel_keys: bool = False,
     ) -> tuple[SessionAddress, ...]:
-        """Make the entry's Sessions live again (state ``restored``); see ``_store_archive``."""
+        """Make the entry's Sessions live again (state ``restored``).
+
+        See ``_store_archive_restore.commit_restore`` for the address and routing rules.
+        """
         return self._store._execute_write(
             lambda connection: _store_archive_restore.commit_restore(
                 connection,
