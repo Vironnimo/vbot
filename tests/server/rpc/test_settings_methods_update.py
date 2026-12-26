@@ -912,6 +912,10 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
     [
         ("settings.update", '"future":1,"future":2'),
         ("settings.patch", '"future":1e1000'),
+        # Readable on the Settings worker, but too deep to re-encode on the write path.
+        pytest.param(
+            "settings.update", '"future":' + "[" * 985 + "0" + "]" * 985, id="deep-unknown-field"
+        ),
     ],
 )
 async def test_unwritable_settings_leave_inherited_session_access_alone(

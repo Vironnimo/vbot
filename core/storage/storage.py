@@ -110,6 +110,7 @@ ENV_KEY_PATTERN = CREDENTIAL_NAME_PATTERN
 
 type _Settings = dict[str, Any]
 type _BeforeSettingsWrite = Callable[[_Settings, _Settings], None]
+type _PrepareSettings[Result] = Callable[[_Settings, _Settings], tuple[_Settings, Result]]
 
 
 class ConfigProtocol(Protocol):
@@ -464,26 +465,36 @@ class StorageManager:
             self.save_settings(merged_settings)
             return result
 
+    def _preview_settings_change(
+        self, prepare: _PrepareSettings[Any]
+    ) -> tuple[_Settings, _Settings]:
+        """Build a checked preview from one snapshot, leaving its unknown fields in Storage."""
+        with self._settings_lock:
+            previous, document = self._load_settings_for_update()
+        candidate, _ = prepare(previous, document)
+        self._check_settings_encoding(candidate, document)
+        return previous, candidate
+
+    def _check_settings_encoding(self, candidate: _Settings, document: _Settings) -> None:
+        # Keep the encoder at the same call depth as save_settings -> write_json_document.
+        # Even a single extra frame can prevent re-encoding a deeply nested unknown field.
+        try:
+            prepare_json_document(self.settings_path, candidate, SETTINGS_FORMAT, previous=document)
+        except JsonDocumentWriteError as exc:
+            raise StorageError(str(exc)) from exc
+        except (TypeError, ValueError) as exc:
+            raise StorageError(
+                f"Settings contain a value that cannot be serialized: {exc}"
+            ) from exc
+
     def _write_settings_change[Result](
         self,
-        prepare: Callable[[_Settings, _Settings], tuple[_Settings, Result]],
+        prepare: _PrepareSettings[Result],
         before_write: _BeforeSettingsWrite | None,
     ) -> tuple[_Settings, _Settings, Result]:
         """Check the full change before a side effect, then repeat it on the latest file."""
         if before_write is not None:
-            with self._settings_lock:
-                previous, document = self._load_settings_for_update()
-            candidate, _ = prepare(previous, document)
-            try:
-                prepare_json_document(
-                    self.settings_path, candidate, SETTINGS_FORMAT, previous=document
-                )
-            except JsonDocumentWriteError as exc:
-                raise StorageError(str(exc)) from exc
-            except (TypeError, ValueError) as exc:
-                raise StorageError(
-                    f"Settings contain a value that cannot be serialized: {exc}"
-                ) from exc
+            previous, candidate = self._preview_settings_change(prepare)
             # Resolving inherited access can itself need Settings and other store locks.
             before_write(previous, candidate)
 
