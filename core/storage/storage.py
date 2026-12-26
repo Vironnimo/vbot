@@ -435,12 +435,15 @@ class StorageManager:
         self._settings_diagnostic_signature = signature
         _LOGGER.warning(message, self.settings_path, details)
 
-    def _load_settings_for_update(self) -> dict[str, Any]:
-        """Strictly load Settings before a mutation so invalid data is preserved."""
+    def _load_settings_for_update(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Check writability before calling a mutator. Keep raw fields for patch pruning."""
         try:
-            return load_validated_settings_json(self.settings_path)
-        except SettingsValidationError as exc:
+            document = check_json_document_writable(self.settings_path, SETTINGS_FORMAT) or {}
+        except JsonDocumentWriteError as exc:
             raise StorageError(str(exc)) from exc
+        fields = cast("dict[str, Any]", strip_unknown_fields(document, SETTINGS_FORMAT.shape))
+        fields.pop(FORMAT_VERSION_FIELD, None)
+        return fields, document
 
     def update_settings[SettingsUpdateResult](
         self,
@@ -452,7 +455,7 @@ class StorageManager:
             raise StorageError("Settings mutator must be callable")
 
         with document_change(self.settings_path), self._settings_lock:
-            merged_settings = dict(self._load_settings_for_update())
+            merged_settings, _ = self._load_settings_for_update()
             result = mutator(merged_settings)
             self.save_settings(merged_settings)
             return result
@@ -470,12 +473,7 @@ class StorageManager:
         their presence prevents a leaf reset from pruning their parent object.
         """
         with document_change(self.settings_path), self._settings_lock:
-            try:
-                document = check_json_document_writable(self.settings_path, SETTINGS_FORMAT) or {}
-            except JsonDocumentWriteError as exc:
-                raise StorageError(str(exc)) from exc
-            previous = cast("dict[str, Any]", strip_unknown_fields(document, SETTINGS_FORMAT.shape))
-            previous.pop(FORMAT_VERSION_FIELD, None)
+            previous, document = self._load_settings_for_update()
             candidate, changed_paths = apply_settings_patch(
                 previous, operations, preservation_source=document
             )
@@ -584,7 +582,7 @@ class StorageManager:
         """Return the resulting favorite ids and whether the selection changed."""
 
         with document_change(self.settings_path), self._settings_lock:
-            settings = self._load_settings_for_update()
+            settings, _ = self._load_settings_for_update()
             favorites = normalize_model_favorites(settings.get("model_favorites"))
             if (model in favorites) == favorite:
                 return favorites, False

@@ -397,6 +397,8 @@ def test_duplicate_keys_use_the_last_value_but_block_settings_writes(tmp_path: P
         ("duplicate_key", "$.debug.enabled")
     ]
     with pytest.raises(StorageError, match=r"debug\.enabled"):
+        storage.update_settings(lambda _: pytest.fail("Mutation started on an ambiguous file"))
+    with pytest.raises(StorageError, match=r"debug\.enabled"):
         storage.patch_settings(
             parse_patch_operations([{"op": "set", "path": "server.keep_awake", "value": True}])
         )
