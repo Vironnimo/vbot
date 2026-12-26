@@ -106,13 +106,12 @@
   let lastScopeTokens = null;
   // The list misses archive changes while hidden.
   let listStale = true;
-  // The retention period the shown dates were read with.
+  // Settings supply the days even when the Archive cannot read them.
+  // Render dates with the period from the same list snapshot.
   let listedRetentionDays = untrack(() => archiveRetention.days);
+  let retentionDays = $state();
 
   let shownEntryId = $derived(navigation.place[0] ?? '');
-  let retentionDays = $derived(
-    archiveRetention.unknown ? RETENTION_UNKNOWN : archiveRetention.days,
-  );
   let names = $derived(archiveNames({ agents, projects, entries }));
   let kindOptions = $derived(archiveKindOptions());
   let scopeOptions = $derived(
@@ -206,15 +205,22 @@
   });
 
   $effect(() => {
-    if (active && !shownEntryId) return;
-    untrack(retirePurgePreview);
+    if (!active || shownEntryId) untrack(retirePurgePreview);
+    if (purgeConfirm && !purgeTargetShown(purgeConfirm)) purgeConfirm = null;
   });
 
   function errorText(error) {
     return typeof error?.message === 'string' ? error.message.trim() : '';
   }
 
+  function snapshotRetention(result) {
+    return result?.retention_unknown
+      ? RETENTION_UNKNOWN
+      : result?.retention_days;
+  }
+
   function adoptRetention(result) {
+    retentionDays = snapshotRetention(result);
     applyArchiveRetention(result?.retention_days, {
       unknown: result?.retention_unknown === true,
     });
@@ -224,21 +230,25 @@
   // Reloads what a change made stale: the list (while hidden, once it is
   // shown again) and the shown entry.
   function reloadChanged() {
-    if (active) void loadList({ keepCount: true });
-    else {
-      listStale = true;
-      listRequest += 1;
-      resetPagination();
-    }
+    void loadList({ keepCount: true });
     if (detailEntryId) void loadDetail(detailEntryId, { quiet: true });
   }
 
-  async function loadList({ keepCount = false } = {}) {
+  async function loadList({ keepCount = false, through = null } = {}) {
+    if (disposed) return;
     const request = ++listRequest;
     resetPagination();
-    const limit = keepCount
-      ? Math.min(LIST_LIMIT_MAX, Math.max(ARCHIVE_PAGE_SIZE, entries.length))
-      : ARCHIVE_PAGE_SIZE;
+    if (!active) {
+      listStale = true;
+      return;
+    }
+    const loaded = keepCount ? entries.length : 0;
+    const limit = Math.min(
+      LIST_LIMIT_MAX,
+      through
+        ? loaded + ARCHIVE_PAGE_SIZE
+        : Math.max(ARCHIVE_PAGE_SIZE, loaded),
+    );
     listLoading = true;
     try {
       let result = await listArchiveEntries({
@@ -246,15 +256,16 @@
         limit,
       });
       if (disposed || request !== listRequest) return;
+      const period = snapshotRetention(result);
       const refreshed = [...(result.entries ?? [])];
-      // A new entry can push even a previously full page's last selection
-      // beyond the first response. Walk through the oldest selected position
-      // in archive.list's descending (archived_at, entry_id) order.
-      while (result.next_cursor && selectedIds.size) {
+      // Newer entries can push a selection or a requested next page beyond
+      // the first response. Follow its oldest position in archive.list's
+      // descending (archived_at, entry_id) order.
+      while (result.next_cursor && (through || selectedIds.size)) {
         const cursor = result.next_cursor;
-        const last = entries.findLast((entry) =>
-          selectedIds.has(entry.entry_id),
-        );
+        const last =
+          through ??
+          entries.findLast((entry) => selectedIds.has(entry.entry_id));
         if (
           !last ||
           cursor.archived_at < last.archived_at ||
@@ -268,6 +279,12 @@
           limit: LIST_LIMIT_MAX,
         });
         if (disposed || request !== listRequest) return;
+        if (snapshotRetention(result) !== period) {
+          // The period changed mid-refresh. Keep the last consistent list
+          // and let the user retry before confirming any selection.
+          listError = t('archive.loadError');
+          return;
+        }
         refreshed.push(...result.entries);
       }
       resetPagination();
@@ -305,6 +322,14 @@
         limit: ARCHIVE_PAGE_SIZE,
       });
       if (disposed || request !== moreRequest) return;
+      if (snapshotRetention(result) !== retentionDays) {
+        // A different client changed retention. Only the server can supply
+        // the new dates for the rows we already displayed.
+        return loadList({
+          keepCount: true,
+          through: result.entries.at(-1) ?? entries.at(-1),
+        });
+      }
       const known = new Set(entries.map((entry) => entry.entry_id));
       entries = [
         ...entries,
@@ -412,6 +437,12 @@
     for (const id of purgeableIds) selectedIds.add(id);
   }
 
+  function isCurrentDetail(entryId, visit) {
+    return (
+      !disposed && active && shownEntryId === entryId && detailVisit === visit
+    );
+  }
+
   async function restoreShown() {
     const entry = detail?.entry;
     if (!entry || busy) return;
@@ -419,10 +450,9 @@
     const visit = detailVisit;
     try {
       const result = await restoreArchiveEntry(entry.entry_id);
-      await finishRestore(entry, result);
+      await finishRestore(entry, result, visit);
     } catch (error) {
-      if (disposed || shownEntryId !== entry.entry_id || visit !== detailVisit)
-        return;
+      if (!isCurrentDetail(entry.entry_id, visit)) return;
       if (
         error?.code === 'archive_restore_conflict' &&
         canRestoreAs(entry, null)
@@ -459,15 +489,9 @@
     restoreAs = { ...restoreAs, error: '' };
     try {
       const result = await restoreArchiveEntry(entry.entry_id, { targetId });
-      await finishRestore(entry, result);
+      await finishRestore(entry, result, visit);
     } catch (error) {
-      if (
-        disposed ||
-        visit !== detailVisit ||
-        shownEntryId !== entry.entry_id ||
-        !restoreAs
-      )
-        return;
+      if (!isCurrentDetail(entry.entry_id, visit) || !restoreAs) return;
       restoreAs = {
         ...restoreAs,
         conflictText: '',
@@ -481,7 +505,7 @@
     }
   }
 
-  async function finishRestore(entry, result) {
+  async function finishRestore(entry, result, visit) {
     const warnings = restoreWarningsText(result);
     onToast({
       title: t('archive.restore.success', {
@@ -497,7 +521,7 @@
     // closes an open dialog instead of navigating: let "Restore as" close
     // first.
     await tick();
-    if (shownEntryId === entry.entry_id) navigation.up([]);
+    if (isCurrentDetail(entry.entry_id, visit)) navigation.up([]);
   }
 
   function requestPurgeShown() {
@@ -539,7 +563,14 @@
   function retirePurgePreview() {
     bulkPreviewVisit += 1;
     countingAll = false;
-    if (purgeConfirm?.mode === 'all') purgeConfirm = null;
+    if (purgeConfirm?.mode !== 'one') purgeConfirm = null;
+  }
+
+  function purgeTargetShown(confirm) {
+    return (
+      active &&
+      shownEntryId === (confirm.mode === 'one' ? confirm.entryIds[0] : '')
+    );
   }
 
   // The server records the exact entries behind the count shown in the dialog.
@@ -608,8 +639,8 @@
   async function confirmPurge() {
     const confirm = purgeConfirm;
     purgeConfirm = null;
-    if (!confirm || busy) return;
-    if (confirm.mode === 'all' && (!active || shownEntryId)) return;
+    if (!confirm || busy || !purgeTargetShown(confirm)) return;
+    const visit = detailVisit;
     busy = true;
     const progress = {
       confirmed: 0,
@@ -627,8 +658,10 @@
           name: confirm.mode === 'one' ? confirm.name : '',
         }),
       );
-      if (confirm.mode === 'all') selectedIds.clear();
-      if (confirm.mode === 'one' && shownEntryId === confirm.entryIds[0]) {
+      if (
+        confirm.mode === 'one' &&
+        isCurrentDetail(confirm.entryIds[0], visit)
+      ) {
         navigation.up([]);
       }
     } catch (error) {
@@ -672,9 +705,7 @@
       error={detailError}
       notFound={detailNotFound}
       {busy}
-      retentionDays={detail?.retention_unknown
-        ? RETENTION_UNKNOWN
-        : detail?.retention_days}
+      retentionDays={snapshotRetention(detail)}
       agentNames={names.agentNames}
       projectNames={names.projectNames}
       onBack={() => navigation.up([])}

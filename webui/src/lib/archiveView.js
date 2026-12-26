@@ -219,14 +219,20 @@ export function archiveMemberCounts(entry) {
   return { sessions: total - reflections, reflections };
 }
 
+// The Agent name map contains Identity Agents only. A Project Agent with
+// the same id belongs to its Project's Team.
+export function archiveSessionAgentLabel(entry, agentNames) {
+  const id = text(entry?.agent_id);
+  return entry?.project_id ? id : agentNames.get(id) || id;
+}
+
 // Where an entry belonged: a Session's Agent and Project, an Extension
 // group's Extension; Agents and Projects are their own scope.
 export function archiveScopeText(entry, { agentNames, projectNames }) {
   if (entry?.kind === 'owner_group') return text(entry.owner_name);
   if (entry?.kind !== 'session') return '';
-  const agentId = text(entry.agent_id);
+  const agent = archiveSessionAgentLabel(entry, agentNames);
   const projectId = text(entry.project_id);
-  const agent = agentNames.get(agentId) || agentId;
   if (!projectId) return agent;
   return t('archive.row.agentInProject', {
     agent,
@@ -573,7 +579,11 @@ function countText(count, one, many) {
 // without a warning.
 export function purgeResultToast(result, { name = '' } = {}) {
   const purged = listLength(result?.purged);
-  const gone = listLength(result?.gone);
+  const gone = countText(
+    listLength(result?.gone),
+    () => t('archive.purge.goneOne'),
+    (count) => t('archive.purge.goneMany', { count }),
+  );
   const kept = countText(
     listLength(result?.kept),
     () => t('archive.purge.keptOne'),
@@ -600,6 +610,7 @@ export function purgeResultToast(result, { name = '' } = {}) {
     ),
   ].filter(Boolean);
   const unfinished = notes.length > 0;
+  if (gone) notes.unshift(gone);
   let title;
   if (name && purged === 1) {
     title = t('archive.purge.success', { name });
@@ -608,12 +619,6 @@ export function purgeResultToast(result, { name = '' } = {}) {
       purged,
       () => t('archive.purge.successOne'),
       (count) => t('archive.purge.successMany', { count }),
-    );
-  } else if (gone > 0) {
-    title = countText(
-      gone,
-      () => t('archive.purge.goneOne'),
-      (count) => t('archive.purge.goneMany', { count }),
     );
   } else {
     title = notes.shift() ?? '';
