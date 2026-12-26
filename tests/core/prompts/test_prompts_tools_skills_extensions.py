@@ -735,14 +735,10 @@ def test_provider_subagent_enum_contains_only_permitted_private_targets(
         },
         handler=lambda _context, _arguments: tool_success({}),
     )
-    owner = replace(
-        _agent(workspace, agent_id="owner"),
-        created_at="owner-proof",
-        tools={"subagent": {"allowed_agents": []}},
-    )
+    owner = _agent(workspace, agent_id="owner", tools={"subagent": {"allowed_agents": []}})
     private = replace(
         _agent(workspace, agent_id="private"),
-        placement=AgentPlacement("private", "owner", "owner-proof"),
+        placement=AgentPlacement("private", owner.id, owner.created_at),
         tools={"subagent": {"allowed_agents": ["owner"]}},
     )
     sibling = replace(private, id="sibling")
