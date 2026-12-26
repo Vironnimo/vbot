@@ -1,6 +1,6 @@
 # Session lifecycle APIs, lists and metadata
 
-Task-gated detail for `sessions.md`: Session creation and lookup APIs, Session lists and summaries, batched reads, the metadata facade and its keys, prompt-state APIs and Recall visibility. Source: `core/sessions/sessions.py`, `_lifecycle.py`, `_store_mutations.py`, `_store_catalog.py`, `_store_queries.py`, `_store_metadata.py`, `_store_visibility.py`, `_store_prompts.py`, `_metadata.py`.
+Task-gated detail for `sessions.md`: Session creation and lookup APIs, Session lists and summaries, batched reads, the metadata facade and its keys, prompt-state APIs and Recall visibility. Source: `core/sessions/sessions.py`, `_session_catalog.py`, `_lifecycle.py`, `_store_mutations.py`, `_store_catalog.py`, `_store_queries.py`, `_store_metadata.py`, `_store_visibility.py`, `_store_prompts.py`, `_metadata.py`.
 
 ## Creation and lookup
 
