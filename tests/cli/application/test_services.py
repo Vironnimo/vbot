@@ -192,9 +192,9 @@ def test_service_pins_the_reviewed_endpoint_when_the_name_moves_before_pull(
         commands.connections = [connection]
         target = ["--url", connection["URI"], "--identity", connection["Identity"]]
         saved = ["--connection", connection["Name"]]
-    service.save(service.read(), runtime=kind, runtime_options=saved, port=18888)
+    service.save(service.read(), runtime=kind, runtime_options=saved, port=18888, installed=True)
     plan_id = service.status()["plan"]["id"]
-    service.admit("install", plan_id=plan_id, allow_prerequisites=False)
+    service.admit("update", plan_id=plan_id, allow_prerequisites=False)
     commands.calls.clear()
     run = commands.run
 
@@ -209,8 +209,9 @@ def test_service_pins_the_reviewed_endpoint_when_the_name_moves_before_pull(
                 )
         return result
 
-    monkeypatch.setattr(commands, "run", retarget)
-    service.execute("install", plan_id=plan_id, allow_prerequisites=False)
+    with monkeypatch.context() as execution:
+        execution.setattr(commands, "run", retarget)
+        service.execute("update", plan_id=plan_id, allow_prerequisites=False)
     assert any("pull" in call for call in commands.calls)
     assert all(call[1 : 1 + len(target)] == target for call in commands.calls[1:])
     assert service.read()["runtime_options"] == saved
