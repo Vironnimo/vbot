@@ -380,7 +380,7 @@ async def test_drain_failure_retrieves_pending_disconnect_error(
         await stop_bridge(adapter, listener, written, queued)
 
 
-def test_bridge_gate_real_javascript() -> None:
+def test_bridge_gate_real_javascript(tmp_path: Path) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is required for the WhatsApp bridge tests")
@@ -390,7 +390,40 @@ def test_bridge_gate_real_javascript() -> None:
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     bridge = Path(__file__).parents[3] / "core/channels/whatsapp_bridge/bridge.js"
-    parsed = subprocess.run(
-        [node, "--check", str(bridge)], capture_output=True, text=True, timeout=30
+    # Run the real entry point with closed stdin and a socket that publishes
+    # credentials while disconnecting. No WhatsApp installation is needed.
+    for source in bridge.parent.glob("*.js"):
+        shutil.copyfile(source, tmp_path / source.name)
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    for package in ("pino", "qrcode", "@whiskeysockets/baileys"):
+        module = tmp_path / "node_modules" / package
+        module.mkdir(parents=True)
+        (module / "package.json").write_text('{"type":"module","main":"index.js"}')
+        (module / "index.js").write_text("export default () => ({});")
+    (tmp_path / "node_modules/@whiskeysockets/baileys/index.js").write_text("""
+        import { EventEmitter } from 'node:events';
+        import { appendFile } from 'node:fs/promises';
+        export const DisconnectReason = {}, downloadMediaMessage = null,
+            normalizeMessageContent = null, generateMessageIDV2 = null;
+        export const useMultiFileAuthState = () => ({
+            state: {}, saveCreds: () => appendFile('saved', 'x')
+        });
+        export function makeWASocket() {
+            const ev = new EventEmitter();
+            return { ev, end() {
+                ev.emit('creds.update');
+                ev.emit('connection.update', {connection: 'close'});
+                ev.emit('creds.update');
+            }};
+        }
+    """)
+    stopped = subprocess.run(
+        [node, "bridge.js", "state", "1024"],
+        cwd=tmp_path,
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
-    assert parsed.returncode == 0, parsed.stderr
+    assert stopped.returncode == 0, stopped.stderr
+    assert (tmp_path / "saved").read_text() == "xx"
