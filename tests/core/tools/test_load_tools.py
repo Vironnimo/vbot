@@ -354,7 +354,7 @@ async def test_paging_a_partial_catalog_distinguishes_a_failed_page_from_the_end
 
     async def alpha(context: ToolContext) -> None:
         if offline:
-            raise ValueError("Unavailable")
+            raise ValueError()
 
     async def beta(context: ToolContext) -> None:
         pass
@@ -403,11 +403,16 @@ async def test_paging_a_partial_catalog_distinguishes_a_failed_page_from_the_end
     assert all(f"mcp_beta_{i}" in second for i in range(5))
     assert (await search(10))["ok"]
     offline = True
+    unavailable = await search(0, "mcp_alpha")
+    assert unavailable["error"]["code"] == "tool_unavailable"
+    assert "mcp_alpha" in _text(unavailable)
     failed = await search(5)
     assert failed["error"]["code"] == "tool_unavailable"
     assert "mcp_alpha" in _text(failed) and "offset 0" in _text(failed)
     assert _text(await search(0, "mcp_beta")) == second
-    assert "mcp_alpha" in _text(await search(0))
+    partial = await search(0)
+    assert partial["ok"] and "mcp_alpha" in _text(partial)
+    assert "mcp_beta_0" in _text(partial) and "mcp_alpha_0" not in _text(partial)
     offline = False
     assert _text(await search(5)) == second
 
