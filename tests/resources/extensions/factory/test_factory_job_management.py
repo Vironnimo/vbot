@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -165,9 +165,11 @@ async def test_job_crud_triggers_sync_and_secrets(
     assert listed_enriched is not None
     assert listed_enriched["jobs"][0]["triggers"][1]["webhook_url"] is not None
 
-    listed_raw = await management.operation(
-        "job.list", {"factory_id": factory["id"], "include_triggers_status": False}
-    )
+    with patch.object(service.host.triggers, "list") as status:
+        listed_raw = await management.operation(
+            "job.list", {"factory_id": factory["id"], "include_triggers_status": False}
+        )
+        status.assert_not_called()
     assert listed_raw is not None
     assert "status" not in listed_raw["jobs"][0]["triggers"][0]
 
@@ -365,9 +367,17 @@ async def test_dashboard_get_aggregates_state(factory_store: FactoryStore, tmp_p
     assert job_res is not None
     job = job_res["job"]
 
-    # Set next_fire_at on the fake host trigger so upcoming() returns it.
-    for item in service.host.triggers.items.values():
-        item["next_fire_at"] = "2026-11-25T01:00:00Z"
+    other = await factory_store.native.create_factory(
+        "other", leader_agent_id="other-leader", leader_agent_proof="inc-3"
+    )
+    schedule = [{"id": "sched_1", "type": "schedule", "schedule": "0 * * * *"}]
+    second = await factory_store.jobs.create_job(
+        factory["id"], name="Backup", prompt="Back up", triggers=schedule
+    )
+    await factory_store.jobs.create_job(
+        other["id"], name="Other", prompt="Check", triggers=schedule
+    )
+    await service.job_triggers.sync()
 
     r_queued = await factory_store.jobs.create_run(factory["id"], job["id"], origin="manual")
     r_running = await factory_store.jobs.create_run(factory["id"], job["id"], origin="manual")
@@ -381,19 +391,33 @@ async def test_dashboard_get_aggregates_state(factory_store: FactoryStore, tmp_p
     r_done = await factory_store.jobs.create_run(factory["id"], job["id"], origin="manual")
     await factory_store.jobs.transition_run(r_done["id"], "done", summary="All good")
 
-    dash = await management.operation(
-        "dashboard.get",
-        {"factory_id": factory["id"], "recent_limit": 10, "upcoming_limit": 5},
-    )
+    # The clock advances on every catalog read, even between two Jobs.
+    host = service.host.triggers
+    first, later = "2026-11-25T01:00:00Z", "2026-11-25T02:00:00Z"
+    snapshots = [
+        [{**item, "next_fire_at": when} for item in host.list()] for when in (first, later)
+    ]
+    with (
+        patch.object(host, "list", side_effect=snapshots) as status,
+        patch.object(factory_store.jobs, "list_all_jobs") as global_jobs,
+    ):
+        listed = await management.operation("job.list", {"factory_id": factory["id"]})
+        assert listed and [j["triggers"][0]["next_fire"] for j in listed["jobs"]] == [first, first]
+        status.assert_called_once()
+        dash = await management.operation(
+            "dashboard.get",
+            {"factory_id": factory["id"], "recent_limit": 10, "upcoming_limit": 5},
+        )
+        assert status.call_count == 2
+        global_jobs.assert_not_called()
     assert dash is not None
     assert dash["factory"]["id"] == factory["id"]
     assert {m["id"] for m in dash["members"]} == {leader["id"], worker["id"]}
-    assert len(dash["jobs"]) == 1
-    assert dash["jobs"][0]["triggers"][0]["next_fire"] == "2026-11-25T01:00:00Z"
+    expected = {job["id"]: later, second["id"]: later}
+    assert {j["id"]: j["triggers"][0]["next_fire"] for j in dash["jobs"]} == expected
     assert {r["id"] for r in dash["needs_attention"]} == {r_attn["id"], r_failed["id"]}
     assert {r["id"] for r in dash["running"]} == {r_running["id"], r_queued["id"]}
-    assert len(dash["upcoming"]) == 1
-    assert dash["upcoming"][0]["job_id"] == job["id"]
+    assert {item["job_id"]: item["next_fire"] for item in dash["upcoming"]} == expected
     assert {r["id"] for r in dash["recent_runs"]} == {
         r_done["id"],
         r_failed["id"],

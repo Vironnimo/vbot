@@ -464,7 +464,7 @@ describe('FactoryPage', () => {
   });
 
   it('manages Jobs, triggers one-click runs, creates Jobs with triggers, and reveals webhook secrets', async () => {
-    const { bridge, operation } = createFactoryBridge();
+    const { bridge, operation, state } = createFactoryBridge();
     document.documentElement.lang = '';
     await render(bridge, '/factory/fac-one/jobs');
 
@@ -519,6 +519,23 @@ describe('FactoryPage', () => {
     expect(document.querySelector('[data-webhook-url]')?.textContent).toContain(
       '/hooks/',
     );
+    expect(activate().getAttribute('aria-checked')).toBe('true');
+    activate().click();
+
+    // Host status can change while the Job revision and local edit stay put.
+    const created = state.jobs.at(-1);
+    const hook = created.triggers[0];
+    hook.webhook_url = 'https://vbot.test/hooks/replaced';
+    hook.last_fire = '2026-11-27T09:00:00Z';
+    bridge.invalidate({ resource: 'jobs' });
+    await settle();
+    expect(document.querySelector('[data-webhook-url]').textContent).toBe(
+      hook.webhook_url,
+    );
+    expect(
+      document.querySelector('[data-trigger-status]').textContent.trim(),
+    ).not.toBe('');
+    expect(activate().getAttribute('aria-checked')).toBe('false');
     button(t('factory.trigger.showSecret')).click();
     await settle();
     expect(calls(operation, 'job.secret')[0][1]).toMatchObject({
@@ -527,11 +544,13 @@ describe('FactoryPage', () => {
     expect(
       document.querySelector('[data-webhook-secret]')?.textContent,
     ).toContain('secret-');
-    expect(activate().getAttribute('aria-checked')).toBe('true');
-    activate().click();
     button(t('factory.jobs.save')).click();
     await settle();
-    expect(calls(operation, 'job.update')[0][1].activate_leader).toBe(false);
+    expect(calls(operation, 'job.update')[0][1]).toEqual({
+      job_id: created.id,
+      expected_revision: 1,
+      activate_leader: false,
+    });
   });
 
   it('rebases open Job edits after invalidation and a racing save without reverting other changes', async () => {

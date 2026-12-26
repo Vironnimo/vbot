@@ -99,6 +99,19 @@ export function createPageRefresh(refresh) {
   };
 }
 
+// A reload determines membership. Only a creation that overtook it can
+// supply an absent id. Direct reads and updates cannot undo a deletion.
+export function mergeProfiles(rows, updates, createdDuringRead = null) {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  for (const row of updates) {
+    const current = byId.get(row.id);
+    if (!current && createdDuringRead && !createdDuringRead.includes(row.id))
+      continue;
+    if (!current || row.revision > current.revision) byId.set(row.id, row);
+  }
+  return [...byId.values()];
+}
+
 // The Swarm Extension names what changed: `profiles` carries profile ids; the
 // `discussion_posts` carries Swarm/discussion pairs; the other resources
 // carry Swarm ids and name a part of that Swarm's view:

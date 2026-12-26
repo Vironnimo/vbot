@@ -242,7 +242,7 @@ class FactoryJobManagement:
             assert include_status is not None
             jobs = await store.jobs.list_jobs(factory_id)
             if include_status:
-                jobs = [triggers.enrich_job(job) for job in jobs]
+                jobs = triggers.enrich_jobs(jobs)
             return {"jobs": jobs}
 
         if name == "job.get":
@@ -301,7 +301,7 @@ class FactoryJobManagement:
                 and leader.get("profile_available")
             ),
         }
-        jobs = [triggers.enrich_job(job) for job in await store.jobs.list_jobs(factory_id)]
+        jobs = triggers.enrich_jobs(await store.jobs.list_jobs(factory_id))
         needs_attention = await store.jobs.attention_runs(factory_id)
         running_runs = await store.jobs.list_runs(factory_id, state="running", limit=1000)
         queued_runs = await store.jobs.list_runs(factory_id, state="queued", limit=1000)
@@ -310,7 +310,7 @@ class FactoryJobManagement:
             key=lambda run: (run["created_at"], run["id"]),
             reverse=True,
         )
-        upcoming = await triggers.upcoming(factory_id, limit=upcoming_limit)
+        upcoming = triggers.upcoming(jobs, limit=upcoming_limit)
         recent_runs = await store.jobs.list_runs(
             factory_id, states=FINAL_JOB_RUN_STATES, limit=recent_limit
         )

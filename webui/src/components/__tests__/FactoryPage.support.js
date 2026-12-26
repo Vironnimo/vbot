@@ -223,7 +223,6 @@ export function createFactoryBridge({ established = true } = {}) {
   const enrichJob = (job) => ({
     ...clone(job),
     triggers: (job.triggers || []).map((trg) => ({
-      ...clone(trg),
       status: trg.enabled ? 'active' : 'paused',
       next_fire: trg.type === 'schedule' ? '2026-11-26T09:00:00Z' : null,
       last_fire: null,
@@ -232,6 +231,7 @@ export function createFactoryBridge({ established = true } = {}) {
         trg.type === 'webhook'
           ? `https://vbot.test/hooks/${job.id}/${trg.id}`
           : null,
+      ...clone(trg),
     })),
   });
 

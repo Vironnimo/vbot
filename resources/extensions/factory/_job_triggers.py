@@ -278,44 +278,46 @@ class FactoryJobTriggers:
             raise
 
     def enrich_job(self, job: Json) -> Json:
-        """Return a copy of ``job`` with live host trigger status attached to each trigger."""
+        return self.enrich_jobs([job])[0]
+
+    def enrich_jobs(self, jobs: list[Json]) -> list[Json]:
+        """Attach one host status snapshot to copies of the requested Jobs."""
+        if not jobs:
+            return []
         by_key = self._host_by_key(for_display=True)
-        enriched_triggers: list[Json] = []
-        for trigger in _stored_triggers(job)[0]:
+
+        def enrich(job: Json, trigger: Json) -> Json:
             key = trigger_key(job["factory_id"], job["id"], trigger["id"])
             item = by_key.get(key)
             webhook = item.get("webhook") if item is not None else None
-            enriched_triggers.append(
-                {
-                    **trigger,
-                    "status": item.get("status") if item is not None else None,
-                    "next_fire": item.get("next_fire_at") if item is not None else None,
-                    "last_fire": item.get("last_fired_at") if item is not None else None,
-                    "last_error": item.get("last_error") if item is not None else None,
-                    "webhook_url": webhook.get("url") if isinstance(webhook, dict) else None,
-                    "webhook_path": webhook.get("path") if isinstance(webhook, dict) else None,
-                }
-            )
-        return {**job, "triggers": enriched_triggers}
+            return {
+                **trigger,
+                "status": item.get("status") if item is not None else None,
+                "next_fire": item.get("next_fire_at") if item is not None else None,
+                "last_fire": item.get("last_fired_at") if item is not None else None,
+                "last_error": item.get("last_error") if item is not None else None,
+                "webhook_url": webhook.get("url") if isinstance(webhook, dict) else None,
+                "webhook_path": webhook.get("path") if isinstance(webhook, dict) else None,
+            }
 
-    async def upcoming(self, factory_id: str, limit: int = 10) -> list[Json]:
-        """Return upcoming scheduled triggers for ``factory_id`` sorted by ``next_fire``."""
-        if self.host_triggers is None or limit <= 0:
+        return [
+            {**job, "triggers": [enrich(job, trigger) for trigger in _stored_triggers(job)[0]]}
+            for job in jobs
+        ]
+
+    @staticmethod
+    def upcoming(jobs: list[Json], limit: int = 10) -> list[Json]:
+        """Select upcoming fires from the dashboard's enriched Jobs."""
+        if limit <= 0:
             return []
-        by_key = self._host_by_key(for_display=True)
-        jobs = await self.service.records().jobs.list_all_jobs()
         items: list[Json] = []
         for job in jobs:
-            if job["factory_id"] != factory_id or not job["enabled"]:
+            if not job["enabled"]:
                 continue
-            for trigger in _stored_triggers(job)[0]:
+            for trigger in job["triggers"]:
                 if trigger["type"] != "schedule" or not trigger["enabled"]:
                     continue
-                host_item = by_key.get(trigger_key(factory_id, job["id"], trigger["id"]))
-                if host_item is None or host_item.get("status") != "active":
-                    continue
-                next_fire = host_item.get("next_fire_at")
-                if not next_fire:
+                if trigger["status"] != "active" or not trigger["next_fire"]:
                     continue
                 items.append(
                     {
@@ -324,7 +326,7 @@ class FactoryJobTriggers:
                         "trigger_id": trigger["id"],
                         "trigger_title": trigger.get("title") or "",
                         "schedule": trigger["schedule"],
-                        "next_fire": next_fire,
+                        "next_fire": trigger["next_fire"],
                         "agent_member_id": job["agent_member_id"],
                     }
                 )
