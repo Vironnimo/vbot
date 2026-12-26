@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +16,7 @@ from core.config_validation import (
     warn_unknown_keys,
 )
 from core.json_documents import (
+    OPAQUE,
     JsonDocumentFormat,
     json_document,
     json_list,
@@ -59,12 +60,14 @@ _PASS_FIELDS = frozenset(
 )
 
 
+# These slots change occupants. Keep unknown pass fields on the record
+# itself, so a later pass never inherits its predecessor's fields.
 LIBRARIAN_STATE_SHAPE = json_document(
     {"first_seen_at", "last_pass", "earlier_passes", "running_pass", "consolidation_fingerprint"},
     {
-        "last_pass": json_object(_PASS_FIELDS),
+        "last_pass": OPAQUE,
         "earlier_passes": json_list(json_object(_PASS_FIELDS), key="started_at"),
-        "running_pass": json_object(_PASS_FIELDS),
+        "running_pass": OPAQUE,
     },
 )
 
@@ -87,13 +90,13 @@ UnscheduledReason = Literal[
 ]
 
 
-_TRIGGERS = frozenset({"schedule", "manual"})
+_TRIGGERS = ("schedule", "manual")
 
 
-_OUTCOMES = frozenset({"completed", "failed", "interrupted"})
+_OUTCOMES = ("completed", "failed", "interrupted")
 
 
-_CONSOLIDATION_OUTCOMES = frozenset({"ran", "unchanged", "too_few", "disabled", "failed"})
+_CONSOLIDATION_OUTCOMES = ("ran", "unchanged", "too_few", "disabled", "failed")
 
 
 _COUNT_FIELDS = ("archived", "candidates", "created", "changed", "merged")
@@ -144,6 +147,7 @@ class LibrarianPass:
     changed: int = 0
     merged: int = 0
     error: str | None = None
+    _unknown: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -165,6 +169,10 @@ class LibrarianPass:
                 data[key] = value
         return data
 
+    def to_document(self) -> dict[str, Any]:
+        """Persist future fields with this pass without exposing them in status."""
+        return {**self._unknown, **self.to_dict()}
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> LibrarianPass:
         return cls(
@@ -182,6 +190,7 @@ class LibrarianPass:
             changed=int(data.get("changed", 0)),
             merged=int(data.get("merged", 0)),
             error=data.get("error"),
+            _unknown={key: value for key, value in data.items() if key not in _PASS_FIELDS},
         )
 
 
@@ -227,11 +236,11 @@ class LibrarianState:
         if self.first_seen_at is not None:
             document["first_seen_at"] = self.first_seen_at
         if self.last_pass is not None:
-            document["last_pass"] = self.last_pass.to_dict()
+            document["last_pass"] = self.last_pass.to_document()
         if self.earlier_passes:
-            document["earlier_passes"] = [record.to_dict() for record in self.earlier_passes]
+            document["earlier_passes"] = [record.to_document() for record in self.earlier_passes]
         if self.running_pass is not None:
-            document["running_pass"] = self.running_pass.to_dict()
+            document["running_pass"] = self.running_pass.to_document()
         if self.consolidation_fingerprint is not None:
             document["consolidation_fingerprint"] = self.consolidation_fingerprint
         return document

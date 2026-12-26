@@ -27,8 +27,6 @@ if TYPE_CHECKING:
 class _Library:
     """One Agent's Skill library after aging, as consolidation sees it."""
 
-    archived_names: tuple[str, ...]
-    archived_revisions: tuple[int, ...]
     candidates: tuple[LibrarianCandidate, ...]
     fingerprint: str
     latest_revision: int = 0

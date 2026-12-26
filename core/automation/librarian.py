@@ -480,8 +480,7 @@ class LibrarianService:
     ) -> set[str]:
         with self._runtime.agents.lifecycle_guard():
             record = self._pass_to_undo(agent_id, started_at, agent_created_at)
-            history, _ = self._recorded_homes(agent_id)
-            owners = {owner for owner, _revision in self._pass_revisions(agent_id, record, history)}
+        owners: set[str] = set()
 
         def validate() -> None:
             # Learning owns the lock order: undo lock, Agent guard, Project guard,
@@ -490,6 +489,15 @@ class LibrarianService:
                 raise LibrarianUnavailableError(
                     "The Librarian pass changed. Refresh the pass list before undoing it."
                 )
+            # The same snapshot that determines whether the whole pass is
+            # available must also identify the owners to refresh after undo.
+            reports, changes = self._status_passes(agent_id, (record,))
+            if reports[0].get("history_incomplete"):
+                raise LibrarianStateError(
+                    "Nothing was undone because the Skill history for this pass is incomplete. "
+                    "Restore the missing history or Skill owner and try again."
+                )
+            owners.update(owner for owner, _revision in changes)
 
         result = self._learning.undo(
             agent_id,
@@ -828,27 +836,33 @@ class LibrarianService:
         cutoff: datetime,
     ) -> _Library:
         """Keep archives, invalidation and their pass record together on shutdown."""
-        library = await _LIBRARIAN_WORKERS.run(
-            self._age_library,
-            agent_id,
-            usage,
-            receivers,
-            scheduled,
-            cutoff,
-            agent_created_at=active.agent_created_at,
-        )
-        active.archived = len(library.archived_names)
-        active.archived_revisions = library.archived_revisions
-        active.candidates = len(library.candidates)
-        if library.archived_names:
-            self._skills_changed(agent_id)
-            _LOGGER.info(
-                "Librarian archived inactive Skills (agent=%s count=%d)",
+        # A later scan can fail after the worker has already moved packages.
+        # Keep the receipts independent of its return value.
+        archived: list[int | None] = []
+        try:
+            library = await _LIBRARIAN_WORKERS.run(
+                self._age_library,
                 agent_id,
-                len(library.archived_names),
+                usage,
+                receivers,
+                scheduled,
+                cutoff,
+                agent_created_at=active.agent_created_at,
+                archived=archived,
             )
-            await self._write_progress(agent_id, active)
-        return library
+            active.candidates = len(library.candidates)
+            return library
+        finally:
+            if archived:
+                active.archived = len(archived)
+                active.archived_revisions = tuple(item for item in archived if item is not None)
+                self._skills_changed(agent_id)
+                _LOGGER.info(
+                    "Librarian archived inactive Skills (agent=%s count=%d)",
+                    agent_id,
+                    active.archived,
+                )
+                await self._write_progress(agent_id, active)
 
     async def _write_progress(self, agent_id: str, active: _ActivePass) -> None:
         """Record how far the pass got, as the record it has if vBot stops now."""
@@ -907,6 +921,7 @@ class LibrarianService:
         cutoff: datetime,
         *,
         agent_created_at: str,
+        archived: list[int | None],
     ) -> _Library:
         """Archive the inactive Skills, then describe what consolidation may change."""
         # Holding off other Skill writes keeps the activity read below true for
@@ -916,7 +931,7 @@ class LibrarianService:
             self._require_original_agent(agent_id, agent_created_at)
             root = self._skills_dir(agent_id)
             if not root.is_dir():
-                return _Library((), (), (), _fingerprint({}))
+                return _Library((), _fingerprint({}))
             history = self._authoring.history(root, limit=_ALL_REVISIONS)
             records = self._authoring.records(root)
             skills = _library_skills(root, records, agent_id)
@@ -925,8 +940,6 @@ class LibrarianService:
             visible = self._runtime.skills_for(None, agent_id)
             before = _candidates(skills, records, usage, visible)
             before_revisions = _latest_revisions(before, history, skills)
-            archived: list[str] = []
-            revisions: list[int] = []
             for folder, skill in skills.items():
                 name = skill.name
                 if name in scheduled:
@@ -946,9 +959,7 @@ class LibrarianService:
                         error,
                     )
                     continue
-                archived.append(name)
-                if result.revision is not None:
-                    revisions.append(result.revision)
+                archived.append(result.revision)
             history = self._authoring.history(root, limit=_ALL_REVISIONS)
             records = self._authoring.records(root)
             skills = _library_skills(root, records, agent_id)
@@ -960,8 +971,6 @@ class LibrarianService:
                 name: revision for name, revision in before_revisions.items() if name in latest
             }
             return _Library(
-                tuple(archived),
-                tuple(revisions),
                 candidates,
                 _fingerprint(latest),
                 max((revision.id for revision in history), default=0),
@@ -1055,7 +1064,7 @@ class LibrarianService:
         try:
             try:
                 await settle_before_cancelling(self._write_progress(agent_id, active))
-            except OSError, JsonDocumentWriteError:
+            except OSError, JsonDocumentWriteError, AgentNotFoundError:
                 # Admission already happened. Keep the reservation and try to
                 # store the Run's references with the pass's terminal record.
                 _LOGGER.warning("Librarian Run references could not be saved (agent=%s)", agent_id)
@@ -1165,7 +1174,15 @@ class LibrarianService:
             (owner, revision)
             for owner, revisions in history.items()
             for revision in revisions
-            if (owner == agent_id and revision.id in archived) or _by_run(revision, record.run_id)
+            if (
+                owner == agent_id
+                and revision.id in archived
+                and revision.kind == "archive"
+                and revision.actor == "librarian"
+                and revision.reason == "inactive"
+                and revision.run_id is None
+            )
+            or _by_run(revision, record.run_id)
         ]
         return sorted(revisions, key=lambda item: (item[1].at, item[1].id, item[0]), reverse=True)
 
@@ -1213,9 +1230,8 @@ class LibrarianService:
         history, incomplete = self._recorded_homes(agent_id, report=passes)
         changes = self._pass_revisions(agent_id, passes[0], history)
         reported = self._reported_passes(passes, history, incomplete)
-        if set(passes[0].archived_revisions).difference(
-            revision.id for owner, revision in changes if owner == agent_id
-        ):
+        archived = {revision.id for _, revision in changes if revision.run_id is None}
+        if len(archived) != passes[0].archived or archived != set(passes[0].archived_revisions):
             reported[0] = {
                 **passes[0].to_dict(),
                 "history_incomplete": True,

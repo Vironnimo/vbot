@@ -708,7 +708,13 @@ class LearningChanges:
                 sum(len(plan.revisions) for plan in skill_plans),
                 actor,
             )
-            after = self._read(agent_id, skills_only=skills_only).changes(agent_id, run_id)
+            try:
+                after = self._read(agent_id, skills_only=skills_only).changes(agent_id, run_id)
+            except LearningError as error:
+                # Callers must invalidate the changed stores even without a report.
+                raise LearningUndoFailedError(
+                    f"The undo completed, but its updated history could not be read. {error}"
+                ) from error
             return LearningUndoResult(after, memory_changed, bool(skill_plans))
 
     def _check_skill_subjects(
