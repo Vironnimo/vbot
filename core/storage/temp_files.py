@@ -9,8 +9,8 @@ import os
 import re
 import stat
 import time
-from collections.abc import Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -29,7 +29,7 @@ from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_lock import acquire_file_lock
 from core.utils.file_status import is_link_status
-from core.utils.ids import is_reserved_name, new_id, write_id_file
+from core.utils.ids import is_reserved_name, write_id_file
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.tree_move import remove_tree
@@ -241,36 +241,6 @@ class TemporaryFileManager:
         self._check_directory(parent, create=True)
         return parent
 
-    @contextmanager
-    def provider_directory(self) -> Iterator[Path]:
-        """Lease an owner-only subprocess workspace and remove its tree on exit. Blocking."""
-        parent = self.provider_root()
-
-        def claim(name: str) -> bool:
-            candidate = parent / name
-            with self._path_lock(candidate):
-                try:
-                    candidate.mkdir(mode=0o700)
-                except FileExistsError:
-                    return False
-                with self._lock:
-                    self._active[candidate] = 1
-            return True
-
-        path = parent / new_id("work", claim=claim)
-        try:
-            # A second manager checking the same data directory must also spare a
-            # live, long-running turn. The OS releases this lock on process exit.
-            with (path / _PROVIDER_LEASE).open("xb") as lease:
-                acquire_file_lock(lease.fileno())
-                yield path
-        finally:
-            try:
-                remove_tree(path, within=self.root.parent)
-            finally:
-                with self._lock:
-                    del self._active[path]
-
     def create_terminal_log(
         self, *, owner: str | None, scope: frozenset[str] | None
     ) -> TemporaryFileLease:
@@ -390,13 +360,7 @@ class TemporaryFileManager:
                 if stopping is not None and stopping.is_set():
                     return
                 if category == "providers" and _PROVIDER_DIRECTORY.fullmatch(entry.name):
-                    if os.path.normcase(entry.path) not in leases.active:
-                        path = Path(entry.path)
-                        with self._path_lock(path):
-                            with self._lock:
-                                if path in self._active:
-                                    continue
-                            self._sweep_provider_directory(path, expires_before)
+                    self._sweep_provider_directory(Path(entry.path), expires_before)
                     continue
                 if not _OWNER_PATTERN.fullmatch(entry.name):
                     continue
