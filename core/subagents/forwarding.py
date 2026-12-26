@@ -467,9 +467,9 @@ class SubAgentForwarding:
                 run.id,
             )
             return
-        siblings = None
+        siblings: list[SubAgentLink] = []
         with self._optional_fact(address, "siblings"):
-            siblings = await self._siblings_text(link, run.id)
+            siblings = await self._answering_siblings(link)
         child_links: list[SubAgentLink] = []
         with self._optional_fact(address, "children"):
             child_links = await sessions.run_async(children, sessions, address, strict=True)
@@ -481,16 +481,18 @@ class SubAgentForwarding:
                 return
             # A follow-up can start while we read links or wait for the lock.
             # Sample live work without yielding again before submission.
-            work = None
+            work = sibling_work = None
             with self._optional_fact(address, "activity"):
                 work = self._work_text(address, run.id, child_links)
+            with self._optional_fact(address, "sibling activity"):
+                sibling_work = self._siblings_text(siblings)
             body = FORWARDED_SECTION_TEMPLATE.format(
                 id=link.id,
                 title=link.title or link.id,
                 run_id=run.id,
                 outcome=outcome,
                 answer=answer,
-                facts="\n".join(line for line in (work, siblings, continuation) if line),
+                facts="\n".join(line for line in (work, sibling_work, continuation) if line),
             ).rstrip("\n")
             delivery = self._trigger_service.submit_completion(
                 parent,
@@ -575,21 +577,19 @@ class SubAgentForwarding:
         listed = work[0] if len(work) == 1 else f"{', '.join(work[:-1])} and {work[-1]}"
         return FACTS_RUNNING_TEMPLATE.format(entries=listed)
 
-    async def _siblings_text(self, link: SubAgentLink, run_id: str) -> str | None:
-        """Name the Parent's other Sub-Agents whose answers are still to come, as of now.
+    def _forwarding_sessions(self) -> set[SessionAddress]:
+        return {
+            _run_address(run)
+            for run_id, (run, task) in self._followed.items()
+            if run_id not in self._silenced and not task.done()
+        }
 
-        A sibling counts while it works or while a followed Run of it has not yet
-        handed its answer to delivery. Redirected siblings still count when
-        they already committed an answer for the Parent.
-        """
+    async def _answering_siblings(self, link: SubAgentLink) -> list[SubAgentLink]:
+        """Include redirected siblings only for already committed Parent answers."""
         sessions = self._runtime.chat_sessions
         links = await sessions.run_async(children, sessions, link.parent, strict=True)
-        forwarding = {
-            _run_address(run)
-            for followed_id, (run, task) in self._followed.items()
-            if followed_id != run_id and followed_id not in self._silenced and not task.done()
-        }
-        siblings = [
+        forwarding = self._forwarding_sessions()
+        return [
             sibling
             for sibling in links
             if sibling.id != link.id
@@ -601,12 +601,17 @@ class SubAgentForwarding:
                 )
             )
         ]
+
+    def _siblings_text(self, siblings: list[SubAgentLink]) -> str | None:
+        """Sample live work at submission so concurrent answers cannot promise each other."""
         if not siblings:
             return None
+        forwarding = self._forwarding_sessions()
         pending = [
             f"{sibling.id} ({_single_line(sibling.title)})" if sibling.title else sibling.id
             for sibling in siblings
-            if sibling.session in forwarding or is_working(self._runtime, sibling.session)
+            if sibling.session in forwarding
+            or (sibling.reply_target == "parent" and is_working(self._runtime, sibling.session))
         ]
         if not pending:
             return FACTS_NO_SIBLINGS_PENDING_TEXT

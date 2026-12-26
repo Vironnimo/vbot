@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -37,6 +37,7 @@ from core.subagents.links import (
     SubAgentLink,
     descendants,
     read_link,
+    read_links,
 )
 from core.tools.terminal_manager import TerminalOwner
 from core.tools.tools import (
@@ -205,10 +206,18 @@ class SubAgentTreeControl:
         above them that are stopped too. The complete subtree is stopped regardless
         of where its answers go.
         """
-        async with self._runtime.chat_run_manager.pause_queue(address):
+        manager = self._runtime.chat_run_manager
+        async with (
+            manager.prepare_admission(
+                address.agent_id, project_id=address.project_id, session_id=address.session_id
+            ),
+            manager.pause_queue(address),
+            AsyncExitStack() as reservations,
+        ):
             stopped = await settle_before_cancelling(
                 self._stop_subtree(
                     address,
+                    reservations,
                     reason=reason,
                     initiator=initiator,
                     silence_root=None,
@@ -467,12 +476,13 @@ class SubAgentTreeControl:
         forwarded to its own Parent when its answer is addressed there.
         """
         address = subagent.session
-        async with self._stop_target(subagent) as link:
+        async with self._stop_target(subagent) as link, AsyncExitStack() as reservations:
             if link is None:
                 return "idle"
             stopped = await settle_before_cancelling(
                 self._stop_subtree(
                     address,
+                    reservations,
                     reason=PARENT_AGENT_CANCEL_REASON,
                     initiator=f"parent_run:{context.run_id}",
                     silence_root=link if subagent.parent_id is None else None,
@@ -488,9 +498,44 @@ class SubAgentTreeControl:
         )
         return "stopped"
 
+    async def _reserve_descendants(
+        self, root: SessionAddress, reservations: AsyncExitStack
+    ) -> list[SubAgentLink]:
+        """Keep the captured generations stable until address-based cleanup finishes."""
+        sessions = self._runtime.chat_sessions
+        manager = self._runtime.chat_run_manager
+        below = await sessions.run_async(descendants, sessions, root, strict=True)
+        if not below:
+            return []
+        addresses = [link.session for link in below]
+        for address in addresses:
+            await reservations.enter_async_context(
+                manager.prepare_admission(
+                    address.agent_id, project_id=address.project_id, session_id=address.session_id
+                )
+            )
+        # An idle Session may have been archived or replaced while the tree
+        # was being read. Drop that entire branch, even if its public id survived.
+        current = await sessions.run_async(read_links, sessions, addresses)
+        reachable = {root}
+        retained = []
+        for link in below:  # Breadth first, so each Parent has already been checked.
+            live = current.get(link.session)
+            if (
+                live is not None
+                and live.generation_id == link.generation_id
+                and live.id == link.id
+                and live.parent == link.parent
+                and live.parent in reachable
+            ):
+                retained.append(live)
+                reachable.add(live.session)
+        return retained
+
     async def _stop_subtree(
         self,
         root: SessionAddress,
+        reservations: AsyncExitStack,
         *,
         reason: str,
         initiator: str,
@@ -528,7 +573,7 @@ class SubAgentTreeControl:
         # Cancel every captured Run while admissions are still excluded, so a
         # descendant cannot create or resume work during another Run's cleanup.
         async with self._admission_lock:
-            below = await sessions.run_async(descendants, sessions, root, strict=True)
+            below = await self._reserve_descendants(root, reservations)
             addresses = [root, *(link.session for link in below)]
             silenced_generations = {link.session: link.generation_id for link in below}
             if silence_root is not None:
