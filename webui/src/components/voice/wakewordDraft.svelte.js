@@ -128,6 +128,10 @@ export function createWakewordDraft(readVoice, errorToast) {
     get status() {
       return status;
     },
+    // A native call can settle after the panel's derived status retired.
+    get desktopStatus() {
+      return readVoice()?.status;
+    },
     get draft() {
       return draft;
     },

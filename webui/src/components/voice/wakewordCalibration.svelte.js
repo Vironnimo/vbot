@@ -44,7 +44,7 @@ export function createWakewordCalibration(editor, isActive, errorToast) {
       // The native request can finish after navigation destroyed this panel.
       // Its calibration still needs an owner to release the command pause.
       if (destroyed || !isActive()) {
-        const current = editor.status;
+        const current = editor.desktopStatus;
         // A push may already have caused the hidden panel to stop it.
         if (
           current?.sequence > snapshot.sequence &&

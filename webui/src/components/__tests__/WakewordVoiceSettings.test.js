@@ -978,6 +978,7 @@ describe('WakewordVoiceSettings', () => {
     it.each([
       ['running', 'unmount'],
       ['starting', 'unmount'],
+      ['pushed', 'unmount'],
       ['running', 'hide'],
       ['starting', 'hide'],
     ])('ends a %s calibration on %s', async (stage, close) => {
@@ -995,11 +996,16 @@ describe('WakewordVoiceSettings', () => {
       await mountPanel({
         status: stage === 'running' ? snapshot : voiceStatus(),
       });
-      if (stage === 'starting') {
+      if (stage !== 'running') {
         buttonByLabel('Tune sensitivity for Okay Nabu').click();
         await settle();
         expect(slider(NABU).disabled).toBe(true);
         expect(switchByLabel('Enable wakeword listening').disabled).toBe(true);
+      }
+      if (stage === 'pushed') {
+        // The Desktop starts calibration before the start call returns.
+        owner.adopt(snapshot);
+        await settle();
       }
 
       if (close === 'unmount') {
@@ -1012,6 +1018,11 @@ describe('WakewordVoiceSettings', () => {
       if (stage === 'starting') {
         owner.status = snapshot;
         await settle();
+      } else if (stage === 'pushed') {
+        await settle();
+        expect(owner.status).toMatchObject({ sequence: 3, calibration: null });
+      }
+      if (stage !== 'running') {
         resolveStart(snapshot);
         await settle();
       }
