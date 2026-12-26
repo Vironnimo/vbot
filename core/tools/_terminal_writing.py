@@ -17,6 +17,7 @@ from core.tools._terminal_vt_types import (
 from core.tools.terminal_backend import TerminalAdapter, TerminalWriteClosedError
 from core.utils.logging import get_logger
 
+from ._process_wait import wait_or_sleep
 from ._terminal_activity import (
     QuietRestart,
     TerminalActivity,
@@ -367,7 +368,7 @@ class TerminalWriting:
             quiet_since = max(typed_at, self.last_output_at)
             if now - quiet_since >= pause or now >= limit:
                 return
-            await self._waits.wait_or_sleep(change, min(limit, quiet_since + pause) - now)
+            await wait_or_sleep(change, min(limit, quiet_since + pause) - now, self._services.sleep)
 
     async def send_operator_input(
         self,

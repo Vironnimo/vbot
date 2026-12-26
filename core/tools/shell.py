@@ -6,11 +6,10 @@ import asyncio
 import contextlib
 import logging
 import sys
-from collections.abc import Awaitable, Callable, Container, Coroutine, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Container, Iterable
 from functools import partial
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from pathlib import Path, PurePath, PureWindowsPath
+from typing import TYPE_CHECKING, Literal
 
 from core.channels import himalaya
 from core.permissions import CommandChecker, PermissionDenied
@@ -24,28 +23,19 @@ from core.secrets.agent_secrets import (
     describe_uses,
 )
 from core.sessions import SessionAddress
-from core.tools._permission_preflight import authorize_command
-from core.tools._shell_arguments import (
+from core.tools._shell_arguments import _parse_call, _ShellCall, validate_workdir
+from core.tools._shell_call_result import detached_result
+from core.tools._shell_dialects import (
     SHELL_UNADVERTISED_PARAMETERS,
-    _parse_call,
-    _ShellCall,
     argument_shell_name,
-    environment_name,
     normalize_shell_arguments,
     shell_display_parts,
-    validate_workdir,
 )
-from core.tools._shell_arguments import (
+from core.tools._shell_dialects import (
     shell_display_values as shell_display_values,
 )
-from core.tools._shell_call_result import (
-    background_result,
-    detached_result,
-    shell_result,
-    waited_hint,
-)
 from core.tools._shell_display import shell_detail_blocks
-from core.tools._shell_hint_common import _DEV_NULL_HINT
+from core.tools._shell_env_arguments import environment_name
 from core.tools._shell_launch import (
     HostShellMissingError,
     HostShellStart,
@@ -80,14 +70,9 @@ from core.tools._tool_workers import run_tool_worker, run_tool_worker_guarded
 from core.tools.command_manager import (
     CommandManager,
     CommandManagerError,
-    CommandNotFoundError,
     CommandOwner,
-    CommandReport,
-    CommandWaitOutcome,
-    StopReason,
 )
 from core.tools.contracts import ToolContractError
-from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.scratch_areas import ScratchAreas, ScratchFolder, ScratchUnavailableError
 from core.tools.shell_environment import (
     NO_CLI_LAUNCHERS,
@@ -111,6 +96,13 @@ from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
 from core.utils.workers import settle_before_cancelling
 
+from ._shell_authorization import (
+    ShellAuthorization,
+    _check_environment_names,
+    _revalidate_preparation,
+    _ShellPermissionEnvironment,
+)
+from ._shell_authorization import ShellReviewer as ShellReviewer
 from ._shell_definition import (
     SHELL_DEFAULT_WAIT_SECONDS,
     SHELL_MAX_WAIT_SECONDS,
@@ -121,11 +113,10 @@ from ._shell_definition import (
 from ._shell_definition import (
     format_shell_env_usage as format_shell_env_usage,
 )
+from ._shell_handoff import ShellHandoff
 
 if TYPE_CHECKING:
     from core.channels import ChannelConfig
-    from core.permissions.commands.commands import CommandPlan
-    from core.runs.run import ToolBackgroundReason
     from core.subagents import SubAgentTree
     from core.tools.shell_cli import ShellCliAccess, ShellCliGrant
 
@@ -139,70 +130,12 @@ CredentialNames = Callable[[], Container[str]]
 ProtectedFolders = Callable[[], Iterable[str]]
 
 
-class ShellReviewer(Protocol):
-    def __call__(
-        self,
-        context: ToolContext,
-        arguments: JsonObject,
-        *,
-        command: str,
-        shell: str,
-        cwd: Path | PurePosixPath,
-        environment: Mapping[str, str],
-    ) -> Awaitable[bool | Literal["no_reviewers"]]: ...
-
-
-# A pending Steer leaves a command this long after its start before it moves it
-# to the background: most commands end within it, and each moved one costs a
-# delivery message.
-_STEERING_GRACE_SECONDS = 2.0
-
 # On Windows a command's processes have a hidden console whose input nothing
 # writes: a program that reads it directly instead of stdin (Python's getpass,
 # $Host.UI.RawUI.ReadKey()) waits silently until stopped instead of failing.
 _CONSOLE_READS_WAIT = sys.platform == "win32"
 # The language of the host shell, for command analysis under Permission Rules.
 HOST_SHELL_KIND: Literal["powershell", "bash"] = "powershell" if sys.platform == "win32" else "bash"
-
-
-@dataclass
-class _ShellPermissionEnvironment:
-    # This mapping is also used by the preflight's live permission recheck.
-    environment: CommandEnvironment
-    visible: dict[str, str]
-    opaque: set[str]
-    withheld: set[str]
-
-    def update_visible(self, environment: CommandEnvironment) -> None:
-        self.visible.clear()
-        self.visible.update(
-            (key, value)
-            for key, value in environment.complete().items()
-            if environment_name(key) not in self.opaque
-        )
-
-
-def _check_powershell_redirects(plan: CommandPlan) -> None:
-    if "/dev/null" in plan.literal_output_redirects:
-        raise ToolContractError(f"{SHELL_MODEL_NAME} was not run: {_DEV_NULL_HINT}")
-
-
-def _check_environment_names(variables: Mapping[str, str], opaque_names: set[str]) -> None:
-    from core.permissions.commands.commands import (
-        controls_command_analysis,
-        controls_command_execution,
-    )
-
-    blocked = sorted(
-        {name for name in variables if controls_command_execution(name)}
-        | {name for name in opaque_names if controls_command_analysis(name)}
-    )
-    if blocked:
-        names = ", ".join(blocked)
-        raise ToolContractError(
-            f"{SHELL_MODEL_NAME} was not run: Permission Rules block these environment "
-            f"overrides: {names}. Omit them from env and env_keys."
-        )
 
 
 def _shell_start(
@@ -220,17 +153,6 @@ def _shell_start(
             "The shell request contains an unpaired Unicode surrogate. "
             "Check the working directory and shell environment for invalid Unicode."
         ) from None
-
-
-async def _revalidate_preparation(
-    context: ToolContext, confined: bool, *, force_refresh: bool = False
-) -> None:
-    """After waiting, the prepared command still needs the authority it was built for."""
-    await context.revalidate_permissions(force_refresh=force_refresh)
-    if context.permissions.restricted != confined:
-        raise ToolContractError(
-            "Permission Rules changed while the command was prepared. Call it again."
-        )
 
 
 class _SshOutputAccess:
@@ -287,11 +209,11 @@ class ShellTool:
         self._cli_launchers = cli_launchers
         self._commands = command_manager
         self._protected_folders: ProtectedFolders = protected_folders or tuple
-        self._subagents = subagents
-        self._checker = command_checker
+        self._handoff = ShellHandoff(command_manager, subagents)
+        self._authorization = ShellAuthorization(
+            command_checker, shell_cli, review_shell, has_shell_reviewers, secrets
+        )
         self._shell_cli = shell_cli
-        self._review_shell = review_shell
-        self._has_shell_reviewers = has_shell_reviewers
         self._resolve_credential = credential_resolver or (lambda _name: "")
         self._credential_names: CredentialNames = credential_names or frozenset
         self._mailboxes = mailboxes or (lambda _agent_id: ())
@@ -299,8 +221,6 @@ class ShellTool:
         self._update_handoffs = update_handoffs
         self._projects = projects
         self._scratch_areas = scratch_areas
-        # Tasks that outlive their call: releasing handoff tokens, stopping commands.
-        self._tasks: set[asyncio.Task[Any]] = set()
 
     async def __call__(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         shell_name = context.model_tool_name(SHELL_TOOL_NAME)
@@ -390,15 +310,17 @@ class ShellTool:
                 {name for name in environment.base if name in withheld},
             )
             checked_environment.update_visible(environment)
-            uses_cli = await self._check_permissions(
-                context, call, arguments, checked_environment.visible
+            uses_cli = await self._authorization.check_permissions(
+                context, call, arguments, checked_environment.visible, HOST_SHELL_KIND
             )
             if uses_cli and call.detached:
                 raise ToolContractError(
                     f"{shell_name} was not run. This vbot command needs the Run's temporary "
                     "CLI access. Omit detached for this call."
                 )
-        review = await self._review(context, arguments, call, confined)
+        review = await self._authorization.review(
+            context, arguments, call, confined, HOST_SHELL_KIND
+        )
         if review is False:
             return tool_failure(
                 "command_not_approved",
@@ -409,7 +331,7 @@ class ShellTool:
                 else f"{shell_name} was not run: the command was not approved.",
             )
         try:
-            secret_environment, secret_uses = await self._secret_environment(
+            secret_environment, secret_uses = await self._authorization.secret_environment(
                 context, call, secret_targets
             )
         except SecretUseError as error:
@@ -466,14 +388,10 @@ class ShellTool:
                 return launch
             command_id = launch
             if handoff is not None or cli_grant is not None or mailboxes:
-                self._keep(self._release_when_finished(command_id, grants.pop_all().aclose))
-        if call.background:
-            report = self._commands.to_background(command_id, deliver=True)
-            result = await background_result(
-                self._commands, call, report, names, context, reason="background"
-            )
-        else:
-            result = await self._wait(context, call, command_id, names, cli_grant)
+                self._handoff.release_when_finished(command_id, grants.pop_all().aclose)
+        result = await self._handoff.result(
+            context, call, command_id, names, cli_grant, console_reads_wait=_CONSOLE_READS_WAIT
+        )
         if ssh_output is not None and not await ssh_output.allows(command_id, final=True):
             # The command was submitted. Retrying can repeat its effects.
             return tool_failure(
@@ -531,118 +449,6 @@ class ShellTool:
                 SessionAddress(context.project_id, context.agent_id, context.session_id)
             )
         return None
-
-    async def _check_permissions(
-        self,
-        context: ToolContext,
-        call: _ShellCall,
-        arguments: JsonObject,
-        visible_env: dict[str, str],
-    ) -> bool:
-        """Authorize the whole command and identify an invocation of the reviewed CLI."""
-        boundary = context.permissions
-        if self._checker is None:
-            raise PermissionDenied(
-                boundary.refusal(
-                    "command",
-                    call.command,
-                    "unanalyzable",
-                    detail="this vBot cannot analyze commands to check them",
-                )
-            )
-        plan = await authorize_command(
-            context,
-            self._checker,
-            arguments=arguments,
-            command=call.command,
-            shell=HOST_SHELL_KIND,
-            cwd=call.local_workdir,
-            env=visible_env,
-            workdir_parameter=True,
-            validate_plan=_check_powershell_redirects if HOST_SHELL_KIND == "powershell" else None,
-            allows_instance_cli=partial(self._shell_cli.allows, context)
-            if self._shell_cli
-            else None,
-        )
-        return plan is not None and plan.instance_cli_only
-
-    async def _review(
-        self, context: ToolContext, arguments: JsonObject, call: _ShellCall, confined: bool
-    ) -> bool | None:
-        """Review a valid workdir, then confirm the same paths and authority after the wait."""
-        target = context.ssh_directory
-        check_workdir = partial(validate_workdir, context, arguments)
-        if target is None:
-            await run_tool_worker(check_workdir, call.local_workdir)
-        if self._review_shell is None or (
-            self._has_shell_reviewers is not None and not self._has_shell_reviewers()
-        ):
-            return None
-        reviewed_cwd = (
-            call.workdir
-            if target is not None
-            else await run_tool_worker(call.local_workdir.resolve)
-        )
-        approved = await self._review_shell(
-            context,
-            arguments,
-            command=call.command,
-            shell=target.shell_name if target is not None else HOST_SHELL_KIND,
-            cwd=reviewed_cwd,
-            environment={**call.variables, **dict(call.secret_variables)},
-        )
-        if approved == "no_reviewers":
-            return None
-        if approved:
-            await _revalidate_preparation(context, confined)
-            if target is None:
-                if await run_tool_worker(call.local_workdir.resolve) != reviewed_cwd:
-                    raise ToolContractError(
-                        "The command's paths changed while the Tool was waiting. Call it again."
-                    )
-                await run_tool_worker(check_workdir, call.local_workdir)
-        return bool(approved)
-
-    async def _secret_environment(
-        self, context: ToolContext, call: _ShellCall, targets: SecretEnvironmentTargets
-    ) -> tuple[dict[str, str], list[SecretUse]]:
-        """Resolve Secret variables without spending them; blocking sources run off-loop."""
-        shell_name = context.model_tool_name(SHELL_TOOL_NAME)
-        secrets = self._secrets
-        if secrets is None or not (call.secret_keys or call.secret_variables):
-            return {}, []
-
-        passed_only = context.subagent_session
-
-        variables: dict[str, str] = {}
-        uses: list[SecretUse] = []
-        for name in call.secret_keys:
-            found = await secrets.environment_async(
-                SessionAddress(context.project_id, context.agent_id, context.session_id),
-                name,
-                passed_only=passed_only,
-            )
-            expected = targets[name.upper()]
-            if (
-                found is None
-                or found[0].keys() - expected.keys()
-                or {use.label for use in found[1]} - {labels[0] for labels in expected.values()}
-            ):
-                raise ToolContractError(
-                    f"{shell_name} was not run: the Secret's environment variables "
-                    "changed while the call was prepared. Call it again."
-                )
-            variables.update(found[0])
-            uses.extend(found[1])
-        for name, reference in call.secret_variables:
-            variables[name], found_uses = await secrets.substitute_async(
-                SessionAddress(context.project_id, context.agent_id, context.session_id),
-                reference,
-                "environment",
-                passed_only=passed_only,
-            )
-            uses.extend(found_uses)
-        return variables, uses
 
     async def _start(
         self,
@@ -892,129 +698,6 @@ class ShellTool:
             raise
         started.set_result(handle.command_id)
         return handle.command_id
-
-    async def _wait(
-        self,
-        context: ToolContext,
-        call: _ShellCall,
-        command_id: str,
-        names: ToolNames,
-        cli_grant: ShellCliGrant | None,
-    ) -> JsonObject:
-        moved: asyncio.Future[tuple[CommandReport, ToolBackgroundReason]] = (
-            asyncio.get_running_loop().create_future()
-        )
-        grace: asyncio.Task[None] | None = None
-
-        async def end_grace(seconds: float) -> None:
-            nonlocal grace
-            outcome = await self._commands.wait(command_id, seconds=seconds)
-            grace = None
-            if outcome != "ended" and not moved.done():
-                # The Run moves the command now if the Steer is still pending.
-                context.register_background_wait(move_to_background)
-
-        def move_to_background(reason: ToolBackgroundReason) -> bool:
-            nonlocal grace
-            # A script can depend on the result. A restricted CLI invocation
-            # can still need the active Run for approval after launch.
-            if reason == "steering" and (context.programmatic or cli_grant is not None):
-                return False
-            report = self._commands.report(command_id)
-            if report.background or report.ended:
-                return False
-            remaining = _STEERING_GRACE_SECONDS - report.elapsed_seconds
-            if reason == "steering" and remaining > 0:
-                if grace is None:
-                    grace = asyncio.ensure_future(end_grace(remaining))
-                return False
-            # Transfer ownership and arm delivery before acknowledging the move.
-            moved.set_result((self._commands.to_background(command_id, deliver=True), reason))
-            return True
-
-        def cancel() -> asyncio.Task[Any] | None:
-            if self._commands.report(command_id).background:
-                return None
-            reason: StopReason = "run_cancelled" if context.is_cancelled() else "user"
-            return self._keep(self._stop(command_id, reason))
-
-        context.register_background_wait(move_to_background)
-        context.on_cancel(cancel)
-
-        async def wait_for_command() -> CommandWaitOutcome:
-            while True:
-                outcome = await self._commands.wait(
-                    command_id,
-                    seconds=call.wait_seconds,
-                    check_idle=_CONSOLE_READS_WAIT and context.ssh_directory is None,
-                )
-                if outcome == "ended" or cli_grant is None or not cli_grant.reviewing:
-                    return outcome
-                # Human review time is separate from the shell command's execution budget.
-                await cli_grant.wait_for_reviews()
-
-        waiting = asyncio.ensure_future(wait_for_command())
-        try:
-            try:
-                await asyncio.wait((waiting, moved), return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                waits = [waiting] if grace is None else [waiting, grace]
-                for wait in waits:
-                    wait.cancel()
-                await asyncio.gather(*waits, return_exceptions=True)
-        except asyncio.CancelledError:
-            report = self._commands.report(command_id)
-            if not report.background and not report.ended:
-                self._keep(self._stop(command_id, "run_cancelled"))
-            raise
-
-        if moved.done():
-            report, move_reason = moved.result()
-            return await background_result(
-                self._commands, call, report, names, context, reason=move_reason
-            )
-        idle = waiting.result() == "idle"
-        report = self._commands.report(command_id)
-        if report.ended and not report.still_running:
-            waited = await waited_hint(self._commands, self._subagents, context, report)
-            return await shell_result(call, report, names, context, waited=waited)
-        # Listed from now on, so the user and the Agent can see and stop it; a
-        # command that ended is delivered by this result, not later.
-        report = self._commands.to_background(command_id, deliver=not report.ended)
-        reason = "timeout" if call.timeout_given else "default"
-        return await background_result(
-            self._commands, call, report, names, context, reason=reason, idle=idle
-        )
-
-    async def _stop(self, command_id: str, reason: StopReason) -> None:
-        try:
-            await self._commands.stop(command_id, reason)
-        except CommandManagerError:
-            _LOGGER.warning("Stopping command %s failed", command_id, exc_info=True)
-
-    # Background work
-
-    def _keep(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
-        task = asyncio.ensure_future(work)
-        self._tasks.add(task)
-        task.add_done_callback(self._settled)
-        return task
-
-    def _settled(self, task: asyncio.Task[Any]) -> None:
-        self._tasks.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            _LOGGER.warning("Shell background work failed", exc_info=task.exception())
-
-    async def _release_when_finished(
-        self, command_id: str, release: Callable[[], Awaitable[None]]
-    ) -> None:
-        """Keep the grants live exactly while the command's processes run."""
-        try:
-            await self._commands.wait_finished(command_id)
-        except CommandNotFoundError:
-            pass
-        finally:
-            await release()
 
 
 def register_shell_tool(

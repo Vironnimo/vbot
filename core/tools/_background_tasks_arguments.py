@@ -18,8 +18,9 @@ and the handler says so (``NO_EFFECT_FIELDS``).
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from functools import cache
-from typing import Any
+from typing import Any, Literal
 
 from core.tools.availability import BACKGROUND_TASKS_TOOL_NAME
 from core.tools.call_syntax import (
@@ -324,6 +325,40 @@ def _read_one_id(arguments: dict[str, Any], action: str) -> None:
         raise ToolContractError("stop takes one id; nothing was stopped. Call it once for each id.")
     else:
         raise ToolContractError(f"{action} takes one id. Call it once for each id.")
+
+
+def _no_effect_notes(
+    fields: Mapping[str, str],
+    *,
+    shown: Literal["list", "output", "subagent"],
+    log: str | None = None,
+) -> list[str]:
+    """Notes for fields that asked to wait for a task or to filter its output.
+
+    *fields* maps each key as the call sent it to its kind (``NO_EFFECT_FIELDS``);
+    *shown* is what the result shows. *log* is what the Agent can search instead:
+    for a command the sentence naming its log file (``output_location``), for a
+    Sub-Agent its activity file.
+    """
+    notes: list[str] = []
+    waits = [key for key, kind in fields.items() if kind == NO_EFFECT_WAIT]
+    if waits:
+        named = " and ".join([", ".join(waits[:-1]), waits[-1]] if len(waits) > 1 else waits)
+        verb = "has" if len(waits) == 1 else "have"
+        notes.append(f"{named} {verb} no effect: {BACKGROUND_TASKS_TOOL_NAME} never waits.")
+    for key, kind in fields.items():
+        if kind == NO_EFFECT_WAIT:
+            continue
+        if shown == "list":
+            notes.append(f"{key} has no effect: the task list is unfiltered.")
+        elif shown == "subagent":
+            where = f" The Sub-Agent's activity log is {log}." if log is not None else ""
+            notes.append(f"{key} has no effect.{where}")
+        elif log is not None:
+            notes.append(f"{key} has no effect: the output is shown unfiltered. {log}")
+        else:
+            notes.append(f"{key} has no effect: the output is shown unfiltered.")
+    return notes
 
 
 __all__ = [

@@ -48,11 +48,13 @@ Source paths are under `core/tools/`.
 
 | Module | Owns |
 |---|---|
-| `shell.py` | Call preparation, authorization, launch, foreground wait, background handoff, registration |
+| `shell.py` | Prepare and launch a host or SSH command, register the Tool |
+| `_shell_authorization.py`, `_shell_handoff.py` | Check Permission Rules, review and Secret sources before launch. After launch, wait or hand off to the background and keep grants alive until the process tree ends |
 | `_shell_definition.py`, `_ssh_process_definitions.py` | Definition and granted-credential prompt; the process Tool family for SSH Sessions |
-| `_shell_arguments.py`, `_workdir.py` | Typed calls, other harnesses' dialects, `env`, timeouts, no-effect notes; `project:<id>` workdirs (shared with `terminal`) |
+| `_shell_dialects.py`, `_shell_env_arguments.py`, `_shell_arguments.py` | Normalize spellings and timeouts, validate environment sources, then check the typed call using `_workdir.py` for shared `project:<id>` resolution |
 | `_shell_launch.py`, `_shell_start_errors.py` | Local and SSH launch preparation; launch failure texts |
-| `_shell_results.py`, `_shell_call_result.py`, `_shell_display.py` | A `CommandReport` in Agent words for both Tools (results, output shaping, stop texts, delivery body, durable status fold); handoff checkpoint and immediate result; user-visible details |
+| `_shell_results.py`, `_shell_output.py`, `_shell_status.py` | Render a `CommandReport` for both Tools and deliveries, bound output and report lost logs, reconstruct status from persisted results and deliveries |
+| `_shell_call_result.py`, `_shell_display.py` | Handoff checkpoint, immediate result and user-visible details |
 | `shell_hints.py`, `_shell_hint_*.py` | The one failure `hint` |
 | `_powershell.py`, `_powershell_runner.ps1`, `_powershell_host.cs`, `_powershell_host.py` | Windows bootstrap and request; runner; console host, variable checks and guarded cmdlets; compiled-assembly cache |
 | `shell_environment.py`, `update_handoff.py` | Environment of every shell vBot starts, Terminals included; the `vbot update` token (`cli/application.md`) |
@@ -62,7 +64,8 @@ Source paths are under `core/tools/`.
 | `_command_decoding.py`, `_command_cleaning.py`, `_command_output.py` | Decoding (shared with `read`); clean bounded lines, off the Event Loop; transcript, raw log file, its recovery read |
 | `_command_delivery.py`, `_command_checkpoint.py` | Live completion delivery; durable state and restart delivery |
 | `_interpreter_host.py`, `_hosted_objects.py` | Subinterpreter workers for command output and Terminal screens |
-| `background_tasks.py`, `_background_tasks_arguments.py` | Schema, texts and layout; its dialects. Dispatches to `CommandManager` and the Runtime's `SubAgentTree` (`subagents.md`), which keep their behavior |
+| `background_tasks.py`, `_background_tasks_arguments.py` | Schema, dialects, action dispatch and combined list |
+| `_background_groups.py`, `_background_subagents.py`, `_background_commands.py` | Check Extension callbacks, project the Runtime's `SubAgentTree` (`subagents.md`) and handle command actions through `CommandManager` |
 | `process_tree.py` | Process-tree liveness, CPU time, child exit codes and kill, shared with Terminals |
 
 Agent-facing wording stays in the Tools, not in `CommandManager`. The terminal domain (`tools/terminal.md`) holds no command code, and `terminal` refuses `cmd_` ids. Add follow-up capabilities for commands to `CommandManager` and `background_tasks`, never to the terminal subsystem.
@@ -120,7 +123,7 @@ Managed calls only.
 
 ## Permission Rules
 
-Checked in `ShellTool._check_permissions` with the Runtime's one `CommandChecker` (`permissions.md` -> Command checks).
+Checked in `ShellAuthorization.check_permissions` with the Runtime's one `CommandChecker` (`permissions.md` -> Command checks).
 
 - The check covers the command as text of the host shell, its start directory and the confined environment without credential or Secret values; those count as unknown. Foreground, background and detached calls are checked alike, before launch. Without a checker a restricted Session cannot run commands. A full-access call skips the check, the confined environment and the analyzer.
 - Missing access is requested once for the complete prepared command; hard refusals do not ask.

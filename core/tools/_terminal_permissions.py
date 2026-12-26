@@ -29,9 +29,8 @@ from core.permissions import (
     CommandChecker,
     PermissionBoundary,
     PermissionDenied,
-    PermissionRefusal,
 )
-from core.tools._permission_preflight import authorize_command
+from core.tools._permission_preflight import authorize_command, authorize_paths
 from core.tools._tool_context import ToolContext
 from core.tools.contracts import JsonObject
 
@@ -117,27 +116,37 @@ def screen_hidden_note() -> str:
     )
 
 
-async def check_start(
+async def authorize_start(
     checker: CommandChecker | None,
-    boundary: PermissionBoundary,
+    context: ToolContext,
     argv: Sequence[str],
     *,
+    arguments: JsonObject,
     cwd: Path,
     env: Mapping[str, str],
-) -> PermissionRefusal | None:
-    """The refusal of starting *argv* in *cwd* for a restricted Session, or None."""
+) -> None:
+    """Authorize an integrated prompt's folder or the complete program and folder."""
+    boundary = context.permissions
     if not boundary.restricted:
-        return None
+        return
     if integrated_shell_kind(argv) is not None:
-        return boundary.check_path(cwd, "start_dir")
-    shown = _shown(" ".join(argv))
+        await authorize_paths(context, [(cwd, "start_dir", {})], arguments=arguments, cwd=cwd)
+        return
     if starts_shell_prompt(argv):
-        return boundary.refusal(
-            "command", shown, "unanalyzable", detail=_UNCHECKED_SHELL, hint=_UNCHECKED_SHELL_HINT
+        raise PermissionDenied(
+            boundary.refusal(
+                "command",
+                _shown(" ".join(argv)),
+                "unanalyzable",
+                detail=_UNCHECKED_SHELL,
+                hint=_UNCHECKED_SHELL_HINT,
+            )
         )
     if checker is None:
-        return boundary.refusal("command", shown, "unanalyzable", detail=_NO_CHECKER)
-    return await checker.check_argv(boundary, argv, cwd=cwd, env=env, home=Path.home())
+        raise PermissionDenied(
+            boundary.refusal("command", _shown(" ".join(argv)), "unanalyzable", detail=_NO_CHECKER)
+        )
+    await authorize_command(context, checker, arguments=arguments, argv=argv, cwd=cwd, env=env)
 
 
 type _Piece = tuple[str, Literal["data", "text", "key"]]
@@ -231,33 +240,6 @@ def typed_input(
     )
 
 
-async def check_line(
-    checker: CommandChecker | None,
-    boundary: PermissionBoundary,
-    typed: TypedInput,
-) -> PermissionRefusal | None:
-    """The refusal of the command lines *typed* submits at its prompt, or None."""
-    line = typed.check
-    if line is None or not boundary.restricted:
-        return None
-    shown = _shown(line)
-    if typed.state.cwd is None:
-        return boundary.refusal(
-            "command", shown, "unanalyzable", detail=_NO_FOLDER, hint=_NO_FOLDER_HINT
-        )
-    if checker is None:
-        return boundary.refusal("command", shown, "unanalyzable", detail=_NO_CHECKER)
-    return await checker.check_line(
-        boundary,
-        line,
-        shell=typed.shell,
-        cwd=Path(typed.state.cwd),
-        env=typed.state.environment,
-        home=Path.home(),
-        refuse_command=_nested_shell,
-    )
-
-
 def _nested_shell(command: SimpleCommand) -> tuple[str, str] | None:
     if starts_shell_prompt([command.name, *(word.text for word in command.words)]):
         return _NESTED_SHELL, _NESTED_SHELL_HINT
@@ -320,11 +302,22 @@ async def authorize_input(
         or not context.permissions.restricted
     ):
         return typed
-    if state.cwd is None or checker is None:
-        refused = await check_line(checker, context.permissions, typed)
-        if refused is not None:
-            raise PermissionDenied(refused)
-        return typed
+    if state.cwd is None:
+        raise PermissionDenied(
+            context.permissions.refusal(
+                "command",
+                _shown(typed.check),
+                "unanalyzable",
+                detail=_NO_FOLDER,
+                hint=_NO_FOLDER_HINT,
+            )
+        )
+    if checker is None:
+        raise PermissionDenied(
+            context.permissions.refusal(
+                "command", _shown(typed.check), "unanalyzable", detail=_NO_CHECKER
+            )
+        )
     identity = (state.at_prompt, state.prompt_count, state.cwd, state.line())
     await authorize_command(
         context,
@@ -342,33 +335,4 @@ async def authorize_input(
             "No input was sent. The terminal prompt changed while the input was "
             "prepared. Call terminal again."
         )
-    return typed
-
-
-async def check_input(
-    checker: CommandChecker | None,
-    boundary: PermissionBoundary,
-    state: ShellState | None,
-    shell: ShellKind | None,
-    *,
-    data: str | None,
-    text: str | None,
-    key: str | None,
-) -> TypedInput | UnfollowableInput | None:
-    """Check input to a terminal before it is sent; raises ``PermissionDenied``.
-
-    Returns the ``TypedInput`` to record once sent (``sent``), the input a
-    restricted Session may not send at this prompt, or None: no integrated
-    shell prompt, or input whose effect is not followed.
-    """
-    if state is None or shell is None:
-        return None
-    typed = typed_input(state, shell, data=data, text=text, key=key)
-    if isinstance(typed, UnfollowableInput) and not boundary.restricted:
-        state.forget()
-        return None
-    if isinstance(typed, TypedInput):
-        refused = await check_line(checker, boundary, typed)
-        if refused is not None:
-            raise PermissionDenied(refused)
     return typed

@@ -1568,9 +1568,7 @@ async def test_terminal_manager_keeps_open_terminals_on_shutdown_and_clears_deta
             owner, ["python"], cwd=tmp_path, env={}, origin_run_id="run_t1", columns=80, rows=24
         )
         manager.detach(detached.terminal_id, owner)
-        if manager._checkpoint_tasks:
-            await asyncio.gather(*tuple(manager._checkpoint_tasks.values()))
-        # Server shutdown closes live terminals without removing their restart checkpoint.
+        # Shutdown drains admitted writes and retains restart checkpoints for open terminals.
         await manager.aclose()
 
         snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)

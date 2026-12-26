@@ -7,6 +7,8 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ._process_wait import wait_or_sleep
+
 if TYPE_CHECKING:
     import regex
 
@@ -112,19 +114,6 @@ class TerminalWaits:
         self.quiet_boundaries = 0
         self.screen_shown = False
 
-    async def wait_or_sleep(self, event: asyncio.Event, seconds: float) -> None:
-        """Wait until *event* is set or *seconds* pass on the session clock."""
-        if event.is_set():
-            return
-        happened = asyncio.ensure_future(event.wait())
-        pause = asyncio.ensure_future(self._services.sleep(seconds))
-        try:
-            await asyncio.wait({happened, pause}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for waiter in (happened, pause):
-                waiter.cancel()
-            await asyncio.gather(happened, pause, return_exceptions=True)
-
     async def wait_for_program(
         self,
         *,
@@ -167,7 +156,7 @@ class TerminalWaits:
             now = services.monotonic()
             if now >= deadline:
                 return "timeout"
-            await self.wait_or_sleep(change, deadline - now)
+            await wait_or_sleep(change, deadline - now, self._services.sleep)
 
     async def wait_for_reply(self, *, deadline: float, after_quiet: int | None) -> WaitEnded:
         """Wait until the output pauses after input, the program exits, or *deadline* passes.
@@ -185,7 +174,7 @@ class TerminalWaits:
             now = self._services.monotonic()
             if now >= deadline:
                 return "timeout"
-            await self.wait_or_sleep(change, deadline - now)
+            await wait_or_sleep(change, deadline - now, self._services.sleep)
 
     async def wait_started(self, *, deadline: float) -> None:
         """Wait until an Agent start shows its first screen, at the latest *deadline*.
@@ -202,7 +191,7 @@ class TerminalWaits:
             now = services.monotonic()
             if now >= deadline:
                 return
-            await self.wait_or_sleep(change, deadline - now)
+            await wait_or_sleep(change, deadline - now, self._services.sleep)
 
     async def _output_matches(
         self, pattern: re.Pattern[str], from_line: int | None

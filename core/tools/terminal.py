@@ -2,26 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import errno
 import json
-from collections.abc import Awaitable, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from core.computers import ComputerError, normalize_execution
-from core.permissions import CommandChecker, PermissionDenied
+from core.permissions import CommandChecker
 from core.projects import ProjectStore
-from core.sessions import SessionAddress
-from core.tools._permission_preflight import authorize_command, authorize_paths
-from core.tools._programmatic_results import fits_response, result_too_large
 from core.tools._terminal_arguments import (
     normalize_terminal_arguments,
 )
-from core.tools._terminal_launch import integrated_shell_kind
-from core.tools._tool_workers import run_tool_worker
 from core.tools._workdir import (
     ProjectWorkdirError,
     is_project_workdir,
@@ -45,13 +37,10 @@ from core.tools.terminal_backend import (
 from core.tools.terminal_manager import (
     TERMINAL_DEFAULT_COLUMNS,
     TERMINAL_DEFAULT_ROWS,
-    TERMINAL_INPUT_MAX_CHARS,
     TERMINAL_MAX_COLUMNS,
     TERMINAL_MAX_ROWS,
     TERMINAL_MIN_COLUMNS,
     TERMINAL_MIN_ROWS,
-    TERMINAL_STATUS_DEFAULT_LINES,
-    TERMINAL_STATUS_MAX_LINES,
     TerminalAlreadyAttachedError,
     TerminalCapacityError,
     TerminalClosedError,
@@ -63,7 +52,6 @@ from core.tools.terminal_manager import (
     TerminalNotAttachedError,
     TerminalNotFoundError,
     TerminalNotOwnedError,
-    TerminalOwner,
     TerminalStaleScreenError,
 )
 from core.tools.tools import (
@@ -79,12 +67,23 @@ from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import BoundedWorkerPool
 
+from ._terminal_input_action import _handle_input
+from ._terminal_observation import (
+    _acknowledge_after_persistence,
+    _handle_list,
+    _handle_status,
+    _handle_wait,
+    _new_output,
+    _screen_allowed,
+)
+
 if TYPE_CHECKING:
-    from core.runs.run import ToolBackgroundReason
     from core.subagents import SubAgentTree
 
 from ._terminal_definition import (
-    _MATCHED_LINE_CHARS,
+    TERMINAL_ACTIONS as TERMINAL_ACTIONS,
+)
+from ._terminal_definition import (
     TERMINAL_KEYS,
     TERMINAL_REPLY_SECONDS,
     TERMINAL_TOOL_DESCRIPTION,
@@ -95,60 +94,43 @@ from ._terminal_definition import (
     TERMINAL_WAIT_MAX_SECONDS,
     _terminal_description,
 )
-from ._terminal_definition import (
-    TERMINAL_ACTIONS as TERMINAL_ACTIONS,
-)
 from ._terminal_display import _terminal_detail_blocks, _terminal_display_parts
 from ._terminal_permissions import (
     PreparationChangedError,
-    UnfollowableInput,
     attach_refused_message,
     attached_access_refused_message,
-    authorize_input,
-    check_start,
+    authorize_start,
     may_attach,
     permission_scope,
     screen_hidden_note,
 )
 from ._terminal_results import (
     _DELIVERIES_TEXT,
-    _PAUSED_TEXT,
     _REPLY_PENDING_TEXT,
     _RESULT_MASKER,
-    _TERMINAL_PREVIEW_CHARS,
     _agent_state,
-    _attachment,
     _background_task_refusal,
     _call,
     _capacity_message,
-    _capped_wait_note,
     _closed_message,
     _computer_result,
     _find,
     _first_screen_pending_text,
-    _layout_text,
-    _not_attached_text,
     _not_found_message,
     _not_found_program_message,
     _not_owned_message,
-    _prefix,
-    _status_result,
     _terminal_facts,
     _terminal_info,
     _terminals_text,
-    _unknown_key_message,
     _unpassable_argument_message,
     _unread_output_result,
-    _unseen_from,
     _UnsentStartInput,
     _update_result,
-    _wait_ended_notes,
-    _wait_pattern,
-    _wait_seconds,
     _with_notes,
 )
 from ._terminal_state import TerminalInputAttachmentChangedError
 from ._terminal_target import (
+    _owner,
     allowed_computers,
     check_terminal_target,
     optional_string_array,
@@ -524,25 +506,9 @@ async def _handle_start(
     scope = permission_scope(context.permissions)
     if scope is not None:
         confined = await terminal_manager.confined_environment(overlay)
-        if integrated_shell_kind(argv) is not None:
-            await authorize_paths(
-                context, [(workdir, "start_dir", {})], arguments=arguments, cwd=workdir
-            )
-        else:
-            refused = await check_start(
-                command_checker, context.permissions, argv, cwd=workdir, env=confined
-            )
-            if refused is not None and refused.reason != "not_permitted":
-                raise PermissionDenied(refused)
-            if command_checker is not None:
-                await authorize_command(
-                    context,
-                    command_checker,
-                    arguments=arguments,
-                    argv=argv,
-                    cwd=workdir,
-                    env=confined,
-                )
+        await authorize_start(
+            command_checker, context, argv, arguments=arguments, cwd=workdir, env=confined
+        )
     if workdir_value is not None and is_project_workdir(workdir_value):
         await _PREPARE_WORKER.run(validate_project_workdir, workdir_value, workdir)
     elif not await _PREPARE_WORKER.run(workdir.is_dir):
@@ -614,17 +580,6 @@ def _start_argv(
     )
 
 
-async def _new_output(
-    manager: TerminalManager, context: ToolContext, terminal_id: str, owner: TerminalOwner
-) -> JsonObject:
-    return await manager.snapshot(
-        terminal_id,
-        owner,
-        incremental=True,
-        update_limit=None if context.programmatic else _TERMINAL_PREVIEW_CHARS,
-    )
-
-
 async def _started_result(
     terminal_manager: TerminalManager,
     context: ToolContext,
@@ -671,83 +626,6 @@ async def _started_result(
     return tool_success(data)
 
 
-async def _handle_list(
-    terminal_manager: TerminalManager,
-    subagents: SubAgentTree | None,
-    context: ToolContext,
-    arguments: JsonObject,
-) -> JsonObject:
-    owner = _owner(context)
-    allowed = allowed_computers(context)
-    terminals = [info for info in terminal_manager.list_terminals() if info.computer_id in allowed]
-    holders = await _subagent_holders(subagents, owner, terminals)
-    rows: list[JsonObject] = []
-    for info in terminals:
-        row = _terminal_facts(
-            info, owner, full_program=context.programmatic and may_attach(context.permissions, info)
-        )
-        row.update(_attachment_fields(info, owner, holders))
-        rows.append(row)
-    data: JsonObject = {"terminals": rows}
-    if arguments.get("computer_id"):
-        data["note"] = (
-            "computer_id does not filter list. It shows terminals on all computers enabled "
-            "for this Session."
-        )
-    if context.ssh_directory is not None:
-        target = context.ssh_directory
-        data["computers"] = [
-            {
-                "computer_id": target.computer_id,
-                "name": target.host,
-                "platform": target.platform,
-                "terminal": True,
-            }
-        ]
-    elif terminal_manager.computers is not None:
-        data["computers"] = [
-            {
-                "computer_id": item.id,
-                "name": item.name,
-                "platform": item.platform,
-                "online": item.online,
-                "terminal": "terminal" in item.capabilities,
-            }
-            for item in terminal_manager.computers.list()
-            if item.id in allowed
-        ]
-    return tool_success(data)
-
-
-async def _subagent_holders(
-    subagents: SubAgentTree | None, owner: TerminalOwner, terminals: Sequence[TerminalInfo]
-) -> Mapping[SessionAddress, str]:
-    """The Sessions of this Session's Sub-Agents (any depth) by Sub-Agent id, when one of
-    *terminals* is attached to another Session.
-
-    A Session the user took over, and every Session below it, works for the user, so
-    its terminals count as another Session's.
-    """
-    if subagents is None or all(info.attachment in (None, owner) for info in terminals):
-        return {}
-    return {subagent.session: subagent.id for subagent in await subagents.subagents(owner.address)}
-
-
-def _attachment_fields(
-    info: TerminalInfo, owner: TerminalOwner, holders: Mapping[SessionAddress, str]
-) -> JsonObject:
-    """``attached``, and ``subagent`` for a terminal a Sub-Agent of this Session holds."""
-    attached = _attachment(info, owner)
-    subagent = (
-        holders.get(info.attachment.address)
-        if attached == "other" and info.attachment is not None
-        else None
-    )
-    if subagent is None:
-        return {"attached": attached}
-    return {"attached": "subagent", "subagent": subagent}
-
-
 def _handle_attach(
     terminal_manager: TerminalManager,
     context: ToolContext,
@@ -786,385 +664,6 @@ def _handle_detach(
             info, owner, full_program=context.programmatic and may_attach(context.permissions, info)
         )
     )
-
-
-async def _handle_status(
-    terminal_manager: TerminalManager,
-    subagents: SubAgentTree | None,
-    context: ToolContext,
-    arguments: JsonObject,
-) -> JsonObject:
-    terminal_id = required_string(arguments.get("terminal_id"), field_name="terminal_id")
-    start_line = optional_int(arguments.get("start_line"), field_name="start_line", minimum=0)
-    default_lines = TERMINAL_STATUS_DEFAULT_LINES if start_line is not None else 0
-    requested_lines = optional_int(
-        arguments.get("lines"), field_name="lines", default=default_lines, minimum=0
-    )
-    assert requested_lines is not None
-    lines = requested_lines or default_lines
-    if not context.programmatic:
-        lines = min(lines, TERMINAL_STATUS_MAX_LINES)
-    owner = _owner(context)
-    info = _terminal_info(terminal_manager, terminal_id)
-    holders = await _subagent_holders(subagents, owner, [info])
-
-    def hidden() -> JsonObject:
-        info = _terminal_info(terminal_manager, terminal_id)
-        facts = {**_terminal_facts(info, owner), **_attachment_fields(info, owner, holders)}
-        return tool_success({**facts, "note": screen_hidden_note()})
-
-    if not await _screen_allowed(terminal_manager, context, terminal_id):
-        return hidden()
-    snapshot = await terminal_manager.read(terminal_id, lines=lines, start_line=start_line)
-    if not await _screen_allowed(terminal_manager, context, terminal_id):
-        return hidden()
-    info = _terminal_info(terminal_manager, terminal_id)
-    attached_here = info.attachment == owner
-    if attached_here:
-        terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
-    data = _status_result(
-        snapshot,
-        page_lines=lines,
-        unseen_from=None if start_line is not None else _unseen_from(snapshot, attached_here),
-        unseen_by_you=attached_here,
-        requested_start=start_line,
-        programmatic=context.programmatic,
-    )
-    if requested_lines > lines:
-        _with_notes(
-            data,
-            [
-                f"lines was capped at {lines}; "
-                "use the scrollback paging requests to read more history."
-            ],
-        )
-    if not attached_here:
-        data.update(_attachment_fields(info, owner, holders))
-        if not info.finished and start_line is None:
-            data["next"] = _not_attached_text(info, terminal_id)
-    result = tool_success(data)
-    if context.programmatic and lines:
-        # A dense ANSI history can exceed the bridge limit. Never acknowledge
-        # output the program cannot receive.
-        _computer_result(result, allowed=allowed_computers(context))
-        fits = await run_tool_worker(fits_response, result)
-        if not await _screen_allowed(terminal_manager, context, terminal_id):
-            return hidden()
-        if not fits:
-            return result_too_large()
-    if attached_here and start_line is None:
-        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
-    return result
-
-
-async def _handle_wait(
-    terminal_manager: TerminalManager,
-    context: ToolContext,
-    arguments: JsonObject,
-) -> JsonObject:
-    terminal_id = required_string(arguments.get("terminal_id"), field_name="terminal_id")
-    owner = _owner(context)
-    seconds, notes, capped = _wait_seconds(
-        arguments, default=TERMINAL_WAIT_DEFAULT_SECONDS, zero=TERMINAL_WAIT_MAX_SECONDS
-    )
-    pattern, pattern_notes = await _wait_pattern(arguments)
-    notes.extend(pattern_notes)
-    after_revision = optional_int(
-        arguments.get("after_revision"),
-        field_name="after_revision",
-        default=None,
-        minimum=0,
-    )
-    matched: list[str] = []
-    terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
-    ended = await _wait_unless_released(
-        context,
-        terminal_manager.wait(
-            terminal_id,
-            owner,
-            seconds=seconds,
-            pattern=pattern,
-            after_revision=after_revision,
-            on_match=matched.append,
-        ),
-    )
-    notes.extend(_wait_ended_notes(ended, pattern=pattern is not None, seconds=seconds))
-    if capped and ended == "timeout":
-        notes.append(_capped_wait_note())
-    snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
-    await context.revalidate_permissions()
-    data = _update_result(snapshot)
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
-    data["wait_ended"] = _wait_end(ended, data)
-    if ended == "timeout" and pattern is None and data["state"] == "running":
-        data["next"] = "New output and exit arrive automatically."
-    if matched:
-        data["matched"] = _matched_line(matched[0], programmatic=context.programmatic)
-    return tool_success(_with_notes(data, notes))
-
-
-def _wait_end(ended: str, data: JsonObject) -> str:
-    """How a wait ended, as its result's state tells it.
-
-    A program that was stopped did not exit on its own: ``exited`` beside the
-    state ``stopped`` contradicted it.
-    """
-    return "stopped" if ended == "exited" and data.get("state") == "stopped" else ended
-
-
-async def _wait_unless_released(context: ToolContext, waiting: Awaitable[str]) -> str:
-    """How *waiting* ended, including a manual release or a pending Steer."""
-    released: asyncio.Future[ToolBackgroundReason] = asyncio.get_running_loop().create_future()
-
-    def release(reason: ToolBackgroundReason) -> bool:
-        if released.done() or (reason == "steering" and context.programmatic):
-            return False
-        released.set_result(reason)
-        return True
-
-    context.register_background_wait(release)
-    wait = asyncio.ensure_future(waiting)
-    try:
-        await asyncio.wait((wait, released), return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        wait.cancel()
-        released.cancel()
-        await asyncio.gather(wait, return_exceptions=True)
-    if not wait.cancelled():
-        return wait.result()
-    return released.result()
-
-
-def _matched_line(line: str, *, programmatic: bool) -> str:
-    """The line a pattern matched, as a result shows it."""
-    line = _layout_text(line)
-    if programmatic:
-        return line
-    line = line.strip()
-    if len(line) <= _MATCHED_LINE_CHARS:
-        return line
-    return _prefix(line, _MATCHED_LINE_CHARS - 3) + "..."
-
-
-async def _handle_input(
-    terminal_manager: TerminalManager,
-    context: ToolContext,
-    arguments: JsonObject,
-    command_checker: CommandChecker | None,
-) -> JsonObject:
-    terminal_id = required_string(arguments.get("terminal_id"), field_name="terminal_id")
-    raw_data = arguments.get("data")
-    if raw_data is not None and not isinstance(raw_data, str):
-        raise ToolContractError("terminal was not run: data must be text.")
-    if raw_data == "":
-        raw_data = None
-    text = arguments.get("text")
-    if text is not None and not isinstance(text, str):
-        raise ToolContractError("terminal was not run: text must be text.")
-    if text == "":
-        text = None
-    key = optional_string(arguments.get("key"), field_name="key")
-    if key == "":
-        key = None
-    if raw_data is not None and (text is not None or key is not None):
-        raise ToolContractError(
-            "terminal was not run: data is sent exactly as given, so it cannot be combined "
-            'with text or key; put the whole sequence in data (end it with "\\r" to press '
-            "Enter), or send text and key without data."
-        )
-    if key is not None and key not in TERMINAL_KEYS:
-        raise ToolContractError(_unknown_key_message(key))
-    # The schema checked references. The terminal receives their substituted values.
-    for field, value in (("text", text), ("data", raw_data)):
-        if isinstance(value, str) and len(value) > TERMINAL_INPUT_MAX_CHARS:
-            raise ToolContractError(
-                f"No input was sent. {field} exceeds {TERMINAL_INPUT_MAX_CHARS} characters "
-                "after expanding references. Use smaller inputs and send the final key only once."
-            )
-    # A pattern or a longer wait after input is accepted for other harnesses'
-    # habits, not advertised; a pattern makes input wait as wait does.
-    pattern, pattern_notes = await _wait_pattern(arguments)
-    seconds, notes, capped = _wait_seconds(
-        arguments,
-        default=TERMINAL_WAIT_DEFAULT_SECONDS if pattern is not None else TERMINAL_REPLY_SECONDS,
-    )
-    notes.extend(pattern_notes)
-    expected_revision = optional_int(
-        arguments.get("expected_screen_revision"),
-        field_name="expected_screen_revision",
-        default=None,
-        minimum=0,
-    )
-    owner = _owner(context)
-    info = terminal_manager.terminal(terminal_id, owner)
-    prior_attention_revision = info.attention_revision if info.attention is not None else None
-    revision_before_input = info.attention_revision
-    scope = permission_scope(context.permissions)
-
-    def prompt_identity() -> tuple[Any, ...]:
-        current = terminal_manager.shell_state(terminal_id, owner)
-        shell = terminal_manager.terminal(terminal_id, owner).shell
-        if current is None:
-            return (shell, None)
-        return (
-            shell,
-            current,
-            current.at_prompt,
-            current.prompt_count,
-            current.cwd,
-            current.line(),
-        )
-
-    prepared_prompt = prompt_identity()
-
-    async def check_input_state() -> None:
-        if permission_scope(context.permissions) != scope:
-            raise PreparationChangedError(
-                "No input was sent. Permission Rules changed while the terminal was "
-                "prepared. Call terminal again."
-            )
-        if prompt_identity() != prepared_prompt:
-            raise PreparationChangedError(
-                "No input was sent. The terminal prompt changed while the input was "
-                "prepared. Call terminal again."
-            )
-        current = terminal_manager.terminal(terminal_id, owner)
-        if current.finished or current.finished_at is not None:
-            raise TerminalClosedError("Terminal Session is no longer running")
-        if expected_revision is not None and expected_revision != current.screen_revision:
-            raise TerminalStaleScreenError("Terminal screen changed")
-
-    context.add_permission_recheck(check_input_state)
-    await check_input_state()
-    checked = await authorize_input(
-        command_checker,
-        context,
-        terminal_manager.shell_state(terminal_id, owner),
-        info.shell,
-        data=raw_data,
-        text=text,
-        key=key,
-        arguments=context.public_arguments or arguments,
-    )
-    if isinstance(checked, UnfollowableInput):
-        return tool_failure("permission_denied", checked.message(), retryable=False)
-    if scope is None and checked is None:
-        # An unrestricted unfollowable key intentionally forgets the tracked line.
-        prepared_prompt = prompt_identity()
-    if context.permissions.restricted and checked is not None and expected_revision is None:
-        expected_revision = info.screen_revision
-    await context.revalidate_permissions()
-    await context.commit_prepared_secrets()
-    await context.revalidate_permissions()
-    sent = await terminal_manager.send_input(
-        terminal_id,
-        owner,
-        data=raw_data if isinstance(raw_data, str) else None,
-        text=text if isinstance(text, str) else None,
-        key=key,
-        expected_screen_revision=expected_revision,
-        origin_run_id=context.run_id,
-        execution_owner=context.execution_owner,
-    )
-    if checked is not None:
-        checked.sent(pasted=bool(sent.get("pasted")))
-    if not sent["characters_sent"]:
-        return tool_success(
-            {
-                "terminal_id": terminal_id,
-                "note": "Nothing was typed, because text, key and data were empty. To see what "
-                f"the terminal shows, call terminal {_call('status', terminal_id)}.",
-            }
-        )
-    if prior_attention_revision is not None:
-        context.after_result_persisted(
-            lambda: terminal_manager.acknowledge_attention(
-                terminal_id, owner, prior_attention_revision
-            )
-        )
-    typed: JsonObject = {}
-    if isinstance(text, str) and ("\n" in text or "\r" in text):
-        # Whether the lines went as one pasted block, or each line break as Enter.
-        typed["pasted"] = bool(sent.get("pasted"))
-    if typed.get("pasted") and isinstance(text, str) and "\x1b[201~" in text:
-        notes.append("The embedded bracketed-paste end marker was removed from text.")
-    if isinstance(text, str) and key is None and raw_data is None:
-        notes.insert(
-            0,
-            "Line breaks pressed Enter; the last line was sent without Enter."
-            if typed.get("pasted") is False
-            else "Sent without Enter.",
-        )
-    key_unsent = sent.get("key_unsent")
-    if key_unsent == "ended":
-        # The program ended on the text, as on "q" for quit: typing it again
-        # would repeat what it did.
-        notes.insert(0, f'Text was typed, but key "{key}" was not sent: terminal input had closed.')
-    elif key_unsent == "refused":
-        press = json.dumps({"action": "input", "terminal_id": terminal_id, "key": key})
-        notes.insert(
-            0,
-            f'Text was typed, but the terminal refused key "{key}". To press it, call '
-            f"terminal {press}.",
-        )
-    matched: list[str] = []
-    try:
-        if pattern is not None:
-            # A long wait is no typing: the program works without the focus.
-            await terminal_manager.release_focus(terminal_id, owner)
-            ended = await _wait_unless_released(
-                context,
-                terminal_manager.wait(
-                    terminal_id,
-                    owner,
-                    seconds=seconds,
-                    pattern=pattern,
-                    after_revision=revision_before_input,
-                    on_match=matched.append,
-                ),
-            )
-        else:
-            # The reply: the output pauses after the input, as start's first screen does.
-            ended = await terminal_manager.wait_for_reply(
-                terminal_id,
-                owner,
-                seconds=seconds,
-                after_quiet=None if key_unsent == "ended" else int(sent["quiet_boundaries"]),
-            )
-        snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
-    except Exception as error:
-        # The input was sent: a screen that cannot be read must not hide that.
-        data = _unread_output_result(
-            terminal_manager, terminal_id, error, done="The input was sent"
-        )
-        return tool_success(_with_notes({**data, **typed}, notes))
-    finally:
-        with contextlib.suppress(Exception):
-            await terminal_manager.release_focus(terminal_id, owner)
-    if not await _screen_allowed(terminal_manager, context, terminal_id, owner):
-        current = _terminal_info(terminal_manager, terminal_id)
-        data = {**_terminal_facts(current, owner), "note": screen_hidden_note()}
-        return tool_success(_with_notes({**data, **typed}, notes))
-    notes.extend(_wait_ended_notes(ended, pattern=pattern is not None, seconds=seconds))
-    if capped and ended == "timeout":
-        notes.append(_capped_wait_note())
-    data = _update_result(snapshot)
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
-    if pattern is not None:
-        data["wait_ended"] = _wait_end(ended, data)
-    elif snapshot.get("state") == "working":
-        # The reply paused or ran out of time while the program still works.
-        data["next"] = _REPLY_PENDING_TEXT
-    elif data["state"] == "running" and snapshot.get("idle_reason") != "declared":
-        # Its work ended only by evidence: it can go on without declaring it.
-        data["next"] = _PAUSED_TEXT
-    if matched:
-        data["matched"] = _matched_line(matched[0], programmatic=context.programmatic)
-    result = _with_notes({**data, **typed}, notes)
-    if "next" in result:
-        # What to do next closes the result, after what was typed.
-        result["next"] = result.pop("next")
-    return tool_success(result)
 
 
 async def _handle_resize(
@@ -1232,53 +731,6 @@ async def _handle_kill(
     return tool_success(data)
 
 
-async def _screen_allowed(
-    manager: TerminalManager,
-    context: ToolContext,
-    terminal_id: str,
-    owner: TerminalOwner | None = None,
-) -> bool:
-    """Refresh permission to publish output after a launch, action, or screen read."""
-    boundary = context.permissions
-    allowed = allowed_computers(context)
-    if context.approval_refresh_hook is not None:
-        boundary, execution = await context.approval_refresh_hook(False)
-        allowed = set(normalize_execution(execution)["allowed_computer_ids"])
-    info = _find(manager, terminal_id)
-    return (
-        info is not None
-        and (owner is None or info.attachment == owner)
-        and info.computer_id in allowed
-        and (info.computer_id == "server" or not boundary.restricted)
-        and may_attach(boundary, info)
-    )
-
-
-def _acknowledge_after_persistence(
-    terminal_manager: TerminalManager,
-    context: ToolContext,
-    owner: TerminalOwner,
-    snapshot: dict[str, Any],
-) -> None:
-    """Once the result is durable, advance the attachment's output position."""
-    observation = snapshot["observation"]
-    if observation is None:
-        return
-    attention = snapshot.get("attention")
-    terminal_id = str(snapshot["terminal_id"])
-    ended = snapshot.get("state") in {"exited", "error"}
-
-    def acknowledge() -> None:
-        if not terminal_manager.acknowledge_screen(terminal_id, owner, observation):
-            return
-        if isinstance(attention, dict) and isinstance(attention.get("revision"), int):
-            terminal_manager.acknowledge_attention(terminal_id, owner, attention["revision"])
-        if ended:
-            terminal_manager.acknowledge_exit(terminal_id, owner)
-
-    context.after_result_persisted(acknowledge, requires_output=True)
-
-
 def _resolve_workdir(
     projects: ProjectStore,
     context: ToolContext,
@@ -1291,10 +743,6 @@ def _resolve_workdir(
             projects, workdir_value, permissions=context.permissions, prepare_only=True
         )
     return context.path_target(workdir_value, access="start_dir")
-
-
-def _owner(context: ToolContext) -> TerminalOwner:
-    return TerminalOwner(context.project_id, context.agent_id, context.session_id)
 
 
 def register_terminal_tool(
