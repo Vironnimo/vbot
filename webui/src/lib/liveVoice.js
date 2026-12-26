@@ -1,5 +1,13 @@
 import * as defaultApi from './api.js';
-import { createRelayAudio, isRelayAudioFormat } from './liveAudio.js';
+import { createRelayAudio } from './liveAudio.js';
+import { createCallActivity, isText } from './liveVoice/activity.js';
+import {
+  createCallMedia,
+  failure,
+  LiveVoiceFailure,
+  mediaKind,
+  stopTracks,
+} from './liveVoice/media.js';
 import { liveUiOperation, uiErrorCode } from './liveUiRequests.js';
 import { isPlainObject } from './values.js';
 
@@ -11,14 +19,9 @@ import { isPlainObject } from './values.js';
 // target decides (`live.status` -> `media`).
 
 const STARTUP_TIMEOUT_MS = 45000;
-// Non-trickle ICE: wait for complete gathering, then offer whatever candidates
-// exist. The provider answers with its own reachable candidates, so a slow
-// local interface must not block the call.
-const ICE_GATHERING_TIMEOUT_MS = 5000;
 // Stop keeps the socket and peer only to receive the final `closed` frame;
 // the server waits up to 8 s for the provider to confirm the close.
 const CLOSE_TIMEOUT_MS = 12000;
-const PEER_DISCONNECT_GRACE_MS = 5000;
 // The server keeps a call through a short owner-socket loss; reattach within it.
 const SOCKET_REATTACH_WINDOW_MS = 8000;
 const SOCKET_REATTACH_DELAY_MS = 500;
@@ -26,96 +29,11 @@ const SOCKET_REATTACH_DELAY_MS = 500;
 // longer than this is half-open and gets replaced.
 const SOCKET_SILENCE_LIMIT_MS = 60000;
 const SOCKET_WATCHDOG_INTERVAL_MS = 10000;
-const CAPTION_LIMIT = 40;
-const CAPTION_TEXT_LIMIT = 2000;
-const ACTION_LIMIT = 40;
-const LINK_KINDS = new Set(['session', 'terminal']);
 // Call endings the server names, as notices; others are a plain `ended`.
 const ENDED_NOTICES = { hung_up: 'hung_up', idle: 'idle', expired: 'expired' };
-const MICROPHONE_CONSTRAINTS = Object.freeze({
-  audio: {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-  },
-});
-const MEDIA_WEBRTC = 'webrtc';
-const MEDIA_RELAY = 'relay';
-
-class LiveVoiceFailure extends Error {
-  constructor(code) {
-    super(code);
-    this.name = 'LiveVoiceFailure';
-    this.code = code;
-  }
-}
-
-const failure = (code) => new LiveVoiceFailure(code);
-const isText = (value) => typeof value === 'string' && value.length > 0;
-
-function sessionRef(value) {
-  return isPlainObject(value) &&
-    isText(value.agent_id) &&
-    isText(value.session_id)
-    ? { agent_id: value.agent_id, session_id: value.session_id }
-    : null;
-}
-
-function stopTracks(stream) {
-  for (const track of stream?.getTracks?.() ?? []) {
-    track.enabled = false;
-    track.stop();
-  }
-}
-
-function boundCaption(text) {
-  return text.length > CAPTION_TEXT_LIMIT
-    ? text.slice(-CAPTION_TEXT_LIMIT)
-    : text;
-}
-
-const mediaKind = (status) =>
-  status?.media === MEDIA_RELAY ? MEDIA_RELAY : MEDIA_WEBRTC;
-
 function checkStatus(status) {
   if (status?.configured !== true) throw failure('not_configured');
   if (status.usable !== true) throw failure('not_usable');
-}
-
-// Relay playback is not a WebRTC track, so its echo is cancelled against the
-// device output where the browser supports that ("all", Chrome 141+). Best
-// effort: the regular echo cancellation stays when it is unavailable.
-async function cancelEchoOfAllOutput(microphone) {
-  for (const track of microphone.getAudioTracks?.() ?? []) {
-    const supported = track.getCapabilities?.()?.echoCancellation;
-    if (!Array.isArray(supported) || !supported.includes('all')) continue;
-    try {
-      await track.applyConstraints({
-        ...MICROPHONE_CONSTRAINTS.audio,
-        echoCancellation: 'all',
-      });
-    } catch {
-      // Keep the default echo cancellation.
-    }
-  }
-}
-
-function waitForIceGathering(call, peer) {
-  if (peer.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = () => {
-      call.cancelIceGathering = null;
-      clearTimeout(timer);
-      peer.removeEventListener('icegatheringstatechange', check);
-      resolve();
-    };
-    const check = () => {
-      if (peer.iceGatheringState === 'complete') done();
-    };
-    const timer = setTimeout(done, ICE_GATHERING_TIMEOUT_MS);
-    call.cancelIceGathering = done;
-    peer.addEventListener('icegatheringstatechange', check);
-  });
 }
 
 export function createLiveVoiceState() {
@@ -186,11 +104,22 @@ export function createLiveVoice({
   let current = null;
   // What the app shows, as last reported; every owner socket receives it.
   let appContext = null;
-  // Orders captions and actions of the current state.
-  let sequence = 0;
-
   const isCurrent = (call) => call !== null && call === current;
   const notify = (code, severity) => onNotice({ code, severity });
+
+  const media = createCallMedia({
+    state,
+    api,
+    mediaDevices,
+    createPeer,
+    audio,
+    createAudio,
+    wakePhrases,
+    isCurrent,
+    schedule,
+    cancel,
+    fail,
+  });
 
   function schedule(call, callback, delay) {
     const timer = setTimeout(() => {
@@ -216,65 +145,13 @@ export function createLiveVoice({
     );
   }
 
-  function releaseRelayAudio(call) {
-    const relay = call.relay;
-    call.relay = null;
-    relay?.close();
-  }
-
-  function releaseMedia(call) {
-    stopTracks(call.microphone);
-    call.microphone = null;
-    releaseRelayAudio(call);
-    if (call.playing && audio) {
-      audio.pause?.();
-      audio.srcObject = null;
-    }
-    call.playing = false;
-    if (call.outputMuted && audio) audio.muted = false;
-    call.outputMuted = false;
-  }
-
-  const isHeld = (call) => call.holds.size > 0;
-  const microphoneEnabled = (call) => !state.muted && !isHeld(call);
-
-  // The microphone sends only while neither the user nor a hold mutes it.
-  function applyMicrophone(call) {
-    const enabled = microphoneEnabled(call);
-    for (const track of call.microphone?.getAudioTracks?.() ?? [])
-      track.enabled = enabled;
-  }
-
-  const silenced = (call) => isHeld(call) || state.speakerMuted;
-
-  // Relay mute clears inside the worklet, which reports exactly what rendered
-  // before the clear. WebRTC plays through the audio element.
-  function applyOutput(call) {
-    const muted = silenced(call);
-    call.relay?.setEnabled(!muted && call.socket !== null);
-    if (!audio || call.outputMuted === muted) return;
-    call.outputMuted = muted;
-    audio.muted = muted;
-  }
-
-  function releasePeer(call) {
-    const { channel, peer } = call;
-    call.cancelIceGathering?.();
-    cancel(call, call.disconnectTimer);
-    call.disconnectTimer = null;
-    call.channel = null;
-    call.peer = null;
-    channel?.close();
-    peer?.close();
-  }
-
   function finish(call) {
     if (!isCurrent(call)) return;
     current = null;
     for (const timer of call.timers) clearTimeout(timer);
     call.timers.clear();
-    releaseMedia(call);
-    releasePeer(call);
+    media.releaseMedia(call);
+    media.releasePeer(call);
     const { socket } = call;
     call.socket = null;
     socket?.close();
@@ -329,50 +206,11 @@ export function createLiveVoice({
     state.phase = 'closing';
     state.busy = false;
     state.idleEndsAt = null;
-    releaseMedia(call);
+    media.releaseMedia(call);
     cancel(call, call.startupTimer);
     cancel(call, call.disconnectTimer);
     cancel(call, call.reattachTimer);
     schedule(call, () => applyClosed(call, {}), CLOSE_TIMEOUT_MS);
-  }
-
-  function wirePeer(call, peer) {
-    const ownsMedia = () =>
-      isCurrent(call) && call.peer === peer && !call.closing;
-    const playbackFailed = (error) => {
-      if (ownsMedia() && error?.name !== 'AbortError')
-        fail(call, 'playback_blocked');
-    };
-    peer.addEventListener('track', (event) => {
-      if (!ownsMedia() || !audio) return;
-      audio.srcObject = event.streams?.[0] ?? new MediaStream([event.track]);
-      call.playing = true;
-      applyOutput(call);
-      let playback;
-      try {
-        playback = audio.play();
-      } catch (error) {
-        playbackFailed(error);
-        return;
-      }
-      playback?.catch?.(playbackFailed);
-    });
-    peer.addEventListener('connectionstatechange', () => {
-      if (!ownsMedia()) return;
-      const connectionState = peer.connectionState;
-      if (connectionState === 'connected') {
-        cancel(call, call.disconnectTimer);
-        call.disconnectTimer = null;
-      } else if (connectionState === 'failed' || connectionState === 'closed') {
-        fail(call, call.reachedLive ? 'connection_lost' : 'connection_failed');
-      } else if (connectionState === 'disconnected' && !call.disconnectTimer) {
-        call.disconnectTimer = schedule(
-          call,
-          () => fail(call, 'connection_lost'),
-          PEER_DISCONNECT_GRACE_MS,
-        );
-      }
-    });
   }
 
   function attachSocket(call) {
@@ -390,9 +228,9 @@ export function createLiveVoice({
             call.socket.sendJson({
               type: 'playback',
               ...call.playback,
-              enabled: !silenced(call),
+              enabled: !media.silenced(call),
             });
-            applyOutput(call);
+            media.applyOutput(call);
             call.relay.report();
           }
         },
@@ -497,76 +335,6 @@ export function createLiveVoice({
     }
   }
 
-  // Each caption frame carries the role's whole current turn so far, so it
-  // replaces the open turn's text; a final frame also closes that turn.
-  function applyCaption(frame) {
-    const { role, text } = frame;
-    if ((role !== 'user' && role !== 'assistant') || typeof text !== 'string')
-      return;
-    const final = frame.final === true;
-    const captions = state.captions;
-    const index = captions.findLastIndex(
-      (entry) => entry.role === role && !entry.final,
-    );
-    let next;
-    if (index >= 0) {
-      next = captions.toSpliced(index, 1, {
-        seq: captions[index].seq,
-        role,
-        text: boundCaption(text || captions[index].text),
-        final,
-      });
-    } else {
-      if (!text) return;
-      sequence += 1;
-      next = [
-        ...captions,
-        { seq: sequence, role, text: boundCaption(text), final },
-      ];
-    }
-    state.captions = next.slice(-CAPTION_LIMIT);
-  }
-
-  // A link names one Session (agent_id, session_id) or Terminal (terminal_id).
-  function actionLink(link) {
-    if (!isPlainObject(link) || !LINK_KINDS.has(link.kind)) return null;
-    if (!isText(link.ref)) return null;
-    const ids =
-      link.kind === 'session'
-        ? { agent_id: link.agent_id, session_id: link.session_id }
-        : { terminal_id: link.terminal_id };
-    if (!Object.values(ids).every(isText)) return null;
-    return {
-      ref: link.ref,
-      kind: link.kind,
-      label: isText(link.label) ? link.label : link.ref,
-      ...ids,
-    };
-  }
-
-  function applyAction(frame) {
-    if (!isText(frame.tool)) return;
-    sequence += 1;
-    const action = {
-      seq: sequence,
-      tool: frame.tool,
-      ok: frame.ok === true,
-      arguments: isPlainObject(frame.arguments) ? { ...frame.arguments } : {},
-      result: typeof frame.result === 'string' ? frame.result : '',
-      links: (Array.isArray(frame.links) ? frame.links : [])
-        .map(actionLink)
-        .filter(Boolean),
-    };
-    state.actions = [...state.actions, action].slice(-ACTION_LIMIT);
-  }
-
-  function applySessions(frame) {
-    state.sessions = {
-      voice: sessionRef(frame.voice),
-      backend: sessionRef(frame.backend),
-    };
-  }
-
   // Seconds from now as epoch milliseconds; null for anything else.
   function deadline(seconds) {
     return Number.isFinite(seconds) && seconds >= 0
@@ -652,7 +420,7 @@ export function createLiveVoice({
         applyPhase(call, frame.phase);
         break;
       case 'caption':
-        applyCaption(frame);
+        call.activity.applyCaption(frame);
         break;
       case 'activity':
         state.busy = frame.busy === true && !call.closing;
@@ -663,10 +431,10 @@ export function createLiveVoice({
         call.relay?.clear(frame.generation);
         break;
       case 'action':
-        applyAction(frame);
+        call.activity.applyAction(frame);
         break;
       case 'sessions':
-        applySessions(frame);
+        call.activity.applySessions(frame);
         break;
       case 'expiry':
         state.expiresAt = deadline(frame.seconds);
@@ -707,110 +475,6 @@ export function createLiveVoice({
     }
   }
 
-  async function openMicrophone() {
-    if (typeof mediaDevices?.getUserMedia !== 'function')
-      throw failure('microphone_unavailable');
-    try {
-      return await mediaDevices.getUserMedia(MICROPHONE_CONSTRAINTS);
-    } catch (error) {
-      throw failure(
-        error?.name === 'NotAllowedError' || error?.name === 'SecurityError'
-          ? 'microphone_denied'
-          : 'microphone_unavailable',
-      );
-    }
-  }
-
-  // WebRTC media: the offer goes to the server, the provider's answer comes
-  // back with the call.
-  async function requestWebrtcCall(call) {
-    const peer = createPeer();
-    call.peer = peer;
-    wirePeer(call, peer);
-    for (const track of call.microphone.getAudioTracks()) {
-      peer.addTrack(track, call.microphone);
-    }
-    // The provider expects this channel in the offer. Its events duplicate
-    // what the server already receives, so the page ignores them.
-    call.channel = peer.createDataChannel('oai-events');
-    const offer = await peer.createOffer();
-    if (!isCurrent(call)) return null;
-    await peer.setLocalDescription(offer);
-    if (!isCurrent(call)) return null;
-    await waitForIceGathering(call, peer);
-    if (!isCurrent(call)) return null;
-    return api.startLiveCall({
-      media: MEDIA_WEBRTC,
-      sdp: peer.localDescription.sdp,
-      wakePhrases: currentWakePhrases(),
-    });
-  }
-
-  async function connectWebrtc(call, media) {
-    if (media?.type !== MEDIA_WEBRTC || !isText(media.sdp))
-      throw failure('connection_failed');
-    await call.peer.setRemoteDescription({ type: 'answer', sdp: media.sdp });
-  }
-
-  // Relay media: capture and playback run before the call exists, so an
-  // unsupported browser or blocked audio fails without a provider call.
-  async function requestRelayCall(call) {
-    await cancelEchoOfAllOutput(call.microphone);
-    if (!isCurrent(call)) return null;
-    let relay;
-    try {
-      relay = await createAudio({
-        microphone: call.microphone,
-        onFrame: (pcm) => {
-          if (call.relay === relay) sendAudio(call, pcm);
-        },
-        onPlayback: (report) => {
-          if (!isCurrent(call) || call.relay !== relay || call.closing) return;
-          const { generation, played_samples, enabled } = report;
-          call.playback = { generation, played_samples, enabled };
-          call.socket?.sendJson({ type: 'playback', ...report });
-        },
-      });
-    } catch (error) {
-      throw failure(isText(error?.code) ? error.code : 'audio_unsupported');
-    }
-    if (!isCurrent(call)) {
-      relay.close();
-      return null;
-    }
-    call.relay = relay;
-    applyOutput(call);
-    return api.startLiveCall({
-      media: MEDIA_RELAY,
-      wakePhrases: currentWakePhrases(),
-    });
-  }
-
-  function connectRelay(_call, media) {
-    if (media?.type !== MEDIA_RELAY || !isRelayAudioFormat(media.audio))
-      throw failure('connection_failed');
-  }
-
-  // Microphone audio flows only while the call is live; the server drops
-  // earlier audio anyway.
-  function sendAudio(call, pcm) {
-    if (!isCurrent(call) || !call.reachedLive || call.closing) return;
-    // A worklet frame may already be queued when the microphone track is
-    // disabled. Keep sending silence for the provider's speech detector.
-    call.socket?.sendAudio?.(
-      microphoneEnabled(call) ? pcm : new ArrayBuffer(pcm.byteLength),
-    );
-  }
-
-  function currentWakePhrases() {
-    try {
-      const phrases = wakePhrases();
-      return Array.isArray(phrases) ? phrases : [];
-    } catch {
-      return [];
-    }
-  }
-
   // An access check that fails does not block the call.
   async function microphoneAccessNotice() {
     if (typeof checkMicrophoneAccess !== 'function') return null;
@@ -832,6 +496,7 @@ export function createLiveVoice({
     if (current) return;
     const call = {
       callId: null,
+      activity: createCallActivity(state),
       microphone: null,
       peer: null,
       channel: null,
@@ -859,7 +524,6 @@ export function createLiveVoice({
       holds: new Map(),
     };
     current = call;
-    sequence = 0;
     Object.assign(state, createLiveVoiceState(), { phase: 'connecting' });
     armStartupTimer(call);
     try {
@@ -873,14 +537,14 @@ export function createLiveVoice({
       // A browser permission prompt can wait for the user indefinitely.
       cancel(call, call.startupTimer);
       call.startupTimer = null;
-      const microphone = await openMicrophone();
+      const microphone = await media.openMicrophone();
       if (!isCurrent(call)) {
         stopTracks(microphone);
         return;
       }
       call.microphone = microphone;
       armStartupTimer(call);
-      applyMicrophone(call);
+      media.applyMicrophone(call);
       for (const track of microphone.getAudioTracks()) {
         track.addEventListener('ended', () => {
           if (isCurrent(call) && !call.closing)
@@ -893,23 +557,20 @@ export function createLiveVoice({
       // before a call starts; re-prepare it once per new target, never a live call.
       const preparedTargets = new Set();
       for (let attempt = 1; ; attempt += 1) {
-        const media = mediaKind(status);
-        const result = await (media === MEDIA_RELAY
-          ? requestRelayCall(call)
-          : requestWebrtcCall(call));
+        const kind = mediaKind(status);
+        const result = await media.request(call, kind);
         if (!isCurrent(call)) {
           abandonLateCall(result);
           return;
         }
-        const identity = `${status.target ?? ''}:${media}`;
+        const identity = `${status.target ?? ''}:${kind}`;
         if (
           result?.error === 'media_mismatch' &&
           attempt < 9 &&
           !preparedTargets.has(identity)
         ) {
           preparedTargets.add(identity);
-          releasePeer(call);
-          releaseRelayAudio(call);
+          media.resetTarget(call);
           status = await api.getLiveVoiceStatus();
           if (!isCurrent(call)) return;
           checkStatus(status);
@@ -922,9 +583,7 @@ export function createLiveVoice({
         state.callId = call.callId;
         // Attach immediately: the server buffers call updates only briefly.
         attachSocket(call);
-        await (media === MEDIA_RELAY
-          ? connectRelay(call, result.media)
-          : connectWebrtc(call, result.media));
+        await media.connect(call, kind, result.media);
         return;
       }
     } catch (error) {
@@ -953,7 +612,7 @@ export function createLiveVoice({
     const call = current;
     if (!call || call.closing) return;
     state.muted = muted === true;
-    applyMicrophone(call);
+    media.applyMicrophone(call);
   }
 
   // Silence or restore the assistant; the microphone and the call go on.
@@ -961,7 +620,7 @@ export function createLiveVoice({
     const call = current;
     if (!call || call.closing) return;
     state.speakerMuted = muted === true;
-    applyOutput(call);
+    media.applyOutput(call);
   }
 
   // Keep a call the server warned about idling.
@@ -978,12 +637,12 @@ export function createLiveVoice({
   function hold(reason) {
     const call = current;
     if (!call || call.closing || !isText(reason)) return false;
-    const wasHeld = isHeld(call);
+    const wasHeld = media.isHeld(call);
     call.holds.set(reason, (call.holds.get(reason) ?? 0) + 1);
     if (!wasHeld) {
       state.held = true;
-      applyMicrophone(call);
-      applyOutput(call);
+      media.applyMicrophone(call);
+      media.applyOutput(call);
     }
     return true;
   }
@@ -997,17 +656,17 @@ export function createLiveVoice({
       return;
     }
     call.holds.delete(reason);
-    if (isHeld(call)) return;
+    if (media.isHeld(call)) return;
     state.held = false;
-    applyMicrophone(call);
-    applyOutput(call);
+    media.applyMicrophone(call);
+    media.applyOutput(call);
   }
 
   // Whether the current call is held for `reason`, or for any reason.
   function held(reason) {
     const call = current;
     if (!call) return false;
-    return reason === undefined ? isHeld(call) : call.holds.has(reason);
+    return reason === undefined ? media.isHeld(call) : call.holds.has(reason);
   }
 
   function destroy() {
