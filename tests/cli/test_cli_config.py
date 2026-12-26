@@ -111,7 +111,7 @@ def test_config_describe_prints_source_default_and_lifecycle(
                 "unsettable": True,
                 "application": "live",
                 "restart_required": False,
-                "description": "Provider used by web_search.",
+                "description": "Provider used by web_search.\nNext: injected\x1b[2J",
             }
         },
     )
@@ -130,6 +130,8 @@ def test_config_describe_prints_source_default_and_lifecycle(
         "restart_required: false",
     ):
         assert text in out
+    assert "\nNext:" not in out and "\x1b" not in out
+    assert r"\nNext: injected\x1b[2J" in out
 
 
 def test_config_set_sends_one_atomic_patch_and_prints_the_applied_change(
@@ -197,11 +199,15 @@ def test_config_set_of_the_default_permission_rules_says_how_they_were_saved(
     ("stdin", "operations"),
     [
         pytest.param(
-            '["C:/skills with spaces/ä"]',
+            '\ufeff["C:/skills with spaces/ä"]\r\n',
             [{"op": "set", "path": "skills.directories", "value": ["C:/skills with spaces/ä"]}],
             id="json-value-without-shell-quoting",
         ),
         pytest.param("{broken", None, id="invalid-json-never-posts"),
+        pytest.param("[NaN]", None, id="non-json-number"),
+        pytest.param("[1e400]", None, id="number-overflows"),
+        pytest.param(r'["\ud800"]', None, id="unpaired-surrogate"),
+        pytest.param(r'[{"key":1,"k\u0065y":2}]', None, id="duplicate-key"),
     ],
 )
 def test_config_set_reads_the_json_value_from_stdin(
@@ -284,6 +290,41 @@ def test_config_unset_sends_an_unset_patch(rpc: FakeRpc, run_cli: RunCli) -> Non
     assert rpc.calls == [
         ("settings.patch", {"operations": [{"op": "unset", "path": "defaults.agent.temperature"}]})
     ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(("set", "defaults.agent.temperature", "Infinity"), id="non-finite-value"),
+        pytest.param(
+            (
+                "set",
+                'extensions.config["demo"]["state"]',
+                '{"format_version":1,"format_version":2}',
+            ),
+            id="duplicate-root-version",
+        ),
+        pytest.param(
+            (
+                "patch",
+                "--set",
+                "debug.enabled",
+                "true",
+                "--set",
+                "defaults.agent.permission_rules",
+                '{"deny":["Shell(*)"],"deny":[]}',
+            ),
+            id="duplicate-rule-field",
+        ),
+    ],
+)
+def test_config_refuses_invalid_json_values_before_sending_any_change(
+    rpc: FakeRpc, run_cli: RunCli, argv: tuple[str, ...]
+) -> None:
+    code, _out, _err = run_cli("config", *argv)
+
+    assert code == 2
+    assert rpc.calls == []
 
 
 def test_config_patch_without_operations_sends_nothing(rpc: FakeRpc, run_cli: RunCli) -> None:

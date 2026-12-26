@@ -13,7 +13,7 @@ from cli._input import (
     _read_stdin_utf8,
     _read_text_file,
 )
-from cli.config_management import coerce_config_value
+from cli.config_management import parse_setting_value
 from cli.cron_management import (
     cron_convert_to_reminder,
     cron_create,
@@ -800,27 +800,36 @@ def dispatch_config_command(
             return describe_config_fn(instance, args.path)
         return get_config_fn(instance, args.path)
     if args.command == "set":
-        if args.stdin:
-            try:
+        try:
+            if args.stdin:
                 stdin = getattr(args, "_reviewed_stdin", None)
-                coerced = json.loads(_read_stdin_utf8() if stdin is None else stdin)
-            except OSError, ValueError:
-                return CommandResult(
-                    ok=False,
-                    message="--stdin requires one valid UTF-8 JSON value; no setting was changed",
-                    instance=instance,
-                    refused=True,
+                coerced = parse_setting_value(
+                    _read_stdin_utf8() if stdin is None else stdin, allow_text=False
                 )
-        else:
-            coerced = coerce_config_value(args.value)
+            else:
+                coerced = parse_setting_value(args.value)
+        except (OSError, ValueError, RecursionError) as error:
+            return CommandResult(
+                ok=False,
+                message="--stdin requires one valid UTF-8 JSON value; no setting was changed"
+                if args.stdin
+                else inline_text(error),
+                instance=instance,
+                refused=True,
+            )
         return set_config_fn(instance, args.path, coerced)
     if args.command == "unset":
         return unset_config_fn(instance, args.path)
     if args.command == "patch":
-        operations = [
-            {"op": "set", "path": path, "value": coerce_config_value(value)}
-            for path, value in args.set_values
-        ]
+        try:
+            operations = [
+                {"op": "set", "path": path, "value": parse_setting_value(value)}
+                for path, value in args.set_values
+            ]
+        except (ValueError, RecursionError) as error:
+            return CommandResult(
+                ok=False, message=inline_text(error), instance=instance, refused=True
+            )
         operations.extend({"op": "unset", "path": path} for path in args.unset_paths)
         if not operations:
             return CommandResult(
