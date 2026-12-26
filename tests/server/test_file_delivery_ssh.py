@@ -212,13 +212,18 @@ def test_live_ssh_url_serves_current_bytes_on_one_host_and_refuses_retargeting(
         policy = document.headers["content-security-policy"]
         assert "sandbox" in policy and "allow-same-origin" not in policy and "https:" not in policy
         remote.files["report.html"] = b"<h1>Two</h1>"
+        assert document.headers["etag"].startswith("W/")
+        resumed = client.get(
+            bound, headers={"Range": "bytes=4-", "If-Range": document.headers["etag"]}
+        )
+        assert resumed.status_code == 200 and resumed.content == b"<h1>Two</h1>"
         part = client.get(bound + "?download=true", headers={"Range": "bytes=4-6"})
         assert part.status_code == 206 and part.content == b"Two"
         assert part.headers["content-disposition"] == 'attachment; filename="report.html"'
         remote.links["report.html"] = "secret"
         assert client.get(bound).status_code == 404
-    assert remote.reads == ["/repo/report.html"] * 2
-    assert remote.connections == [_DIRECTORY] * 3 and remote.closed == 3
+    assert remote.reads == ["/repo/report.html"] * 3
+    assert remote.connections == [_DIRECTORY] * 4 and remote.closed == 4
 
 
 def test_remote_image_preview_uses_the_open_ssh_handle(monkeypatch: pytest.MonkeyPatch) -> None:
