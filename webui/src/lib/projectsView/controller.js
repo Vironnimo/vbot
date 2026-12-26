@@ -14,20 +14,10 @@ import {
   showProject,
 } from '../api.js';
 import { createAutosaveParticipant, scheduleAutosave } from '../autosave.js';
-import { parseSamplingValue } from '../agentForm.js';
-import {
-  compactionPolicyErrors,
-  normalizeCompactionPolicy,
-} from '../compactionPolicy.js';
 import { t } from '../i18n.js';
 import { createModelCatalogLoader } from '../modelSelection.js';
 import { shouldApplyReloadNow } from '../resourceInvalidation.js';
 import { rebaseDraft } from '../settingsSave.js';
-import {
-  normalizePermissionRules,
-  permissionRulesComplete,
-} from '../permissionRules.js';
-import { normalizeToolAccess, normalizeToolLoading } from '../toolAccess.js';
 import {
   emptyScanSkills,
   createProjectEditForm,
@@ -36,14 +26,14 @@ import {
   normalizeScanSkills,
   hasManageChanges,
   normalizeProject,
-  normalizeProjects,
   projectTeam,
-  seedTeamOverrideDraft,
   normalizeScanReport,
   addSkillFolderSource,
   sourceKind,
 } from './presentation.js';
 import { createProjectDialogs } from './dialogs.js';
+import { createProjectList } from './projectList.js';
+import { createTeamOverrides } from './teamOverrides.js';
 
 const PROJECT_AUTO_SAVE_DEBOUNCE_MS = 800;
 
@@ -87,7 +77,6 @@ export function createProjectsController({
   onToast = () => {},
 } = {}) {
   let active = true;
-  let listRequestId = 0;
   let scanRequestId = 0;
   let toolRequestId = 0;
   const modelCatalogLoader = createModelCatalogLoader({
@@ -99,15 +88,34 @@ export function createProjectsController({
     },
   });
   let selectionVersion = 0;
-  const overrideEditVersions = new Map();
-  // Keep the baseline as long as its draft, including across scans that
-  // temporarily omit the member (for example while a Source is disabled).
-  const overrideSeeds = new Map();
   let autoSaveTimer = null;
   let toolAccessOverrideAutoSaveTimer = null;
   // A folder picker needs the Project result alone, even if saving the
   // Team afterwards fails. Only the write that saw the addition can settle it.
   let rejectPendingFolder = null;
+  const projects = createProjectList({
+    state,
+    operations,
+    targetProjectId,
+    onToast,
+    errorText,
+    projectReloadCanApply,
+    clearSelectedProject,
+    selectProject,
+  });
+  const { selectedProject, loadProjects, flushPendingProjects } = projects;
+  const team = createTeamOverrides({
+    state,
+    operations,
+    selectedProject,
+    captureSelection,
+    applyScan,
+    invalidateScan,
+    clearToolAccessOverrideAutoSave,
+    flushPendingProjects,
+    onToast,
+    errorText,
+  });
   const autosave = createAutosaveParticipant({
     cancelPending() {
       clearAutoSave({ flushPending: false });
@@ -116,11 +124,11 @@ export function createProjectsController({
     getSnapshot: () => ({
       projectId: state.selectedProjectId,
       project: pendingChanges(),
-      toolAccessOverrides: pendingOverrideChanges(),
+      toolAccessOverrides: team.pendingOverrideChanges(),
       overrideReset: state.pendingOverrideReset,
     }),
     hasChanges: () =>
-      hasManageChanges(pendingChanges()) || overrideDraftsHaveChanges(),
+      hasManageChanges(pendingChanges()) || team.overrideDraftsHaveChanges(),
     async save(reason) {
       const rejectFolder = rejectPendingFolder;
       if (!active || (reason === 'folder' && !rejectFolder)) return true;
@@ -132,13 +140,10 @@ export function createProjectsController({
         rejectFolder?.();
         return false;
       }
-      return savePendingOverrides({ completeOnly: reason === 'auto' });
+      return team.savePendingOverrides({ completeOnly: reason === 'auto' });
     },
   });
 
-  let pendingProjectList = null;
-  // The order revision of the latest loaded list, applied with that list.
-  let latestOrderRevision = 0;
   // A drag of the Project list is under way; list reloads wait for its end.
   let reorderDragActive = false;
   const {
@@ -178,14 +183,6 @@ export function createProjectsController({
     return t('common.unknown');
   }
 
-  function selectedProject() {
-    return (
-      state.projects.find(
-        (project) => project.project_id === state.selectedProjectId,
-      ) ?? null
-    );
-  }
-
   function pendingChanges() {
     const project = selectedProject();
     if (!project) {
@@ -212,11 +209,15 @@ export function createProjectsController({
     );
   }
 
+  // Saves belong to the opening visit, even after selecting the same id again.
+  function captureSelection() {
+    const version = selectionVersion;
+    return () => active && version === selectionVersion;
+  }
+
   function resetSelectionState(project = null) {
     selectionVersion += 1;
     rejectPendingFolder = null;
-    overrideEditVersions.clear();
-    overrideSeeds.clear();
     clearToolAccessOverrideAutoSave({ flushPending: false });
     state.editForm = createProjectEditForm(project);
     state.autoLoadDraft = '';
@@ -228,9 +229,7 @@ export function createProjectsController({
     state.shadowedTeam = [];
     state.activeScanSkills = emptyScanSkills();
     state.expandedMembers = {};
-    state.overrideDrafts = {};
-    state.pendingOverrideReset = null;
-    state.overrideBusyKey = '';
+    team.resetDrafts();
   }
 
   // Untouched fields follow the scan; edited ones keep their draft.
@@ -240,27 +239,7 @@ export function createProjectsController({
     state.shadowedTeam = projectTeam({ team: scan?.shadowed ?? [] });
     state.activeReport = normalizeScanReport(scan?.report);
     state.activeScanSkills = normalizeScanSkills(scan);
-    const drafts = { ...state.overrideDrafts };
-    for (const member of state.activeTeam) {
-      const previous = overrideSeeds.get(member.agent_id);
-      const draft = drafts[member.agent_id];
-      const next = seedTeamOverrideDraft(member);
-      overrideSeeds.set(member.agent_id, next);
-      if (!previous || !draft) {
-        drafts[member.agent_id] = { ...next };
-        continue;
-      }
-      const permissionChoiceEdited =
-        draft.permission_profile !== previous.permission_profile ||
-        JSON.stringify(draft.permission_rules) !==
-          JSON.stringify(previous.permission_rules);
-      for (const field of Object.keys(next)) {
-        if (permissionChoiceEdited && isPermissionChoice(field)) continue;
-        if (JSON.stringify(draft[field]) === JSON.stringify(previous[field]))
-          draft[field] = next[field];
-      }
-    }
-    state.overrideDrafts = drafts;
+    team.syncDrafts();
   }
 
   function clearSelectedProject() {
@@ -285,12 +264,6 @@ export function createProjectsController({
     void loadScan(projectId);
   }
 
-  function overrideDraftsHaveChanges() {
-    return (
-      state.pendingOverrideReset !== null || pendingOverrideChanges().length > 0
-    );
-  }
-
   function projectReloadCanApply() {
     return shouldApplyReloadNow({
       dropdownOpen: modelCatalogLoader.pickerOpen,
@@ -299,7 +272,7 @@ export function createProjectsController({
         Boolean(state.removeConfirmProject) ||
         Boolean(state.rePointProject) ||
         hasManageChanges(pendingChanges()) ||
-        overrideDraftsHaveChanges(),
+        team.overrideDraftsHaveChanges(),
       savePending:
         reorderDragActive ||
         state.reorderingProjects ||
@@ -313,125 +286,6 @@ export function createProjectsController({
     });
   }
 
-  function publishProjectList({ projects, incomplete }) {
-    pendingProjectList = null;
-    state.projects = projects;
-    state.projectsIncomplete = incomplete;
-    state.orderRevision = latestOrderRevision;
-    state.projectsLoaded = true;
-  }
-
-  function resolveProjectId(preferred) {
-    return (
-      [preferred, state.selectedProjectId].find(
-        (id) =>
-          id &&
-          (state.projectsIncomplete ||
-            state.projects.some((row) => row.project_id === id)),
-      ) ??
-      state.projects[0]?.project_id ??
-      ''
-    );
-  }
-
-  function sameProjectLocation(previous, next) {
-    return (
-      previous &&
-      next &&
-      previous.project_id === next.project_id &&
-      previous.cwd === next.cwd &&
-      previous.ssh_directory?.host === next.ssh_directory?.host
-    );
-  }
-
-  function applyProjectList(list) {
-    const previous = selectedProject();
-    const autoLoadDraft = state.autoLoadDraft;
-    publishProjectList(list);
-    const projectId = resolveProjectId(targetProjectId());
-    if (projectId) {
-      const expandedMembers =
-        projectId === state.selectedProjectId ? state.expandedMembers : {};
-      selectProject(projectId);
-      state.expandedMembers = expandedMembers;
-      // A typed additional file is only a path draft until Enter. A list
-      // refresh may keep it only for the repository it belongs to.
-      if (sameProjectLocation(previous, selectedProject()))
-        state.autoLoadDraft = autoLoadDraft;
-    } else {
-      clearSelectedProject();
-    }
-  }
-
-  function flushPendingProjects() {
-    if (!active || !pendingProjectList || !projectReloadCanApply()) {
-      return false;
-    }
-    applyProjectList(pendingProjectList);
-    return true;
-  }
-
-  async function loadProjects({ reload = false } = {}) {
-    const requestId = ++listRequestId;
-    pendingProjectList = null;
-    state.loadingProjects = true;
-    state.listError = '';
-    try {
-      const result = await operations.listProjects();
-      if (!active || requestId !== listRequestId) {
-        return false;
-      }
-      const list = {
-        projects: normalizeProjects(result?.projects),
-        incomplete: result?.incomplete === true,
-      };
-      latestOrderRevision = Number.isInteger(result?.order_revision)
-        ? result.order_revision
-        : 0;
-      if (reload && !projectReloadCanApply()) {
-        pendingProjectList = list;
-      } else {
-        applyProjectList(list);
-      }
-      return true;
-    } catch (error) {
-      if (!active || requestId !== listRequestId) {
-        return false;
-      }
-      state.listError = `${t('projects.loadError')} ${errorText(error)}`;
-      return false;
-    } finally {
-      if (active && requestId === listRequestId) {
-        state.loadingProjects = false;
-      }
-    }
-  }
-
-  // Opening or rescanning a Project can discover and persist new Sources.
-  // Keep the editor and its saved baseline in step with the scan, including
-  // any Sources appended while the user was editing the ordered list.
-  function adoptScannedProject(record) {
-    const current = selectedProject();
-    if (state.editSaving || !sameProjectLocation(current, record)) return;
-    const fresh = normalizeProject(record);
-    current.cwd_exists = fresh.cwd_exists;
-    current.instruction_status = fresh.instruction_status;
-    const previous = JSON.stringify(current.sources);
-    if (JSON.stringify(fresh.sources) === previous) return;
-    const draft = state.editForm.sources;
-    if (JSON.stringify(draft) === previous) {
-      state.editForm.sources = fresh.sources.map((source) => ({ ...source }));
-    } else {
-      const known = new Set(
-        [...current.sources, ...draft].map((source) => source.id),
-      );
-      for (const source of fresh.sources) {
-        if (!known.has(source.id)) draft.push({ ...source });
-      }
-    }
-    current.sources = fresh.sources;
-  }
-
   async function loadScan(projectId, { refresh = false } = {}) {
     const requestId = ++scanRequestId;
     state.scanLoading = true;
@@ -441,7 +295,7 @@ export function createProjectsController({
       if (!active || requestId !== scanRequestId) {
         return false;
       }
-      adoptScannedProject(result?.project);
+      projects.adoptScannedProject(result?.project);
       applyScan(result?.scan ?? null);
       return true;
     } catch (error) {
@@ -512,68 +366,6 @@ export function createProjectsController({
       state.lastModelsRefreshToken = token;
       modelCatalogLoader.invalidate();
       void loadCatalogs();
-    }
-  }
-
-  function updateProjectsRefreshToken(token) {
-    if (state.lastProjectsRefreshToken === null) {
-      state.lastProjectsRefreshToken = token;
-      return null;
-    }
-    if (token !== state.lastProjectsRefreshToken) {
-      state.lastProjectsRefreshToken = token;
-      return loadProjects({ reload: true });
-    }
-    return null;
-  }
-
-  // Store the user's Project order. The list shows it at once; a refused
-  // order (another window changed the list or order) reloads the list.
-  async function reorderProjects(projectIds) {
-    const byId = new Map(
-      state.projects.map((project) => [project.project_id, project]),
-    );
-    if (
-      state.reorderingProjects ||
-      projectIds.length !== state.projects.length ||
-      projectIds.some((projectId) => !byId.has(projectId))
-    ) {
-      return;
-    }
-    const previous = state.projects;
-    state.projects = projectIds.map((projectId) => byId.get(projectId));
-    state.reorderingProjects = true;
-    try {
-      const result = await operations.reorderProjects(
-        projectIds,
-        state.orderRevision,
-      );
-      if (!active) return;
-      if (Number.isInteger(result?.order_revision)) {
-        state.orderRevision = result.order_revision;
-        // A list captured before this write cannot replace its order or be
-        // published with the revision of this response.
-        if (
-          state.loadingProjects ||
-          (pendingProjectList && latestOrderRevision < result.order_revision)
-        ) {
-          void loadProjects({ reload: true });
-        }
-      }
-    } catch (error) {
-      if (!active) return;
-      state.projects = previous;
-      onToast({
-        title: `${t('projects.order.saveError')} ${errorText(error)}`,
-        variant: 'error',
-      });
-      pendingProjectList = null;
-      void loadProjects({ reload: true });
-    } finally {
-      if (active) {
-        state.reorderingProjects = false;
-        flushPendingProjects();
-      }
     }
   }
 
@@ -657,10 +449,10 @@ export function createProjectsController({
     if (next === before) return { ok: false, error: '' };
     const previous = JSON.stringify(before);
     const added = JSON.stringify(next);
-    const selection = selectionVersion;
+    const stillSelected = captureSelection();
     let result = { ok: true, error: '' };
     function rejectFolder() {
-      if (!active || selection !== selectionVersion) return;
+      if (!stillSelected()) return;
       result = { ok: false, error: state.editError };
       if (JSON.stringify(state.editForm.sources) === added) {
         state.editForm.sources = JSON.parse(previous);
@@ -671,9 +463,7 @@ export function createProjectsController({
     updateEditField('sources', next);
     await autosave.runSave('folder');
     if (rejectPendingFolder === rejectFolder) rejectPendingFolder = null;
-    return active && selection === selectionVersion
-      ? result
-      : { ok: false, error: '' };
+    return stillSelected() ? result : { ok: false, error: '' };
   }
 
   function moveAutoLoadEntry(from, to) {
@@ -713,30 +503,22 @@ export function createProjectsController({
       return true;
     }
     clearAutoSave({ flushPending: false });
-    const selection = selectionVersion;
+    const stillSelected = captureSelection();
     state.editSaving = true;
     state.editError = '';
     state.statusMessage = '';
     const submittedForm = JSON.parse(JSON.stringify(state.editForm));
     try {
       const result = await operations.setProject(project.project_id, changes);
-      if (!active || selection !== selectionVersion) {
+      if (!stillSelected()) {
         return false;
       }
       await loadProjects({ reload: true });
-      if (!active || selection !== selectionVersion) {
+      if (!stillSelected()) {
         return false;
       }
       const savedProject = normalizeProject(result?.project);
-      if (pendingProjectList) {
-        publishProjectList(pendingProjectList);
-      } else if (savedProject.project_id) {
-        state.projects = state.projects.map((candidate) =>
-          candidate.project_id === savedProject.project_id
-            ? savedProject
-            : candidate,
-        );
-      }
+      projects.reconcileSavedProject(savedProject);
       // Preserve only fields edited during the request. Keeping the entire
       // old form would turn untouched values from before this refresh into
       // pending edits and revert another writer on the next autosave.
@@ -750,364 +532,13 @@ export function createProjectsController({
       applyScan(result?.scan);
       return true;
     } catch (error) {
-      if (active && selection === selectionVersion) {
+      if (stillSelected()) {
         state.editError = `${t('projects.manage.saveError')} ${errorText(error)}`;
       }
       return false;
     } finally {
-      if (active && selection === selectionVersion) {
+      if (stillSelected()) {
         state.editSaving = false;
-        flushPendingProjects();
-      }
-    }
-  }
-
-  function overrideDraft(agentId) {
-    return (
-      state.overrideDrafts[agentId] ?? {
-        model: '',
-        temperature: '',
-        top_p: '',
-        thinking_effort: '',
-        compaction_policy: null,
-        tool_access: { mode: 'all' },
-        tool_loading: null,
-        permission_rules: null,
-        permission_profile: null,
-        project_memory_enabled: true,
-      }
-    );
-  }
-
-  function updateOverrideDraft(agentId, field, value) {
-    const editedFields = isPermissionChoice(field)
-      ? ['permission_rules', 'permission_profile']
-      : [field];
-    for (const name of editedFields) {
-      overrideEditVersions.set(
-        overrideKey(agentId, name),
-        overrideEditVersion(agentId, name) + 1,
-      );
-    }
-    state.overrideDrafts = {
-      ...state.overrideDrafts,
-      [agentId]: {
-        ...overrideDraft(agentId),
-        ...(isPermissionChoice(field)
-          ? { permission_rules: null, permission_profile: null }
-          : {}),
-        [field]:
-          field === 'tool_loading'
-            ? normalizeToolLoading(value)
-            : field === 'permission_rules'
-              ? normalizePermissionRules(value)
-              : value,
-      },
-    };
-    state.editError = '';
-    flushPendingProjects();
-  }
-
-  function isPermissionChoice(field) {
-    return field === 'permission_rules' || field === 'permission_profile';
-  }
-
-  function overrideKey(agentId, field) {
-    return `${agentId}:${field}`;
-  }
-
-  function overrideEditVersion(agentId, field) {
-    return overrideEditVersions.get(overrideKey(agentId, field)) ?? 0;
-  }
-
-  // Clear is an explicit intent in the same participant as ordinary edits.
-  // Its click-time edit version survives a write already running, whose
-  // normalization must not count as a newer edit that cancels the reset.
-  function requestOverrideReset(agentId, field) {
-    if (!selectedProject() || state.pendingOverrideReset) return false;
-    state.pendingOverrideReset = {
-      agentId,
-      field,
-      editVersion: overrideEditVersion(agentId, field),
-    };
-    return true;
-  }
-
-  function isOverrideBusy(agentId, field) {
-    return state.overrideBusyKey === overrideKey(agentId, field);
-  }
-
-  function overrideValueForField(agentId, field) {
-    const draft = overrideDraft(agentId);
-    if (field === 'model') {
-      return draft.model.trim();
-    }
-    if (field === 'temperature' || field === 'top_p') {
-      return parseSamplingValue(field, draft[field]).value;
-    }
-    if (field === 'compaction_policy') {
-      return (
-        draft.compaction_policy &&
-        normalizeCompactionPolicy(draft.compaction_policy)
-      );
-    }
-    if (field === 'tool_access') {
-      return normalizeToolAccess(draft.tool_access);
-    }
-    if (field === 'tool_loading') {
-      return normalizeToolLoading(draft.tool_loading);
-    }
-    if (field === 'permission_profile') return draft.permission_profile;
-    if (field === 'permission_rules') {
-      return normalizePermissionRules(draft.permission_rules);
-    }
-    if (field === 'project_memory_enabled')
-      return draft.project_memory_enabled === true;
-    return draft.thinking_effort;
-  }
-
-  function canSetOverride(agentId, field) {
-    if (state.overrideBusyKey) {
-      return false;
-    }
-    const draft = overrideDraft(agentId);
-    if (field === 'model') {
-      return typeof draft.model === 'string' && draft.model.trim().length > 0;
-    }
-    if (field === 'temperature' || field === 'top_p') {
-      return parseSamplingValue(field, draft[field]).value !== null;
-    }
-    if (field === 'compaction_policy') {
-      return (
-        draft.compaction_policy !== null &&
-        !compactionPolicyErrors(draft.compaction_policy)
-      );
-    }
-    if (field === 'tool_access') {
-      return draft.tool_access !== null;
-    }
-    if (field === 'tool_loading') {
-      return normalizeToolLoading(draft.tool_loading) !== null;
-    }
-    if (field === 'permission_profile')
-      return Boolean(draft.permission_profile);
-    if (field === 'permission_rules') {
-      return (
-        normalizePermissionRules(draft.permission_rules) !== null &&
-        permissionRulesComplete(draft.permission_rules)
-      );
-    }
-    if (field === 'project_memory_enabled')
-      return typeof draft.project_memory_enabled === 'boolean';
-    return typeof draft.thinking_effort === 'string';
-  }
-
-  function pendingOverrideChanges({ completeOnly = false } = {}) {
-    return state.activeTeam.flatMap((member) => {
-      const draft = state.overrideDrafts[member.agent_id];
-      if (!draft) return [];
-      const saved = seedTeamOverrideDraft(member);
-      return Object.keys(saved).flatMap((field) => {
-        // Setting either representation clears the other on the server in
-        // the same write. Clearing the old one first would briefly widen access.
-        if (field === 'permission_rules' && draft.permission_profile) return [];
-        if (field === 'permission_profile' && draft.permission_rules) return [];
-        if (JSON.stringify(draft[field]) === JSON.stringify(saved[field]))
-          return [];
-        // Incomplete rules stay dirty for refreshes and navigation, while
-        // automatic writes wait until every rule has a pattern.
-        if (
-          completeOnly &&
-          field === 'permission_rules' &&
-          !permissionRulesComplete(draft[field])
-        )
-          return [];
-        return [
-          {
-            agentId: member.agent_id,
-            field,
-            value: overrideValueForField(member.agent_id, field),
-          },
-        ];
-      });
-    });
-  }
-
-  async function savePendingOverrides({ completeOnly = false } = {}) {
-    clearToolAccessOverrideAutoSave({ flushPending: false });
-    const reset = state.pendingOverrideReset;
-    if (reset) {
-      if (
-        !(await clearMemberOverride(
-          reset.agentId,
-          reset.field,
-          reset.editVersion,
-        ))
-      )
-        return false;
-      if (state.pendingOverrideReset === reset)
-        state.pendingOverrideReset = null;
-    }
-    // Keep only field identities across awaits. A previous response can
-    // update inheritance, and the user can edit a later field meanwhile.
-    for (const { agentId, field } of pendingOverrideChanges({ completeOnly })) {
-      if (
-        (state.pendingOverrideReset?.agentId === agentId &&
-          state.pendingOverrideReset.field === field) ||
-        !pendingOverrideChanges({ completeOnly }).some(
-          (change) => change.agentId === agentId && change.field === field,
-        )
-      )
-        continue;
-      if (isClearedOverrideDraft(agentId, field)) {
-        if (!(await clearMemberOverride(agentId, field))) return false;
-        continue;
-      }
-      if (!canSetOverride(agentId, field)) {
-        state.editError = t('errors.validation');
-        return false;
-      }
-      if (!(await setMemberOverride(agentId, field))) return false;
-    }
-    return true;
-  }
-
-  // An emptied sampling box and On-demand Tools switched off without an
-  // explicit Always loaded list mean "no override": saving them clears the
-  // override. Switched off with a list, the override keeps the list.
-  function isClearedOverrideDraft(agentId, field) {
-    const draft = overrideDraft(agentId);
-    if (field === 'tool_loading') {
-      return normalizeToolLoading(draft.tool_loading) === null;
-    }
-    if (field === 'permission_profile') return !draft.permission_profile;
-    // No own rules: the member inherits every part again.
-    if (field === 'permission_rules') {
-      return normalizePermissionRules(draft.permission_rules) === null;
-    }
-    return (
-      (field === 'temperature' || field === 'top_p') &&
-      String(draft[field] ?? '').trim() === ''
-    );
-  }
-
-  // A save or reset advances the scan's baseline, but the edited field may
-  // already hold a newer value. Capture it before applyScan: a newer value
-  // equal to the old baseline would otherwise look untouched there.
-  function applyOverrideScan(scan, agentId, field, editVersion) {
-    invalidateScan();
-    const before = state.overrideDrafts[agentId] ?? {};
-    const fields = isPermissionChoice(field)
-      ? ['permission_rules', 'permission_profile']
-      : [field];
-    const latest = Object.fromEntries(
-      fields.map((name) => [name, before[name]]),
-    );
-    const hasNewerEdit = overrideEditVersion(agentId, field) !== editVersion;
-    applyScan(scan);
-    const member = state.activeTeam.find((entry) => entry.agent_id === agentId);
-    if (!member || !state.overrideDrafts[agentId]) return;
-    const saved = seedTeamOverrideDraft(member);
-    state.overrideDrafts = {
-      ...state.overrideDrafts,
-      [agentId]: {
-        ...state.overrideDrafts[agentId],
-        ...Object.fromEntries(
-          fields.map((name) => [
-            name,
-            hasNewerEdit ? latest[name] : saved[name],
-          ]),
-        ),
-      },
-    };
-  }
-
-  async function setMemberOverride(agentId, field, explicitValue = undefined) {
-    const project = selectedProject();
-    if (
-      !project ||
-      state.overrideBusyKey ||
-      (explicitValue === undefined && !canSetOverride(agentId, field))
-    ) {
-      return false;
-    }
-    const selection = selectionVersion;
-    const editVersion = overrideEditVersion(agentId, field);
-    state.overrideBusyKey = overrideKey(agentId, field);
-    state.editError = '';
-    try {
-      const result = await operations.setOverride(
-        project.project_id,
-        agentId,
-        field,
-        explicitValue === undefined
-          ? overrideValueForField(agentId, field)
-          : explicitValue,
-      );
-      if (!active || selection !== selectionVersion) {
-        return false;
-      }
-      applyOverrideScan(result?.scan, agentId, field, editVersion);
-      return true;
-    } catch (error) {
-      if (active && selection === selectionVersion) {
-        onToast({
-          title: `${t('projects.team.overrideError')} ${errorText(error)}`,
-          variant: 'error',
-          sticky: true,
-        });
-      }
-      return false;
-    } finally {
-      if (active && selection === selectionVersion) {
-        state.overrideBusyKey = '';
-        flushPendingProjects();
-      }
-    }
-  }
-
-  async function clearMemberOverride(
-    agentId,
-    field,
-    editVersion = overrideEditVersion(agentId, field),
-  ) {
-    const project = selectedProject();
-    if (!project || state.overrideBusyKey) {
-      return false;
-    }
-    if (field === 'tool_access') {
-      clearToolAccessOverrideAutoSave({ flushPending: false });
-    }
-    const selection = selectionVersion;
-    state.overrideBusyKey = overrideKey(agentId, field);
-    state.editError = '';
-    try {
-      const result = await operations.clearOverride(
-        project.project_id,
-        agentId,
-        field,
-      );
-      if (!active || selection !== selectionVersion) {
-        return false;
-      }
-      applyOverrideScan(result?.scan, agentId, field, editVersion);
-      onToast({
-        title: t('projects.team.overrideCleared'),
-        variant: 'success',
-      });
-      return true;
-    } catch (error) {
-      if (active && selection === selectionVersion) {
-        onToast({
-          title: `${t('projects.team.overrideClearError')} ${errorText(error)}`,
-          variant: 'error',
-          sticky: true,
-        });
-      }
-      return false;
-    } finally {
-      if (active && selection === selectionVersion) {
-        state.overrideBusyKey = '';
         flushPendingProjects();
       }
     }
@@ -1116,9 +547,8 @@ export function createProjectsController({
   function destroy() {
     active = false;
     modelCatalogLoader.invalidate();
-    listRequestId += 1;
+    projects.destroy();
     scanRequestId += 1;
-    pendingProjectList = null;
     clearAutoSave();
     clearToolAccessOverrideAutoSave();
     clearDetect();
@@ -1128,11 +558,11 @@ export function createProjectsController({
     applyScan,
     autosave,
     cancelRemove,
-    canSetOverride,
+    canSetOverride: team.canSetOverride,
     clearAutoSave,
     clearToolAccessOverrideAutoSave,
     clearDetect,
-    clearMemberOverride,
+    clearMemberOverride: team.clearMemberOverride,
     clearSelectedProject,
     closeAdd,
     closeRePoint,
@@ -1140,27 +570,27 @@ export function createProjectsController({
     destroy,
     invalidateScan,
     initialize,
-    resolveProjectId,
-    isOverrideBusy,
+    resolveProjectId: projects.resolveProjectId,
+    isOverrideBusy: team.isOverrideBusy,
     loadCatalogs,
     loadProjects,
     loadScan,
     openAdd,
     openRemove,
     openRePoint,
-    overrideDraft,
+    overrideDraft: team.overrideDraft,
     pendingChanges,
-    pendingOverrideChanges,
-    requestOverrideReset,
+    pendingOverrideChanges: team.pendingOverrideChanges,
+    requestOverrideReset: team.requestOverrideReset,
     flushPendingProjects,
     refreshScan,
-    reorderProjects,
+    reorderProjects: projects.reorderProjects,
     replaceListField,
     scheduleAutoSave,
     scheduleToolAccessOverrideAutoSave,
     selectProject,
     selectedProject,
-    setMemberOverride,
+    setMemberOverride: team.setMemberOverride,
     setReorderDragActive,
     state,
     submitAdd,
@@ -1173,7 +603,7 @@ export function createProjectsController({
     addSkillFolders,
     moveAutoLoadEntry,
     updateModelsRefreshToken,
-    updateProjectsRefreshToken,
-    updateOverrideDraft,
+    updateProjectsRefreshToken: projects.updateProjectsRefreshToken,
+    updateOverrideDraft: team.updateOverrideDraft,
   };
 }
