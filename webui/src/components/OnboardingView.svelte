@@ -75,8 +75,10 @@
   let setupReadError = $state('');
   let setupError = $state('');
   let transitioning = $state(false);
+  let pendingLeave = null;
   let observedSetup = null;
   let pendingSharedSetup = $state(null);
+  let attemptedSetupRevision = -1;
   let fieldFocused = $state(false);
   const autosave = useAutosaveContext();
   const coreStepIds = CORE_ONBOARDING_STEPS;
@@ -236,12 +238,17 @@
     )
       return;
     const shared = pendingSharedSetup;
-    pendingSharedSetup = null;
+    // Closing a failed flush keeps the editor open. Resume the shared step
+    // only once its draft is clean, without reopening the same prompt.
+    if (attemptedSetupRevision === setupRevision && autosave.hasChanges())
+      return;
     untrack(() => {
       const revision = setupRevision;
+      attemptedSetupRevision = revision;
       const apply = () => {
-        if (!disposed && revision === setupRevision)
-          applySetup(shared.step, shared.agent_id || targetAgentId);
+        if (disposed || revision !== setupRevision) return;
+        pendingSharedSetup = null;
+        applySetup(shared.step, shared.agent_id || targetAgentId);
       };
       // A step change from another client can also replace an editor.
       if (step === shared.step) apply();
@@ -363,7 +370,14 @@
         if (!disposed) setupError = error.message;
         return false;
       } finally {
-        if (!disposed) transitioning = false;
+        if (!disposed) {
+          transitioning = false;
+          if (pendingLeave) {
+            const leave = pendingLeave;
+            pendingLeave = null;
+            void finish(leave, { saveSelection: false });
+          }
+        }
       }
     });
   }
@@ -371,13 +385,17 @@
   // Main-menu navigation also replaces the editors. Keep the destination
   // inside the autosave transition so Retry can resume it.
   export function leaveFor(open) {
-    return finish(
-      () => {
-        onDismiss();
-        return open();
-      },
-      { saveSelection: false },
-    );
+    const leave = () => {
+      onDismiss();
+      return open();
+    };
+    // A step write must settle first. An in-flight finish can use the new
+    // destination directly instead of finishing twice or opening Chat.
+    if (transitioning) {
+      pendingLeave = leave;
+      return;
+    }
+    return finish(leave, { saveSelection: false });
   }
 
   async function finish(callback = onDismiss, { saveSelection = true } = {}) {
@@ -390,7 +408,8 @@
           saveSelection &&
           step === 'model' &&
           canSaveModel &&
-          !(await saveModel())
+          !(await saveModel()) &&
+          !pendingLeave
         )
           return false;
         const result = await finishSetup();
@@ -398,11 +417,12 @@
         setupRevision += 1;
         pendingSharedSetup = null;
         onSetupChange(result);
-        return callback() ?? true;
+        return (pendingLeave ?? callback)() ?? true;
       } catch (error) {
         if (!disposed) setupError = error.message;
         return false;
       } finally {
+        pendingLeave = null;
         if (!disposed) transitioning = false;
       }
     });

@@ -590,10 +590,17 @@ export function stopAll(agentId, sessionId, options = {}) {
     'chat.stop_all',
   );
 
+  const { expectedGenerationId, ...requestOptions } = options;
   return rpc(
     'chat.stop_all',
-    { agent_id: agentId, session_id: sessionId },
-    options,
+    {
+      agent_id: agentId,
+      session_id: sessionId,
+      ...(expectedGenerationId && {
+        expected_generation_id: expectedGenerationId,
+      }),
+    },
+    requestOptions,
   );
 }
 

@@ -312,6 +312,11 @@ export function createAutosaveCoordinator(onServerReady) {
 
   return {
     flushPending,
+    // Draft changes are reactive; in-flight saves in hasPending aren't.
+    hasChanges: () =>
+      Array.from(participants).some((participant) =>
+        participant.hasChanges?.(),
+      ),
     hasPending,
     register,
     releaseRunningSaves,
@@ -328,6 +333,7 @@ export function useAutosaveContext() {
   const coordinator = createAutosaveCoordinator();
   return {
     register: coordinator.register,
+    hasChanges: coordinator.hasChanges,
     requestTransition: (action) => {
       if (!coordinator.hasPending()) return action();
       return coordinator

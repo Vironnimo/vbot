@@ -632,6 +632,7 @@ export function createChatController({
       const result = await operations.stopAll(
         sessionState.agentId,
         sessionState.sessionId,
+        { expectedGenerationId: sessionState.historyGeneration },
       );
       if (!current()) return { kind: 'unavailable' };
       const stopped = Number(result?.stopped);

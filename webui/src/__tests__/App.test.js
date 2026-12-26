@@ -436,7 +436,7 @@ describe('App', () => {
     expect(rpcMock).toHaveBeenCalledWith('setup.finish');
   });
 
-  it.each(['main menu', 'shared progress'])(
+  it.each(['main menu', 'shared progress', 'shared progress after staying'])(
     'saves Web Search edits before leaving the setup step via %s',
     async (source) => {
       const read = createOnboardingRpcMock();
@@ -482,7 +482,19 @@ describe('App', () => {
       expect(field().value).toBe('16');
       expect(rpcMock).not.toHaveBeenCalledWith('setup.finish');
       fail = false;
-      retry().click();
+      if (source === 'shared progress after staying') {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        flushSync();
+        await waitForCondition(() => expect(retry()).toBeFalsy());
+        expect(field().value).toBe('16');
+        expect(count).toBe(8);
+        buttonWithText(
+          '.onboarding-panel .save-status button',
+          t('common.save'),
+        ).click();
+      } else retry().click();
       if (source === 'main menu') {
         await waitForCondition(() =>
           expect(rpcMock).toHaveBeenCalledWith('setup.finish'),

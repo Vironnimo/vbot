@@ -130,6 +130,7 @@ export function createAppAutosave({ onStay }) {
       return autosaveTransitionSaving;
     },
     register: autosaveCoordinator.register,
+    hasChanges: autosaveCoordinator.hasChanges,
     hasPending: autosaveCoordinator.hasPending,
     requestTransition: requestAutosaveTransition,
     retry: retryAutosaveTransition,
