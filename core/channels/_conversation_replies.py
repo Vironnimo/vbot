@@ -43,7 +43,7 @@ from core.runs import (
 from core.utils.logging import get_logger
 from core.utils.retry import MAX_RETRIES, compute_retry_delay, retry_async, sleep_for_retry
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
-from core.utils.workers import finish_despite_cancel, settle_before_cancelling
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.automation.automation import TriggerService
@@ -941,35 +941,24 @@ class ChannelReplies:
         recorded = tuple(reply_id for reply_id in reply_ids if reply_id is not None)
         if not recorded:
             return ()
+
+        async def claim_one(reply_id: str, claimed: list[str]) -> None:
+            if await self._pending_replies.run_async(
+                self._pending_replies.claim_reply, self._config.id, reply_id
+            ):
+                claimed.append(reply_id)
+
         for attempt in range(3):
             claimed: list[str] = []
             try:
                 for reply_id in recorded:
-                    task = asyncio.create_task(
-                        self._pending_replies.run_async(
-                            self._pending_replies.claim_reply, self._config.id, reply_id
-                        )
-                    )
-                    try:
-                        acquired = await asyncio.shield(task)
-                    except asyncio.CancelledError:
-                        # Even a cancelled worker call may have committed. No send has started.
-                        if await finish_despite_cancel(task):
-                            claimed.append(reply_id)
-                        for acquired_id in claimed:
-                            await finish_despite_cancel(
-                                self._update_pending(
-                                    self._pending_replies.release_reply, acquired_id
-                                )
-                            )
-                        raise
-                    if acquired:
-                        claimed.append(reply_id)
-            except Exception:
-                # No transport send began. Release the known claims of a
-                # grouped notice so the retry can claim the whole group again.
+                    # Count a late commit before unwinding. A late failure must
+                    # not turn cancellation into another claim attempt.
+                    await settle_before_cancelling(claim_one(reply_id, claimed))
+            except (Exception, asyncio.CancelledError) as error:
+                # No transport send began. Release the entire group together.
                 await settle_before_cancelling(self._release_claims(tuple(claimed)))
-                if attempt == 2:
+                if isinstance(error, asyncio.CancelledError) or attempt == 2:
                     raise
                 _LOGGER.debug(
                     "Channel reply claim failed; retrying (channel=%s attempt=%d)",

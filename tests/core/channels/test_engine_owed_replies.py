@@ -605,8 +605,9 @@ async def test_a_refused_run_answer_keeps_its_retry_time_across_restart(
     await next_engine.stop()
 
 
+@pytest.mark.parametrize("stop_during", ["failed-claim", "release"])
 async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_during: str
 ) -> None:
     engine, _sessions, _trigger, transport = make_engine(tmp_path)
     state = channel_state(tmp_path)
@@ -621,15 +622,21 @@ async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
                 created_at=utc_now_timestamp(),
             ),
         )
-    releasing, resume = asyncio.Event(), asyncio.Event()
+    paused, resume = asyncio.Event(), asyncio.Event()
+    claims: list[str] = []
     run_async = state.run_async
 
     async def interrupt_recovery(operation: Any, *args: Any, **kwargs: Any) -> Any:
-        if operation == state.claim_reply and args[-1] == "third":
-            raise OSError("claim storage unavailable")
+        if operation == state.claim_reply:
+            claims.append(args[-1])
+            if args[-1] == "third":
+                if stop_during == "failed-claim":
+                    paused.set()
+                    await resume.wait()
+                raise OSError("claim storage unavailable")
         result = await run_async(operation, *args, **kwargs)
-        if operation == state.release_reply and args[-1] == "first":
-            releasing.set()
+        if operation == state.release_reply and args[-1] == "first" and stop_during == "release":
+            paused.set()
             await resume.wait()
         return result
 
@@ -638,15 +645,16 @@ async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
         engine.start()
         stopping = None
         try:
-            await asyncio.wait_for(releasing.wait(), timeout=1)
+            await asyncio.wait_for(paused.wait(), timeout=1)
             stopping = asyncio.create_task(engine.stop())
-            await asyncio.sleep(0)  # Deliver stop while the first release is returning.
+            await asyncio.sleep(0)  # Deliver stop before resuming the database operation.
         finally:
             resume.set()
             if stopping is not None:
                 await stopping
             else:
                 await engine.stop()
+    assert claims == ["first", "second", "third"]
     assert transport.sent == []
     owed, dropped = state.take_pending_replies(channel_id, "replacement")
     assert dropped == 0

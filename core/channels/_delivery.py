@@ -411,14 +411,27 @@ async def relay_completion_run(
         agent_id=run.agent_id,
         session_id=run.session_id,
     )
-    metadata = await service._chat_sessions.get_metadata_async(address)
+    _, metadata = await service._chat_sessions.get_with_metadata_async(
+        address, expected_generation_id=run.expected_session_generation_id
+    )
     raw_target = metadata.get("last_reply_target")
     if not isinstance(raw_target, dict):
         raise ChannelConfigError(f"Session has no Channel reply target: {run.session_id}")
     channel_id = raw_target.get("channel_id")
     platform_target = raw_target.get("platform_target")
     thread_id = raw_target.get("thread_id")
-    if channel_id != reply_surface.channel_id:
+    # Exact Telegram replies can retarget a Session from another Channel.
+    # Older such targets lack their own platform (see conversation routing).
+    source = metadata.get("source_channel_id")
+    inferred = (
+        "telegram"
+        if source and source != channel_id
+        else metadata.get("platform", reply_surface.platform)
+    )
+    if (
+        channel_id != reply_surface.channel_id
+        or raw_target.get("platform", inferred) != reply_surface.platform
+    ):
         raise ChannelConfigError(
             f"Session reply target does not match Channel {reply_surface.channel_id}"
         )
@@ -450,8 +463,6 @@ async def relay_run_to_chat(
     """
     normalized_id = _normalize_channel_id(channel_id)
     _check_chat_target(platform_target, thread_id)
-    if run.project_id is not None:
-        raise ChannelConfigError("Only Runs of an Identity Agent's Session reach a Channel chat")
     await _relay(
         service,
         run,
@@ -468,14 +479,14 @@ async def _relay(
     *,
     expected_platform: str | None = None,
 ) -> None:
+    if run.project_id is not None:
+        raise ChannelConfigError("Only Runs of an Identity Agent's Session reach a Channel chat")
     channel_id = reply_plan.channel_id
     saved = await service.get_channel(channel_id)
     engine = service._connections.active_engine(channel_id)
     for config in (saved, engine.config):
         # An additional Telegram Agent reaches the chats granted to it, like its Tool.
-        granted = run.project_id is None and reply_plan.platform_target in telegram_chats_for(
-            config, run.agent_id
-        )
+        granted = reply_plan.platform_target in telegram_chats_for(config, run.agent_id)
         if config.agent_id != run.agent_id and not granted:
             raise ChannelConfigError(
                 f"Channel {channel_id} belongs to Agent {config.agent_id}, not {run.agent_id}"
