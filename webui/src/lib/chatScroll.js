@@ -27,6 +27,11 @@
 // comes within one viewport height of the visible area; the loaded steps grow
 // above the reading position like older History.
 
+import { createHistoryPaging } from './chatScroll/historyPaging.js';
+import {
+  createRowMeasurements,
+  elementHasLayout,
+} from './chatScroll/rowMeasurements.js';
 import { trackInteractionHolds } from './chatScroll/interactionHolds.js';
 import { createLayoutModel } from './chatScroll/layoutModel.js';
 import { createTimelineWindow } from './chatScroll/timelineWindow.js';
@@ -37,7 +42,6 @@ import {
 } from './chatScroll/readingAnchor.js';
 
 const STICK_TO_BOTTOM_THRESHOLD_PX = 56;
-const LOAD_OLDER_THRESHOLD_PX = 48;
 const PROGRAMMATIC_ECHO_TOLERANCE_PX = 1;
 const MAX_TRACKED_SESSIONS = 100;
 const MAX_TRACKED_LAYOUTS = 20;
@@ -87,18 +91,6 @@ export function createChatScrollController(
   // above the reader still belong to the DOM change that caused them.
   let inputFrame = null;
   let scrollbarDrag = null;
-  // Each Session owns its pending page; a slow request must not block a
-  // different Session after navigation.
-  const loadingOlderSessions = new Set();
-  // A rejected request waits for user input. The History owner separately
-  // guards its reported errors and can invalidate an in-flight request.
-  let olderHistoryFailed = false;
-  // Run history gaps of the current Session requested so far, by Run id and
-  // cursor: 'pending', 'loaded' until the merged steps rendered, or
-  // 'failed' until real user motion, so a failing load does not retry on
-  // every render. A gap that shows again after it loaded (a reset History)
-  // loads again.
-  let runGapLoads = new Map();
   let contentSyncQueued = false;
   let contentSyncFrame = null;
 
@@ -119,26 +111,27 @@ export function createChatScrollController(
   // Render entries by key from the latest plan, reused while unchanged so
   // the keyed list does not update rows whose item did not change.
   let planEntries = new Map();
-  // Mounted row element -> { id, model }.
-  const observedRows = new Map();
-  // A remounted image row can briefly lose its intrinsic image sizes even
-  // from the browser cache. Keep its known height until those images settle.
-  const reservedRows = new Set();
   let syncWindowUpdates = 0;
   let publishQueued = false;
   let destroyed = false;
 
-  let contentWidth = content?.getBoundingClientRect().width;
-  const resizeObserver =
-    typeof ResizeObserver === 'function'
-      ? new ResizeObserver(handleResize)
-      : null;
-  resizeObserver?.observe(container);
-  if (content) {
-    resizeObserver?.observe(content);
-    content.addEventListener('load', handleImageSettled, true);
-    content.addEventListener('error', handleImageSettled, true);
-  }
+  const paging = createHistoryPaging(container, {
+    canLoad: (explicit) => !restorePending && (!scrollbarDrag || explicit),
+    hasLayout,
+    shouldLoadOlder,
+    hasOlderHistoryError,
+    requestLoadOlder,
+    requestLoadRunHistory,
+    onPrepend,
+    queueContentChanged,
+  });
+  const rows = createRowMeasurements(container, content, {
+    handleResize,
+    // Keep the row/text anchor while spacer estimates change. The normal
+    // post-render correction applies against the new layout before paint.
+    onWidthChanged: () => aimWindow(viewportFor(currentSessionId)),
+    queueContentChanged,
+  });
   const interactionHolds = content
     ? trackInteractionHolds(container, content, hold)
     : null;
@@ -273,114 +266,29 @@ export function createChatScrollController(
     } else {
       captureAnchor(viewport);
     }
-    forgetRunGapLoads('failed');
+    paging.forgetRunGapLoads('failed');
     const loadOlder = !movingDown && !viewport.pinned;
     if (planning) {
       motionBeforeRender = { loadOlder };
       return;
     }
-    if (loadOlder) maybeRequestLoadOlder();
-    maybeLoadRunGaps();
+    if (loadOlder) paging.maybeRequestLoadOlder();
+    paging.maybeLoadRunGaps();
     onViewChanged();
   }
 
-  function maybeRequestLoadOlder({ automatic = false, explicit = false } = {}) {
-    if (
-      destroyed ||
-      (scrollbarDrag && !explicit) ||
-      restorePending ||
-      (automatic &&
-        (!hasLayout() || olderHistoryFailed || hasOlderHistoryError())) ||
-      loadingOlderSessions.has(currentSessionId) ||
-      (!explicit && container.scrollTop > LOAD_OLDER_THRESHOLD_PX) ||
-      !shouldLoadOlder()
-    ) {
-      return;
-    }
-    const requestedSessionId = currentSessionId;
-    const previousScrollHeight = container.scrollHeight;
-    olderHistoryFailed = false;
-    loadingOlderSessions.add(requestedSessionId);
-    Promise.resolve(requestLoadOlder())
-      .catch(() => {
-        if (!destroyed && currentSessionId === requestedSessionId)
-          olderHistoryFailed = true;
-        return false;
-      })
-      .then((loaded) => {
-        loadingOlderSessions.delete(requestedSessionId);
-        if (!loaded || destroyed || currentSessionId !== requestedSessionId) {
-          return;
-        }
-        // Prepended history grew the content above the reading position.
-        // The anchor correction handles this when an anchor exists; without
-        // one (layout-less or replaced content), shift the held pixel
-        // position by the exact growth so the reading position survives.
-        // With a window, the prepended rows enter as a spacer above the
-        // mounted anchor, which the correction after rendering covers.
-        const growth = container.scrollHeight - previousScrollHeight;
-        if (growth > 0 && !virtualActive) {
-          const viewport = viewportFor(currentSessionId);
-          if (!viewport.pinned) {
-            viewport.fallbackTop += growth;
-            viewport.fallbackScrollHeight = container.scrollHeight;
-          }
-        }
-        queueContentChanged();
-      });
-  }
-
-  function maybeLoadRunGaps() {
-    if (destroyed || scrollbarDrag || restorePending || !hasLayout()) {
-      return;
-    }
-    const elements = Array.from(
-      container.querySelectorAll('[data-history-gap]') ?? [],
-    );
-    if (elements.length === 0) {
-      return;
-    }
-    const containerRect = container.getBoundingClientRect();
-    const reach = container.clientHeight;
-    const top = containerRect.top - reach;
-    const bottom =
-      (containerRect.bottom ?? containerRect.top + container.offsetHeight) +
-      reach;
-    for (const element of elements) {
-      const runId = element.dataset?.historyGap;
-      const before = element.dataset?.historyGapBefore ?? '';
-      const key = `${runId}\n${before}`;
-      if (!runId || runGapLoads.has(key) || !elementHasLayout(element)) {
-        continue;
-      }
-      const rect = element.getBoundingClientRect();
-      if (rect.bottom < top || rect.top > bottom) {
-        continue;
-      }
-      loadGap(runId, before);
-    }
-  }
-
-  async function loadGap(runId, before) {
-    const loads = runGapLoads;
-    const key = `${runId}\n${before}`;
-    if (destroyed || loads.get(key) === 'pending') return;
-    loads.set(key, 'pending');
-    let loaded = false;
-    try {
-      loaded = await requestLoadRunHistory({ runId, before });
-    } catch {
-      // An unavailable page waits for Retry or a new gesture.
-    }
-    if (destroyed || loads !== runGapLoads) return;
-    loads.set(key, loaded ? 'loaded' : 'failed');
-    queueContentChanged();
-  }
-
-  function forgetRunGapLoads(outcome) {
-    for (const [key, state] of runGapLoads) {
-      if (state === outcome) {
-        runGapLoads.delete(key);
+  function onPrepend(growth) {
+    // Prepended history grew the content above the reading position.
+    // The anchor correction handles this when an anchor exists; without
+    // one (layout-less or replaced content), shift the held pixel
+    // position by the exact growth so the reading position survives.
+    // With a window, the prepended rows enter as a spacer above the
+    // mounted anchor, which the correction after rendering covers.
+    if (growth > 0 && !virtualActive) {
+      const viewport = viewportFor(currentSessionId);
+      if (!viewport.pinned) {
+        viewport.fallbackTop += growth;
+        viewport.fallbackScrollHeight = container.scrollHeight;
       }
     }
   }
@@ -388,12 +296,6 @@ export function createChatScrollController(
   function timelineItemElements() {
     return Array.from(
       container.querySelectorAll('[data-timeline-item-id]') ?? [],
-    );
-  }
-
-  function elementHasLayout(element) {
-    return (
-      element.getBoundingClientRect().height > 0 || element.offsetHeight > 0
     );
   }
 
@@ -489,8 +391,8 @@ export function createChatScrollController(
   function contentChanged() {
     settlePosition();
     syncWindow();
-    maybeRequestLoadOlder({ automatic: true });
-    maybeLoadRunGaps();
+    paging.maybeRequestLoadOlder({ automatic: true });
+    paging.maybeLoadRunGaps();
   }
 
   // Re-applies the viewport's mode to the current content: a pending restore,
@@ -517,8 +419,7 @@ export function createChatScrollController(
       const delta = desired - container.scrollTop;
       if (
         delta > PROGRAMMATIC_ECHO_TOLERANCE_PX &&
-        container.scrollTop <= LOAD_OLDER_THRESHOLD_PX &&
-        hasOlderHistoryError()
+        paging.shouldKeepRetryVisible()
       ) {
         // Holding the first row here would push a newly inserted error
         // and its Retry button above the viewport.
@@ -571,13 +472,12 @@ export function createChatScrollController(
   function sessionChanged(sessionId) {
     finishScrollbarDrag();
     saveViewport(currentSessionId);
-    releaseReservedRows();
+    rows.releaseReservedRows();
     currentSessionId = sessionId || '';
     layout = layoutFor(currentSessionId);
     interactionHolds?.releaseAll();
     const viewport = viewportFor(currentSessionId);
-    runGapLoads = new Map();
-    olderHistoryFailed = false;
+    paging.sessionChanged(currentSessionId);
     restorePending = true;
     motionBeforeRender = null;
     finishInput();
@@ -719,7 +619,7 @@ export function createChatScrollController(
     if (upward && container.scrollTop <= 0) {
       // No scroll event at the top, including on a short page.
       acceptMotion(container.scrollTop);
-      if (isNearBottom()) maybeRequestLoadOlder();
+      if (isNearBottom()) paging.maybeRequestLoadOlder();
       return;
     }
     if (!upward && viewportFor(currentSessionId).pinned) return;
@@ -729,7 +629,7 @@ export function createChatScrollController(
         queueContentChanged();
       });
     }
-    if (upward) maybeRequestLoadOlder();
+    if (upward) paging.maybeRequestLoadOlder();
   }
 
   // --- Window ---------------------------------------------------------------
@@ -779,12 +679,7 @@ export function createChatScrollController(
       observeMotion({ planning: true });
     const { model, window: rowWindow } = layoutFor(sessionId || '');
     const rowsChanged = model.sync(items);
-    if (!resizeObserver) contentWidth = content?.getBoundingClientRect().width;
-    const widthChanged = model.setWidth(contentWidth);
-    if (widthChanged) {
-      releaseReservedRows();
-      measureMountedRows(model);
-    }
+    const widthChanged = rows.syncWidth(model);
     // A reconnect can insert many rows at once. Re-aim before mounting
     // them, preserving the reading point or going directly to the new tail.
     const viewport = viewportFor(sessionId);
@@ -831,17 +726,17 @@ export function createChatScrollController(
     if (motionBeforeRender) {
       const { loadOlder } = motionBeforeRender;
       motionBeforeRender = null;
-      if (loadOlder) maybeRequestLoadOlder();
+      if (loadOlder) paging.maybeRequestLoadOlder();
       onViewChanged();
     }
-    forgetRunGapLoads('loaded');
-    maybeRequestLoadOlder({ automatic: true });
-    maybeLoadRunGaps();
+    paging.forgetRunGapLoads('loaded');
+    paging.maybeRequestLoadOlder({ automatic: true });
+    paging.maybeLoadRunGaps();
   }
 
   function applyRenderedLayout() {
     const layoutReady = hasLayout();
-    observeRows(layoutReady);
+    rows.observeRows(layout.model, layoutReady);
     if (!virtualActive) {
       if (layoutReady && contentHasLayout()) {
         activate();
@@ -906,114 +801,15 @@ export function createChatScrollController(
     }
   }
 
-  // Observes rows that mounted since the last update and measures them at
-  // once, so the window decision after this update already knows them.
-  function observeRows(layoutReady) {
-    if (!content) {
-      return;
-    }
-    for (const element of observedRows.keys()) {
-      if (!element.isConnected) {
-        resizeObserver?.unobserve(element);
-        observedRows.delete(element);
-        reservedRows.delete(element);
-      }
-    }
-    const { model } = layout;
-    for (const element of content.children) {
-      const id = element.dataset?.timelineItemId;
-      if (id === undefined) {
-        continue;
-      }
-      const observed = observedRows.get(element);
-      if (observed?.id === id && observed.model === model) {
-        continue;
-      }
-      if (!observed) {
-        resizeObserver?.observe(element);
-      }
-      observedRows.set(element, { id, model });
-      if (layoutReady) {
-        const height = model.measuredHeight(id);
-        if (height > 0 && hasPendingImages(element)) {
-          element.style.minHeight = `${height}px`;
-          reservedRows.add(element);
-        }
-        model.setMeasured(id, element.getBoundingClientRect().height);
-      }
-    }
-  }
-
   function handleResize(entries) {
     const layoutReady = hasLayout();
     if (entries.some((entry) => entry.target === container))
       finishScrollbarDrag();
-    const column = entries.find((entry) => entry.target === content);
-    if (column) {
-      contentWidth =
-        column.borderBoxSize?.[0]?.inlineSize ??
-        content.getBoundingClientRect().width;
-    }
-    const widthChanged = layoutReady && layout.model.setWidth(contentWidth);
-    if (widthChanged) {
-      releaseReservedRows();
-      // ResizeObserver need not include every row in this delivery. Seed the
-      // new width from all mounted rows and discard every offscreen height.
-      measureMountedRows(layout.model);
-      // Keep the row/text anchor while spacer estimates change. The normal
-      // post-render correction applies against the new layout before paint.
-      aimWindow(viewportFor(currentSessionId));
-    }
-    for (const entry of entries) {
-      const row = observedRows.get(entry.target);
-      if (!row || !layoutReady) {
-        continue;
-      }
-      row.model.setMeasured(
-        row.id,
-        entry.borderBoxSize?.[0]?.blockSize ??
-          entry.target.getBoundingClientRect().height,
-      );
-    }
+    rows.measureResize(entries, layoutReady ? layout.model : null);
     if (!virtualActive && layoutReady && contentHasLayout()) {
       activate();
     }
     queueContentChanged();
-  }
-
-  function measureMountedRows(model) {
-    for (const [element, row] of observedRows) {
-      if (row.model === model && element.isConnected) {
-        model.setMeasured(row.id, element.getBoundingClientRect().height);
-      }
-    }
-    model.refreshEstimates();
-  }
-
-  function hasPendingImages(element) {
-    return Array.from(element.querySelectorAll('img')).some(
-      (image) => !image.complete,
-    );
-  }
-
-  function handleImageSettled(event) {
-    if (event.target?.tagName !== 'IMG') return;
-    const row = event.target.closest('[data-timeline-item-id]');
-    const observed = observedRows.get(row);
-    if (!observed || !row.isConnected) return;
-    if (reservedRows.has(row) && !hasPendingImages(row)) {
-      row.style.minHeight = '';
-      reservedRows.delete(row);
-    }
-    // Learn the loaded size before a queued window update can unmount this
-    // row using its pre-load height; ResizeObserver may deliver afterward.
-    observed.model.setMeasured(observed.id, row.getBoundingClientRect().height);
-    queueContentChanged();
-  }
-
-  function releaseReservedRows() {
-    for (const row of reservedRows) row.style.minHeight = '';
-    reservedRows.clear();
   }
 
   // Content y of the top spacer, which starts the row list.
@@ -1086,21 +882,16 @@ export function createChatScrollController(
     finishInput();
     contentSyncFrame = null;
     contentSyncQueued = false;
-    resizeObserver?.disconnect();
-    content?.removeEventListener('load', handleImageSettled, true);
-    content?.removeEventListener('error', handleImageSettled, true);
-    releaseReservedRows();
+    rows.destroy();
     interactionHolds?.destroy();
-    observedRows.clear();
-    loadingOlderSessions.clear();
-    runGapLoads.clear();
+    paging.destroy();
     viewports.clear();
     layouts.clear();
   }
 
   return {
-    retryOlderHistory: () => maybeRequestLoadOlder({ explicit: true }),
-    retryRunHistory: (gap) => loadGap(gap.run_id, gap.before),
+    retryOlderHistory: () => paging.maybeRequestLoadOlder({ explicit: true }),
+    retryRunHistory: paging.retryRunHistory,
     contentChanged: queueContentChanged,
     sessionChanged,
     // Mount a viewport row in reading mode, then align the rendered match,
