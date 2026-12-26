@@ -2,6 +2,8 @@
 
 Supplementary to `cli.md`. Covers `vbot agent-secrets` (grammar `cli/_parser_agent_secrets.py`, dispatch `cli/_dispatch_agents.py`, operations `cli/agent_secret_management.py`) over the `agent_secrets.*` RPCs (`server/rpc/agent_secret_methods.py`; Secrets, lifetimes and sinks: `secrets.md`). It is not `vbot data-store secrets`, which holds the credentials vBot itself uses (`cli/data-store.md`); the help of both names the other. Alias `agent-secret`; there is no `secrets` alias, so the two cannot be confused.
 
+`_agent_secret_catalog.py` validates the overview and resolves targets before `_agent_secret_fields.py` reads any input. `_agent_secret_output.py` owns the public projections and the text rows.
+
 ## Commands
 
 - `list`, `add <NAME>`, `update <secret>`, `delete <secret>`, `reveal <secret> [--field]`, `answer|decline <request-id>` and `source list|unlock|lock|entries <source>`.
