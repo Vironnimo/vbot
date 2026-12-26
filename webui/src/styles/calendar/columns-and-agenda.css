@@ -1,0 +1,134 @@
+/* Week / day columns */
+
+.calendar-columns {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+.calendar-columns--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.calendar-column {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Today's column: the same raised surface and day-number circle as the
+   month cell. */
+.calendar-column.is-today {
+  background: var(--surface-2);
+}
+
+/* Compact "Mon 21" header; the toolbar carries the week's range and year. */
+.calendar-column-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.calendar-column-weekday {
+  font-size: var(--fs-body-sm);
+  font-weight: 500;
+  color: var(--text-med);
+}
+
+.calendar-column-heading .calendar-day-number {
+  font-size: var(--fs-body-sm);
+  font-weight: 600;
+}
+
+.calendar-column-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* A week column is narrow: a timed entry keeps its time and markers on the
+   first line and gives its title the whole second line. */
+.calendar-column-entries .calendar-entry:has(.calendar-entry-time) {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+.calendar-column-entries
+  .calendar-entry:has(.calendar-entry-time)
+  .calendar-entry-title {
+  order: 1;
+  flex: 1 0 100%;
+}
+
+.calendar-column-add {
+  border: 1px dashed var(--border);
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--text-lo);
+  font-size: var(--fs-body-sm);
+  padding: 6px;
+  cursor: pointer;
+}
+
+.calendar-column-add:hover {
+  color: var(--text-hi);
+  border-color: var(--border-2);
+  background: var(--surface-3);
+}
+
+/* Agenda */
+
+.calendar-agenda {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.calendar-agenda-day {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+}
+
+.calendar-agenda-heading {
+  font-size: var(--fs-heading-sm);
+  color: var(--text-hi);
+  margin: 0 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.calendar-agenda-today {
+  font-size: var(--fs-label-sm);
+  font-weight: 500;
+  color: var(--text-hi);
+  background: var(--surface-3);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.calendar-agenda-free {
+  color: var(--text-lo);
+  font-size: var(--fs-body-sm);
+  margin: 0;
+}
+
+.calendar-agenda-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
