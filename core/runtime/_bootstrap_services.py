@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -344,6 +345,7 @@ async def authorize_recovered_video(runtime: Runtime, job: VideoJob, path: Path)
         directory = Path(job.directory)
         if (
             Path(job.original_root).resolve(strict=True) != directory
+            or not stat.S_ISDIR(directory.stat().st_mode)
             or path.parent != directory
             or path.resolve() != path
         ):

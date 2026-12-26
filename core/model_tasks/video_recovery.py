@@ -302,7 +302,7 @@ class VideoRecovery:
                 type(error).__name__,
             )
 
-    async def _check_origin(self, job: VideoJob) -> None:
+    async def _check_origin(self, job: VideoJob) -> VideoJob:
         sessions = self.runtime.chat_sessions
         current = await sessions.run_async(sessions.video_jobs.pending, job.id)
         if (
@@ -317,11 +317,12 @@ class VideoRecovery:
             with suppress(RunNotFoundError):
                 if self.runtime.chat_run_manager.get(job.run_id).cancel_requested:
                     raise ValueError("Original video Run is stopping")
+        return current[0]
 
     async def _deliver(self, job: VideoJob, message: str, *, path: Path | None = None) -> None:
         async def recheck(_address: SessionAddress, body: str) -> str:
             try:
-                await self._check_origin(job)
+                current = await self._check_origin(job)
             except ValueError:
                 # A request boundary may have committed the first notice before its
                 # Run was interrupted. That receipt no longer exposes a fresh path.
@@ -329,6 +330,12 @@ class VideoRecovery:
             if path is not None:
                 try:
                     await self._authorize(job, path)
+                    # A notice may wait for the Session long after publication.
+                    # Never present a replacement file as the generated video.
+                    if current.digest is not None and not await persist_artifacts(
+                        _existing_video, path, current.digest, resource=path.absolute()
+                    ):
+                        raise VideoDestinationChangedError("The published video is missing")
                 except VideoDestinationChangedError:
                     return f"Video job {job.id}: The destination or its permissions changed."
             return body
@@ -357,7 +364,11 @@ def _existing_video(path: Path, digest: str) -> bool:
         if is_link_status(entry) or not stat.S_ISREG(entry.st_mode):
             raise VideoDestinationChangedError("The video destination is no longer a regular file")
         with path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise VideoDestinationChangedError(
+                    "The previously chosen video filename is occupied"
+                )
+        return True
     except FileNotFoundError:
         return False
 
