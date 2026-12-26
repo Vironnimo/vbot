@@ -538,7 +538,11 @@ class TestUpdate:
         _now(monkeypatch, datetime(2030, 1, 8, 12, tzinfo=UTC))
         standup = _standup(tool)
         target = f"{standup}_20300109T0900"
-        changes = {"title": "Long standup", "end": "2030-01-09T10:00"} if action == "update" else {}
+        changes = (
+            {"kind": "event", "title": "Long standup", "end": "2030-01-09T10:00"}
+            if action == "update"
+            else {}
+        )
         result, text = tool.call({"action": action, "id": target, **changes})
         assert result["ok"], text
         listing = tool.succeeded(
@@ -804,9 +808,14 @@ def test_update_replaces_only_calendar_notifications(
     call = {
         "action": "update",
         "id": event.id,
+        "kind": kind,
         "title": "New title",
         "reminder_minutes": [15, 5, 15],
     }
+    other_kind = "reminder" if kind == "event" else "event"
+    message = tool.refused({**call, "kind": other_kind})
+    assert kind in message and other_kind in message
+    assert {job.id: job for job in tool.cron.list_jobs()} == prior
     result, text = tool.call(call)
     assert result["ok"], text
     assert result["data"]["reminder_minutes"] == [5, 15]
@@ -815,6 +824,7 @@ def test_update_replaces_only_calendar_notifications(
     assert original[-15].id in jobs and len(jobs) == len(preserved) + 2
     assert all(jobs[key] == prior[key] for key in preserved)
     assert tool.only_event().title == "New title"
+    assert tool.only_event().kind == kind
     tool.succeeded(call)
     tool.succeeded({"action": "update", "id": event.id, "location": "Office"})
     assert {job.id: job for job in tool.cron.list_jobs()} == jobs
