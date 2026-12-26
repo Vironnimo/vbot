@@ -34,11 +34,14 @@ class LinkService : Service() {
             } else {
                 startForeground(1, notification)
             }
-            app.service = this
         } catch (_: RuntimeException) {
             app.backgroundFailed()
             stopSelf()
+            return START_NOT_STICKY
         }
+        app.service = this
+        // The Activity may have stopped and released the link before this service started.
+        app.refresh()
         return START_NOT_STICKY
     }
 

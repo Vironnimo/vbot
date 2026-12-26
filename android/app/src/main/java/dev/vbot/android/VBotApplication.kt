@@ -158,9 +158,11 @@ class VBotApplication : Application() {
         activity?.statusChanged()
     }
 
+    private fun canConnect(s: Server) = activity != null || service != null && s.inBackground
+
     private fun connect() {
         val s = server ?: return
-        if (link != null || blocked || activity == null && (service == null || !s.inBackground)) return
+        if (link != null || blocked || !canConnect(s)) return
         main.removeCallbacks(reconnect)
         val current = ++epoch
         val phone = PhoneActions(this) { if (epoch == current) s.grants() else emptyMap() }
@@ -202,7 +204,8 @@ class VBotApplication : Application() {
         refusal = error.code.takeIf { blocked }
         update(error.message ?: "Connection failed")
         if (blocked) return
-        if (error.code == "offline" && !attemptedVpn) {
+        val canTryVpn = error.code == "offline" && canConnect(s)
+        if (canTryVpn && !attemptedVpn) {
             val vpn = VpnController(this, s.prefs)
             val result = vpn.connectPreferred(activity)
             attemptedVpn = result != VpnAttempt.NOT_CONFIGURED && result != VpnAttempt.BACKGROUND_DISABLED
@@ -210,7 +213,7 @@ class VBotApplication : Application() {
                 Alerts.vpn(this)
             }
         }
-        if (error.code == "offline" && retry == 2 && activity == null && attemptedVpn &&
+        if (canTryVpn && retry == 2 && activity == null && attemptedVpn &&
             VpnController(this, s.prefs).automaticInBackground) Alerts.vpn(this)
         val seconds = maxOf(2 shl retry.coerceAtMost(5), error.retryAfter)
         retry++
