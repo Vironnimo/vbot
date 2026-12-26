@@ -102,10 +102,8 @@ History cannot cancel a later resume's fallback.
    uncounts the turn and pauses `run_failed`. Shutdown drains relays and fallback
    decisions even after they wake and begin preparing a Run.
 
-There is no progress check: a turn without a Tool call continues the goal, since
-goals such as writing or counting need none (live eval 2026-10-16: a counting
-goal paused after its first automatic turn under the former `no_progress` rule;
-user decision to drop it). Waiting for running work prevents idle turns, and the
+Turns without Tool calls continue the goal. The user ruled out a `no_progress`
+pause because writing and counting can advance without Tools. Waiting for running work prevents idle turns, and the
 limit bounds the rest. Outside update verification, Runtime pauses every `active`
 goal with `restart` before any Run starts (`pause_after_restart`), except active goals kept alive by Auto-Resume (`automation/auto-resume.md`), which resume their interrupted Run or continue via `continue_after_restart` once ready. A temporary database outage defers the scan or individual pauses. Before a goal command, Tool update or Run completion processes a Session, it retries that Session's pending pause.
 
@@ -162,15 +160,6 @@ send `/goal pause|resume|clear` through the ordinary send path. Every goal chang
 publishes `resource_changed(sessions)` for the Session through
 `add_changed_callback`, which rereads the row. Goal rows render as divider-style
 status lines, inside a Run or between Runs (`webui/chat.md`).
-
-## Deviations from the plan
-
-- No `RunKind.GOAL`: automatic Runs are `system`, Runs from set and resume are
-  visible `user` Runs (they were internal until 2026-10-17, which hid the
-  user's `/goal` message).
-- No `no_progress` pause (Continuation).
-- The goal-set note is found by its display record or existing prefix, not by a note id in metadata.
-- The indicator sits above the composer, not in the chat header.
 
 ## Agent-facing text
 

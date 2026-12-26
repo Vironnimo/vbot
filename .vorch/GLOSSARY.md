@@ -1,133 +1,194 @@
 # Glossary
 
-vBot's shared terms, distinguished from the coding agent's environment and other systems. How a concept works lives in its domain map.
+vBot terms shared across domains. The linked maps own their contracts.
 
 ## Agent
-A Session participant that vBot runs: it supplies the identity, instructions and runtime configuration (Model, Tools, Skills) for a Session's Runs (`agent.md`). Not the coding agent working on this repository, a background process, or a Session. Kinds:
-- Identity Agent: stored with its own configuration, Workspace and Memory; placed as a Chat, Helper or Private Agent (`agent.md` -> Terms).
-- Project Agent: a Team member resolved at runtime from its Project's repository, without Workspace or personal Memory; code calls it Config Agent (`projects/resolution.md`).
-- Built-in Agent: an Identity Agent vBot keeps itself and hides, such as the Librarian, which keeps other Agents' Skills small (`agent.md` -> Built-in Agents).
-- Temporary Agent: managed by an Extension (`agent/temporary-agents.md`).
+The participant vBot runs in a Session, providing identity, instructions, Model, Tools and Skills (`agent.md`). Not the coding agent working on this repository or a background process.
+
+- An Identity Agent has stored configuration, a Workspace and personal Memory.
+- A Project Agent is a Team member resolved from the repository without a Workspace or personal Memory (`projects/resolution.md`).
+- A Built-in Agent is an Identity Agent vBot maintains and hides, such as the Librarian (`agent.md` -> Built-in Agents).
+- A Temporary Agent is managed by an Extension (`agent/temporary-agents.md`).
+
+## Placement
+An Identity Agent's role as a Chat Agent for ordinary conversation selection, a Helper for individually granted delegation or a Private Agent tied to a Chat Agent (`agent/placement.md`).
 
 ## Agentic Loop
-The chat processing cycle: the Model receives a user message, produces text and/or Tool calls, and receives Tool results until it answers without Tool calls (`chat.md`). Not an event loop, game loop or separate process.
+The Chat cycle in which the Model receives input, calls Tools and receives their results until it answers without Tool calls (`chat.md`). Not an event loop.
 
 ## Provider
-An external service or locally installed model harness that supplies Models and routes requests to them, connected through vBot's Provider configuration (`providers.md`). Not the Model that processes the requests.
+An external service or local model harness that offers Models to vBot (`providers.md`). Not the Model that processes a request.
+
+## Connection
+An authentication and wire variant of one Provider with its own endpoints and catalog behavior (`providers/connections.md`). Not a network connection.
+
+## Account
+A credential slot on one Connection (`providers/connections.md` -> Identity and Accounts). Not a user identity or a separate Model catalog.
 
 ## Model
-An AI endpoint at one Provider, with its own id, capabilities and context window; the same underlying Model has a separate entry per Provider (`models.md`). Not the Provider that hosts it.
+An endpoint at one Provider with its own id, capabilities and context window (`models.md`). The same underlying Model has a separate entry per Provider.
 
 ## Reasoning
-A Model's capability to reason internally before its final answer, which an Agent's thinking effort steers where the Model supports it (`models.md`, `providers.md`). Not Chain of Thought (CoT), the reasoning output itself.
+A Model's capacity for internal reasoning before answering, which thinking effort can steer (`models.md`, `providers.md`). Distinct from Chain of Thought (CoT), the reasoning output.
 
 ## Decision Model
-A native Model endpoint that evaluates supplied evidence against typed questions and returns probabilities, choices or scores instead of generated text (`model_tasks/decisions.md`). Not a Chat Model prompted to produce JSON.
+A native endpoint that evaluates evidence against typed questions and returns probabilities, choices or scores (`model_tasks/decisions.md`). Not a Chat Model prompted for JSON.
+
+## Data snapshot
+A verified copy of all canonical databases registered in the data-store marker and the JSON document set (`database/snapshots-and-recovery.md`).
+
+## Configuration backup
+A deduplicated copy of the JSON document set and other configuration files, restorable per file. It contains no databases (`database/config-backups.md`).
 
 ## Archive Entry
-The restorable unit a delete creates: deleting an Identity Agent, Project or Session archives it with its Sessions and files instead of erasing it, and the entry is later restored or purged as a whole (`archive.md`). Not a hidden live resource, a compressed file, or a deleted Skill, which moves into its Skill home's own archive (`skills.md` -> Skill Archive).
+The unit vBot archives on deletion of an Identity Agent, Project or Session, including its Sessions and files. Some entries can only be purged (`archive.md` -> Data Model). Deleted Skills have a separate Skill Archive (`skills.md`).
 
 ## Session
-A persisted conversation belonging to exactly one Agent, holding its Message history (`sessions.md`). Distinct from its Agent, Workspace files and an active execution (Run). Not the coding agent's own session or a login session.
+A persisted conversation with its Message history, owned by one Agent at a time (`sessions.md`). Distinct from a Run, a Workspace, a login session or the coding agent's session.
 
 ## Session generation
-One incarnation of a Session address: archiving ends it, and recreating the address starts a new generation that inherits no derived state (`sessions.md` -> Storage Contract). Not the Session id, its history revision, or the Generation 1 format.
+One incarnation of a Session address (`sessions.md` -> Storage Contract). Reusing the address after archiving creates a new generation. Not a history revision or format generation.
+
+## Current view
+The history a Session shows and uses for Model context, combining its own active entries with the history it still inherits through lineage (`sessions/lineage.md` -> Views).
+
+## Own audit
+The Session's own entries from its fork point, including superseded ones and excluding inherited or materialized prefixes (`sessions/lineage.md` -> Views).
 
 ## Ephemeral Session
-A throwaway Session the user asked for when starting it: never the Agent's current Session, never listed, recalled or learned from, and deleted some time after its last activity (`sessions/lists-and-metadata.md` -> Ephemeral Sessions). Not a temporary Session of an Extension-managed Agent, and not a Scratch Area.
+A user-requested throwaway Session that never becomes current, enters ordinary lists, feeds Recall or contributes to learning (`sessions/lists-and-metadata.md` -> Ephemeral Sessions). Not an Extension's temporary Session or a Scratch Area.
 
 ## Sub-Agent
-A Session that another Session started through the `subagent` Tool to work on a task and report back, together with the Agent working in it; the starting Session is its Parent Session (`subagents.md`). Not the coding agent's own subagents.
+A Session another Session (the Parent Session) started with the `subagent` Tool to report back, together with the Agent working in it (`subagents.md`). Not the coding agent's own subagents.
+
+## Agent tree
+A root Session and all its descendant Sub-Agents (`subagents/tree-control.md`). The links connect Sessions, not Agent identities.
 
 ## Memory
-Curated durable facts and preferences about the user and the work, owned by an Identity Agent or shared by a Project and available through the Agent's prompt or the `memory` Tool (`memory.md`). Not scratch notes, Session history, or a search index; recalling earlier conversations uses Sessions.
+Curated durable facts and preferences owned by an Identity Agent or shared by a Project (`memory.md`). Recall of earlier conversations uses Session history.
 
 ## Run
-One Session execution with a durable identity and lifecycle: an initiating request, any User messages steered into it, and all Model output and Tool calls until it completes, fails, is interrupted or is cancelled (`runs.md`). Can span multiple Model/Tool steps; not an Agent, Session, or single Provider HTTP request.
+One execution with a durable identity in a Session, from the initiating request through any Steers and Model and Tool steps to a terminal outcome (`runs.md`). Not a single Provider request.
+
+## Run Admission Guard
+A temporary block on new Runs in a Session, Agent or Project scope during a change such as archiving (`runs/queue-and-admission.md` -> Guard scopes). Not a cancellation or storage lock.
 
 ## Silent answer
-An Assistant answer that is exactly `[SILENT]`: it stays in the Session for the Model but is shown, sent, marked or forwarded to no one (`runs/events.md` -> Silent answer). Not an empty answer, which Chat retries as an incomplete response.
+An Assistant answer of exactly `[SILENT]` after trimming whitespace, retained for the Model without delivery, marking or forwarding (`runs/events.md` -> Silent answer). Distinct from an empty answer.
 
 ## Queue
-A Session's ordered waiting work: messages and other Run requests that arrive while the Session is busy wait there and start as Runs one after another (`runs.md`). Not a background job system or a Provider's request queue.
+A Session's ordered waiting messages and Run requests (`runs.md`). Not a background job system or Provider queue.
 
 ## Automation
-A configuration that starts an Agent on one trigger, with a Session rule, a prompt supplied by the user or calling program, and a result destination (`automation.md`). Python code calls it a Cron job. Session Goals and Reflection reviews have their own lifecycles.
+A configuration that starts an Agent on one trigger with a Session rule, prompt and result destination (`automation.md`). Distinct from Session Goals and Reflection reviews.
+
+## Session Goal
+An objective the user sets for one Session, pursued through automatic Runs (`automation/goals.md`).
 
 ## Steer
-Delivering a queued User message into the Session's active Run, where the Model sees it at its next request, instead of waiting for a Run of its own (`runs/queue-and-admission.md` -> Steering). Not a new Run, and not a Cancel.
+Delivery of a queued User message into the Session's active Run for its next Model request (`runs/queue-and-admission.md` -> Steering). Distinct from starting a new Run or cancelling one.
 
 ## Session activity
-Whether a Session's work is finished, as the server reports it to every Accessor; a Session that still waits for work that wakes it by itself, such as Sub-Agent answers, is not finished (`activity.md`). Not Agent activity (a Run's share in an Agent's attention status), the background job list, or a Sub-Agent's activity file.
+The server's assessment of unfinished work in a Session, including waits for automatic follow-up (`activity.md`). Distinct from Agent attention, background job listings and Sub-Agent activity files.
+
+## Work span
+The user-facing duration of one piece of Session work across Runs and intervening waits (`activity.md`). Distinct from a Run's duration.
+
+## Pending wake
+Work or a held result expected to start a Run without user input (`activity.md`). Excludes Queue items.
 
 ## Agent Takeover
-Moving the current Session, with its id and full history, to another Agent with the `/agent` command; the target owns it from then on (`chat/commands.md`). Not Handoff (`/handoff`), which writes a summary into a fresh Session.
+Moving an existing Session with its id and history to another Agent via `/agent` (`chat/commands.md`). Handoff (`/handoff`) starts a fresh Session with a summary.
 
 ## Accessor
-A client-facing interface to vBot (WebUI, Desktop, Android, CLI including its TUI, or Channels), communicating with the server (`server.md`), not directly with Providers. Not a Provider or Provider Adapter.
+A client interface to vBot via the server API (`server.md`) or a Channel in the kernel (`channels.md`). Not a Provider Adapter.
 
 ## Access Mode
-Which clients a vBot server admits and whether they must sign in: `local`, `lan` or `authenticated`, chosen by the host for each server start (`access.md`). Not an Agent's Tool access, a Project's Skill selection, or the server's startup mode.
+The host's choice of server admission and sign-in policy (`access.md`). Distinct from an Agent's Tool access and the server's startup mode.
+
+## Local access token
+A per-start bearer token for host access over direct loopback (`access/accessor-contracts.md`). Distinct from a Device token or the private shutdown credential.
+
+## Login ticket
+A short-lived, single-use secret that lets a signed-in client sign a browser in to the WebUI (`access/accessor-contracts.md`).
+
+## Desktop Client
+The Windows installation for connecting Desktop to a remote server, without a local server (`cli/application.md`). Distinct from a running Desktop window.
 
 ## Device
-A client installation (browser profile, Desktop, Android or CLI) approved to sign in in Access Mode `authenticated`, with a revocable token (`access.md`). Not an Accessor kind, a Client in the server's presence registry, a Channel, or the computer itself: one computer can hold several Devices.
+A client installation approved to sign in to an authenticated server with a revocable token (`access.md`). A computer can hold several Devices. Distinct from a presence Client.
 
 ## Computer
-A host that executes Session work (the server, Desktop or an SSH host) or an Android phone sharing specific capabilities with an Agent (`computers.md`). A phone cannot be selected as the execution host for a Session.
+A server, Desktop or SSH host for Session execution, or an Android phone sharing specific capabilities with an Agent (`computers.md`). A phone cannot be a Session execution host.
 
 ## Skill
-A reusable Agent playbook: a `SKILL.md` that teaches a task, domain workflow or convention, optionally with helper files in its directory, which an Agent loads when it needs it (`skills.md`). Not a Tool, which performs an operation, and not a skill of the coding agent's own harness.
+A reusable Agent playbook in a `SKILL.md` with optional support files (`skills.md`). Distinct from a Tool that performs an operation or a Skill of the coding agent's harness.
+
+## Background Writer
+Reflection or the Librarian acting under narrower Skill write permissions than an attended Agent (`skills/history.md` -> Write rules).
 
 ## System Reminder
-A note vBot adds to a Session to inform the Model without a visible user message; the Model receives it as a user message in `<system-reminder>` tags (`model-communication.md`). Not a System Prompt, a real user turn, a server or UI notification, or the coding agent's own system reminders.
+Kernel-authored context the Model receives in a user message wrapped in `<system-reminder>` tags without a visible user turn (`model-communication.md`). It can come from a Session note or exist only in the request. Not a System Prompt or a user notification.
 
 ## Prompt epoch
-The stretch of a Session from its start, a successful Compaction or a soft compaction to the next one, during which the System Prompt and the Tool list stay fixed so the Provider prompt cache holds (`chat/request-building.md`). Not a Run, which is one turn inside an epoch.
+The stretch of a Session during which the System Prompt and Tool list stay pinned for Provider cache reuse (`chat/request-building.md`). It starts with the Session or after successful Compaction or soft compaction and can span many Runs.
 
 ## Soft compaction
-Starting a new prompt epoch with a cleaned effective Context, without summary or Model call, when the Provider prompt cache is cold anyway (`compaction/soft-compaction.md`). Not a Compaction: it writes no checkpoint and leaves canonical history unchanged.
+Starting a new prompt epoch with cleaned Context when the Provider prompt cache is cold, without a summary, Model call, checkpoint or change to canonical history (`compaction/soft-compaction.md`).
 
 ## Tool
-A named function vBot offers an Agent during a Run, with a description, JSON Schema and Tool access policy (`tools.md`). Not a tool of the coding agent's own harness.
+A named function vBot offers an Agent during a Run, with a description, JSON Schema and access policy (`tools.md`). Not a tool of the coding agent's harness.
+
+## On-demand Tool
+An allowed, callable Tool whose definition the Agent can request separately from the pinned Tool list (`tools/load_tools.md`). Distinct from a deferred Tool.
+
+## Session Grant
+In Tool selection, a capability Chat derives for one Session (`tools/access-policy.md`). In Permission Rules, extra access the user grants that Session when approving a Tool call (`permissions/approvals.md` -> Session Grants).
 
 ## Service
-A named product-integration query or action of vBot or an Extension (`extensions/host.md`). Not a Managed Service, Provider, or Home Assistant service.
+A named product-integration query or action of vBot or an Extension (`extensions/host.md`). Not a Managed Service, Provider or Home Assistant service.
 
 ## Permission Rules
-Rules governing the paths, commands and hosts an Agent's Tools can access (`permissions.md`). Not Tool selection or the server's Access Mode.
+Rules governing the paths, commands and hosts an Agent's Tools can access (`permissions.md`). Distinct from Tool selection or server Access Mode.
 
 ## Permission Profile
-A named set of Permission Rules shared by the Agents that select it. Editing a custom profile changes the rules for every such Agent (`permissions.md`).
+A named set of Permission Rules shared by the Agents that select it (`permissions.md`). Editing a custom profile affects every Agent using it.
+
+## Permission Boundary
+The effective access limits for one Run, including inherited restrictions and protected locations (`permissions.md`).
+
+## Permission Ceiling
+A resolved set of restrictions inherited from whoever caused a Run (`permissions/wiring.md`). Not a Project's Tool or Skill selection.
 
 ## Agent Secret
-A value such as a password, API key or login that the user gives an Agent to use by reference without the Agent seeing it; vBot inserts the value only where a Tool accepts it (`secrets.md`). Not the Secret Store's credentials or OAuth tokens, such as Provider keys, which vBot itself uses and no Agent can reference.
+A value the user lets an Agent use by reference without seeing it (`secrets.md`). Distinct from credentials vBot uses itself and Agents cannot reference.
 
 ## Secret Store
-The encrypted document of a data directory, with its data key, holding vBot's credentials, OAuth tokens, ingress secrets and Agent Secrets (`secrets.md`). Not the OS keychain.
+A data directory's encrypted document holding vBot credentials, OAuth tokens, ingress secrets and Agent Secrets (`secrets.md`). Not the OS keychain.
 
 ## Workspace
-An Identity Agent's home for identity and Memory files, and its working directory unless a Project or SSH working directory is selected (`agent.md`). Not a Project's repository or the coding agent's workspace.
+An Identity Agent's home for identity and Memory files and its working directory unless a Project or SSH working directory is selected (`agent.md`). Not a Project repository or the coding agent's workspace.
 
 ## Project
-A registered repository with Sources, Team, defaults, Skills and Team overrides; its runtime state lives in vBot's data directory (`projects.md`). Not the repository directory itself, an Agent, or a Workspace.
+A registered repository with Sources, Team, defaults, Skills and Team overrides (`projects.md`). Its runtime state lives in vBot's data directory.
 
 ## Project Anchor
-A Project's vBot-owned directory in the data directory, holding its `project.json` and durable identity (`projects/configuration.md` -> Anchor Layout). Not the repository at the Project's `cwd`.
+A Project's vBot-owned data directory with its configuration and durable identity (`projects/configuration.md` -> Anchor Layout). Distinct from the repository.
 
 ## Working Project
-The Project a Session works in for its whole life: its file and shell work, Project Skills and Project Context come from that repository (`sessions/ownership.md`). Not the Default Project, which only seeds new Sessions, and not the Session's addressing Project, which stays empty for an Identity Agent's Session working in a Project.
+The Project supplying a Session's working directory, Skills and Project Context (`sessions/ownership.md`). An Identity Agent's Session can work in a Project while its addressing Project remains empty.
 
 ## SSH working directory
-An operator-selected host and directory where a Session's file and process Tools work, selected directly or through its Working Project (`computers/ssh.md`).
+An operator-selected remote host and directory for a Session's file and process Tools, chosen directly or through its Working Project (`computers/ssh.md`).
 
 ## Project Context
-The instructions, Project path, Project Skills and enabled Project Memory that tell an Agent how to work in a registered Project, supplied for its Working Project or loaded explicitly by an Identity Agent through the `project` Tool (`projects.md`). Not Team membership, a Working Project, or a change of the working directory.
+The instructions, path, Skills and enabled Project Memory supplied for the Working Project or loaded explicitly by an Identity Agent through the `project` Tool (`projects.md`). Loading it changes neither Team membership nor working directory.
 
 ## Scratch Area
-The temporary area in vBot's data directory for one conversation and its Sub-Agent tree, with an own Scratch folder for each participating Session (`tools/scratch.md`). Not a Workspace, Memory, a delivery location for the user, or the coding agent's own scratchpad directory.
+Temporary space in vBot's data directory for one conversation and its Agent tree with a separate Scratch folder per Session (`tools/scratch.md`). Not a Workspace, user delivery location or the coding agent's scratchpad.
 
 ## Team
-A Project's addressable Agents, combined from the Project's active Sources (`projects.md`). Membership belongs to the Project, not to vBot's stored Agents; loading Project Context does not make an Identity Agent a member.
+A Project's addressable Agents from its active Sources (`projects.md`). Membership belongs to the Project, independently of vBot's stored Agents.
 
 ## Default Project
 The Working Project for an Identity Agent's new Sessions unless their creator selects another Project, the Workspace or an SSH working directory. Also called Rooting (`agent.md`).

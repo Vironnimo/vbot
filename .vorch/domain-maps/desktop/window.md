@@ -4,9 +4,11 @@ Read when changing the Desktop window and process itself: startup order, the sin
 
 ## Window-first startup
 
+Use `win32_library()` and `win32_last_error()` in `desktop/_windows.py` for Win32 ctypes bindings, including shortcut handling and dictation insertion. The underlying names are Windows-only. Keep callers importable and type-checkable on Linux.
+
 `desktop/main.py` owns process/window/service assembly. `desktop/window.py` owns the window contracts, geometry, minimized/maximized state, focus restoration, Session link validation and activation-request handling; the platform guard remains in `desktop/_windows.py`.
 
-The window is created before the GUI loop with the connection screen as initial content; `load_url`/`load_html` may only run once the loop is live. Its pywebview `background_color` is the canonical WebUI `Bg` (`#15130F`), so WebView2 exposes the app foundation instead of its white default during startup, navigation, restore, or renderer repaint gaps (`webui.md` -> Invariants keeps `index.html` aligned). The `shown` callback connects first (the first attempt; a launch wait goes on in the background), then starts Voice (`voice.start()`, a no-op while disabled), the Live voice shortcut, dictation (`dictation.start()`, which registers its shortcut only when enabled), and Quick Chat's triggers (see `desktop/quick-chat.md`). With Voice disabled, startup never imports the capture, detection, command, echo, or speech-detection modules or the ML/audio dependencies (the package root loads `VoiceController` lazily; dictation imports the capture module per take). Once the window is visible, a daemon prepares the HTTP transport for speech. Plain HTTP skips CA loading; the first HTTPS connection builds the verified context. Fresh-process coverage: `tests/desktop/test_main.py` (`test_disabled_voice_and_dictation_build_their_bridge_without_the_audio_stack`).
+The window is created before the GUI loop with the connection screen as initial content; `load_url`/`load_html` may only run once the loop is live. Its pywebview `background_color` is the canonical WebUI `Bg` (`#15130F`), so WebView2 exposes the app foundation instead of its white default during startup, navigation, restore, or renderer repaint gaps (`webui/design.md` -> Tokens and assets keeps `index.html` aligned). The `shown` callback connects first (the first attempt; a launch wait goes on in the background), then starts Voice (`voice.start()`, a no-op while disabled), the Live voice shortcut, dictation (`dictation.start()`, which registers its shortcut only when enabled), and Quick Chat's triggers (see `desktop/quick-chat.md`). With Voice disabled, startup never imports the capture, detection, command, echo, or speech-detection modules or the ML/audio dependencies (the package root loads `VoiceController` lazily; dictation imports the capture module per take). Once the window is visible, a daemon prepares the HTTP transport for speech. Plain HTTP skips CA loading; the first HTTPS connection builds the verified context. Fresh-process coverage: `tests/desktop/test_main.py` (`test_disabled_voice_and_dictation_build_their_bridge_without_the_audio_stack`).
 
 ## Single instance
 
@@ -38,6 +40,8 @@ First-run window at roughly 80% of the primary display capped at 1440x960 logica
 
 ## Native system actions
 
+Outside Debug Mode pywebview suppresses the default context menu. The WebUI supplies it when the bridge advertises support (`webui/app-shell.md` -> Desktop context menu). Use `DesktopSystemActions` instead of relying on `navigator.clipboard` or `window.open`. Repeat HTTP(S) validation in Python even if AppShell has already filtered schemes.
+
 `desktop/system_actions.py`: serialized clipboard/browser operations with payload-size validation and absolute HTTP(S)-only external URLs. A page's new window (`target="_blank"`, `window.open`) opens through the same check in the default browser: `main.py` sets pywebview's `OPEN_EXTERNAL_LINKS_IN_BROWSER` (the other choice loads it in this window, bridge included), and `guard_page_windows` replaces `webbrowser` in pywebview's backend modules once the GUI loop runs, so a `file:`, `ms-settings:` or other registered handler never starts (a refused one is logged with its scheme only); Windows uses the native Unicode clipboard API, macOS `pbcopy`/`pbpaste`, Linux wl-copy/xclip/xsel with an operational failure when none exists. This boundary exists because a remote HTTP WebUI cannot reliably use the secure-context Clipboard API.
 
 For a local original, `DesktopSystemActions.show_in_explorer` accepts absolute drive paths on local volumes. It rejects reserved names, device paths, UNC paths and network drives before opening the source. The shared `core/utils/canonical_file.py` check verifies the regular file without following links or junctions. The bridge thread checks the calling document again after the shell resolves the item. Windows selects the item through `SHOpenFolderAndSelectItems` without launching it.
@@ -52,9 +56,11 @@ The contract owners rely on (`read_section`/`update_section`, location) is in `d
 
 ## Standalone logging
 
+A Windows Desktop Client (`cli/application.md`) has no local server, WebUI build, server data directory or server autostart. Its logs and settings must work independently of a server installation.
+
 A failed daily file rollover leaves the Desktop running. The next record retries opening the day's log.
 
-`desktop/_logging.py` attaches the `vbot.*` logger tree to daily files under `<config-dir>/logs/` in the server's format. Voice logs each actual state change (`Voice state: <state> (<error_code>)`), listener starts, readiness changes, and command outcomes with codes and ids; unchanged states stay silent. Dictation logs starts, ends, lengths, and failure codes. Logs never contain transcripts. This is Desktop-local because a Desktop Client has no server `data_dir`. Fatal errors of native libraries (WebView2 through .NET, PortAudio, the wake word and speech models) go to `<config-dir>/logs/desktop-crash.log` through the shared stdlib crash-file primitive (`logging/pipeline.md` -> Crash logs).
+`desktop/_logging.py` attaches the `vbot.*` logger tree to daily files under `<config-dir>/logs/` in the server's format. Voice logs each actual state change (`Voice state: <state> (<error_code>)`), listener starts, readiness changes, and command outcomes with codes and ids; unchanged states stay silent. Dictation logs starts, ends, lengths, and failure codes. Logs never contain transcripts. Fatal errors of native libraries (WebView2 through .NET, PortAudio, the wake word and speech models) go to `<config-dir>/logs/desktop-crash.log` through the shared stdlib crash-file primitive (`logging/pipeline.md` -> Crash logs).
 
 ## Tests
 

@@ -10,7 +10,7 @@ An Agent told to "use deepseek flash" finds that Model at several Providers, and
 
 - `model.list {sort: "usage"}` reads `StatisticsService.model_route_usage_async(since=now - 30 days)` (`statistics.md` -> Interfaces): completed `chat` requests of origins `user`, `channel` and `automation` per Model and serving Connection, counted from the whole UTC hour containing `since`. Chat records the serving Connection since 2026-10-30 (`usage.md` -> Interfaces); older requests count for their Model with `connection_id` `""` and pin nothing.
 - Groups, each otherwise in name order (Provider id, Model id): `used` (requests in the window, most first), `provider_used` (no requests, but its Provider had some), `other`. Account-qualified requests count toward their serving Connection. Each Model gets `usage {group, calls, routes?}`, where `routes` lists short Connection ids with their request counts, most first, and only Connections that were recorded.
-- Chat records the request origin at dispatch. The Usage import fills missing origins from the exact retained Session and its own Run before purge. Proven origin survives purge, Session moves and index rebuilds. Requests with unknown origin remain in Usage totals and are excluded from ranking.
+- At dispatch, Chat records `chat_origin` from the Run kind, Sub-Agent status and execution owner (`core/usage/_chat_origin.py`). The Usage import fills missing origins from the exact retained Session and its own Run before purge. Proven origin survives purge, Session moves and index rebuilds. Requests with unknown origin remain in Usage totals and are excluded from ranking.
 - `preferred_id` is `<id>::<connection>` for the Connection with the most requests for this Model among its usable allowed Connections, else the Provider's most-used such Connection (summed over all its Models), when that differs from the bare resolution; otherwise it equals `id`.
 - The response adds `sort: "usage"` and `usage_days`. When Statistics cannot be read (busy, failed), the list stays in name order with `sort: "name"` and `usage_unavailable: true`, and the failure is logged; Model listing never fails because of Statistics.
 - The default `sort: "name"` orders Models by Provider id and Model id. The WebUI and TUI use that order.
@@ -20,6 +20,8 @@ An Agent told to "use deepseek flash" finds that Model at several Providers, and
 - `vbot model list` sends `sort: "usage"` unless `--sort name` is given. Usage headings count distinct Models. Alternative rows label their totals as `model requests` and explain the explicit Connection pin on each page that contains one. Text and JSON pagination count individual rows (`cli/model_management.py`).
 
 ## Compact accessor projection
+
+`model.list` and `model.get` project wire status per Connection, with resolved wire facts on detail (`providers/wire-profiles.md` -> Wire reads and learned facts). The WebUI sampling controls and `/status` display the Model's optional sampling recommendations. Load accepts finite numbers in [0, 2] for `recommended_temperature` and [0, 1] for `recommended_top_p`. Invalid values are ignored, never clamped.
 
 Both `model.list` projections and `model.get` include `zdr: true` only on explicit Provider confirmation for that Model (`providers/connections.md` -> Configuration model). Absence makes no statement about retention. This reports the loaded catalog and Provider declaration, without changing routing or certifying a Session, fallback or past request.
 
@@ -35,4 +37,4 @@ Adding a new favorite appends it. Removing one keeps the remaining ids in their 
 
 Favorite Models are the user's own, kept as Model ids in the `model_favorites` setting (public path `models.favorites`), so they follow the user across windows and Devices and cover every Connection of a Model. An id that left the catalog stays stored and counts again when the Model returns. `model.favorites` reads them; `model.set_favorite {model, favorite}` changes one id under the settings mutation lock, because two windows that saved their whole list would lose each other's change. Picker behavior: `webui/shared-controls.md` (`test_model_favorites_change_one_id_at_a_time_and_reach_other_windows`).
 
-Tests: `tests/server/rpc/test_model_methods.py::test_model_list_sorted_by_usage_puts_used_models_and_their_connections_first`, `tests/core/statistics/test_statistics_accounting.py::test_model_route_usage_counts_completed_chat_requests_of_own_conversations`, `tests/cli/test_cli_model.py::test_model_list_groups_models_by_usage`.
+`tests/core/statistics/test_statistics_accounting.py` checks the ranking population. `tests/server/rpc/test_model_methods.py` covers preferred Connections and compact projections. `tests/cli/test_cli_model.py` checks grouping.

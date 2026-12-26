@@ -114,7 +114,7 @@ API 11: `host.oauth_redirects` is the Runtime's `OAuthRedirects` (`core/extensio
 
 ## Computer routing
 
-API 21 exposes `host.computers` for Computer routing. In API 41 its owner-bound view supports discovery, selection, events and remote calls. Retiring the registration closes its subscriptions and rejects new operations, including worker calls waiting for Event Loop admission. Registry and transport administration belong to Runtime.
+API 21 exposes `host.computers` for Computer routing. The capability owner resolves the calling Session's selected Computer before execution (`computers.md`). In API 41 its owner-bound view supports discovery, selection, events and remote calls. Retiring the registration closes its subscriptions and rejects new operations, including worker calls waiting for Event Loop admission. Registry and transport administration belong to Runtime.
 
 For each Agent-initiated Tool invocation the Extension must call `resolve(context, requested_id, capability)` with that invocation's Tool context before executing, even when it retains a target from an earlier invocation. This checks the Session's allowed Computers. Local `server` execution stays with the capability owner. Remote `call` and worker `call_sync` accept a Computer id directly and enforce registration, availability, capability sharing and optional instance fencing. They have no Session argument and perform no Session-grant check themselves. This also supports actions outside a Run, such as an operator stopping remote Computer Use, releasing held input at shutdown and reconnect cleanup. The bundled Computer Use router checks `resolve` on every Agent invocation before handing it to a retained service (`extensions/computer-use.md`, `computers.md`).
 

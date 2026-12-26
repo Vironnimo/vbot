@@ -1,6 +1,17 @@
 # Data-directory initialization
 
-How `core/storage/layout.py` publishes a new data-directory root and what `initialize_data_directory(require_new=True)` guarantees. What initialization creates is in `../storage.md` -> Canonical layout.
+## Resolution and placement
+
+An explicit directory wins. Otherwise `Config` (`core/utils/config.py`) checks `VBOT_DATA_DIR`, a `.vbot-worktree` marker in the current directory, the checkout marker and finally `~/.vbot`. A marker with `cwd_only` only applies in the current directory, so the checkout's dev data does not redirect installed CLIs elsewhere.
+
+Keep these boundaries when choosing a location (`../storage.md` -> Canonical layout):
+
+- `statistics/` mixes a disposable database with the durable measurement start (`period.json`). Reserve `recall/` for `passage_index.sqlite` and its sidecars. Runtime attempts to remove other files at startup (`recall/lifecycle.md` -> Startup cleanup).
+- `extensions/` contains executable overrides. Persistent Extension state lives in `extension-data/<owner>/`, including canonical `<name>.db` files (`extensions/databases.md`). Keep Session bindings, delivery receipts and Run ownership with Sessions (`extensions/host.md`).
+- The kernel owns the data-store marker (`DataDirectoryLayout.data_store_marker_path`) and creates its own roots on demand (`database.md`). `archive/` holds Archive Entry payloads (`archive.md`). A directory converted from vBot 0.4.4 or earlier can contain unread `pre-generation-1/` originals including old credentials. Never fall back to them.
+- The global Skill history and archive live beside the writable Skill home (`skill-history.jsonl` and `skill-archive/`), created on demand (`skills.md`). Disposable composed Skill documentation (`artifacts/skill-docs/`) and prepared attachment images (`artifacts/prepared-images/`) are also on demand, separate from the installation, Skill home and Session deliveries (`skills/loading.md`, `attachments/store-internals.md`).
+- Local speech and embedding engines use durable `speech-engines/` and `embedding-engines/` roots created by explicit setup (`model_tasks/speech.md`, `model_tasks/embeddings.md`). The checkout server's `vbot` goes under `bin/`. The PowerShell host cache lives outside the data directory (`tools/shell.md`).
+- The CLI creates `recovery-reports/` on demand and owns report retention (`cli/system-commands.md`).
 
 ## Root publication
 

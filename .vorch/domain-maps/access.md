@@ -1,108 +1,75 @@
 # Access
 
-Who may reach vBot: access modes, the server-edge guard, paired Devices, pairing, login tickets, the local access token and TLS.
+Who can reach vBot and act on a request. The host chooses one Access Mode at startup. No RPC changes it. `vbot application access set` takes effect at the next start.
 
 ## Overview
 
-The host chooses one Access Mode at startup, never through RPC:
+- `local` requires a loopback bind and admits only loopback peers.
+- `lan` admits loopback, RFC 1918, link-local and IPv6 ULA peers plus configured networks, without login.
+- `authenticated` can admit any peer. Protected routes require a credential. Configure an HTTPS public origin with direct TLS or a trusted reverse proxy (`access/server-setup.md`).
 
-- `local` ("This computer only"): loopback peers only; the server must bind a loopback address (default `127.0.0.1`).
-- `lan` ("Home network without login"): loopback, RFC 1918, link-local and IPv6 ULA peers plus each `--allow-network` CIDR; no login (default bind `0.0.0.0`).
-- `authenticated` ("With login (internet)"): any peer, but every protected request needs a credential. It requires `--public-url https://<origin>` and HTTPS through either direct TLS (`--tls-cert` + `--tls-key`, default bind `0.0.0.0`) or at least one `--trusted-proxy` that terminates HTTPS (default bind `127.0.0.1`).
+`core/access/` owns `AccessConfig` (mode, bind, host names and TLS), the data directory's server record, `DeviceStore` and the local token's allowed destinations. `server/access/` owns `AccessGuard`, `AccessService`, sign-in, Device lifetime and direct TLS. `server/rpc/access_methods.py` exposes `auth.login_ticket` and `devices.*`. CLI installation and server configuration use the same rules (`cli/application.md`). Accessors handle credentials and sign-in (`access/accessor-contracts.md`, `cli/server-access.md`).
 
-Labels: `core.access.config.ACCESS_MODE_LABELS`; flags and records use mode names.
-
-Owners:
-
-- `core/access/config.py`: `AccessConfig` and the mode, bind-host, host-name and TLS-context rules, used by `server/main.py`, `server/app.py` and `cli/application/` (installer, record, `vbot application access`).
-- `core/access/server_record.py`: the data directory's access record `access/server.json`, which keeps a server's mode and bind host across restarts.
-- `core/access/devices.py`: device tokens and the `DeviceStore` (`access/devices.json`).
-- `core/access/local_token.py`: the local access token file and where a client may send the token (`LocalAccess.admits`).
-- `core/utils/owner_only.py`: owner-only file permissions (POSIX `0600`; on Windows a protected DACL for the current user and `SYSTEM`), applied by the atomic writers' `owner_only=True` before any content is written; used for the local access token, the device store, the access record and the server control record.
-- `server/access/`: the ASGI `AccessGuard` (`_guard.py`), `AccessService` (`_service.py`), pure peer/transport/route rules (`_rules.py`), pairing and login tickets (`_pairing.py`), rate limits and refusal logging (`_limits.py`), live connections (`_connections.py`), the principal (`_principal.py`), the unauthenticated endpoints (`_routes.py`) and direct TLS (`tls.py`).
-- `server/rpc/access_methods.py`: `auth.login_ticket` and the `devices.*` RPCs.
-- CLI: `vbot devices ...` (`cli/device_management.py`, pairing and logout in `cli/device_pairing.py`, `cli/server-access.md`), `vbot application access show|set` and the installer options (`cli/application.md`); `cli/server_client.py` attaches the credential (Invariants).
-
-Not owned here: the browser-origin guard (`server/_origins.py`, `server.md`), which still runs after the access guard and also accepts the configured public origin; capability URL verification (`server/file_delivery.py`); Extension OAuth (`extensions/host.md` -> OAuth browser redirects) and its callback URL (`server/browser-capabilities.md`); credential storage.
-
-How each accessor signs in: `access/accessor-contracts.md` -> Accessor notes.
+The server owns the browser-origin guard (`server.md`) and capability verification (`server/browser-capabilities.md`). Extensions own OAuth flows (`extensions/host.md` -> OAuth browser redirects).
 
 ## Terms
 
-Core terms (Access Mode, Device, Accessor) live in `.vorch/GLOSSARY.md`.
+Access Mode, Device, Accessor, Local access token and Login ticket are in `.vorch/GLOSSARY.md`.
 
 ### Principal
-Who a request acts for: the host, a paired Device, or an `open` request admitted without a credential in `local`/`lan` (kinds and log names: `access/request-pipeline.md` -> Principal).
+Who a request acts for, including a host, a Device or a client admitted without a credential (`access/request-pipeline.md` -> Principal).
 
 ### Effective client
-The address a request counts as coming from: the direct peer, or in `authenticated` mode the address a trusted proxy forwarded (`access/request-pipeline.md` -> Peer and transport). Rate limits, refusal logs and a Device's last client use it.
-
-### Local access token
-The bearer token that gives tools on the server's own computer host access, created fresh at every server start; it never authenticates through a proxy or from another computer (Invariants; file and format: `access/accessor-contracts.md` -> Credentials).
+The address a request counts as coming from, either the direct peer or the client reported through a trusted proxy (`access/request-pipeline.md` -> Peer and transport).
 
 ### Pairing
-How a new Device gets its token: someone already signed in approves the code the new Device shows (`access/accessor-contracts.md` -> Endpoints; server side: `access/devices-and-pairing.md`).
-
-### Login ticket
-A single-use, short-lived secret with which a signed-in principal signs a browser in through one top-level navigation, so a native app can open the WebUI (`access/accessor-contracts.md` -> RPCs, Endpoints).
+A signed-in principal's approval of the code a new Device shows to obtain its own credential (`access/devices-and-pairing.md`).
 
 ### Ticket browser
-A browser Device created by redeeming a login ticket, whose revocation and expiry follow its issuer (`access/devices-and-pairing.md` -> Revocation and ticket browsers). Not an independently paired browser Device, which never joins that cascade.
+A browser Device created through a login ticket and bound to its issuer. An independently paired browser stays outside that delegation (`access/devices-and-pairing.md` -> Revocation and ticket browsers).
 
 ### Route class
-How the access guard classifies a request by whether it needs a credential: `exempt`, `shell` (the public WebUI shell) or `protected` (`access/request-pipeline.md` -> Route classes).
+The guard's classification of whether a request requires a credential (`access/request-pipeline.md` -> Route classes).
 
 ## Request pipeline
 
-`create_app` adds `AccessGuard` last, so it runs first: access guard -> browser-origin guard -> verification-only guard (verification mode) -> routes. For each HTTP request and WebSocket (rules in detail: `access/request-pipeline.md`):
+`create_app` adds `AccessGuard` last so it runs first, before the browser-origin guard, the optional verification-only guard and routing. On every HTTP request and WebSocket:
 
-1. Route class (above).
-2. Peer, transport and `Host` (`_rules.inspect_request`); a refusal answers 403 `access_denied` (WebSocket close 4403). In `local`/`lan` any proxy or CDN header refuses the request (a proxy in front means it may come from anywhere); in `authenticated` forwarding headers count only from a trusted proxy. A `Host` name the server does not know, such as a LAN DNS name, needs `--allow-host`.
-3. Credential (`AccessService.authenticate`): a Bearer token or the `__Host-vbot_device` cookie. In `local`/`lan` a refused credential still yields `open`; in `authenticated` it is counted per effective client.
-4. A `protected` route, or `GET /api/auth/status`, whose device token the unavailable device store could not check answers 503 `devices_unavailable` (Invariants). Otherwise a `protected` route without a principal answers 401 `auth_required` with `WWW-Authenticate: Bearer` (WebSocket 4401), or 429 `rate_limited` with `Retry-After` once the client is over its failed-credential limit.
-5. The principal goes into `scope["vbot.principal"]`; `/api/rpc` binds it for its own task (`bound_principal`), where RPC handlers read it with `current_principal()` (Interfaces).
-6. Every Device request registers in `LiveConnections`, so revocation or expiry ends its open requests.
-7. Every HTTP response gets security headers; a header the route set itself wins.
+1. Classify the route, then check peer, transport and Host, including on exempt routes. Reject unknown host names unless configured with `--allow-host`. In `local`/`lan`, reject requests carrying proxy headers. In `authenticated`, count forwarding information only from trusted proxies.
+2. Authenticate the Bearer token or Device cookie. An absent or refused credential yields `open` in `local`/`lan`. In `authenticated`, a protected route requires a valid principal. Cron webhooks and Task inputs instead verify scoped secrets with no principal. Capability requests in `authenticated` act for the signed issuer, never another Device that sent a credential.
+3. Bind the principal to the request. Track live Device requests, including capabilities, so revocation or expiry ends open connections. Already-admitted mutations still settle. See `access/request-pipeline.md` for headers, exemptions and refusal rules.
 
 ## Interfaces
 
-- `create_app(access=AccessConfig, local_access_token=str)`: without `access` the mode follows the bind host (loopback -> `local`, otherwise `lan`); in-process test apps rely on this. The service is `app.state.access`.
-- `server/main.py` resolves the Access Mode before serving (`_resolve_access`); an invalid configuration prints `vBot server cannot start: <reason>` to stderr and exits `STARTUP_FAILED_EXIT_CODE` (3). Precedence and the records: `access/server-setup.md`; the start line carries `access=<mode>` (`server.md`).
-- `current_principal()` is `None` outside the `/api/rpc` request's own task: tasks the request starts (Runs, background work) inherit the context but get `None`, and in-process RPC dispatch (Agents, Live) runs with `None`, so none of them can use the access RPCs: they refuse with `access_denied`.
-- Device store: Generation 1 document `access/devices.json` (kind `access_devices`); only the SHA-256 of a token's secret part is stored, the token is returned once (fields and lifecycle: `access/devices-and-pairing.md`).
-- ServerHosts: `AccessService.server_hosts` tells the Permission Rules what else reaches this server (`BoundaryContext.own_hosts`, `permissions.md`; `access/request-pipeline.md` -> Server hosts).
-- Device changes: `AccessService.start(data_dir, on_change=...)` calls its listener on the Event Loop after every Device and pairing change; `server/app.py` publishes it as `resource_changed(kind="devices")` (`server/events-and-reconnect.md`).
+- `create_app(access=AccessConfig, local_access_token=str)` exposes `app.state.access`. Without an explicit config, in-process apps infer `local` for a loopback bind, `lan` otherwise. Server starts follow record precedence (`access/server-setup.md`).
+- `current_principal()` applies only in the HTTP RPC request's own task. Child tasks inherit context but get `None`, as do in-process dispatches such as Live calls. Access RPCs refuse those callers with `access_denied`. Device management needs a principal. Approving a pairing requires `host` or `device`, never `open`.
+- `AccessService.server_hosts` supplies the server's other reachable addresses for Permission Rules (`BoundaryContext.own_hosts`, `permissions.md`, `access/request-pipeline.md` -> Server hosts).
+- The `AccessService.start` listener runs on the Event Loop. `server/app.py` publishes Device and pairing changes as `resource_changed(kind="devices")` (`server/events-and-reconnect.md`).
 
 ## Invariants
 
-- Fail closed: an unknown route is `protected`, every WebSocket is `protected`, a device store that does not load completely makes the store unavailable (no Device signs in, management answers `devices_unavailable`, nothing is written over the file), an unreadable installation record refuses the packaged server's start, an unreadable data-directory access record refuses any other server's start.
-- An unavailable device store is neither a sign-in nor a sign-out: in `authenticated` mode a protected request or `GET /api/auth/status` carrying a well-formed device token gets 503 `devices_unavailable` with `Retry-After: 30` (WebSocket 4503); the token is not counted as a failure and its cookie is not cleared. A missing or malformed credential still gets 401. No accessor (CLI, tray, TUI, Desktop, Android, WebUI) removes a credential for a 503; only a 401 for that credential does.
-- A data directory that records a mode never falls back to a weaker one: a start without access options serves the record, and a packaged server mirrors the installation's mode into it.
-- The local access token never authenticates through a proxy or from another computer. No accessor sends it anywhere but plain `http://` to a loopback IP literal the token file records, on the file's port (`LocalAccess.admits`; the Desktop's `desktop/access.py` applies the same rule): a host name may resolve to an address another program holds (`localhost` -> `::1` while the server holds `127.0.0.1`), and a request to any other address may reach whatever listens there, another user's program included. `cli/server_client.py` (`http_options`, `websocket_target`) applies this, and sends a stored Device token only to its own `https://` origin, for every CLI, TUI and tray request; any other target carries no credential.
-- Device tokens and pairing travel only over `https://` (CLI, Desktop and Android). Android requires `authenticated` mode even in a private LAN (`access/accessor-contracts.md`). A plain `http://` server in `authenticated` mode is reachable for credentials only from its own computer, through the local access token. Decision: an SSH or other tunnel to a remote server that requires login does not sign in; the user connects to the server's `https://` address or runs `vbot` on the server's computer (`USAGE.md` -> Server access).
-- Never log or return tokens, token hashes, poll secrets, tickets or pairing codes. Refusal logs cut the path to two segments (`/api/files/...`), because deeper segments can carry capabilities or tickets.
-- `access/devices.json` and `access/server.json` are outside data snapshots and configuration backups (`DOCUMENTS_OUTSIDE_SNAPSHOTS`): a restore must never revive a revoked Device or a weaker access mode. Deleting `devices.json` revokes every Device.
-- Pairing requests, login tickets and rate-limit windows live in memory only, bounded; a restart drops them.
-- No RPC changes the access mode; `vbot application access set` records a change that applies at the next start.
-- Device management needs a principal. Approving requires a signed-in principal (`host` or `device`), never `open`.
-- Actions that hand out access refuse inside an Agent's Run (`VBOT_RUN_AGENT_ID`, `cli.device_management.run_refusal`): `vbot devices approve`, the tray's login ticket minting, and `vbot application access set`. The guard lives in the CLI only. The server has no reliable signal that a request comes from a Run (an Agent runs as the same user as the host, can unset the variable and read the local access token, and a direct request can omit the CLI's Run marker), so `devices.approve`/`devices.deny` do not check one; do not add a weaker one.
+- Never silently downgrade a recorded Access Mode. An unreadable installation record blocks the packaged server's start. That installation mirrors its own mode into the data directory. Otherwise an unreadable data-directory access record blocks startup.
+- `access/server.json` and `access/devices.json` stay outside data snapshots and configuration backups (`DOCUMENTS_OUTSIDE_SNAPSHOTS`). Restore must never weaken access or revive revoked Devices. Removing the Device file while stopped leaves no paired Devices at the next start. A running server holds its own state.
+- The Device document must load completely. On failure disable Device sign-in and management without overwriting it. In `authenticated` mode a well-formed Device token that cannot be checked gets 503 `devices_unavailable` on protected requests and `GET /api/auth/status` (WebSocket 4503). Never count that as a failed login, clear the cookie or discard the credential. Respect `Retry-After`. Only a 401 for that credential signals rejection. The status endpoint itself is public (`access/accessor-contracts.md`).
+- The per-start local access token grants host access only from direct loopback. Keep it separate from the private shutdown credential. Send it only over plain `http://` to a loopback IP literal listed in the token file, on its port (`LocalAccess.admits`). Even `localhost` can reach someone else's listener, for example `::1` instead of `127.0.0.1`. CLI, TUI and tray share `cli/server_client.py`. Desktop independently enforces this in `desktop/access.py`.
+- CLI, Desktop and Android pair over HTTPS and send Device tokens only to their issuing HTTPS origin. Android requires `authenticated` even on a private LAN. A plain HTTP tunnel to a remote server requiring login does not sign in. Use the public HTTPS address or run `vbot` on the server's computer (`USAGE.md` -> Server access).
+- Only a signed-in principal can issue a login ticket. A browser redeems it once through top-level navigation. Ticket browsers follow their issuer on expiry and revocation (`access/devices-and-pairing.md`).
+- Keep tokens, token hashes, tickets, poll secrets and pairing codes out of logs and unrelated responses. Issue credentials only through the designated flows. Limit refusal paths to two segments because deeper segments can contain capabilities or tickets. Pairing requests, login tickets and rate-limit windows are bounded in memory and lost on restart.
+- The CLI Run guard (`cli.device_management.run_refusal`, `VBOT_RUN_AGENT_ID`) blocks `vbot devices approve`, tray login-ticket minting and `vbot application access set` inside a Run. It prevents accidental grants. Anyone with a same-user shell, including an Agent, can read the host credential or omit a Run marker. The server cannot reliably detect such Runs. Do not depend on a marker check in `devices.approve` or `devices.deny`.
 
 ## Constraints & Gotchas
 
-- New server routes belong under `/api`, `/ws`, `/_vbot`, `/auth` or `/health`. Every other GET/HEAD is `shell`, served without credentials in `authenticated` mode. `_rules.py::is_server_path` shares `_SERVER_NAMESPACES` between the guard and WebUI fallback; extend that list for a new namespace. For the same reason FastAPI's `/docs`, `/redoc` and `/openapi.json` are disabled.
-- The guard exempts exact method/path entries, GET/HEAD `/auth/ticket/<ticket>` with a single ticket segment, verified GET/HEAD capability shapes, Cron webhook POSTs, and Task input submission/status shapes (`automation/triggers.md`). The login-ticket, capability and ingress handlers verify their own tickets, grants or secrets. Capability routes in authenticated mode also check recipient grants (`server/browser-capabilities.md`). Other requests to server namespaces stay protected. See `access/request-pipeline.md` -> Exempt routes.
-- A reverse proxy on the same computer that adds no forwarding header is indistinguishable from a local client. In `local`/`lan` such a setup publishes the server without login; only `authenticated` mode is safe behind any proxy (proxy setup: `access/server-setup.md`).
-- `lan` trusts the source address. Anything that forwards outside traffic with a private or loopback source address (router port forwarding with source NAT, Windows `netsh interface portproxy`, Docker's userland proxy, SSH or VPN tunnels ending on the host) admits those clients without login. Reach vBot from outside the home network only in `authenticated` mode.
-- Anyone with a shell on the host as the same user can read the local access token, which includes Agents' shell Tools. The token is equivalent to host access; the CLI's Agent Run guard (Invariants) stops only accidental approvals, sign-in links and access mode changes.
-
+- Every WebSocket and every unmatched request in a server namespace is protected. A GET/HEAD outside `/api`, `/ws`, `/_vbot`, `/auth` and `/health` is public WebUI shell even in `authenticated`. Keep new server routes inside these namespaces or extend `_SERVER_NAMESPACES` in `_rules.py`, shared with the SPA fallback through `is_server_path`. Generated FastAPI docs are disabled for the same reason.
+- `lan` trusts the apparent source address. Forwarding with a private source can admit outside clients. A proxy on this host without forwarding headers looks local. Use `authenticated` behind any proxy or for external access (`access/server-setup.md`).
 
 ## References
 
 Read these only when your task matches - not by default.
 
 - Task input route exemptions, per-input secrets and request/result access -> `automation/triggers.md`
+- Cron webhook authentication and ingress limits -> `automation/cron-webhooks.md`
 - Building or changing an accessor's sign-in (pairing, login tickets, the device cookie, accepted Host names, handling 401/403/429/503 and WebSocket 4401/4403/4503, the local access token), or changing `/api/auth/*`, `/auth/ticket/*`, `auth.login_ticket` or the `devices.*` RPCs -> `access/accessor-contracts.md`
-- Changing the guard's peer, forwarding-header, Host, credential, exempt-route or response-header rules, or the refusal reasons and their log lines, or the server hosts the Permission Rules get (`_rules.py`, `_guard.py`, `AccessService.authenticate`) -> `access/request-pipeline.md`
-- Changing how a server resolves or records its Access Mode at start (`_resolve_access`, the access records, `vbot application access`), reverse-proxy setup, or direct TLS (`tls.py`, one listener for HTTPS and loopback plain HTTP) -> `access/server-setup.md`
+- Adding a server route, changing the guard's peer, forwarding-header, Host, credential, exempt-route or response-header rules, or the refusal reasons and their log lines, or the server hosts the Permission Rules get (`_rules.py`, `_guard.py`, `AccessService.authenticate`) -> `access/request-pipeline.md`
+- Changing how a server resolves or records its Access Mode at start (`_resolve_access`, the access records, `vbot application access`), bind defaults, reverse-proxy setup, or direct TLS (`tls.py`, one listener for HTTPS and loopback plain HTTP) -> `access/server-setup.md`
 - Changing Devices, pairing claims, login tickets, rate limits, revocation, ticket browsers, Device names or expiry (`DeviceStore`, `_pairing.py`, `_limits.py`) -> `access/devices-and-pairing.md`
 - Changing Computer registration, its principal/key ownership or native connection admission -> `computers.md`

@@ -10,7 +10,7 @@ Migration and `after_open` callback failures, including ordinary Python exceptio
 
 ## Connections
 
-Process-wide state, keyed by resolved path, because it describes what this process does to files, not an object graph. Tracked connections: every connection goes through `connect_tracked`, and quarantine, discard and restore refuse while `has_live_connection` reports one for the file. The member freeze, keyed by the resolved data directory, so standalone stores, offline tools and Extension databases no Runtime constructs pass it too (Snapshot consistency). The snapshot barrier, by contrast, is injected (Runtime composition).
+Use `connect_tracked` even for maintenance readers. `has_live_connection` checks the registered path before replacement (`../database.md` -> Process-wide state).
 
 `read_async` and `run_async` share eight workers per database (`vbot-db-<name>_N`). `write_async` uses a dedicated serial worker (`vbot-db-<name>-writer_0`), so eight WAL readers can hold their snapshots while a write commits. Owners whose synchronous mutation wraps the transaction with commit hooks or retries use `run_writer_async`. Its calls to `write` share the remaining contention budget. Both writer entry points use one FIFO across Event Loops. A queued write that times out or is cancelled leaves the queue without submitting its transaction. An admitted operation settles before cancellation returns. A closed database raises `DatabaseUnavailableError`.
 
@@ -43,5 +43,3 @@ Each optional owner preparation batch preserves logical data and commits with `s
 - The connection registry reserves the resolved database filename before SQLite opens it. Open failure releases the reservation. A live connection stays registered until close succeeds. SQLite opens and closes outside the registry lock, so an unavailable file leaves unrelated databases accessible. A read interrupted by shutdown reports `DatabaseUnavailableError` at its transaction boundary; its callback can finish its statements before the leased connection closes.
 - Both journal modes use independent read connections; `backup()` never holds the writer transaction lock. A rollback-journal copy necessarily delays commits, whose contention budget still applies, while other readers proceed. Decode large results after the read transaction ends.
 - `backup(dest, *, cancelled) -> bool` uses one `VACUUM INTO` read transaction (cancellable via a progress handler), never a stepped `Connection.backup`, which restarts on every concurrent commit. Publication claims a fresh destination atomically and refuses existing database files or sidecars. The caller syncs the copy when it needs durability.
-
-Tests: `tests/core/database/test_database_runtime.py`, `test_database_profiles.py`.

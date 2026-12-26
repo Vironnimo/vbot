@@ -2,6 +2,12 @@
 
 How recurrence expansion resolves local times across DST, how exact endpoints are kept, and how windows, free slots and `when` ranges are computed. Conventions summary: `calendar.md` -> Conventions.
 
+## Time input
+
+`CalendarService(data_root, tz=...)` accepts the injected application zone. `_time.py` uses `tzlocal` only to resolve the host default, never per operation. Tests pass an explicit zone such as `Europe/Berlin`.
+
+Convert an offset time to the event zone. Core and RPC interpret naive input in the application zone unless `timezone` is supplied. On updates the Tool uses the event's stored zone by default, and the WebUI edits in that zone and sends exact instants. Reject invalid offsets such as `+05:75` for event times, window bounds and timestamps supplied as `when`, even alongside an explicit start.
+
 ## DST and recurrence
 
 Only an empty or null rule clears repetition. Whitespace, a prefix or separators alone are not an empty field. New rules permit whitespace only around separators, reject underscores inside numbers and require another BY part alongside BYSETPOS (RFC 5545 section 3.3.10). Existing stored rules remain readable and can move without resubmitting a new rule.
@@ -18,8 +24,16 @@ Timed anchors and overrides may store `endpoints` (exact UTC start/end with thei
 
 ## Windows and free slots
 
+For explicit `from` and `to` bounds, `calendar.window` returns occurrences, events, projected Cron times and `system_timezone`. The WebUI presents both layers with their completeness flags. For `calendar_incomplete` the `calendar_incomplete_reason` is `storage` if the catalog is unavailable or entries were skipped, otherwise `limit` if a series was capped. `cron_incomplete` independently reports omitted job times (`automation/cron.md` -> Calendar preview).
+
+`occurrences_in_window` uses half-open UTC bounds and a positive cap per event. `iter_window_occurrences` streams all overlaps ordered by UTC start, event id and occurrence id. `iter_occurrences(event, after)` merges moved instances with the rule in start order, including ongoing spans and points at or after the lower bound.
+
+`iter_free_slots` returns whole gaps of at least the requested duration. Starts round up to five-minute boundaries no earlier than now. `find_free_slots` limits the results to ten by default.
+
 All-day overlap compares UTC local-midnight bounds with the half-open query window, even within a single day. Empty spans on skipped local days are excluded from both window and Cron occurrence streams. A moved override has to name an occurrence produced by the rule. Free-slot search streams overlaps, merges busy spans, and rounds up in UTC, including outside the platform timestamp range. There is no query-span cap. The iterator omits occurrences with UTC endpoints beyond the supported datetime range. The Agent Tool pages by output size (`tools/calendar.md`), and RPC uses the bounded occurrence API.
 
 ## When ranges
+
+For read windows, `when` replaces explicit `time_min`/`time_max`. The Tool refuses both together (`tools/calendar.md`). `core/calendar/when.py` resolves today, tomorrow, this or next week, this or next month, a date, a year-month or `start..end` against the supplied current time and application zone. A date on the right includes its whole day. Unknown expressions raise `CalendarValidationError` with the accepted grammar.
 
 `when` range parsing preserves ISO timezone designators and checks bound order in UTC after local-time resolution; a spring-gap range cannot silently produce an inverted UTC window (`test_when.py`).

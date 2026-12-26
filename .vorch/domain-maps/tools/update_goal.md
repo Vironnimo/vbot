@@ -2,7 +2,7 @@
 
 `update_goal` marks an open Session Goal complete, blocked or paused. The user
 starts the goal with `/goal`. State, continuation and commands belong to
-`GoalService` (`automation/goals.md`).
+`GoalService` (`automation/goals.md`, GLOSSARY -> Session Goal).
 
 ## Access and contract
 

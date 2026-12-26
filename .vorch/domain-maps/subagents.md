@@ -1,81 +1,66 @@
 # Subagents
 
-Sub-Agent Sessions: the durable Parent-to-Sub-Agent tree, forwarding of Sub-Agent answers to the Parent, tree control, and the Sub-Agent's side of the conversation.
+`core/subagents/` owns the durable Parent-to-Sub-Agent tree, delegation, answer forwarding and tree control.
 
 ## Overview
 
-`core/subagents/` owns the runtime behavior behind the `subagent` and `message_parent` Tools and the Sub-Agent branch of `background_tasks`; their definitions, schema, call-syntax normalization and display live in `core/tools/subagent.py` (`tools/subagent.md`) and `core/tools/background_tasks.py`. `SubAgentCoordinator` (`subagents.py`) handles the `subagent` actions `run` and `send`, `message_parent`, what `background_tasks` lists, checks and stops (`subagents`, `running_work`, `stop_subagent`), the user's "Stop all" (`stop_tree`) and the WebUI projections (`inspect`, `subagent.tree`; `subagents/tree-control.md`). Internal parts: `_tree.py` owns live tree observation and whole-subtree cancellation under the coordinator's shared admission lock; `_delegation.py` owns target validation, Session setup and operation projections; `_types.py` holds tree read/control contracts; `links.py` answers every tree question from durable Session metadata; `forwarding.py` follows Runs in Sub-Agent Sessions, forwards their answers and owns the activity files; `activity.py` writes one activity file; `catalog.py` projects prompt targets; `_interpretation.py` settles what a call addresses and names valid choices; `_constants.py` holds policy defaults, event names and the domain's Agent-facing results, refusals and sections.
-
-Not owned here: coalescing and waking for deliveries (the automation completion coordinator, `automation.md`); selecting the reply target for incoming messages (Chat persistence, see Conventions); the Stop commands themselves (`/stop` in `core/chat/commands.py`, the `chat.cancel` / `chat.stop_all` RPCs in `server/rpc/chat_methods.py`); System Prompt block mechanics (`prompts.md`).
+`SubAgentCoordinator` (`subagents.py`) handles `subagent` and `message_parent` calls after normalization, the Sub-Agent branch of `background_tasks`, Stop all and live tree projections. The Tool layer owns definitions, call syntax and display (`core/tools/subagent.py`, `_subagent_arguments.py` and `background_tasks.py`). Chat owns input persistence and recipient selection. Automation coalesces deliveries and wakes Sessions. Stop commands enter through Chat and server RPC. System Prompt assembly belongs to `prompts.md`.
 
 ## Terms
 
-Core terms (Agent, Session, Run, Queue, System Reminder, Sub-Agent) live in `.vorch/GLOSSARY.md`.
+Sub-Agent (including Parent Session) and Agent tree are in `.vorch/GLOSSARY.md`.
 
-### Parent Session / Parent Agent
-The Session (and its Agent) whose `run` created a Sub-Agent. A Sub-Agent can itself be a Parent.
+### Parent Agent
 
-### Agent tree
-A root Session that is not a Sub-Agent plus every Sub-Agent below it; tree controls act on complete subtrees (`subagents/tree-control.md`). Not a unit of the active limits, which count per Session and app-wide.
+The Agent of the Parent Session. A Sub-Agent can itself be a Parent.
 
 ### Forwarding
-Delivering the final answer of a Sub-Agent's turn to its Parent Session as a completion section, which wakes an idle Parent.
+
+Delivery of a Sub-Agent turn's Parent-directed answers or unfinished outcome to the Parent Session (`subagents/forwarding.md`).
 
 ### Reply target
-The recipient of a Sub-Agent's final answers, its Parent or the user: user input selects the user, Parent input or a `message_parent` call the Parent again (`subagents/forwarding.md` -> Recipient changes). Not the Parent link: changing the target never changes the tree or its controls.
+
+The recipient of a Sub-Agent's final answers, either its Parent or the user. Changing it leaves the Parent link and tree controls intact (`subagents/forwarding.md` -> Recipient changes).
 
 ## Data Model
 
-- **The Parent link is the only tree state.** `_open_subagent_session` creates the Session with `is_subagent_session: true` and `subagent_parent` `{id, agent_id, session_id, project_id, run_id, tool_call_id, tool_call_index}` (the Parent address plus the creating call) in one transaction, so no unlinked Session can remain; the Session store projects the link into `subagent_parent_*` columns for child and id lookups (`subagents/delegation.md` -> Session creation). Forks strip the Sub-Agent marker, Parent link, reply target and historical takeover timestamp.
-- `links.py` answers children, descendants (breadth first), ancestors (at most 64 for general lookups, up to the configured depth for admission) and id lookup from durable links; callers use `sessions.run_async`. Descendant walks visit each Session once, so cycles cannot repeat work, and always cover the complete subtree regardless of reply target or historical size. The tree survives restarts without an in-memory registry; a deleted Session and its descendants become unreachable from the root.
-- `subagent_reply_target` is `parent` (the default for linked Sessions) or `user`. Chat commits a changed target with the input through `append_many` / `apply_edit`; an accepted `message_parent` changes it under the Session write lock. Sessions stamp the current target on each new entry and the terminal Run summary (`entries.subagent_reply_target`), so later input cannot redirect earlier answers or a completed Run. The field never enters Provider requests or public Message payloads.
-- Process-local state only: one coordinator-wide admission lock (`_admission_lock`, held through limit checks and Run admission, and through a stopped tree's lookup and cancellation signals), the followed Runs and silenced Run ids in `SubAgentForwarding`, and the activity file per Session in `SubAgentActivities`.
-- **Activity file:** one Markdown file per Sub-Agent Session under `<data_dir>/artifacts/temp/subagents/` records each followed Run's visible output, Tool lines and Parent delivery states; it serves observability only, and its failures never affect delivery (`subagents/forwarding.md` -> Activity file).
+- **The durable Parent link is the only tree state.** Create the link, Session and overrides atomically. The link identifies the Parent and creating call. A fork strips the link and reply routing. Use `links.py` through `sessions.run_async` to resolve live links, children, ancestors and public Sub-Agent ids. Removing a Session cuts off its branch from the root. A replacement at the same address must never inherit the old generation's work.
+- **The recipient is independent of the link.** A linked Session defaults to `parent`. Chat commits a change with the input under the Session write lock. Sessions stamps the recipient on each entry and terminal Run summary, so later changes cannot redirect earlier output. Keep the field out of Provider requests and public Message payloads (`sessions/history-api.md` -> Sub-Agent reply targets).
+- **Live control is process-local.** The coordinator's admission lock serializes limit checks, admission, tree cancellation signals and final answer submission. Forwarding watchers, silenced Run ids and activity file handles are transient. Sessions also records outstanding answer handoffs for recovery.
 
 ## Interfaces
 
-- `SubAgentCoordinator(runtime, trigger_service, *, secrets=None)` (`secrets`: `Runtime.agent_secrets`); `install(run_manager)` registers forwarding as a Run-started callback. Bootstrap (`core/runtime/_bootstrap.py`) passes `runtime._chat_run_manager` because the started-service accessors raise before the Runtime has started.
-- `spawn(context, arguments)` handles `subagent` `run` and `send` (the Tool runs its former `list` and `cancel` words as `background_tasks`, `tools/subagent.md`); `message_parent(context, arguments)` is the `message_parent` handler.
-- `background_tasks` reads the tree through `subagents(caller)` (all descendants, breadth first, as frozen `SubAgentState`), `running_work(subagent)` and `stop_subagent(context, subagent) -> SubAgentStopOutcome` (`stopped` or `idle`). These form `SubAgentTree`, implemented by `SubAgentCoordinator`; `background_tasks`, `terminal` and the shell Tool receive it from Runtime and import it for annotations only. The Tools own ids, texts and row layout.
-- `stop_tree(address, reason=..., initiator=...) -> int` stops the complete subtree and counts stopped work. Accessor entry points and cancellation provenance: `subagents/tree-control.md` -> Stop and Stop all.
-- `work_snapshot(address, include_entries=False)` is the live control projection served by `chat.work` (`run_active` for the root, `background_work_running` for the rest); its tree reads are strict, so an unavailable descendant cannot be mistaken for an idle or complete subtree (`subagents/tree-control.md` -> Live work entries).
-- Chat hooks (`ChatLoopDependencies`): `subagent_reply_target_changed` reports committed recipient changes, `subagent_tool_usable` checks delegation depth (`subagents/delegation.md` -> Limits), and `subagent_ancestors` reads approval ancestry through `ancestor_sessions` (`permissions/approvals.md`).
-- `inspect(agent_id, session_id, subagent_id, project_id=None)` returns the WebUI projection of one Sub-Agent Session (`subagents/tree-control.md` -> inspect); `chat_methods.py` serves it.
-- `references_identity_agent(agent_id)` guards Identity rename while a followed Run in that Identity's Session is still forwarding.
-- Session activity (`activity.md`) reads `forwarding_pending`, `add_forwarding_changed_callback`, `parent_link`, `child_sessions` and `parent_answer_pending` (`subagents/forwarding.md` -> Session activity).
-- `prompt_targets(agent, project_id)` feeds the `tool:subagent` block: each target with its Tool-call id, display name and description (an Identity Agent's user-written `description`, `agent.md`; a Team member's repository description), empty when none; `drain_activity()` is for shutdown.
-- Events (WebUI, through `ToolContext.emit`): `subagent_session_started` on `run` and `send`, `subagent_status_changed` (status `cancelled`) when `stop_subagent` stopped something (payloads: `subagents/tree-control.md`). Events and metadata keep bare ids; Agent-facing results use the qualified address.
-- Sub-Agent Runs are admitted with `RunKind.SUBAGENT`, `work_id` = public id, `owner` = the caller's execution owner, and count toward Agent activity only without an owner. The executor is `chat_loop.run_executor(content, parent_agent_input=True, temporary_parent_binding=...)`, which is steerable.
-- Deliveries carry `SessionAddress` intact through `TriggerService.submit_completion` under the Run's execution owner; forwarded answers use notice id `subagent:<run_id>`, and a switch to user replies sends a non-waking notice (`subagents/forwarding.md` -> Delivery notices).
+- Runtime passes its Agent Secrets service to the coordinator and calls `install` with the Run manager before started-service accessors are usable. This registers forwarding on Run start. Runtime closes forwarding before cancelling Runs and drains activity files after the manager closes (`runtime/lifecycle-steps.md`).
+- `spawn` interprets a normalized `run` or `send` against the caller's actual tree. `message_parent` submits an explicit message without ending the turn. `prompt_targets` supplies additional targets for the Tool-owned `tool:subagent` block.
+- Chat reports committed recipient changes via `subagent_reply_target_changed`. It checks `subagent_tool_usable` for depth limits and obtains approval ancestry through `subagent_ancestors` and `ancestor_sessions` (`permissions/approvals.md`).
+- `SubAgentTree` (`_types.py`) is the coordinator contract used by `background_tasks`, shell and Terminal Tools. Tools own ids, texts and row layout. `work_snapshot` supplies `chat.work` and `inspect` supplies `subagent.inspect`. Reads for live control must propagate unavailable links. An unreadable subtree cannot be treated as idle or complete (`subagents/tree-control.md`).
+- `references_identity_agent` guards Identity rename while a followed Run in that Agent's Session is still forwarding. Session activity queries live links and pending answers and observes forwarding changes, including a recipient switch with no Run change (`subagents/forwarding.md` -> Session activity).
+- Events and metadata keep bare Agent ids with separate Project anchors. Results for the calling Agent use the qualified address. Pass the whole Parent `SessionAddress` to `TriggerService.submit_completion` and preserve its generation when known.
 
 ## Conventions
 
-- **Secrets:** a Sub-Agent Session uses only the Agent Secrets bound to or passed into it, also when it runs its Parent's own Agent (user decision, 2026-10-21). `run` takes `secrets` (names), checked with `AgentSecrets.passable` before any Session work; the new Session is then added to each Secret, and the note `SUBAGENT_SECRETS_NOTE_TEMPLATE` lists them there (`secrets/agent-secrets.md` -> Lifetimes and grants).
-- **Settings capture:** a new Sub-Agent captures its Model and thinking effort in its Session metadata at start (self-delegation: the running Parent's actual settings); later Parent or default changes never alter it (`subagents/delegation.md` -> Model and settings capture).
-- **`run` and `send`:** `run` always starts a new Sub-Agent in the background and returns at once, with every check before any Session work; `send` reaches only a direct child and refuses a stale generation instead of recreating or redirecting (`subagents/delegation.md`).
-- **Targets:** coordinator admission enforces AgentStore placement (`agent/placement.md`) and Project scope; schemas and prompt catalogs are guidance (`subagents/delegation.md` -> Targets).
-- **Limits:** `max_subagent_depth`, `max_active_subagents` (the caller's own working Sub-Agents) and `max_active_subagents_total` (the process) are checked under the coordinator-wide admission lock; every working Sub-Agent counts regardless of reply target (`subagents/delegation.md` -> Limits).
-- **Forwarding:** when a followed Run in a linked Session ends, its Parent-directed answers under that Run id reach the Parent as one completion section, which wakes an idle Parent; target changes after persistence never redirect earlier answers (`subagents/forwarding.md`).
-- **Parent framing:** Parent input reaches the Sub-Agent with `PARENT_AGENT_INPUT_SYSTEM_REMINDER` at a turn start or `PARENT_AGENT_STEERING_SYSTEM_REMINDER` when steered (`core/chat/_message_records.py`, re-exported by `messages.py`). The `core:subagent_role` System Prompt block (owner `subagent_session`, text `resources/prompts/subagent_role.md`) and the session-scoped `message_parent` grant (`SUBAGENT_SESSION_TOOL_NAMES`) apply exactly when the Session has a Parent link; Chat reads that flag per Run context and at Compaction, regardless of the reply target.
-- **Recipient changes:** Chat selects `parent` for Parent input and `user` for other external input (`subagent_input_reply_target`), ordered with input persistence by the Session write lock; an accepted `message_parent` restores Parent replies. The Parent link and all controls stay intact (`subagents/forwarding.md` -> Recipient changes).
-- **Stop (every Session and Channel):** Run cancellation stops only the current Run and the shell commands still inside its calls (`CommandManager.cancel_run`, `tools/shell.md`); background commands, terminals and Sub-Agents keep working and deliver later, waking the Session. That is intended: Stop all (`stop_tree`) and `background_tasks` stop are the controls that end complete subtrees (`subagents/tree-control.md`).
-- **Execution ownership** (temporary Agents, extension groups): Sub-Agent Runs and queued sends carry the caller's owner, forwarded sections carry the Run's owner, and a copy of a temporary caller runs under its temporary parent binding without the private Session grants. A closed owner drops its deliveries silently (`RunAdmissionBlockedError`, DEBUG). `tests/core/agents/test_temporary.py` covers actual Chat execution.
+- **Admission.** A new delegation starts in the background. A `run` naming an existing direct child can instead mean `send`. A send reaches only a direct child and refuses a stale generation. The coordinator enforces Agent placement (`agent/placement.md`) and Project scope. Catalogs and schemas provide guidance. Active limits count working Sub-Agents per caller and app-wide, regardless of reply target.
+- **Settings and authority.** Capture Model and thinking effort at start. Self-delegation defaults to the running Parent's actual settings. Later Parent or default changes cannot silently update them. A send can only narrow inherited Computer access and the Permission Ceiling (see GLOSSARY). Only Agent Secrets bound to the child Session or explicitly passed into it are available, including when delegating to the same Agent (user decision 2026-10-21).
+- **Execution ownership.** Child Runs and queued sends retain the caller's execution owner. Forwarded sections carry the Run's owner. A copy of a temporary caller runs under its temporary Parent binding without inheriting private Tool access (GLOSSARY -> Session Grant). A closed owner drops deliveries.
+- **Parent framing.** The Parent link determines the `core:subagent_role` block and the Session Grant for `message_parent`. Chat checks it at Run setup and Compaction regardless of recipient. Parent input gets distinct System Reminders at turn start and on Steer.
+- **Recipient changes.** Parent input selects Parent replies. User input selects user replies. Peer messages and automatic continuations preserve the recipient. An accepted `message_parent` attempts to restore Parent replies. Acceptance still stands if the target write fails.
+- **Forwarding.** Collect Parent-directed answers by Run id, in order, into one completion section. A live delivery can wake an idle Parent. After restart, recover outstanding handoffs as non-waking Notes. Activity files are for observation only and failures never affect delivery.
+- **Stop.** Stop cancels the current Run and commands still inside its Tool calls. Background commands, Terminals and Sub-Agents remain. Stop all (`stop_tree`) covers the whole subtree, retaining the root Queue. A `background_tasks` subtree stop clears the target Queue too. These controls work regardless of reply target (`subagents/tree-control.md` -> Stop and Stop all).
 
-## Constraints & Gotchas
+## Tests
 
-- Forwarding and activity state are process-local: a Run is followed only when it starts in this process (Runs do not survive restarts either), and an activity file allocated before a restart is not reused.
-- Tests: `tests/core/subagents/subagents_test_support.py` dispatches through the registered Tools (`subagent`, `message_parent`, `background_tasks` over a `CommandManager`) over real Sessions and a real `ChatRunManager`; only the Agent resolver, the completion coordinator and the Chat loop are doubles. Coverage: `tests/core/subagents/test_subagents.py`, `tests/core/tools/test_subagent.py`, `tests/core/tools/test_background_tasks.py` (Sub-Agent rows, status and stop texts against a fake tree).
+`tests/core/subagents/subagents_test_support.py` exercises registered Tools with real Sessions, `ChatRunManager` and `CommandManager`, but doubles Agent resolution, Chat and completion delivery. Use `test_answer_delivery.py` for real steering and restart handoffs, `test_subagents_admission.py` for generation races, `tests/core/tools/test_background_tasks.py` for tree rows and stop outcomes, and `tests/core/agents/test_temporary.py` for execution ownership.
 
 ## Agent-facing text
 
-This domain owns the Sub-Agent role block (`resources/prompts/subagent_role.md`, a Storage-allowlisted prompt fragment, `storage/prompt-files.md`), the reminders in `core/chat/messages.py`, and in `_constants.py` the delegation Tool start and send results, activity receipts, forwarded sections, the Secret pass-through note, and the target, depth and limit refusals (with the `secrets` refusals in `subagents.py`). Before you change, add or delete a sentence of them, read `subagents/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
+This domain owns the Sub-Agent role block (`resources/prompts/subagent_role.md`, a Storage-allowlisted prompt fragment, `storage/prompt-files.md`), the System Reminders in `core/chat/_message_records.py` (re-exported by `messages.py`), and in `_constants.py` the delegation Tool start and send results, activity receipts, forwarded sections, the Secret pass-through note, and the target, depth and limit refusals (with the `secrets` refusals in `subagents.py`). Before you change, add or delete a sentence of them, read `subagents/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
 
 ## References
 
-Read these only when your task matches - not by default.
-
-- Changing `run` or `send` admission, Sub-Agent Session creation and titles, settings capture, cancellation admission, the active limits or target authorization -> `subagents/delegation.md`
-- Changing how answers reach the Parent, reply-target switching and its migration, `message_parent`, delivery notices or the activity file -> `subagents/forwarding.md`
-- Changing `background_tasks` list, status or stop for Sub-Agents, Stop all, `subagent.stop`, `chat.work` entries, strict link reads, `inspect`, `subagent.tree` or the Sub-Agent events -> `subagents/tree-control.md`
-- Changing the `subagent` or `message_parent` definitions, call syntax, display or the `tool:subagent` block -> `tools/subagent.md`
-- Changing how deliveries coalesce, wake or persist -> `automation.md`
+- Changing `run` or `send` admission, target resolution, limits, cancellation during admission, Session creation, titles, settings, Agent Secret passing, Computer or Skill ceilings -> `subagents/delegation.md`
+- Changing answer selection, recovery, reply targets, Parent framing, `message_parent`, delivery notices, activity files or Session activity queries -> `subagents/forwarding.md`
+- Changing tree reads, `background_tasks`, stop controls including `subagent.stop`, `chat.work`, inspection, `subagent.tree` or Sub-Agent events -> `subagents/tree-control.md`
+- Changing Tool definitions, call syntax, display or the `tool:subagent` block -> `tools/subagent.md`
+- Changing delivery coalescing, persistence or wake behavior -> `automation/completion-delivery.md`
+- Changing how the Model receives a Sub-Agent role, System Reminder or Tool result -> `model-communication.md`
+- Changing the domain's runtime wording -> `subagents/agent-facing-text.md`

@@ -4,6 +4,8 @@ How Skill packages are scanned, parsed and checked: `SkillRegistry.load` and its
 
 ## Scans and registry caches
 
+Global scan order (user decision) is `<data_dir>/skills`, configured `skill_directories` in listed order, each loaded Extension's `skills/` folder in load order, then bundled `resources/skills/` (`core/skills/_global_scanning.py`, `test_global_skill_sources_follow_the_documented_precedence`). Extension packages contribute files only, with normal allowlist checks. Enabling, disabling or reloading Extensions refreshes the pool.
+
 `SkillRegistry.for_project_team()` returns a view containing only packages from current Project sources. Chat uses it at Run start, for a Steer and for manual or automatic Compaction. The `skill` Tool, `chat.commands` autocomplete and `prompt.preview` use the same view for Team members. Disabling a Project package cannot hand its admitted name to a global or bundled replacement. The view stays separate from an owned Session's selection ceiling. Identity Agents and Temporary Agents keep the mixed pool even in a Project.
 
 `runtime.py` retains scoped registries, cache publication and sharing. `_global_scanning.py` owns global root ordering, policy exclusions and scans; `_inventory.py` owns manager inventory, package selection/disable and access projections, using the same runtime registry builders.
@@ -14,7 +16,7 @@ Status and path-resolution failures follow the same diagnostic boundary as reads
 
 A `skill_directories` entry that points directly to a package uses that configured directory as its disable location. Shared and individually scanned bundled packages retain their containing home.
 
-Project and Identity registries exclude `skills_project_disabled` packages at each Project root before resolving names. A personal wildcard or explicit grant can then select a lower-priority source but cannot reactivate the Project package. The same `SkillScan` supplies the Project pool for the manager and the saved SSH catalog. Project-local disables stay in the pool as inactive choices. When a Project source resolves to the same Skill home as a configured folder, its Skill Policy disables remove those packages from the Project pool too.
+Project and Identity registries apply Project Skill Selection before resolving names (`projects/resolution.md` -> Effective Capabilities). A personal wildcard or explicit grant can then select a lower-priority source but cannot reactivate the Project package. The same `SkillScan` supplies the Project pool for the manager and the saved SSH catalog. Project-local disables stay in the pool as inactive choices. When a Project source resolves to the same Skill home as a configured folder, its Skill Policy disables remove those packages from the Project pool too.
 
 An Identity Agent with exclusions always resolves such a scoped registry; the per-(Project, Agent) cache entry is reused only while it carries the Agent's current `excluded_skills` and live share bindings, so `agent.update` or a hand edit of `agent.json` needs no explicit invalidation (`test_runtime_skills.py`).
 
@@ -34,6 +36,12 @@ The scoped registry exposes the bundled `himalaya` package only if the Identity 
 
 `core.skills.resolve_package_resource(root, resource)` resolves a portable package-relative resource, refusing generated/internal paths and resolved escapes before the reader checks existence or content. It preserves confined redirects; read/paging errors remain with the Tool.
 
+## Bundled scripts
+
+Script-backed Skills expose paths and instructions on activation. Required binaries gate availability. An Agent can run a script via `bash` when allowed. The bundled `playwright-cli` Skill keeps setup optional so missing binaries do not hide the setup instructions. For Playwright updates or restoring the archived Browser Use Extension see `extensions/browser-use.md`.
+
+Bundled paths belong to the server. A local `bash` call runs scripts there and produces server-side files the Agent must read or present explicitly. A Run targeting SSH uses the remote shell and environment, so never assume a server path exists on that host (`tools/shell.md`). Bundled Python scripts use the host's `python` from PATH. Keep syntax and standard-library use compatible with Python 3.9. The syntax lint cannot check library availability (`development/python-version.md` -> Older interpreters).
+
 ## Extension documentation
 
 The global Skill scan composes the bundled `vbot-docs` package through `_documentation.py` into an immutable generation under `DataDirectoryLayout.skill_documentation` (`artifacts/skill-docs/`). Its base files remain bundled sources; a fixed reference points to the generated Extension index and the Extension-owned usage documents declared by manifests (`extensions/management.md`). Original installation files are never rewritten, and the ordinary Skill Tool and file-search paths read the generated files without a special protocol.
@@ -43,9 +51,13 @@ The global Skill scan composes the bundled `vbot-docs` package through `_documen
 Only `vbot-docs` is copied. The remaining bundled packages retain their installation paths and every bundled package retains its source identity, origin, disable policy, allowlist filtering and precedence. `_global_scanning.py` supplies explicit package roots for this bundled layer and maps policy exclusions to their containing homes. The assembled package is read-only to Skill authoring. A base-package or cache failure falls back to the original bundled source, with a diagnostic log, never to an older generated index; other Skills remain loadable.
 The bundled `vbot-docs` Extension references each fit one `skill` Tool read (`tests/resources/skills/test_bundled_skills.py` reads each whole). Its `assets/extensions/` templates are recursively readable Skill resources, not Extension scan roots: the nested `workflow` Skill becomes separately discoverable only after its containing Extension is installed and loaded (`tests/core/extensions/test_examples.py`).
 
-The bundled `vbot-docs` package includes the Extension documentation index and manifest-declared guides (`skills/loading.md` -> Extension documentation). Access to this bundled package permits shell use of the vBot CLI under Permission Rules (`tools/shell.md` -> Permission Rules).
+Access to this exact bundled `vbot-docs` package permits shell use of the vBot CLI under Permission Rules (`tools/shell.md` -> Permission Rules).
 
 ## Catalog rendering
+
+Autocomplete offers available, allowed Skills under `$`. Slash commands take precedence over same-named Skills, so a shadowed Skill shortcut uses `$name` (`server/rpc/catalog_methods.py`). For trigger recognition and unknown names see `chat/request-building.md` -> Skills and prompt-cache stability.
+
+A known but disallowed or unavailable Skill gives a System Reminder instead of activation, even with a dollar trigger. An unavailable Skill reports the reason (`core/chat/_skill_activation.py`, `tests/core/chat/test_chat_loop_skills.py::test_unmatched_skill_trigger_adds_one_reminder_instead_of_content`).
 
 `core/skills/skills.py::format_skill_catalog_entries` renders prompt-facing metadata as origin headings with one `- name: description` line per Skill inside an `<available_skills>` boundary (`core/prompts/_formatting.py` wraps it for the `core:skills` block, `prompts.md`) - the same text as the `skill` Tool's no-argument list and the shape of the new-Skill System Reminder:
 
@@ -98,7 +110,7 @@ metadata:
 ```
 
 - `all` requires every child; `any` at least one; `optional` failures report without changing `available`. Cycle detection follows required dependency edges and compares package paths, so an inventoried shadowed package does not get confused with its active namesake.
-- `env` checks a non-empty value in the snapshot environment (process env wins over the data-directory credential in the Secret Store). Names match case-insensitively on Windows (`os.name == "nt"`, where `os.environ` reports upper-cased names) and case-sensitively on POSIX (`core/skills/skills.py::_environment_key`, `test_skills.py`). Every declared `env` leaf doubles as an activation-time Bash grant surfaced via `environment_access` (Tool activations as sibling field, internal contexts wrapped before instructions), listing names and per-call `bash.env_keys` - permanent Agent grants are the separate `tools.bash.allowed_env` source (see `tools/shell.md`).
+- `env` checks a non-empty value in the snapshot environment (process env wins over the data-directory credential in the Secret Store). Names match case-insensitively on Windows (`os.name == "nt"`, where `os.environ` reports upper-cased names) and case-sensitively on POSIX (`core/skills/skills.py::_environment_key`, `test_skills.py`). For local execution every declared `env` leaf doubles as an activation-time Bash grant surfaced via `environment_access` (Tool activations as sibling field, internal contexts wrapped before instructions), listing names and per-call `bash.env_keys` - permanent Agent grants are the separate `tools.bash.allowed_env` source (see `tools/shell.md`).
 - `binary` resolves via `shutil.which` against the snapshot PATH (the platform default when absent) - lookup, never shell execution. `skill` checks dependency loadable+available+allowed. An iterative depth-first walk reuses acyclic dependency results within each availability check or catalog filter. Each missing-requirement diagnostic expands a shared result once and still names every affected dependency. Cycles report their active path when they cause an unmet requirement. Malformed requirements, including recursive YAML requirement groups, make only that Skill invalid/non-loadable.
 
 Server-owned requirements use an environment snapshot. SSH Project packages use bounded host presence checks (`skills/loading.md` -> vBot requirements metadata). Credential reload updates it in every cached registry at once, keeping held Run references and pinned catalogs; explicit Skill reload also refreshes environment and binary availability.

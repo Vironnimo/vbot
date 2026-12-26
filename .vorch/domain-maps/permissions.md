@@ -1,83 +1,71 @@
 # Permission Rules
 
-The optional rules that confine what an Agent's Tools may read, change, run and fetch, and the Permission Boundary that answers every such check for one Run.
-
 ## Overview
 
-`core/permissions/` (`permissions.py`, re-exported by `core.permissions`) owns the rule language (parse, normalize, validate, per-part resolution), placeholder expansion, path normalization, the `PermissionBoundary` and its decisions, the protected locations, the refusal type and its Agent-facing text, the presets and editor data, exact per-call access requirements/grants, and the command check (`_command_check.py::CommandChecker`); Layers and ceilings live in `_layers.py`. `commands/` holds the shell command analysis (References). Apart from the checker, which owns the analyzer, the package is a pure library: it keeps no mutable service state and learns every folder it protects or grants from the `BoundaryContext` its caller builds. Its imports are limited to the standard library and `core.utils` leaf helpers.
+`core/permissions/` (`permissions.py`, re-exported by `core.permissions`) owns the rule language, per-part resolver, profiles and editor data, path normalization, Permission Boundary decisions, access requirements, grants and refusals. It has no mutable service state apart from `CommandChecker`'s analyzer. Callers supply protected and granted folders through `BoundaryContext`. Keep dependencies to the standard library and `core.utils` leaf helpers.
 
-Not owned here: storing `permission_rules` on Agents, Settings defaults, Project overrides, Sessions, Cron jobs and `TemporaryAgentConfig`, resolving them per part (`projects/resolution.md` -> Permission Rules), building the Run's boundary and carrying it to `ToolContext` (`chat/run-execution.md` -> Permission Boundary), the checks inside each Tool (Tools), persisting ceilings on Sub-Agent Sessions and Cron jobs (`subagents/delegation.md`, `automation/cron.md`), and every UI. `tool_failure_for_exception` maps `PermissionDenied` to `permission_denied` (`tools/registry-dispatch.md` -> Failure codes).
-
-## Requirements (user decisions 2026-10-21)
-
-1. Rules are optional and configured explicitly per Agent, or by the user for one Session, replacing the Agent's per part (amended 2026-11-03, as a profile 2026-11-25; `projects/resolution.md` -> Session Agent overrides); without own ones an Agent inherits the shared default, the `restricted` profile unless the user sets another (amended 2026-11-25). Choosing a Project for a Session confines nothing.
-2. Threat model: mistakes of well-meaning Agents, and Models that must stay out of certain areas. Not a defense against a hostile or prompt-injected Agent.
-3. No OS sandbox: vBot enforces the rules itself. A later OS backend must be able to enforce the same rule model unchanged. User decisions 2026-10-30 and 2026-11-03 add approvals of prepared Tool calls, once or as Session Grants; explicit denies and protected/unsafe/unanalyzable accesses stay hard (`permissions/approvals.md`). A Run nobody approves in (Cron, a Session set to refuse without asking, user decision 2026-12-05) refuses at once and the Agent is told so (`BoundaryContext.refuses_approvals`).
-4. The shell is confined "in a sensible way", not only the file Tools.
-5. Agents can select a named Permission Profile. Full Access and Restricted ship with vBot. Operators may define more profiles shared by Agents. Inline rules keep their behavior (amended 2026-11-19).
-6. An Agent can change only files it can read. A stored rule set with `write: anywhere` beside `read: work_area` is refused; when per-part resolution combines them from different levels, writing narrows to `work_area` (`write_within_read`). A `Read` deny also refuses changes and an `Edit` allow also permits reading, so no Tool result can leak a file's content to an Agent that may change but not read it.
-7. Full access stores explicit unrestricted rules over shared defaults, without Permission Boundary protected locations; no own rules inherits the default. Windows shell mistake guards still apply (amendment 2026-11-16; `tools/shell.md` -> PowerShell bootstrap -> Guards).
-8. With the bundled `vbot-docs` Skill, a restricted Agent can use the CLI through its shell. Changes to any Agent's access require one-time user approval (`permissions/approvals.md`). Its own `agent.json` is protected for reading and writing. The repository definitions that supply or could replace its own rules (`projects/resolution.md` -> Permission Rules) are protected for writing.
-9. An Agent always reads and changes its Workspace, also under ceilings; deny rules apply (user decision 2026-10-23). In the data directory only within `agents/<id>/`.
-10. A restricted Agent reads only its own Session's temporary files (`storage.md`); raw Terminal logs also need matching launch scope (`tools/terminal.md` -> Permission Rules).
-11. Reads elsewhere in vBot's data folder are approvable, never writes (user decision 2026-11-23; `permissions/approvals.md`). Its credentials, access tokens and every Agent's `agent.json` stay refused even with approval.
-
-Honest limits, stated wherever "restricted" is shown: programs a command starts act with the server user's full rights and are not inspected inside; terminal input is checked only at an integrated shell prompt (`tools/terminal.md` -> Permission Rules); the local browser's redirect hops and the subresources of a page are not checked against web rules; MCP servers and Extensions are outside the checks; hardlinks to outside files are not detected; git can show files from its history, and git work across a folder or repository (`git pull`, `git restore .`, `git add .`) can read and change denied files and permission settings files below it (`permissions/commands.md` -> Paths); under only its own rules an Agent's `session_search` also finds its Sessions from before the rules; an older vBot ignores the rules after a downgrade.
+The Project resolver combines stored policies for the Agent and Session (`projects/resolution.md`). Chat builds each Run's boundary (`chat/run-execution.md`). Tools enforce it and revalidate prepared calls. Runs own pending approvals and the Accessors present them. For storage, delegation, Cron and Tool integration see `permissions/wiring.md`.
 
 ## Terms
 
-Shared term: GLOSSARY -> Permission Rules.
+Shared terms in GLOSSARY include Permission Rules, Permission Profile, Permission Boundary, Permission Ceiling and Session Grant. Approving access and activating a Tool use distinct kinds of Session Grant.
 
 ### Work Area
-The folders a restricted Agent may write by default: its working directory and its Scratch Area. Not the Workspace, granted outside the layers.
-
-### Permission Boundary
-The effective, placeholder-free rules of one Run: the Agent's own resolved rules expanded for this Run, plus inherited Permission Ceilings, plus the protected locations; every check asks it (Interfaces -> Boundary).
-
-### Permission Ceiling
-A resolved, placeholder-free rule set a Run inherits from whoever caused it: the Session that started a Sub-Agent or created a Cron job, or an Extension; the Run may do only what every Layer permits (`permissions/wiring.md` -> Users, Ceilings). Not a Project's Tool or Skill Whitelist.
+The working directory and Scratch Area covered by the `work_area` base (`permissions/rule-language.md`). The Agent's Workspace has its own grant.
 
 ### Layer
-One placeholder-free rule set inside a Permission Boundary, tagged with its source: the Agent's own rules, a parent Session, a Cron job or an Extension.
+One placeholder-free rule set inside a Permission Boundary, tagged with its source (Agent, Parent Session, Cron job or Extension).
 
-### Session Grant
-Additional access the user allows while approving a Tool call for one Session (`permissions/approvals.md` -> Session Grants). Not the Tool Session Grant that makes a Tool available in a Session (`tools.md` -> Terms).
+## Requirements
+
+These user decisions include amendments to the original 2026-10-21 requirements.
+
+1. Rules are optional. An Agent without its own inherits the shared default (initially Restricted). A user's Session choice replaces the Agent's per part and may name a profile. Ordinary Sessions capture their starting access, and edits to a named profile still apply (`projects/resolution.md` -> Session Agent overrides). Selecting a Project alone confines nothing.
+2. The threat model covers mistakes by well-meaning Agents and Models that must stay out of certain areas. These rules cannot defend against hostile or prompt-injected Agents.
+3. vBot enforces the rules itself without OS sandboxing. A later OS backend must support the same rule model. Users can approve a prepared Tool call once or give a Session Grant. Explicit denies, protected locations, unsafe forms and unanalyzable accesses remain hard refusals. Where nobody approves (including Cron and Sessions set to refuse without asking), refuse immediately and tell the Agent (`permissions/approvals.md`).
+4. The shell is confined "in a sensible way", not only the file Tools.
+5. Agents can select a named Permission Profile. Full Access and Restricted ship with vBot. Operators may define shared profiles. Inline rules keep their behavior.
+6. An Agent can change only files it can read. Refuse stored `write: anywhere` with `read: work_area`. If per-part resolution combines those bases, narrow writing to `work_area` (`write_within_read`). A `Read` deny also refuses changes and an `Edit` allow permits reading, so a write cannot leak otherwise unreadable contents.
+7. Full Access is explicitly unrestricted and overrides shared defaults. With no other Layer there are no protected locations. Windows shell mistake guards still apply (`tools/shell.md` -> PowerShell bootstrap -> Guards).
+8. A restricted Agent can use the CLI through its shell with the bundled `vbot-docs` Skill. Changing any Agent's access through that CLI requires one-time approval. Protect the Agent's own `agent.json` against reads and writes and all repository definitions that supply or could replace its rules against writes (`projects/resolution.md` -> Permission Rules).
+9. Grant the Agent its Workspace for reading and writing even under ceilings, subject to denies and protected locations. Inside the data directory this applies only within `agents/<id>/`.
+10. Grant a restricted Agent only its own Session's temporary files (`storage.md`). Raw Terminal logs also require matching launch scope (`tools/terminal.md` -> Permission Rules).
+11. Elsewhere in vBot's data directory, reads can be approved but writes cannot. Credentials, access tokens and every Agent's `agent.json` stay refused even with approval (`permissions/approvals.md`).
+
+**Honest limits** apply wherever Restricted is shown. State them there.
+
+- Programs a command starts run with the server user's full rights. Their internal actions are unchecked. Terminal input is checked only at an integrated shell prompt (`tools/terminal.md` -> Permission Rules).
+- Web rules do not cover a local browser's redirects or page subresources. MCP servers and Extension code run outside enforcement.
+- Hardlinks to outside files are undetected. Git can show historical files. Operations across a tree (`git pull`, `git restore .`, `git add .`) can read and change denied files and permission settings below it (`permissions/commands.md` -> Paths).
+- Under only its own rules an Agent's `session_search` includes its Sessions from before those rules. A downgrade to a version predating enforcement leaves rules ignored.
 
 ## Interfaces
 
-Rule language, profiles, inline presets and editor data: `permissions/rule-language.md`. `resolve_rule_set` resolves rules per part. `PermissionRules.restricts` decides full access.
+**Boundary:** `resolve_rule_set` resolves rules per part. `PermissionBoundary.build` combines restricting Agent and Extension rules with inherited ceilings. It drops rules whose placeholders lack values in this Run. `BoundaryContext` supplies the Run's folders, protected locations, hosts and whether to refuse approvals. `PermissionRules.restricts` describes a single rule set, not the combined authority.
 
-**Boundary:**
-- `PermissionBoundary.build(rules, context, *, ceilings=()) -> PermissionBoundary`; `BoundaryContext` carries the Run's folders, protected locations and hosts; its `credential_paths` (absolute patterns, `*` allowed) no grant opens. A rule whose placeholder has no value in this Run is dropped.
-- `check_path(path, access, *, base=None, subtree=False, glob=None, pruned=(), git=False, deny_only=False)` with `access` `read`, `write` or `start_dir` (the directory a process starts in, decided like a read); recursive and wildcard accesses, `refusable_below` and `readable_entries`: `permissions/paths.md`. `check_host(host, access="web"|"connect", *, by_program=False)` and `check_url(url, *, by_program=False)` (http/https only; refuses the vBot server's own port; `by_program`: a command's program, every IDNA form must pass; `permissions/rule-language.md` -> Bases, kinds and placeholders). Each returns `None` or a `PermissionRefusal`.
-- `to_ceiling_dict(*, source)` / `ceiling(*, source)` turn the boundary into a ceiling for a Run it causes (its own layer retagged as `source`, inherited layers keep theirs); `PermissionCeiling.from_ceiling_dict(value)` reads one strictly (exact fields, every base present, absolute placeholder-free path patterns).
+**Refusal:** `check_path` (read, write or process start directory as read), `check_host` (web or connect) and `check_url` (HTTP/HTTPS) return `None` or a `PermissionRefusal`. This records access, target, reason and source. A Tool raises `PermissionDenied` before effects for a refusal, mapped to `permission_denied` (`tools/registry-dispatch.md` -> Failure codes).
 
-**Command checks:** `CommandChecker`, one per Runtime (`runtime._command_checker`), owns analysis and decisions for shell Tool calls, terminal lines/programs and Cron watch commands. `check_line` / `check_argv` return a refusal or `None`; `check_*_all` return every refusal; `prepare_line` / `prepare_argv` pair refusals with exact approval requirements and path identities (`permissions/approvals.md`). Full access returns before analysis. Failed analysis refuses (`retryable`), and every unresolved element refuses (`unanalyzable`, with a rewrite hint). Signatures, plans and decision order: `permissions/commands.md` -> Command checks.
+**Command checks:** One `CommandChecker` per Runtime checks shell calls, Terminal lines and programs, and Cron watch commands. Failed analysis refuses with a retryable error. Unresolved elements refuse as `unanalyzable` with a rewrite hint (`permissions/commands.md`).
 
-**Refusal:** `PermissionRefusal` records the access, target, reason and source; `PermissionDenied` carries it through Tools as `permission_denied`. Exact fields, classification and approval use: `permissions/approvals.md` -> Decision inputs.
-
-**Users:** where each owner stores, resolves, builds and applies the rules (stored rule sets, resolution, Run composition, Shell, Terminal, Portal, Cron watch, ceilings, editors): `permissions/wiring.md`.
-- Web Tools: `web_fetch` and `web_search` follow only Tool access, without rules or approvals (`permissions/approvals.md` -> User decisions); Shell and `analyze_image` keep the rules.
-
-Runs own pending decisions, Tools prepare and revalidate access, and `_session_grants.py` suggests grants (`permissions/approvals.md`).
+**Users:** `web_fetch` and `web_search` use Tool access without additional Permission Rules or approvals. Their public-network safeguards still apply. Shell and `analyze_image` keep the checks. SSH working directories require Full Access even when host rules allow the connection (`computers/ssh.md`).
 
 ## Decision order
 
-For a path, in this order (normalization, unsafe forms and links in detail: `permissions/paths.md`):
-1. Normalize the path; refuse unsafe forms (network, device, alternate-stream and drive-relative paths) unless an allow rule without wildcards in every layer names them.
-2. Resolve links and junctions; the lexical and the resolved form must both pass every later step.
-3. Protected locations: the Agent's `agent.json` and `credential_paths` (always); the locations a Team member's rules come from (`rule_files`), the installation, interpreter and Windows PowerShell host cache, and the data directory except the Workspace and the Scratch Area (writes).
-4. A deny rule of any layer refuses: `Read` deny covers reads and writes, `Edit` deny writes.
-5. Every layer must permit by base or allow rule (`Edit` covers reads), or by a Session read folder in Agent and Parent layers. All layers grant the Workspace, Scratch Area and reading `readable_dirs` (the Run's own artifact and Skill folders). Elsewhere in the data directory, reads (also ones reaching in from outside) need an allow rule or Session read folder inside it; else `not_permitted`, location `data_dir`.
+Apply these checks in order to a restricted path (`permissions/paths.md`).
 
-Hosts and commands: a deny rule of any layer refuses; under `listed` every such layer needs an allow rule. Host patterns: `permissions/rule-language.md` -> Bases, kinds and placeholders.
+1. Normalize and refuse unsafe forms unless explicitly named without wildcards in every Layer.
+2. Check both lexical and resolved paths through links and junctions.
+3. Apply protected locations first, including installation, interpreter and Windows PowerShell host cache for writes (requirements 8-11).
+4. A deny in any Layer refuses (`Read` covers reads and writes, `Edit` denies writes). Check protected or denied descendants before considering missing permissions, subject to the Git exception above.
+5. Every Layer must permit by base or allow rule, subject to shared Workspace, Scratch Area and Session read grants. Session artifact and Skill folders grant reads. A Session read folder can extend only Agent and Parent Layers. Reading elsewhere in the data directory requires grants inside it (`permissions/paths.md`).
+
+For hosts and commands a deny in any Layer refuses. Every `listed` Layer must allow the operation. Refuse the server's own port on all its hosts when checking URLs (`permissions/rule-language.md`).
 
 ## Constraints & Gotchas
 
 - `UNRESTRICTED` (every boundary without layers) answers each check before any work; keep that the first statement of every new check: full-access Agents pay nothing.
 - A path pattern covers what it names and everything below it, with or without wildcards; Tool paths expand only `~`, never placeholders (`permissions/paths.md`).
-- `limits_writes` (a narrowed write base or a path deny rule in any layer) decides changes no path rule covers: `skill_manage` then changes only the Agent's own Skills (`skills/skill-manage.md` -> Calls).
-- Ceilings retain their creator's working directory, so a Sub-Agent working elsewhere stays inside its parent's area. Each Layer uses the current Run's Scratch Area; the stored scratch field remains for format round trips.
+- Ceilings retain the creator's working directory even if the Sub-Agent works elsewhere. Each Layer uses the current Run's Scratch Area (`permissions/wiring.md`).
 
 ## Agent-facing text
 
@@ -87,10 +75,11 @@ This domain owns the refusal texts (`PermissionRefusal.message` and `watch_messa
 
 Read when the task matches.
 
-- Changing a Boundary, ceiling or checker interface, or finding where an owner or Tool stores, resolves or applies the rules -> `permissions/wiring.md`
+- Wiring boundaries, checker interfaces, Ceiling persistence, Session Grants, `limits_writes` and where each owner stores, resolves or applies the rules -> `permissions/wiring.md`
 - SSH Full Access requirement -> `computers/ssh.md`
 - Changing pending approvals, per-call grants, Session Grants, rejection suppression, approval RPC/UI or a review requiring human consent -> `permissions/approvals.md`
-- Changing how shell command lines are analyzed or checked (CommandPlan, PowerShell helper, path tiers, cwd tracking, Shell(...) patterns, the checker's decision order) -> `permissions/commands.md`
-- Rule language, profiles, presets, resolution, layer descriptions or editor data -> `permissions/rule-language.md`
-- Changing how a path is normalized or matched (unsafe forms, links and junctions, subtree and glob accesses, `refusable_below`, `readable_entries`, case and platform differences) -> `permissions/paths.md`
+- Changing checker entry points or how shell command lines are analyzed or checked (CommandPlan, PowerShell helper, path tiers, cwd tracking, Shell(...) patterns, the checker's decision order) -> `permissions/commands.md`
+- Rule language, profiles, presets, resolution, host and URL checks, layer descriptions or editor data -> `permissions/rule-language.md`
+- Changing path checks, protected locations, data-directory grants, links, subtree and glob accesses, `refusable_below`, `readable_entries` or platform differences -> `permissions/paths.md`
 - Changing, adding or deleting a sentence of a refusal, a command-check reason or hint, the Cron watch refusal, the `core:permissions` System Prompt block or a permission Run failure -> `permissions/agent-facing-text.md`
+- Conveying permission decisions to the Model through prompt blocks or Tool results -> `model-communication.md`

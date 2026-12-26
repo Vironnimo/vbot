@@ -10,6 +10,12 @@ Orphan adoption skips linked `archive/` and `entries/` roots and inspects only r
 
 ## Actions per state
 
+Agent and Project archives start in `archiving` with live Sessions. Archive commits membership and Session state together as `archived`. Pre-commit rollback abandons the entry only after the payload has been accounted for. Session and owner-group archives commit directly to `archived`.
+
+From `archived`, restore claims `restoring` with Sessions still archived. Successful commit makes them live in `restored`, then follow-up removes the entry. A complete rollback returns it to `archived`. Alternatively, a purge claims `purging` and removes the entry after deletion. Once claimed for purge, it cannot be restored (`core/sessions/_store_archive.py`).
+
+Orphans are adopted without Session members. A real `agent/` child identifies an Agent payload, otherwise a real `project/` child identifies a Project. Other nonempty directories become `files` entries.
+
 An orphan with an unreadable or out-of-range modification time stays on disk for a later attempt. Adoption continues with the remaining directories.
 
 | Found | Action |

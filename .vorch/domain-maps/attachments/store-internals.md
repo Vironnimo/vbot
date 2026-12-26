@@ -4,13 +4,31 @@ How the Attachment Store reserves ids, writes and reads blobs, publishes Session
 
 ## Store
 
-`store(filename, data)` reserves the id by creating its sidecar exclusively, creates the extension-bearing blob exclusively (`write_new_bytes`: fsync plus POSIX directory fsync, never replacing a file), then publishes the valid sidecar atomically. The sidecar reservation is the id's only uniqueness claim, across every blob extension; allocation never lists the attachment directory. A blob already at the target, left by an interrupted store, keeps its bytes: the store releases its reservation and draws a fresh id. A failed write removes the new blob and reservation. Failure to create the attachment folder also raises `AttachmentError`, retaining the underlying `OSError` as its cause so callers can classify storage failures. The sidecar is the publication point: an in-progress or interrupted reservation is invalid metadata, never a readable attachment, even beside a partial blob (`test_attachments.py`).
+`store(filename, data)` reserves a new `att_` id by creating its sidecar exclusively, creates the extension-bearing blob exclusively (`write_new_bytes`: fsync plus POSIX directory fsync, never replacing a file), then publishes the valid sidecar atomically. The sidecar reservation is the id's only uniqueness claim, across every blob extension; allocation never lists the attachment directory. A blob already at the target, left by an interrupted store, keeps its bytes: the store releases its reservation and draws a fresh id. A failed write removes the new blob and reservation. Failure to create the attachment folder also raises `AttachmentError`, retaining the underlying `OSError` as its cause so callers can classify storage failures. The sidecar is the publication point: an in-progress or interrupted reservation is invalid metadata, never a readable attachment, even beside a partial blob (`test_attachments.py`).
+
+`store_async` gives each new blob independent write capacity. `get_async`
+and `get_for_download` share a worker only for the same attachment directory
+and id. A blocked attachment must not stall unrelated operations.
+
+New display names and transcriptions replace lone surrogates with U+FFFD
+before persistence.
 
 ## Reads
 
-`doctor config` and the Attachment Store both require the sidecar's id to match its filename after case normalization. The diagnostic check reads only the metadata.
+`doctor config` and the Attachment Store both require the sidecar's id to match its filename after case normalization. `validate_attachment_metadata_file` reads only the metadata for diagnostics. `ATTACHMENT_METADATA_SHAPE` in `core/attachments/attachments.py` defines the durable fields (`format_version` 1).
 
 `get(id)` accepts bounded lowercase alphanumeric/underscore/hyphen basenames (normalizing case) (anything else is `AttachmentNotFoundError`/404, not a validation error), validates the sidecar (a missing, older or newer `format_version` or an invalid field is an `AttachmentError`; unknown fields are ignored), matches the sidecar id to the request and its recorded size to the blob, and derives `file_path` from current data-dir + id + stored type - moving the data directory cannot break resolution. A missing sidecar or blob is `AttachmentNotFoundError`; a size mismatch is `AttachmentError`, as is an unreadable sidecar or a failed blob status check retaining its underlying `OSError` as cause.
+
+## Transcription
+
+A missing or null `transcription` means no cached speech-to-text result.
+Chat reuses a cached transcription when the attachment arrives again.
+The Session shows the transcription carried on the User message's audio
+block (`chat/request-building.md` -> Content Blocks, mentions, and media).
+
+`set_transcription` requires nonblank text. It loads the validated record
+before rewriting its sidecar through `write_json_document`. Preserve unknown
+fields and never rewrite a sidecar that failed to load.
 
 ## Session copies
 

@@ -1,12 +1,18 @@
 # Development: Python version
 
-The one supported CPython version, the files that run on older interpreters, and what a version change must move together. Summary: `.vorch/PROJECT.md` -> Python version.
+The one supported CPython version, the files that run on older interpreters, and what a version change must move together.
 
 ## Supported version and pins
 
-vBot supports exactly one CPython minor version, the one its packages bundle (currently 3.14, `scripts/package_build.PYTHON_VERSION`). Development checkouts, mypy and every CI job use it too; there is no compatibility floor and no matrix across versions. Changing it is one deliberate commit that moves every pin together: `requires-python` and mypy's `python_version` in `pyproject.toml`, `PYTHON_VERSION` (the Windows builder's runtime check and the Linux runtime layout), the python-build-standalone runtime in `scripts/linux/python.lock.json`, all five runtime dependency locks (regenerated with `--python-version` and checked to resolve with `--only-binary :all:`), every workflow's and `.github/actions/*`'s `python-version`, and the setup documentation. `tests/scripts/test_package_build.py` fails while one of them disagrees.
+Development checkouts, mypy and the static and backend CI jobs use the packaged CPython minor version (`scripts/package_build.PYTHON_VERSION`, `.vorch/PROJECT.md` -> Python version). Changing it is one deliberate commit that moves every pin together: `requires-python` and mypy's `python_version` in `pyproject.toml`, `PYTHON_VERSION` (the Windows builder's runtime check and the Linux runtime layout), the python-build-standalone runtime in `scripts/linux/python.lock.json`, all five runtime dependency locks (regenerated with `--python-version` and checked to resolve with `--only-binary :all:`) and their three test overlays (`development/dependencies.md`), every workflow's and `.github/actions/*`'s `python-version`, and the setup documentation. `tests/scripts/test_package_build.py` fails while one of them disagrees.
 
-Windows package builds and their backend CI tests request the latest stable patch of the supported minor version available to `actions/setup-python`. A local Windows deploy bundles the development interpreter, which needs a separate upgrade (`development.md` -> Interpreter and SQLite).
+Windows package builds and their backend CI tests request the latest stable patch of the supported minor version available to `actions/setup-python`. A local Windows deploy bundles the development interpreter, which needs a separate upgrade (Interpreter and SQLite below).
+
+## Interpreter and SQLite
+
+On Windows, run `python -m cli.application.runtime_sqlite` from an elevated terminal after installing or upgrading Python. Even a patch upgrade can replace the pinned DLL. On Linux use a Python whose SQLite supports the kernel's WAL policy, such as the packages' runtime in `scripts/linux/python.lock.json`.
+
+`cli.application.runtime_sqlite.interpreter_problem` explains a mismatch. The `sqlite` step of `scripts/push.py`, `scripts/perf_bench.py` and `scripts/perf_load.py` refuse a mismatched interpreter.
 
 ## Older interpreters
 
@@ -16,4 +22,4 @@ Two kinds of vBot files therefore run on other interpreters: `core/model_tasks/s
 
 ## SQLite transaction control
 
-A Python version change also checks that `sqlite3`'s `autocommit` default is still `LEGACY_TRANSACTION_CONTROL`: the database kernel relies on legacy `isolation_level=None` and issues its own `BEGIN IMMEDIATE`; `autocommit=True` is the forward spelling, but there `commit()` no longer ends an explicit `BEGIN` (`database.md` -> Conventions -> Transaction control).
+A Python version change also checks that `sqlite3`'s `autocommit` default is still `LEGACY_TRANSACTION_CONTROL`: the database kernel relies on legacy `isolation_level=None` and issues its own `BEGIN IMMEDIATE`; `autocommit=True` is the forward spelling, but there `commit()` no longer ends an explicit `BEGIN` (`database/connections.md` -> Transaction control).

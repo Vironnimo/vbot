@@ -14,6 +14,8 @@ Coverage: `test_model_names.py`, `test_tools_execution.py`, `test_chat_loop_tool
 
 ## Shared argument repair
 
+A unique similar name, existing alternative path or fewer schema errors cannot establish a mutation target or replace an explicit one. Report judgments that affect interpretation, for example a timeout read as milliseconds (`_shell_arguments.py`). A familiar alias alone must never change the meaning of application data.
+
 For an array of strings, an object with exactly one `item` field holding a
 string or a list of strings is the same list representation. Shared schema
 repair unwraps it; objects with other fields, object-valued items and arrays
@@ -41,7 +43,7 @@ Inside such a field's string, a `"` ends the text only where `}` or `]` follows,
 
 Another candidate restores a missing opening quote only at a strict JSON property-name error for a declared field with its closing quote and colon intact. This candidate must decode as strict JSON without any value repairs to its text. The text is also read with and without its inner quotes escaped; the value counts only when exactly one distinct reading is valid for the field's schema and every object in it uses only declared fields (an object schema with `properties` and no `additionalProperties`/`patternProperties` counts as closed); a repeated field or an ambiguous conversion also discards it. Otherwise the original text goes on to validation unchanged; `decode_json_argument` then raises the first break past the raw control characters (a cut-off text reports its end, not an earlier raw line break), else the strict decoding error. Schemas without declared field names (for example, arrays of strings) are never repaired. Silent, as a representation repair. Owner field normalizers reach the same reading through `decode_json_argument(text, schema)` (edit's `edits`, `tools/edit.md`).
 
-Replay 2026-10-11 over all 249 live calls with JSON-looking text in a field: 5 decoded differently than before, all `edits`, each identical to the reviewed manual reading; the rest unchanged. Replay 2026-10-12 over the 18 live `edit` calls with JSON-looking `edits` text, for the raw control characters and the `:` rule: 1 more decoded (raw line breaks and a `"` before `:` and text; 3 edits, checked against the reviewed reading), the rest unchanged; no other live array or object argument failed strict decoding where these rules apply. Coverage: `test_contracts.py::test_slips_in_json_text_are_read_only_into_a_value_the_schema_accepts`.
+Coverage: `test_contracts.py::test_slips_in_json_text_are_read_only_into_a_value_the_schema_accepts`.
 
 ## Unknown fields
 
@@ -49,7 +51,7 @@ The rule (`tools.md` -> Contracts -> Unknown fields) applies to a root field tha
 
 The dropped names reach the Agent as `ignored_fields_note`: `"transition" had no effect: swarm_board has no such parameter.` A success carries it first in `data.note` (`with_call_note` in `_tool_results.py`, before an existing string note), a failure envelope and a handler's `ToolContractError` end their message with it. Result validation checks the original data against the full schema. A handler's own reserved string `note` is allowed when the only violation is an extra root field in a closed result. For Chat and Extension revalidation the retained call-local contract reverses only the exact annotation dispatch added, never a replacement note or any other field. Extension Tools get the note through the same dispatch, rendered as a `note:` line of the result.
 
-Evidence, the 2026-10-12 Swarm run: 21 calls were refused for unknown fields, among them complete swarm_board posts with `transition: "support wiring"` (x3) and `commentary: "analysis"`, which now run; the rule keeps refusing a post whose text came as multi-line `retext`, `action` on apply_patch, `path` on swarm_wiki and the `*_id` references. Coverage: `test_contracts.py::test_dispatch_rejects_invalid_arguments_before_handler`, `::test_an_unknown_field_without_effect_is_left_out_and_the_result_says_so`, `::test_a_parameter_the_model_request_left_out_is_never_ignored`; Extension Tools in `test_capabilities.py` and `test_examples.py`.
+Coverage: `test_contracts.py::test_dispatch_rejects_invalid_arguments_before_handler`, `::test_an_unknown_field_without_effect_is_left_out_and_the_result_says_so`, `::test_a_parameter_the_model_request_left_out_is_never_ignored`; Extension Tools in `test_capabilities.py` and `test_examples.py`.
 
 ## Validation messages
 
@@ -62,6 +64,8 @@ A validation failure reports every problem at once in Agent-readable sentences (
 `normalize_call_arguments` is used by `argument_normalizer` hooks and item-validating handlers. It repairs one declared call object's field formatting, explicit field aliases, and known wrappers; enum formatting and empty-as-omission require explicit field selection, and so does `wrapping_fields`: a selected field whose value is an object of the call's own fields (or JSON text of one) wraps those fields, so owners select only fields whose real values can never be such an object (apply_patch's `patch`). Optional per-field normalizers run on canonical field names before shared schema conversion and alias conflict checks. It never applies edit-distance matching and never recursively treats nested payloads as call syntax. Conflicts are checked before omission. Batch owners invoke it separately per item to preserve independent execution. Target ids are not vocabulary enums.
 
 ## Private file replay
+
+Use `python -m scripts.tool_lab` to inspect the definitions a Model sees (`definitions`), exercise a call (`probe`), audit persisted calls (`sessions`) or reproduce their file effects in isolation (`replay`).
 
 Each replay case has its own synthetic Session generation, shared by its reconstructed read stamps and dispatch context. Tool probes pass their persisted Session's generation so read-before-replacement checks behave as they do in Chat.
 

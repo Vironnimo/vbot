@@ -1,6 +1,6 @@
 # Server: chat RPCs
 
-The server side of the chat RPCs: `server/rpc/chat_methods.py` owns submission, Run control and registration; `_chat_reads.py` owns History/timeline/Reflection/Sub-Agent reads, `_chat_input.py` owns target parsing, file mentions, current-Session marking and generic command outcomes, and `_chat_queue.py` owns public Queue operations and their scoped invalidation. These internal helpers keep `SessionAddress` after parsing; core APIs retain their own addressing contracts. This reference also covers chat reads that depend on a Working Project. Chat semantics stay in `chat.md` and its supplements.
+The server side of the chat RPCs: `server/rpc/chat_methods.py` owns submission, Run control and registration; `_chat_reads.py` owns History/timeline/Reflection/Sub-Agent reads, `_chat_input.py` owns target parsing, file mentions, current-Session marking and generic command outcomes, and `_chat_queue.py` owns public Queue operations and their scoped invalidation. Keep the parsed `SessionAddress` through invalidation and serialize it only at the transport boundary. Core APIs retain their own addressing contracts. This reference also covers chat reads that depend on a Working Project. Chat semantics stay in `chat.md` and its supplements.
 
 ## Chat submission target
 

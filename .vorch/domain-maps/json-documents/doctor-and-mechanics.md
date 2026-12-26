@@ -1,6 +1,18 @@
 # JSON document mechanics and doctor config
 
-Read when changing retired fields, retained duplicate records, the `documents_written()` counter, or how `doctor config` discovers and reports documents. The contract itself is in `../json-documents.md`.
+The shared contract is in `../json-documents.md`.
+
+## Versions and conversion
+
+Most kinds use `format_version` 1. Live Project Anchors use version 5 (`projects/configuration.md` -> Format conversion) and `cron/jobs.json` uses version 2 (`automation/cron.md` -> Modules and lifecycle). Their converters handle only recognized older formats. Normal reads refuse those older documents and direct the operator to `vbot data-store convert --yes` (`validate_format_version` with `older_hint`).
+
+Calendar uses version 2. It warns about version 1, ignores its events and replaces them on the next calendar change. Duplicate keys still block that write (`core/calendar/_events.py`, `tests/core/calendar/test_service.py`). This is an existing exception, not a template for new format changes.
+
+## Shapes and collection guards
+
+Declare modeled object levels with `json_document` or `json_object`. A `json_map` describes data-keyed objects. With `drop_empty=True`, used for Project overrides, an entry containing only unknown fields loads as `{}` and keeps those fields on write. Only entries still empty after merging disappear. `json_list` matches by field or by an owner identity function returning `None` for invalid records. `OPAQUE` leaves the value to the owner.
+
+Automations, Calendar events, Terminal groups and launch history and MCP connections retain invalid entries and guard the root (`validate_collection_root` or an owner check). The Device store uses full validation. An unreadable entry makes the whole store unavailable, so no Device can sign in until repair (`access.md`).
 
 ## Retired fields
 
@@ -21,5 +33,7 @@ The writer preserves escaped unpaired UTF-16 code units as JSON escapes. If a nu
 - `documents_written()` counts the `document_change` scopes the process has left; a reader that caches a view of documents compares it to notice that one may have changed, without I/O (the Permission Boundary refresh, `chat/run-execution.md`).
 
 ## doctor config
+
+`core/extensions/config_validation.py` runs Extension validators without importing the Extension's registration entry point or invoking `register`. A registered document without a validator is reported as `missing_validator`.
 
 `settings.json` is always reported, every other document only when present. Diagnostic discovery uses `discover_json_documents` (`core/config_validation.py`): unreadable paths and wrong entry types become errors, links are reported without traversal, and healthy siblings continue. This differs from snapshot enumeration, which excludes non-files and stops on I/O errors. A failed owner validator becomes a finding without its exception values; repeated discovery failures are deduplicated. `JsonDiagnostic.code` classifies shared failures and unknown fields without parsing prose, so the CLI can supply recommendations; schemas remain with their owners. Report layout and paging: `cli/system-commands.md` -> Prompt, log, config, doctor and tool.

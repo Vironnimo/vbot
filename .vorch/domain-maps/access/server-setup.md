@@ -4,6 +4,12 @@ How a server resolves and records its Access Mode at start, the access records, 
 
 ## Start precedence
 
+`core/access/config.py` defines the operator labels (`ACCESS_MODE_LABELS`). Flags and records use mode names:
+
+- `local` ("This computer only") defaults to `127.0.0.1`.
+- `lan` ("Home network without login") defaults to `0.0.0.0`. Each `--allow-network` adds a CIDR.
+- `authenticated` ("With login (internet)") requires `--public-url https://<origin>` and either `--tls-cert` with `--tls-key` (direct TLS, default bind `0.0.0.0`) or at least one `--trusted-proxy` terminating HTTPS (proxy alone, default bind `127.0.0.1`).
+
 - `server/main.py` resolves the configuration (`_resolve_access`) before serving; an invalid one prints `vBot server cannot start: <reason>` to stderr and exits `STARTUP_FAILED_EXIT_CODE` (3). Precedence:
   1. A packaged installation's own server (the installation record's port and data directory) runs with the installation's mode and host: explicit access flags that differ refuse the start, a different `--host` logs a WARN and the record wins, a missing, unreadable or non-file installation record refuses the start (`cli/application.md`). Loaded package layout establishes installation provenance before checking its record; a failed metadata check never falls back to another record, including on the Linux systemd startup path. It mirrors the configuration into the data directory's record, replacing an unreadable one with a WARN.
   2. Otherwise explicit access options with `--access` are served and recorded for the data directory.
@@ -15,9 +21,13 @@ Startup resolves Access/TLS again under its server control claim before writing 
 
 ## Data directory access record
 
+Use atomic writers with `owner_only=True` for `access/server.json`, `access/devices.json`, the local token and the server control record. `core/utils/owner_only.py` sets permissions before content is written (POSIX `0600`, protected Windows DACL for the current user and `SYSTEM`).
+
 - Generation 1 document `access/server.json` (kind `access_server`, `json-documents.md`), owner-only, fields `{host, mode, allow_networks, allow_hosts, public_url, trusted_proxies, tls_cert, tls_key}`. `vbot server start|restart` and scheduled restarts pass only `--host/--port/--data-dir`, so the record keeps the mode; the CLI retargets its start to the recorded bind host (`cli/server-lifecycle.md` -> Commands).
 
 ## Reverse proxies
+
+Port forwarding with source NAT, Windows `netsh interface portproxy`, Docker's userland proxy and SSH or VPN tunnels ending on the host can hide an outside peer behind an admitted private address. `local` and `lan` cannot distinguish such traffic from trusted clients without forwarding headers.
 
 Each authenticated server needs a dedicated hostname, with no unrelated services on other ports: browser cookies are host-scoped, not port-scoped; separate server instances use separate hostnames.
 

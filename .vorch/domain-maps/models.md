@@ -1,91 +1,69 @@
 # Models
 
-`core/models/` owns the Model DB: layered on-disk model facts, the **at-load assembly** turning them into effective models, the registry read path, and the typed model contract runtime and accessors consume. A loaded model is always a model at one provider; the canonical id (`lab/model`) is an internal join key used only during assembly - it never goes on the wire.
+`core/models/` owns the Model DB, the registry and the typed Model facts that Runtime and Accessors consume. A loaded Model belongs to exactly one Provider.
 
-## Overview - two times, one rule
+## Overview
 
-- **Refresh** (`discovery.py` + `models_dev.py`) - the DUMB half. Fetches provider `/models`, the public models.dev `catalog.json`, and any adapter-declared task-capability catalog, projecting results to disk per file - no cross-file merges, no provider joins. Needs network plus a credential for provider catalogs; rare and explicit. `model.refresh_db` publishes the catalogs this installation fetched under `<data_dir>/artifacts/models/`; `scripts/refresh_model_db.py` is the maintainer-only path publishing the complete DB to `resources/models/`. Refresh fills facts a `/models` endpoint omits from that provider's own models.dev section ("fill, don't overwrite") and writes only Models the wire profile admits (`models/refresh.md` -> Refresh pipeline).
-- **Load** (`assembly.py` behind `ModelRegistry.load`) - the SMART half. Selects each generated catalog file from the root whose manifest records the later fetch, then assembles each effective model in memory from generated data plus current bundled Overrides, resolving the canonical join and field-level merge, finally overlaying normalized manual Custom Provider models. No network, no key, frequent. Invalid layer files or individual records log-and-omit independently; a missing or incompatible runtime manifest falls back to system for every catalog.
-
-The rule tying them: **Refresh records which catalogs it fetched; Load takes each generated catalog from the root that fetched it last and applies current bundled Overrides.** Overrides apply at Load, never baked into generated files; generated files are not a manual edit surface, while bundled `resources/models/*.overrides.json` files are the hand-correction surface discovered by filename without registration.
-
-Roots: the tracked system root `resources/models/` is complete for shared Providers (their generated catalogs, all bundled Overrides, `manifest.json`); the runtime root `<data_dir>/artifacts/models/` holds only the catalogs this installation fetched plus its manifest. So a vBot update's newer bundled catalogs win over older runtime copies, while catalogs only this installation produces (Custom Providers, local servers) keep coming from the runtime root. Refresh stages and validates before atomic directory replacement; a failure leaves the previous root intact (`models/refresh.md`).
+- **Refresh** (`discovery.py`, `models_dev.py`) records fetched catalogs per file. The Provider side decides admission, refresh scheduling and credentials. Public catalogs can be fetched without a key and local catalogs can refresh automatically (`providers/catalog-discovery.md`).
+- **Load** (`ModelRegistry.load`) selects each generated file independently from the system root (`resources/models/`) or the installation's runtime root (`<data_dir>/artifacts/models/`). The later recorded fetch wins, system wins ties. Load assembles effective Models in memory, without network or credentials. Never move the join or the application of hand corrections into Refresh.
 
 ## Terms
 
-Shared terms (Provider, Model, Reasoning) live in `.vorch/GLOSSARY.md`.
+See GLOSSARY -> Provider, Connection, Account, Model and Reasoning.
 
 ### Canonical id
-A provider-independent identifier naming a Model, used only as an internal join key during assembly and never sent on the wire (join rule: At-load assembly). Not the wire Model id; a missed join is not an error.
+A Provider-independent identifier for joining Model facts at Load (`models/assembly.md` -> Join). Distinct from a wire Model id.
 
 ### Refresh
-Fetching Provider and models.dev catalogs and writing them to disk per file: needs network and credentials, rare and explicit (Overview; `models/refresh.md`). Not Load.
+Fetching Model catalogs and publishing the results on disk (`models/refresh.md`).
 
 ### Load
-Assembling the effective Models in memory from the generated catalogs and the current Overrides, without network; frequent (Overview; At-load assembly). Not Refresh, and not a merge of two copies of one catalog file: roots mix per file, never within one.
+Assembling the registry from local catalogs and current corrections (At-load assembly).
 
 ### Reasoning control
-How a Provider steers a Model's Reasoning on the wire, such as an effort ladder, a toggle or a token budget (Typed reasoning). Not the Agent's thinking effort: control is the capability, and the effort snaps against it at request time (`providers/request-policy.md`).
-
-## The three layers
-
-| Layer | Files | Keyed by | Written by | Holds |
-|---|---|---|---|---|
-| Canonical | selected-root `models.json` + bundled `models.overrides.json` | canonical id | Refresh / hand | provider-agnostic base: `name`, `family`, `capabilities`, `context_window`, `max_output_tokens`. **No `provider_id`.** |
-| Provider | selected-root `<provider>.json` + bundled `<provider>.overrides.json` | wire-id | Refresh / hand | what the provider reports, incl. deviating reasoning ladders, optional `canonical` pointer, wire `metadata` |
-| Adapter fallbacks | adapter code | - | - | send-time defaults |
-
-Both canonical inputs may be absent - assembly runs on Provider + Override alone. The `canonical` JSON key is an internal join key: stripped from assembled records, never a `Model` attribute.
+How a Provider can steer a Model's Reasoning, for example with an effort ladder or token budget (Typed reasoning). The Agent's thinking effort expresses the preference to apply with that control.
 
 ## At-load assembly
 
-`ModelRegistry.load` is the single public read surface; everything in `assembly.py` hides behind it (its module docstring is the file-format source of truth).
+`ModelRegistry.load` is the public read path over `assembly.py`. The selected Provider catalog overrides the optional canonical base. Bundled `resources/models/*.overrides.json` files are the durable hand-edit surface for both layers, discovered by filename without registration. Never hand-edit generated catalogs.
 
-**The deterministic join** (`resolve_canonical_id`, no fuzzy matching ever): explicit `canonical` pointer wins (manual beats auto); else exact wire-id-in-canonical-keys match; else no join - enrichment, not dependency.
-
-**The merge** (`merge_layers`, "fill, don't overwrite"): override > provider > canonical, highest layer wins per field. `capabilities` and `metadata` merge field by field; other nested objects and lists replace wholesale; a `null` never un-fills a lower layer. Records missing required fields omit individually with a warning, without hiding siblings or aborting startup. Merge depth, the reasoning control unit and required fields: `models/assembly.md`.
+Join only by an explicit canonical pointer or an exact id match. No match is fine. A higher-layer `null` never erases a lower fact. A bad record is reported and omitted independently of its siblings. A manual Custom Provider Model wins a collision with a discovered Model of the same id. See `models/assembly.md` for nested merges and validation.
 
 ## Typed reasoning
 
-`capabilities.reasoning` is typed: `supported` (the load-bearing flag; `null` means unknown - a generic Chat Completions listing without any reasoning signal stores `null`, so a lower layer or the wire profile decides and requests render the selected effort, while only an explicit `false` denies support), `control` (`levels`/`on_off`/`budget`), `levels`, `budget_max`, and `mandatory` (the Provider always reasons and rejects disabling it; default `false`, only valid with `supported: true` - a non-boolean or unsupported `mandatory` is reported and ignored). Refresh derives it from models.dev `reasoning_options` and Adapter-reported controls (`models/refresh.md` -> Typed reasoning derivation). The wire profile's catalog layer reads `mandatory` from the capability (`core/providers/wire_profiles.py`); request-time wiring turns `(control, thinking_effort)` into a neutral intent each adapter renders - full wiring in `providers/request-policy.md`.
+`capabilities.reasoning.supported` distinguishes unknown (`null`) from denied (`false`). A generic listing with no Reasoning signal must leave room for inherited facts or wire defaults. `mandatory` means the Provider rejects disabling Reasoning. The Provider wire profile turns control and effort into request intent (`providers/request-policy.md` -> Reasoning intent).
 
 ## Wire selectors and context windows
 
-Per-model **facts a Provider or catalog reports** live in the Provider-scoped `metadata` blob keyed by underscored provider id (e.g. `metadata.github_copilot.supported_endpoints`, the models.dev `interleaved` projection `metadata.opencode_go.interleaved_field`, the protocol hint `metadata.opencode_zen.npm`), frozen after load and limited to reported facts - never payloads, policies, or secrets. Every wire **decision** - protocol, admission, reasoning controls and carriers, replay scope, media types, whether announced Tools are listed in `tools[]` - lives in the wire profile (`providers.md` -> Boundaries and invariants), never in Model data or hand overrides; overrides correct catalog facts only. Model facts enter a wire profile only through its catalog layer (`providers/wire-profiles.md` -> Profile layers), for example a manual Custom Model's Reasoning switch: off makes that layer set `reasoning.supported: false`.
+Store only reported facts in frozen, Provider-scoped `metadata`, never secrets, request payloads or policy. Overrides correct facts. Wire decisions, including protocol and admission, belong to Providers. Model facts enter that policy only through the profile's catalog layer (`providers/wire-profiles.md` -> Profile layers).
 
-`context_window`/`max_output_tokens` are `int | None`: absent means honestly unknown, never faked. `connection_context_windows` is the optional per-Connection exception when one wire exposes a different Context limit for the same Provider Model id; `Model.context_window_for(connection_id)` returns that exact value or the Model-wide fallback (how refresh maintains it: `models/refresh.md` -> Per-Connection Context windows). At Load, a null limit still inherits a canonical Model limit. Chat, Adapters with Connection-dependent output budgeting and every Agent-level reader use the window of the Connection a Run resolves to (`chat/usage.md`), completed through the Provider-level chain and the cap of flagged-local Models (`providers/request-policy.md` -> Request limits and context). `model.list` and `model.get` keep the Model-wide fact separate from the offered Connection's effective window (`models/model-list.md`). `recommended_temperature` / `recommended_top_p` are vendor-documented values, coerced to [0.0, 2.0] / [0.0, 1.0]; they are shown (`/status`; `model.list`/`model.get` project them for the WebUI sampling settings) and never sent - an unset Agent value leaves sampling to the Provider's own default.
+- A missing `context_window` or `max_output_tokens` is unknown. Model-wide limits accept non-negative integers including zero. Invalid limits are reported and left unknown.
+- Use `Model.context_window_for(connection_id)` on the resolved Connection. It reads `connection_context_windows` with the Model-wide value as fallback. Chat and Adapter budgeting must also apply the Provider fallback chain and local limits (`providers/request-policy.md` -> Request limits and context). Keep the effective route window separate from the catalog fact in `model.list` and `model.get` (`models/model-list.md`).
+- Sampling recommendations are for display only. An unset Agent value leaves sampling to the Provider's own default.
 
 ## Interfaces
 
-- `models.py` owns the registry and public imports of frozen `Model`, `Capabilities`, and `ReasoningCapabilities`; `_model_record.py` owns records, validation and task derivation. `Capabilities.task_options` holds typed task option specs merged one level deep like other capabilities sub-fields, consumed by `model_tasks.md` option builders. Parameter spec types: `enum`, `range`, `boolean`, and `string`; a spec may carry an optional `default`. Decision-specific `limits` and `pricing` live under `task_options.decision` (`model_tasks/decisions.md`).
-- `Model.model_id` is the exact wire string - no remapping anywhere. Users and Agents select a Model as `<provider>/<model-id>`, split at the first `/`, so the wire id may hold further slashes (Connection pin: `chat/run-execution.md`). `Model.connections` binds a model to a subset of connection ids (empty = all); `allows_connection(id)` is the single source read by target expansion, `model.list`, the Extension host `catalog()`, WebUI filtering, and save guards.
-- `ModelRegistry.load/reload` select each catalog file's root, assemble with overrides, overlay Custom Provider models (a manual Custom Model wins same-id collisions). **Reload updates in place** so services holding the registry see refreshed catalogs without restart - do **not** rebind `runtime._models` to a fresh `load()`: services holding the old registry would keep stale catalogs. `reload_async` is the Event-Loop-safe variant: it assembles on the `model-registry` worker pool and swaps the contents on the calling loop, so loop readers never see a half-replaced registry (generation guard and change result: `models/refresh.md` -> Reload concurrency).
-- `query(model_query)` filters the catalog in Provider and Model order. An exact Provider reads only its group. `list_for_provider` returns a fresh list in Model order and `get(provider, model)` raises on unknown pairs. Credential gating happens outside the registry.
-- `Model.pricing` is optional immutable `TokenPricing` (`core/models/pricing.py`); `ModelRegistry.pricing_for(bare_or_qualified_reference)` returns the effective exact price or None, and Chat and Compaction snapshot the computed cost in canonical Usage (sources, tiers, computation: `models/pricing.md`).
-- `model.list` and `model.get` (`server/rpc/model_methods.py`) add per-Connection `wire_profiles` statuses and, on `model.get`, the resolved wire facts (`providers/wire-profiles.md` -> Wire reads and learned facts).
-- `model.list {sort: "usage"}`, the default of `vbot model list`, orders Models by the user's own recent Chat requests and adds `preferred_id`, which keeps the user's Connection: `models/model-list.md`.
-- Bundled-only registries cache by database locations; supplying `custom_providers` always returns an isolated registry instead of touching the shared cache.
+- `models.py` exposes `ModelRegistry` and the frozen `Model`, `Capabilities` and `ReasoningCapabilities` records. `_model_record.py` owns validation and task derivation.
+- A Model reference is `<provider>/<model-id>`. Split on the first slash only. `Model.model_id` is the exact wire id and may contain further slashes. Never remap it or send the internal canonical id.
+- `Model.connections` restricts a Model to the listed local Connection ids. Empty permits all. Use `allows_connection(id)` for target expansion, catalog filtering (including the Extension host) and save guards. WebUI filtering must honor the same allowlist. Chat reads the allowlist for unpinned selection and resolves explicit pins separately (`chat/run-execution.md` -> Model and Connection resolution).
+- `query(model_query)` returns matches in Provider and Model order. An exact Provider reads only its group. `list_for_provider` gives a fresh list in Model order. `get(provider, model)` raises `KeyError` on an unknown pair. Callers handle credential gating.
+- `pricing_for(reference)` returns the effective exact `TokenPricing` or `None`, ignoring Connection and Account suffixes. Chat and Compaction retain cost snapshots in Usage (`models/pricing.md`).
 
 ## Capabilities & Tasks
 
-Capabilities describe one Model on one Provider. Modalities determine `task_types` for routing, re-derived at Load from the assembled modalities (`_settle_task_types` in `core/models/_model_record.py`); an Override's explicit `task_types` replaces the complete list. Which modality yields which task: `models/assembly.md` -> Task derivation.
+Input task tags follow the assembled modalities. Other tags can designate dedicated Provider routes. For explicit `task_types` Overrides see `models/assembly.md` -> Task derivation. Task Models consume `capabilities.task_options` to build option schemas (`model_tasks/options.md`).
 
 ## Constraints & Gotchas
 
-- **Refresh is dumb, Load is smart** - never push merge/join logic into Refresh, never make Load fetch.
-- The full canonical mirror is intentionally unfiltered; do not add discovery defaults.
-- `MODEL_DATABASE_SCHEMA_VERSION` (`core/models/database.py`, mirrored in the bundled `manifest.json`) changes when Load starts reading a fact older generated roots lack or the manifest format changes - no fallback branch reads an old field. An incompatible runtime root is ignored, so every catalog comes from the system root until the startup restore rebuilds the installation's catalogs (`providers/catalog-discovery.md` -> Startup restore of installation catalogs).
-- A bundled generated `<provider>.json` may seed discovery (`nous.json`); an unrecorded seed yields to any fetched runtime copy. Provider Overrides can define Models (`providers/stepfun.md`). A file with `discovered_only: true` applies its corrections only to wire ids in the selected Provider catalog, preserving account-dependent availability.
-- Override-only models/providers load when assembly supplies `name` and `capabilities.reasoning.supported`, directly or through a canonical join; otherwise the "Ignoring invalid Model DB model ..." warning (like every Load issue, logged once per process per distinct message) marks the entry Override-only - typically a Model the Provider catalog no longer lists, whose stale Override should be removed. Keep overrides minimal instead of duplicating inherited fields.
-- Directory enumeration and canonical reads report permission and I/O failures; only confirmed missing paths count as absent layers.
-- Models are immutable after load - change layer files, then invalidate/reload; never mutate a loaded `Model`.
-- Model-wide token limits accept non-negative integers, including a catalog's explicit zero. Load reports invalid limits and leaves those facts unknown so they cannot break filtering or request budgeting.
+- Reload the existing registry in place after a change. Rebinding `runtime._models` leaves services holding stale Models. Use `reload_async` on the Event Loop. Loads cache by database locations unless `custom_providers` is supplied, which always creates an isolated registry.
+- A missing or incompatible runtime manifest selects the system root for all catalogs. Account for startup restoration when changing the Model DB schema (`models/refresh.md`).
+- Provider Overrides can define Models even without a catalog entry. Use `discovered_only: true` on an Override file to limit corrections to discovered ids when availability depends on the Account.
 
 ## References
 
 Read these only when your task matches - not by default.
 
-- Changing Model DB roots, the manifest, root selection, refresh staging/publication, `model.refresh_db`, carry-forward enrichment, refresh-time reasoning derivation or per-Connection Context windows, or registry reload concurrency -> `models/refresh.md`
-- Changing assembly's merge rules or which modality yields which task type, or writing an Override that corrects nested reasoning, metadata, pricing or task-option facts -> `models/assembly.md`
+- Changing Model DB roots, schema version, the manifest, root selection, refresh staging/publication, `model.refresh_db`, carry-forward enrichment, refresh-time reasoning derivation or per-Connection Context windows, or registry reload concurrency -> `models/refresh.md`
+- Changing canonical joins, merge rules, required fields, Reasoning validation, modality/task derivation or writing Overrides -> `models/assembly.md`
 - Changing token pricing, repricing, tiers or cost computation -> `models/pricing.md`
-- Changing Model list projections, usage order, preferred Connections or favorites -> `models/model-list.md`
+- Changing list/detail RPC projections, sampling recommendations, usage ranking, preferred Connections or favorites -> `models/model-list.md`

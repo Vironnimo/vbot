@@ -1,80 +1,64 @@
 # Desktop
 
-pywebview-based desktop accessor that embeds the normal WebUI and connects to the vBot server over HTTP and native WebSockets.
+Desktop embeds the server's WebUI in pywebview and adds native capabilities for the lifetime of the app.
 
 ## Overview
 
-`desktop/` owns the native shell around the server-served WebUI at `/`. It imports no core/server business logic and manages no server processes. Closing the main window ends Desktop including Quick Chat, never the server. Desktop connects to localhost/LAN servers over HTTP and to internet servers over HTTPS.
+`desktop/` owns the native shell. Closing its main window ends Desktop including Quick Chat and local execution. Desktop never manages server processes. The Windows installer, tray and GUI shortcut belong to `cli/application/` (`cli/application.md`).
 
-Packaged Windows distribution (the `vBot.exe` tray, `vBot.Desktop.exe`, the `vBot.GUI.exe desktop` shortcut) is owned by `cli/application/` (`cli/application.md`), not Desktop. A launch while a Desktop is open only focuses that window (`desktop/window.md` -> Single instance).
+A shell-owned Connection screen handles first run, launch failures and pairing. Desktop can connect to a local or LAN server over HTTP or to an HTTPS address. It reconnects to the last-used target without silently defaulting to localhost. The connected WebUI exposes the local server list under Settings -> System -> Connection.
 
-Server selection lives **inside the window**: a shell-owned native Connection screen handles first run, launch failures and pairing, while the connected WebUI exposes the Desktop-local remembered-server list under Settings -> Desktop app -> Connection. The last-used target auto-connects on launch; there is no silent localhost default and no dead-end error page. A server is a host and port (HTTP) or an `https://` address (`desktop/connection.md`).
+For Access Mode `authenticated`, `desktop/access.py` uses the installation's local access token for its own server over loopback or a paired Device token for its HTTPS origin. The window opens the login ticket natively (`desktop/sign-in.md`).
 
-A server in the Access Mode `authenticated` needs a sign-in (`desktop/access.py`): the own server's local access token over loopback, or the device token of a paired `https://` server; the window opens a login ticket natively (`desktop/sign-in.md`).
+Desktop Voice (`desktop/wakeword/`) and Desktop dictation (`desktop/dictation/`) share `desktop/speech/`. The active server transcribes. For Live voice the WebUI handles call media and the server owns the call (`model_tasks/live.md`).
 
-pywebview disables its renderer's default right-click menu outside Debug Mode, so the connected WebUI supplies a capability-gated Desktop context menu (`webui/app-shell.md` -> Desktop context menu). `desktop/system_actions.py` owns the native clipboard, default browser and Explorer file selection.
-
-Desktop Voice (`desktop/wakeword/`) and Desktop dictation (`desktop/dictation/`) share the speech core (`desktop/speech/`); the active server transcribes. Live voice (`model_tasks/live.md`) runs in the loaded WebUI page; the Desktop supports it without owning the call.
-
-The running app can share locally declared native capabilities with its selected server (`desktop/extensions.py`, `desktop/execution.py`), including while minimized. Terminal and Computer Use use the same Extension manifest registration as locally installed additions. This is app-owned native execution, not a background installation: it ends with the app. Reusable OS/process primitives, id utilities, shared screenshot rules (`core/utils/screenshots.py`) and the verified pinned-file downloader (`core/utils/model_files.py`) are narrow allowed imports from `core`; Runtime, Agent and server services stay server-owned. Grants, connection lifetime, shutdown and local Extension declarations: `desktop/computer-sharing.md`.
+The app can share native capabilities with its selected server even when minimized. Terminal and Computer Use register through the same local Extension manifests as installed additions (`desktop/extensions.py`, `desktop/execution.py`). Keep Runtime, Agents and server services on the server. Desktop can reuse native primitives and utilities from `core`, including process and id helpers, screenshot rules (`core/utils/screenshots.py`) and verified pinned downloads (`core/utils/model_files.py`). The import boundary is enforced by `tests/desktop/test_main.py` (`test_desktop_stays_a_thin_client_of_the_server`).
 
 ## Terms
 
-### Desktop Client
-The Windows install shape with the Desktop alone, without server, local WebUI build, server data directory or server autostart, meant to connect to a remote vBot server (shapes and installer: `cli/application.md`). Not a full install that includes the Desktop, and not the running window.
+For the Windows installation shape, see GLOSSARY -> Desktop Client.
 
 ### Connection screen
 The Desktop shell's own native in-window screen for choosing a server and showing connection and sign-in failures (`desktop/connection.md` -> Connection screen). Not a WebUI page: the same window shows the WebUI only once connected.
 
 ### Desktop Voice
-The Desktop's on-device wake phrase listener, called "Voice" in Settings and code; a wake phrase is one active wakeword model, and its Phrase action decides what a detection does (`desktop/voice.md`). Not Live voice (`model_tasks/live.md`) or the Chat microphone, both WebUI features that also run in browsers.
+The on-device wake phrase listener, called Voice in Settings. Each active wakeword model represents a phrase (`desktop/voice.md`). Distinct from Live voice and the Chat microphone, which also work in browsers.
 
 ### Desktop dictation
-The Desktop's global speech-to-text shortcut: it records while the user speaks, has the active server transcribe the recording, and pastes the raw transcript at the text cursor of whatever app has the focus (`desktop/dictation.md`). Not the Chat microphone or Terminal dictation, which stay in the page, and not a Voice command: nothing goes to an Agent.
+A global shortcut to insert the raw transcript at the focused app's text cursor (`desktop/dictation.md`). It works outside the page, independently of the Chat microphone and Terminal dictation, and sends nothing to an Agent.
 
 ### Phrase action
-What a detected wake phrase does on the current server: record a spoken command and send it to an Agent, or start or toggle Live voice; set per server profile (`desktop/voice.md` -> Stored settings).
+What a wake phrase triggers on the current server, either a spoken command for an Agent or a request to start or toggle Live voice (`desktop/voice.md` -> Stored settings).
 
 ## Interfaces
 
-- `python desktop/main.py [--host] [--port] [--open-session AGENT_ADDRESS SESSION_ID] [--server-data-dir DIR] [--config-dir DIR] [--label TEXT] [--mock-wakeword]` (the entrypoint `vbot desktop` invokes; see `cli/server-lifecycle.md` -> Local accessor actions); the installed Windows Desktop shortcut uses `vBot.GUI.exe desktop` instead, so normal launch uses the GUI subsystem without a console. `--server-data-dir` names the data directory of the installation's own server, whose local access token signs the Desktop in to that server over loopback (`desktop/sign-in.md`); `cli/application/desktop.py` passes it, and `vbot desktop` passes the data directory every `vbot` command uses by default. `--config-dir`, `--label`: `desktop/window.md`. Launch target and launch wait: `desktop/connection.md`.
-- **Open a Session (`--open-session AGENT_ADDRESS SESSION_ID`):** the Agent address (`agent` or `agent@project`) and the Session id ride on the launch's first navigation to the WebUI as the URL-encoded query parameters `open_agent` and `open_session` (after `accessor`/`desktop_session`); the WebUI opens that Session and removes both parameters (`webui/app-shell.md` -> Startup and availability). Only the launch connect carries them (`desktop/connection.md` -> Launch target); a launch that finds a running Desktop hands the request over instead (`desktop/window.md` -> Request handoff).
-- `--mock-wakeword` selects the mock mode (no microphone, no network) for UI validation - the only path that simulates Voice activity. Without it, a failed probe of the on-device stack selects the unavailable mode (`voice_stack_unavailable`, never simulating) (`desktop/voice.md` -> Mock and unavailable modes).
-- **Update restart (packaged only):** `open_desktop` passes the relaunch contract `VBOT_DESKTOP_RELAUNCH` (`{version_file, version, command}`); without it (source runs) the Desktop never restarts. A packaged Desktop restarts into a newly activated version through a handoff (`desktop/update-restart.md`).
-- **Per-user settings store (`desktop/settings.py`):** `<config-dir>/settings.json` in the OS per-user config dir (Windows `%APPDATA%\vbot`; elsewhere `$XDG_CONFIG_HOME/vbot` else `~/.config/vbot`); stored device tokens live beside it in `device-tokens.json`, never in `settings.json` (`desktop/sign-in.md` -> Token store). Each top-level section has one owner module, which uses `read_section(key)` and `update_section(key, mutate)`: `mutate` gets an isolated copy and returns the whole new section, an unchanged section is not rewritten, and a raising `mutate` leaves the file untouched. A file that cannot be read as a JSON object rejects mutations without replacing its bytes, and a failed write re-raises so bridge callers reject instead of faking success (mechanics and section owners: `desktop/window.md` -> Per-user settings store).
-- Window startup, single instance, sizing, zoom, taskbar badge, DPI, system actions, icons and the Desktop's own logs (`<config-dir>/logs/`, a Desktop Client has no server `data_dir`): `desktop/window.md`.
+- `vbot desktop` launches `desktop/main.py` (`cli/server-lifecycle.md` -> Local accessor actions). The packaged Windows shortcut runs `vBot.GUI.exe desktop` without a console. Only packaged launches can restart into an activated update (`desktop/update-restart.md`).
+- `--open-session AGENT_ADDRESS SESSION_ID` targets the first WebUI navigation (`desktop/connection.md` -> Launch target). On Windows a second launch for the same config directory focuses the running window and hands it any Session request. It never silently switches that window to another server (`desktop/window.md` -> Request handoff).
+- Desktop preferences survive updates and reinstalls. They belong in the per-user config directory, separate from server state except for checkout isolation (`desktop/window.md` -> Single instance). Windows uses `%APPDATA%\vbot`, other platforms `$XDG_CONFIG_HOME/vbot` or `~/.config/vbot`. Store Device tokens beside `settings.json` in `device-tokens.json`, never in settings.
+- Each settings section has one owner. Use `desktop/settings.py`'s `read_section(key)` and `update_section(key, mutate)`. The mutator gets an isolated copy and returns a whole section. An unchanged section or raising mutator causes no write. An unreadable or invalid document cannot be overwritten by a mutation. Write errors propagate so the bridge rejects the call.
 
 ### Python<->JS bridge
 
-One `DesktopBridge` instance (`desktop/bridge.py`) is pywebview's `js_api` and stays so across navigation, serving **both** the shell connection screen and the remote WebUI (detected via `?accessor=desktop`; `window.pywebview.api.<method>()`, plain serializable results). A bridge method must never replace its calling document before returning - the Promise callback lives in that document - so connection callers await a prepared payload and only then navigate or update error elements via `textContent`. Because pywebview injects `window.pywebview.api` asynchronously, the WebUI keeps capability gates false and retries discovery until a live bridge answers; transient failures are never converted into authoritative disabled capabilities or empty Voice state. Every call runs on its own thread, so implementations must be thread-safe. The facade holds no Voice or dictation state; it delegates to `VoiceController`, `MicrophoneService` and `DictationController`. A method rejects with a stable error code (`[a-z][a-z0-9_]*`) as the `BridgeError` message, which the WebUI reads with `desktopErrorCode`; other failures never pass for codes. The native dispatcher binds calls and replies to the selected server document or the shell Connection screen. Privileged actions also require `PagePermissions` or the screen key. No bridge method returns a sign-in credential or login ticket. Method catalog, error contract and page policy: `desktop/bridge.md`.
+The main window keeps a single `DesktopBridge` (`desktop/bridge.py`) as its pywebview `js_api` across the Connection screen and WebUI. Quick Chat uses a separate restricted `QuickChatBridge` (`desktop/quick_chat/popup.py`). Calls run on separate threads. Keep implementations thread-safe and return plain serializable results.
+
+- Bind calls and replies to the selected server document or the shell Connection screen (`desktop/_webview_bridge.py`). Any selected server can supply a page. Gate privileged actions such as reading local data, changing servers or sign-ins, installing software or starting processes through `PagePermissions` or the Connection screen key.
+- Never expose a sign-in credential or login ticket to page JavaScript. Do not navigate based on what the WebUI displays. Never replace the calling document inside a bridge method. The Promise callback lives there. Let JavaScript await the prepared result, then navigate or render errors with `textContent`.
+- pywebview injects its API asynchronously. Keep capability gates closed until the live bridge answers. Use stable error codes for expected failures (`desktop/bridge.md` -> Error contract).
 
 ### Page pushes
 
-`desktop/page_events.py` (`PageEventDispatcher`) is the only path for window events from Python into the loaded page (`vbot-desktop-*`, `vbot-quick-chat`). Each window has its own bounded queue and daemon thread so producers never wait on the page. `Window.evaluate_js` blocks and deadlocks on the GUI thread. Origin-bound pushes use `Window.run_js` to check the destination directly. Events and bounds in `desktop/bridge.md` -> Page pushes.
+Send native window events to the page only through `desktop/page_events.py`'s `PageEventDispatcher`. Each window has a dedicated bounded queue and worker so producers do not wait on the page. Never call `Window.evaluate_js` from a bridge method or the GUI thread. It blocks and can deadlock the GUI. Origin-bound pushes check their destination in the target document (`desktop/bridge.md` -> Page pushes).
 
 ## Conventions
 
-- Both windows load the normal WebUI build at `/`. A query flag selects Quick Chat. Desktop-only controls are capability-gated sections in that shared WebUI; the Connection screen stays shell-rendered native HTML, English-only (the shell has no i18n catalog).
-- Desktop inherits the WebUI 1:1 including Projects. There is deliberately **no native folder picker**, because the server can be remote where a local picker would browse the wrong filesystem: server paths are chosen through the WebUI's server-listed picker, `PathField` (`webui.md` -> Ownership).
-- Desktop HTTP clients (probe, Voice, dictation, sign-in) use `trust_env=False` so proxies and `.netrc` cannot divert audio, transcripts, or RPC bodies. `desktop/_http.py` shares httpx's CA bundle for HTTPS without environment overrides. Plain HTTP loads no trust anchors.
-- Win32 ctypes bindings (single instance, hotkey, dictation insertion) load their DLLs with `win32_library()` and read errors with `win32_last_error()` from `desktop/_windows.py`: `ctypes.WinDLL` and `ctypes.get_last_error` exist only on Windows, and CI type-checks the Desktop on Linux as well (PROJECT.md -> Context -> Platforms).
-- While listening, microphone audio is analyzed continuously on-device; nothing persists or leaves the device before a wake phrase matches, and only the command recording that follows is uploaded. Dictation uploads only the take between its shortcut presses.
-
-## External Dependencies
-
-All ship in the `[desktop]` optional group: pywebview, the audio and ML packages (`desktop/voice.md` -> Dependencies), and Pillow, psutil, websockets, Windows pywinpty and Windows comtypes for native execution. comtypes loads only in the Computer Use UI Automation subprocess. Capability handlers and native dependencies load only when shared.
+- Both windows load the same WebUI at `/`, with a query flag for Quick Chat. Keep the Connection screen shell-rendered and English-only. The WebUI owns Back/Forward (`webui/app-shell.md` -> Navigation).
+- Use `PathField` for server paths (`webui.md` -> Ownership). Never add a native folder picker for them because the server can be remote. Use `DesktopSystemActions` for native clipboard, external browser and Explorer access (`desktop/window.md` -> Native system actions).
+- Desktop HTTP clients (probe, Voice, dictation, sign-in) use `trust_env=False` so proxies and `.netrc` cannot divert audio, transcripts or RPC bodies. `desktop/_http.py` shares httpx's CA bundle for HTTPS without environment overrides. Plain HTTP loads no trust anchors.
 
 ## Constraints & Gotchas
 
-- Desktop-local preferences must never live in the shared server `data_dir` (it belongs to the selected instance); they live in the OS per-user config dir, which survives application updates and reinstalls. Checkout exception: `desktop/window.md`.
-- pywebview is imported lazily so backend tests and non-desktop workflows never require the GUI package. `load_url`/`load_html` run only once the GUI loop is live, and never synchronously inside a `js_api` method invoked by the document being replaced - return the `PreparedConnection` payload first and let that document apply it after its Promise resolves. The native `shown` startup callback is exempt and proceeds through `ConnectionController.launch_connect` / `auto_connect` before optional Voice startup.
-- Never call `Window.evaluate_js` from a bridge method or the GUI thread; push through `PageEventDispatcher`. Voice callbacks that reach the page (`live_requests`, the event sink) and `DetectionLoop.on_detection` must return promptly: they run on the capture/detection path.
-- Keep Voice imports lazy: with Voice disabled, startup never imports the capture, detection, command, echo, or speech-detection modules or their native packages; they load only when a real listener is built (`desktop/wakeword/listener.py`, `ListenerFactory.build`). The fresh-process test in `tests/desktop/test_main.py` fails when disabled Voice loads them.
-- Back/Forward inside the window belongs to the WebUI (`webui/app-shell.md` -> Navigation); the shell adds no native history handling.
-- Keep clipboard and external-browser access behind `DesktopSystemActions` - never `navigator.clipboard`/`window.open`: the selected server can be remote plain HTTP and renderer behavior differs by platform. The Python boundary repeats HTTP(S)-only validation even though AppShell filters schemes first.
-- A new bridge method that acts beyond what a web page may do (reads local data, changes remembered servers or sign-ins, installs something, starts a process) goes through `PagePermissions` or the connection screen's key; every server's page can call it.
-- Never hand a login ticket or token to page JavaScript, and never navigate the window because of what the WebUI shows: a page-started connect gets `about:blank` and the controller opens the ticket natively; a lost sign-in is handled once per connect (`desktop/sign-in.md`).
-- Every sounddevice/PortAudio query, open, close, and refresh goes through `AUDIO_BACKEND_LOCK` (`desktop/speech/_microphones.py`); a PortAudio refresh invalidates open streams, so it is skipped while any capture stream (Voice or dictation) is open, and the echo stage closes its loopback before a refresh.
+- Keep pywebview and native dependencies lazy (`pyproject.toml`, `[desktop]`). Non-GUI workflows must run without pywebview. Disabled Voice must not load audio or ML packages on startup. Start probing and optional services only once the window is visible.
+- Wake phrase detection runs locally. No microphone audio from that listener leaves the device or persists before a match. Only the command recording is uploaded. Dictation uploads only its own take. Changes to capture and device discovery affect both features (`desktop/voice.md` -> Capture and microphones).
 
 ## Agent-facing text
 
@@ -84,13 +68,14 @@ Native execution refusals can reach Tool results. Their reasons live in `desktop
 
 Read these only when your task matches - not by default.
 
-- Sharing this computer, adding a native capability, transport reconnects, local grants or app-owned execution cleanup -> `desktop/computer-sharing.md`
-- Launch target and wait, probing and its outcomes, the Connection screen, `ConnectionController`, remembered servers, server switches -> `desktop/connection.md`
-- Window startup order, single instance and launch request handoff, size, zoom, taskbar badge, DPI, native clipboard/browser actions, Explorer file selection, icons, settings store mechanics, the Desktop's log files -> `desktop/window.md`
-- Adding or changing a bridge method, capability, page-policy gate or confirmation, bridge error, or page push -> `desktop/bridge.md`
-- Desktop Voice or the speech core (file ownership, pipeline, threads and locks, stored `wakeword` settings, status and events, commands, server client, microphones and capture, echo cancellation, audio ducking, models, calibration, mock mode, audio and ML dependencies) -> `desktop/voice.md`
-- Live voice from the Desktop (phrase action, global shortcut, Live requests, the Live hold, WebView2 secure origins, autoplay, microphone permission) -> `desktop/live-voice.md`
-- Desktop dictation (settings, shortcut, take flow, cues, paste and fallbacks, status and failure codes, Live hold) -> `desktop/dictation.md`
-- Windows Quick Chat, second window, title bar button and screenshot consent -> `desktop/quick-chat.md`
-- Packaged update restart (pending detection, triggers and delays, handoff protocol, restored server, location and placement) -> `desktop/update-restart.md`
-- Signing in to an `authenticated` server (pairing, the connection screen's key, device tokens and their file, login ticket, local access token, the WebView profile, 401 handling, lost sign-ins, Forget sign-in) -> `desktop/sign-in.md`
+- Sharing this computer, native capabilities, Extension declarations, grants, reconnects or cleanup -> `desktop/computer-sharing.md`
+- Launch target, `--open-session`, waiting, probing, Connection screen, remembered servers or server switches -> `desktop/connection.md`
+- Window startup, Win32 bindings, single instance, launch handoff, config directory, title, icons, sizing, zoom, taskbar badge, DPI, context menu, system actions, settings store or logs -> `desktop/window.md`
+- Bridge calls, capability discovery, page policy, confirmations, errors or page pushes -> `desktop/bridge.md`
+- Desktop Voice or shared speech core, including imports, callbacks, microphone locks, capture, echo, ducking, models, calibration, routing, commands, mock mode and dependencies -> `desktop/voice.md`
+- Live voice, phrase action, shortcut, Live hold, secure origins, autoplay or microphone permission -> `desktop/live-voice.md`
+- Desktop dictation, shortcut, recording, paste, cues, failures or Live hold -> `desktop/dictation.md`
+- Windows Quick Chat, second window, title bar button or screenshot consent -> `desktop/quick-chat.md`
+- Packaged update restart, handoff or restored state -> `desktop/update-restart.md`
+- Sign-in, pairing, `--server-data-dir`, local access token, Device tokens, login ticket, WebView profile, 401 handling or forgetting sign-ins -> `desktop/sign-in.md`
+- Changing how native refusals reach the Model in Tool results -> `model-communication.md`

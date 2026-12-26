@@ -110,7 +110,7 @@ The hard refusal for an SSH working directory explains that vBot cannot enforce 
 
 ## Permission change reminder
 
-The `[prompt-block-change]` note for a changed `core:permissions` block (`describe_permissions_change`, `core/chat/_run_permissions.py`). The System Prompt keeps the prompt epoch's block, so the Provider cache holds (user decision 2026-11-03); a block that starts showing in a Session pinned before it existed gets the generic wording (`chat/request-building.md` -> Dynamic prompt blocks).
+The `[prompt-block-change]` note for a changed `core:permissions` block (`describe_permissions_change`, `core/chat/_run_permissions.py`). The System Prompt keeps the prompt epoch's block, so the Provider cache holds (user decision 2026-11-03); a block that starts showing in a Session pinned before it existed gets the generic wording (`chat/request-building.md` -> Dynamic prompt blocks per prompt epoch).
 
 | Text | Reason |
 |---|---|
