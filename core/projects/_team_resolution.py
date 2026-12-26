@@ -119,6 +119,19 @@ class TeamResolution:
     def _project_team(self, project: Project) -> list[AgentProfile]:
         return self._cached_structure(project).team
 
+    def fresh_member(
+        self, project: Project, agent_id: str
+    ) -> tuple[list[AgentProfile], AgentProfile]:
+        """Check cached membership, then load the definition fresh for this operation."""
+        project_id = project.project_id
+        team = self._project_team(project)
+        if agent_id not in {member.agent_id for member in team}:
+            raise ResolutionAgentNotFoundError(
+                f"agent '{agent_id}' is not on project '{project_id}' team"
+            )
+
+        return team, self._read_agent_fresh(project, agent_id)
+
     def _read_agent_fresh(self, project: Project, agent_id: str) -> AgentProfile:
         """Reload the selected repository definition and its inherited settings.
 

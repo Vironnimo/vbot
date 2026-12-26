@@ -39,9 +39,6 @@ from core.projects._runtime_agent import (
     ConfigAgent,
     ResolutionAgentNotFoundError,
 )
-from core.projects._ssh_repository import (
-    ssh_source_resolution,
-)
 from core.projects._team_resolution import _profile_skill_allowed
 from core.projects.sources import (
     AgentProfile,
@@ -72,29 +69,18 @@ class EffectiveConfiguration:
     def __init__(self, owner: AgentResolver) -> None:
         self._owner = owner
 
-    def _member(self, project: Project, agent_id: str) -> tuple[list[AgentProfile], AgentProfile]:
-        """Check cached membership, then load the definition fresh for this operation."""
-        project_id = project.project_id
-        team = self._owner._team_resolution._project_team(project)
-        if agent_id not in {member.agent_id for member in team}:
-            raise ResolutionAgentNotFoundError(
-                f"agent '{agent_id}' is not on project '{project_id}' team"
-            )
-
-        return team, self._owner._team_resolution._read_agent_fresh(project, agent_id)
-
-    @ssh_source_resolution()
     def resolve_member(
         self,
         project: Project,
-        agent_id: str,
+        scanned: AgentProfile,
+        team: list[AgentProfile],
         inherit_model: str | None = None,
         *,
         model_override: str | None = None,
         require_model: bool = True,
     ) -> ConfigAgent:
         project_id = project.project_id
-        team, scanned = self._member(project, agent_id)
+        agent_id = scanned.agent_id
         # Read the global tier once and feed it to all three chains, so one resolve
         # never reads the settings file three times (model + temp + thinking).
         override = project.overrides.get(agent_id, {})
@@ -177,7 +163,7 @@ class EffectiveConfiguration:
             builtin = raw.builtin is not None
         else:
             project = self._owner._load_project(project_id)
-            _, scanned = self._member(project, agent_id)
+            _, scanned = self._owner._team_resolution.fresh_member(project, agent_id)
             effective = self.for_member(project, scanned)
         if session_id is not None:
             overrides = self._owner.session_overrides(

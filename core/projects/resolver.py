@@ -68,6 +68,7 @@ from core.projects._session_resolution import (
 )
 from core.projects._ssh_repository import (
     require_source_access,
+    ssh_source_resolution,
     with_source_access,
 )
 from core.projects._team_resolution import TeamResolution
@@ -262,7 +263,7 @@ class AgentResolver:
         if project_id is None:
             agent: RuntimeAgent = self._resolve_identity_agent(agent_id)
         else:
-            agent = self._effective.resolve_member(
+            agent = self._resolve_config_agent(
                 project_snapshot
                 if project_snapshot is not None
                 else self._load_project(project_id),
@@ -418,7 +419,7 @@ class AgentResolver:
         return await workers.run(
             with_source_access,
             authority,
-            self._effective.resolve_member,
+            self._resolve_config_agent,
             project,
             agent_id,
             inherit_model,
@@ -766,6 +767,27 @@ class AgentResolver:
         if profile is not None:
             return self.permission_rules_for_profile(profile)
         return _override_permission_rules(project, agent_id)
+
+    @ssh_source_resolution()
+    def _resolve_config_agent(
+        self,
+        project: Project,
+        agent_id: str,
+        inherit_model: str | None = None,
+        *,
+        model_override: str | None = None,
+        require_model: bool = True,
+    ) -> ConfigAgent:
+        """Keep the fresh Team read and its dependent resolution on one SSH snapshot."""
+        team, scanned = self._team_resolution.fresh_member(project, agent_id)
+        return self._effective.resolve_member(
+            project,
+            scanned,
+            team,
+            inherit_model,
+            model_override=model_override,
+            require_model=require_model,
+        )
 
     def effective_config(
         self, project_id: str | None, agent_id: str, *, session_id: str | None = None
