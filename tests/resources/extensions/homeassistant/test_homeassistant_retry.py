@@ -288,7 +288,7 @@ async def test_service_call_repeats_only_connections_that_never_opened(
 
 @respx.mock
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body_type", ["json", "text", "transport_error"])
+@pytest.mark.parametrize("body_type", ["json", "text", "reason_phrase", "transport_error"])
 async def test_token_never_appears_in_request_failures(
     caplog: pytest.LogCaptureFixture, body_type: str
 ) -> None:
@@ -298,12 +298,15 @@ async def test_token_never_appears_in_request_failures(
     responses: dict[str, httpx.Response | httpx.ReadError] = {
         "json": httpx.Response(502, json={"message": echoed}),
         "text": httpx.Response(502, text=echoed),
+        "reason_phrase": httpx.Response(502, extensions={"reason_phrase": echoed.encode()}),
         "transport_error": httpx.ReadError(echoed),
     }
     respx.post(f"{HASS_URL}/api/services/light/turn_on").mock(side_effect=[responses[body_type]])
     _, tools = load(LiveSettings(token=secret_token))
 
-    with caplog.at_level(logging.DEBUG):
+    # LogManager routes foreign loggers (including httpx's own status line)
+    # only at WARNING and above, and vBot's own records down to DEBUG.
+    with caplog.at_level(logging.WARNING), caplog.at_level(logging.DEBUG, logger="vbot"):
         result = await dispatch(tools, HA_CALL_SERVICE_NAME, _TURN_ON)
 
     error = assert_failure_envelope(result, "home_assistant_error")
