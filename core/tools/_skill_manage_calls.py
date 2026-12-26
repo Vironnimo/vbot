@@ -39,7 +39,12 @@ SKILL_MANAGE_ABSORBED_INTO_ACTION = (
     "absorbed_into is used only by delete; nothing changed. Omit absorbed_into for {action}."
 )
 
-_ACTIONS = ("create", "edit", "patch", "write_file", "remove_file", "delete", "publish")
+# Actions that may operate on a Skill shared into the caller (maintained in the
+# owner's package), by every writer, and on a global Skill by an attended Agent.
+# ``create`` and ``publish`` are own-home-only by definition; ``delete`` stays
+# owner/human-only so an Agent cannot remove someone else's playbook.
+_SHARED_TARGET_ACTIONS = ("edit", "patch", "write_file", "remove_file")
+_ACTIONS = ("create", *_SHARED_TARGET_ACTIONS, "delete", "publish")
 
 SKILL_MANAGE_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
