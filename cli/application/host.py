@@ -9,11 +9,9 @@ import re
 import socket
 import subprocess
 import sys
-import threading
 import webbrowser
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import EllipsisType
 from typing import Any
@@ -22,6 +20,7 @@ from urllib.parse import urlencode
 import psutil  # type: ignore[import-untyped]
 
 from cli.application import availability, operations, preparation, processes
+from cli.application._tray_updates import TrayUpdates
 from cli.application.activity import JOURNAL_NAME, ActivityJournal, ActivityRecorder
 from cli.application.availability import Availability
 from cli.application.monitor import MonitorStatus, ServerMonitor
@@ -30,7 +29,6 @@ from cli.application.server_exit import CrashedServer, ServerExitWatch
 from cli.application.state import (
     ApplicationError,
     Installation,
-    Operation,
     contained,
     discover,
     exclusive,
@@ -55,19 +53,14 @@ from core.utils import changelog
 from core.utils.logging import LogManager
 from core.utils.processes import subprocess_creation_flags
 from core.utils.server_control import process_started
-from core.utils.timestamps import canonical_timestamp, parse_timestamp
 
 _LOGGER = logging.getLogger("vbot.application.host")
-_FAILED_UPDATE_PHASES = frozenset({"failed", "rolled_back", "needs_attention"})
 #: How long a successor must survive before the handoff counts as started.
 _SUCCESSOR_GRACE_SECONDS = 2.0
 #: How long a successor waits for its predecessor to release the host lock.
 _SUCCESSOR_LOCK_SECONDS = 30.0
 #: The sign-in link ``auth.login_ticket`` answers with; nothing else is opened.
 _TICKET_PATH = re.compile(r"/auth/ticket/[A-Za-z0-9_-]{16,256}")
-#: At most one notice of a newer version per day: the main channel publishes
-#: every green commit.
-_AVAILABLE_NOTICE_INTERVAL = timedelta(days=1)
 
 
 class ApplicationFacade:
@@ -103,23 +96,10 @@ class ApplicationFacade:
         self._observer = operations.OperationObserver(install)
         self._observed_target = processes.target(install) if install.owns_server else None
         self._desktop_server: tuple[str, ServerInstance] | None = None
-        self._source_label: str | None = None
         self._monitor: ServerMonitor | None = None
         self._notifier: Notifier | None = None
-        self._progress_id: str | None = None
-        self._progress_key: tuple[str, str | None] | None = None
-        self._progress_announced = ""
-        self._progress_history = False
-        self._observed = False
-        self._last_update = ""
         # A server start or restart another process handed over, until the tray queues it.
         self._server_request: operations.ServerRequest | None = None
-        # The newest update check; written by the controller's availability
-        # thread and the check action, read by the once-per-second state poll.
-        self._availability: tuple[Availability | None, bool, bool] = (None, False, False)
-        # Serialize observers' announcements. The poll reads the published tuple
-        # directly, even while one observer is writing the journal or showing a toast.
-        self._availability_notice_lock = threading.Lock()
         # Tells how the owned server process ended when it bypassed its shutdown.
         self._server_exit = (
             ServerExitWatch(
@@ -140,6 +120,8 @@ class ApplicationFacade:
             server_exit=self._server_exit,
         )
 
+        self._updates = TrayUpdates(install, self._activity.journal, self._version)
+
     def state(self) -> TrayState:
         # Hand the controller any already accepted request before taking another.
         if (
@@ -154,9 +136,13 @@ class ApplicationFacade:
             self.report_error(f"Could not read update status: {error}")
             operation, update_idle = None, False
         version = self._version()
-        checked, ready, preparing = self._current_availability()
+        checked, ready, preparing = self._updates.current_availability(self._active_version_id)
         offer = checked.available if checked is not None else None
-        self._observe_update(operation)
+        self._updates.observe_update(
+            operation,
+            self._notifier,
+            successor_release=self._activation_changed() and self._active_release,
+        )
         server_state, server_url = self._server()
         state = TrayState(
             server_state=server_state,
@@ -169,7 +155,7 @@ class ApplicationFacade:
             server_url=server_url,
             activity=self._activity.journal.lines(),
             running_since=self._activity.running_since(),
-            details=self._details(server_url, checked, ready=ready, preparing=preparing),
+            details=self._updates.details(server_url, checked, ready=ready, preparing=preparing),
             restart_pending=update_idle and self._activation_changed(),
             server_request=self._server_request,
             available_update=checked.offered_label if checked is not None else "",
@@ -456,7 +442,7 @@ class ApplicationFacade:
         if result.error:
             raise ApplicationError(result.error)
         preparation.schedule(self._install, result)
-        self._observe_availability(result, requested=True)
+        self._updates.observe_availability(result, self._notifier, requested=True)
 
     def open_logs(self) -> None:
         path = self._install.root / "logs"
@@ -593,7 +579,7 @@ class ApplicationFacade:
             self._active_release = release.get("channel") == "release"
             self._display_version = version if isinstance(version, str) else ""
             self._active_version_id = active.name
-            self._source_label = None
+            self._updates.invalidate_source()
         return self._display_version
 
     def _activation_changed(self) -> bool:
@@ -682,180 +668,7 @@ class ApplicationFacade:
             preparation.schedule(self._install, result)
         else:
             result = availability.read(self._install)
-        return self._observe_availability(result, requested=False)
-
-    def _observe_availability(self, result: Availability | None, *, requested: bool) -> bool:
-        newer = result.available if result is not None else None
-        pending = newer is not None and preparation.pending(self._install, newer.version_id)
-        ready = newer is not None and preparation.ready(self._install, newer.version_id)
-        preparing = pending and not ready
-        with self._availability_notice_lock:
-            self._availability = (result, ready, preparing)
-            if newer is None or result is None:
-                if requested and self._notifier is not None:
-                    self._notifier.up_to_date(self._version())
-                return False
-            if ready:
-                self._announce_ready(result, newer.version_id, requested=requested)
-            elif requested and self._notifier is not None:
-                self._notifier.update_found(result.offered_label, preparing=preparing)
-        return preparing
-
-    def _announce_ready(self, result: Availability, version_id: str, *, requested: bool) -> None:
-        ref = f"ready:{version_id}"
-        journal = self._activity.journal
-        if not requested and (journal.has(ref) or self._announced_recently()):
-            return
-        journal.record(
-            "update_available", f"vBot {result.offered_label} is ready to update", ref=ref
-        )
-        if self._notifier is not None:
-            self._notifier.update_ready(result.offered_label, requested=requested)
-
-    def _announced_recently(self) -> bool:
-        since = datetime.now(UTC) - _AVAILABLE_NOTICE_INTERVAL
-        for entry in self._activity.journal.entries():
-            if entry.kind != "update_available" or not entry.ref.startswith("ready:"):
-                continue
-            try:
-                if parse_timestamp(entry.at) > since:
-                    return True
-            except ValueError:
-                continue
-        return False
-
-    def _current_availability(self) -> tuple[Availability | None, bool, bool]:
-        """The newest check, if it was made for the active version.
-
-        Compares the active id that :meth:`_version` caches, so it reads no file.
-        """
-
-        result, ready, preparing = self._availability
-        if result is None or result.active_version_id != self._active_version_id:
-            return None, False, False
-        return result, ready, preparing
-
-    def _availability_row(
-        self, result: Availability | None, *, ready: bool, preparing: bool
-    ) -> str:
-        if result is None:
-            return "Not checked yet"
-        if result.available is not None:
-            if ready:
-                text = f"vBot {result.offered_label} is ready to update"
-            elif preparing:
-                text = f"Preparing vBot {result.offered_label}"
-            else:
-                text = f"vBot {result.offered_label} is published"
-        elif result.checked_at:
-            text = "This is the newest version"
-        else:
-            return f"Check failed ({_local_time(result.attempted_at, full=True)}): {result.error}"
-        text += f" (checked {_local_time(result.checked_at, full=True)})"
-        if result.error:
-            text += "; the last check failed"
-        return text
-
-    def _observe_update(self, operation: Operation | None) -> None:
-        """Record update milestones and results in the activity history.
-
-        Entries name their operation, so a tray that restarts after the update,
-        or starts after one ran without a tray, records each milestone once.
-        """
-
-        first, self._observed = not self._observed, True
-        if operation is None:
-            return
-        journal = self._activity.journal
-        if operation.id != self._progress_id:
-            self._progress_id, self._progress_key = operation.id, None
-            self._progress_announced = ""
-            # An update already finished when the tray started is only history.
-            self._progress_history = first and operation.terminal
-            if not operation.terminal:
-                journal.record("update_started", "Update started", ref=f"{operation.id}:started")
-        key = (operation.phase, operation.target_label)
-        if key == self._progress_key:
-            return
-        self._progress_key = key
-        before, target = operation.previous_label, operation.target_label
-        if operation.terminal:
-            summary = operations.result_summary(self._install, operation)
-            self._last_update = f"{summary} ({_local_time(operation.updated_at, full=True)})"
-            self._source_label = None
-            failed = operation.phase in _FAILED_UPDATE_PHASES
-            if failed:
-                reason = f"Reason: {operation.error}" if operation.error else ""
-                text = " ".join(part for part in (summary, operation.message, reason) if part)
-            elif operation.phase == "completed" and target and before and before != target:
-                text = f"{summary} ({before} -> {target})"
-            else:
-                text = summary
-            journal.record(
-                "update_failed" if failed else "update_finished",
-                text,
-                level="error" if failed else "info",
-                ref=operation.id,
-                at=_canonical_or_empty(operation.updated_at),
-            )
-            successor_will_notify = (
-                operation.phase == "completed"
-                and self._activation_changed()
-                and self._active_release
-            )
-            if (
-                not self._progress_history
-                and self._notifier is not None
-                and not successor_will_notify
-            ):
-                self._notifier.update_finished(operation, summary)
-            return
-        if target and target != self._progress_announced:
-            self._progress_announced = target
-            journal.record(
-                "update_target",
-                f"Updating vBot: {before} -> {target}"
-                if before and before != target
-                else f"Target version: {target}",
-                ref=f"{operation.id}:target",
-            )
-
-    def _details(
-        self,
-        server_url: str,
-        checked: Availability | None,
-        *,
-        ready: bool,
-        preparing: bool,
-    ) -> tuple[tuple[str, str], ...]:
-        rows: list[tuple[str, str]] = []
-        if self._install.owns_server:
-            rows.append(("Server", server_url))
-            rows.append(("Data", str(self._install.server_data_directory or "")))
-        else:
-            rows.append(("Server", server_url or "No Desktop server selected"))
-        rows.append(("Updates from", self._update_source()))
-        rows.append(
-            ("Newest version", self._availability_row(checked, ready=ready, preparing=preparing))
-        )
-        if self._last_update:
-            rows.append(("Last update", self._last_update))
-        rows.append(("Installed in", str(self._install.root)))
-        return tuple(rows)
-
-    def _update_source(self) -> str:
-        if self._source_label is None:
-            # `vbot application channel` rewrites the record while the tray runs.
-            try:
-                channel = load_installation(self._install.root).channel
-            except ApplicationError as error:
-                self._source_label = f"Unreadable installation record: {error}"
-            else:
-                self._source_label = {
-                    "release": "Published releases",
-                    "main": "Newest main builds",
-                }[channel]
-        return self._source_label
+        return self._updates.observe_availability(result, self._notifier, requested=False)
 
 
 class _MonitorEvents:
@@ -949,23 +762,6 @@ def _host() -> str:
         return socket.gethostname()
     except OSError:
         return ""
-
-
-def _canonical_or_empty(value: str) -> str:
-    """The canonical form of a recorded timestamp; empty records the entry as of now."""
-
-    try:
-        return canonical_timestamp(value)
-    except ValueError:
-        return ""
-
-
-def _local_time(value: str, *, full: bool = False) -> str:
-    try:
-        moment = datetime.fromisoformat(value).astimezone()
-    except ValueError:
-        return value
-    return moment.strftime("%Y-%m-%d %H:%M" if full else "%H:%M:%S")
 
 
 def _confirm_release(version: str, warnings: str) -> bool:
