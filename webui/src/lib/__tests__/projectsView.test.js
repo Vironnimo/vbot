@@ -321,22 +321,32 @@ describe('Projects controller loading', () => {
     expect(state.scanLoading).toBe(false);
   });
 
-  it('keeps the next visit’s source draft after a rejected folder add', async () => {
-    const write = deferred();
-    const { controller, state } = await loadedController(
-      {},
-      { setProject: vi.fn().mockReturnValue(write.promise) },
-    );
-    const add = controller.addSkillFolders(['team-skills']);
-    const nextEdit = structuredClone(state.editForm.sources);
-    controller.selectProject('demo', {});
-    controller.updateEditField('sources', nextEdit);
+  it.each(['new edit', 'new visit'])(
+    'keeps a later source draft after a rejected folder add (%s)',
+    async (change) => {
+      const write = deferred();
+      const { controller, state } = await loadedController(
+        {},
+        { setProject: vi.fn().mockReturnValue(write.promise) },
+      );
+      const add = controller.addSkillFolders(['team-skills']);
+      const nextEdit = structuredClone(state.editForm.sources);
+      if (change === 'new visit') controller.selectProject('demo', {});
+      else nextEdit.push({ id: 'folder:later', enabled: true });
+      controller.updateEditField('sources', nextEdit);
 
-    write.reject(new Error('old write rejected'));
-    await expect(add).resolves.toEqual({ ok: false, error: '' });
-    expect(state.editForm.sources).toEqual(nextEdit);
-    expect(controller.pendingChanges()).toMatchObject({ sources: nextEdit });
-  });
+      write.reject(new Error('old write rejected'));
+      await expect(add).resolves.toEqual({
+        ok: false,
+        error:
+          change === 'new visit'
+            ? ''
+            : expect.stringContaining('old write rejected'),
+      });
+      expect(state.editForm.sources).toEqual(nextEdit);
+      expect(controller.pendingChanges()).toMatchObject({ sources: nextEdit });
+    },
+  );
 
   it('reloads Projects on token changes and defers replacement while a modal is open', async () => {
     const oldProject = {
@@ -399,10 +409,8 @@ describe('Projects controller loading', () => {
     expect(controller.pendingOverrideChanges({ completeOnly: true })).toEqual(
       [],
     );
-    await expect(
-      controller.savePendingOverrides({ completeOnly: true }),
-    ).resolves.toBe(true);
-    await expect(controller.savePendingOverrides()).resolves.toBe(false);
+    await expect(controller.autosave.runSave()).resolves.toBe(true);
+    await expect(controller.autosave.runSave('manual')).resolves.toBe(false);
     expect(projectOperations.setOverride).not.toHaveBeenCalled();
     expect(controller.flushPendingProjects()).toBe(false);
     controller.destroy();
@@ -585,7 +593,7 @@ describe('Projects controller editing', () => {
       controller.updateEditField(field, value);
     }
 
-    await expect(controller.saveSelectedProject()).resolves.toBe(true);
+    await expect(controller.autosave.runSave('manual')).resolves.toBe(true);
 
     if (expected === null) {
       expect(projectOperations.setProject).not.toHaveBeenCalled();
@@ -623,7 +631,7 @@ describe('Projects controller editing', () => {
     controller.updateEditField('sources', [
       { id: 'claude.agents', enabled: true },
     ]);
-    await controller.saveSelectedProject({ manual: true });
+    await controller.autosave.runSave('manual');
 
     expect(state.projects[0].sources).toEqual([
       { id: 'claude.agents', enabled: true },
@@ -673,7 +681,7 @@ describe('Projects controller editing', () => {
     });
 
     controller.updateEditField('display_name', 'First draft');
-    const initialSave = controller.saveSelectedProject();
+    const initialSave = controller.autosave.runSave('manual');
     controller.updateEditField('display_name', 'Latest draft');
     // Another writer changes an untouched field before the refreshed list
     // returns. The next autosave must not restore its old form value.
@@ -687,7 +695,7 @@ describe('Projects controller editing', () => {
       display_name: 'Latest draft',
     });
 
-    await expect(controller.saveSelectedProject()).resolves.toBe(true);
+    await expect(controller.autosave.runSave('manual')).resolves.toBe(true);
     expect(setProject).toHaveBeenNthCalledWith(2, 'project-one', {
       display_name: 'Latest draft',
     });
@@ -704,7 +712,7 @@ describe('Projects controller editing', () => {
     const { controller, state } = await loadedController({}, { setProject });
 
     controller.updateEditField('display_name', 'Renamed');
-    const save = controller.saveSelectedProject();
+    const save = controller.autosave.runSave('manual');
     const adding = controller.addSkillFolders(['missing']);
     running.resolve({
       project: { project_id: 'demo', display_name: 'Renamed' },
@@ -721,6 +729,30 @@ describe('Projects controller editing', () => {
     ]);
     expect(state.editForm.sources).toEqual([]);
     expect(state.editError).toBe('');
+  });
+
+  it('keeps a confirmed Skill folder when the following Team write fails', async () => {
+    const scan = { team: [{ agent_id: 'builder' }] };
+    const project = { project_id: 'demo', sources: [] };
+    const { controller, state, operations } = await loadedController(project, {
+      listProjects: vi.fn(async () => ({ projects: [project] })),
+      showProject: vi.fn().mockResolvedValue({ scan }),
+      setProject: vi.fn(async (_id, changes) => {
+        Object.assign(project, changes);
+        return { project, scan };
+      }),
+      setOverride: vi.fn().mockRejectedValue(new Error('Team refused')),
+    });
+    controller.updateOverrideDraft('builder', 'model', 'test/new');
+    const adding = controller.addSkillFolders(['shared']);
+    await expect(controller.autosave.flush()).resolves.toBe(false);
+    await expect(adding).resolves.toEqual({ ok: true, error: '' });
+    expect(operations.setOverride).toHaveBeenCalledOnce();
+    expect(state.editForm.sources).toEqual([
+      { id: 'folder:shared', enabled: true },
+    ]);
+    expect(controller.pendingChanges()).toEqual({});
+    expect(controller.autosave.hasChanges()).toBe(true);
   });
 
   it('reports the submitted removal even after opening another confirmation', async () => {
@@ -1125,7 +1157,7 @@ describe('Projects controller Team overrides', () => {
     controller.selectProject('demo', scan);
     controller.updateOverrideDraft('builder', field, draft);
 
-    await expect(controller.savePendingOverrides()).resolves.toBe(true);
+    await expect(controller.autosave.runSave('manual')).resolves.toBe(true);
     expect(clearOverride).toHaveBeenCalledWith('demo', 'builder', field);
     expect(setOverride).not.toHaveBeenCalled();
   });
@@ -1159,7 +1191,7 @@ describe('Projects controller Team overrides', () => {
         agentId: 'builder',
         field: 'temperature',
       });
-      const saving = controller.savePendingOverrides();
+      const saving = controller.autosave.runSave('manual');
       expect(clearOverride).toHaveBeenCalledWith(
         'demo',
         'builder',
@@ -1211,7 +1243,7 @@ describe('Projects controller Team overrides', () => {
     );
     controller.selectProject('demo', scan);
     controller.updateOverrideDraft('builder', 'temperature', '0,7');
-    const saving = controller.savePendingOverrides();
+    const saving = controller.autosave.runSave('manual');
     expect(controller.requestOverrideReset('builder', 'temperature')).toBe(
       true,
     );
@@ -1223,7 +1255,7 @@ describe('Projects controller Team overrides', () => {
       field: 'temperature',
     });
 
-    await expect(controller.savePendingOverrides()).resolves.toBe(true);
+    await expect(controller.autosave.runSave('manual')).resolves.toBe(true);
 
     expect(setOverride).toHaveBeenCalledExactlyOnceWith(
       'demo',
@@ -1330,7 +1362,7 @@ describe('Projects controller Team overrides', () => {
       controller.selectProject('demo', scan);
       controller.updateOverrideDraft('builder', 'temperature', '0.7');
       controller.updateOverrideDraft('builder', 'top_p', '0.9');
-      const saving = controller.savePendingOverrides();
+      const saving = controller.autosave.runSave('manual');
       controller.updateOverrideDraft('builder', 'top_p', latestTopP);
       firstWrite.resolve({ scan: temperatureScan });
       await expect(saving).resolves.toBe(true);

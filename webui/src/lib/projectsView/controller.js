@@ -13,7 +13,7 @@ import {
   setProject as requestSetProject,
   showProject,
 } from '../api.js';
-import { scheduleAutosave } from '../autosave.js';
+import { createAutosaveParticipant, scheduleAutosave } from '../autosave.js';
 import { parseSamplingValue } from '../agentForm.js';
 import {
   invalidCompactionCap,
@@ -105,8 +105,34 @@ export function createProjectsController({
   const overrideSeeds = new Map();
   let autoSaveTimer = null;
   let toolAccessOverrideAutoSaveTimer = null;
-  // Settles when the running Project save ends; null while none runs.
-  let runningEditSave = null;
+  // A folder picker needs the Project result alone, even if saving the
+  // Team afterwards fails. Only the write that saw the addition can settle it.
+  let pendingFolder = null;
+  const autosave = createAutosaveParticipant({
+    cancelPending() {
+      clearAutoSave({ flushPending: false });
+      clearToolAccessOverrideAutoSave({ flushPending: false });
+    },
+    getSnapshot: () => ({
+      projectId: state.selectedProjectId,
+      project: pendingChanges(),
+      toolAccessOverrides: pendingOverrideChanges(),
+      overrideReset: state.pendingOverrideReset,
+    }),
+    hasChanges: () =>
+      hasManageChanges(pendingChanges()) || overrideDraftsHaveChanges(),
+    async save(reason) {
+      const folder = pendingFolder;
+      if (!active || (reason === 'folder' && !folder)) return true;
+      pendingFolder = null;
+      if (hasManageChanges(pendingChanges())) {
+        const saved = await saveSelectedProject();
+        if (folder) folder.saved = saved;
+        if (!saved) return false;
+      }
+      return savePendingOverrides({ completeOnly: reason === 'auto' });
+    },
+  });
 
   let pendingProjectList = null;
   // The order revision of the latest loaded list, applied with that list.
@@ -186,6 +212,7 @@ export function createProjectsController({
 
   function resetSelectionState(project = null) {
     selectionVersion += 1;
+    pendingFolder = null;
     overrideEditVersions.clear();
     overrideSeeds.clear();
     clearToolAccessOverrideAutoSave({ flushPending: false });
@@ -629,16 +656,15 @@ export function createProjectsController({
     const previous = JSON.stringify(before);
     const added = JSON.stringify(next);
     const selection = selectionVersion;
+    const folder = { saved: null };
+    pendingFolder = folder;
     updateEditField('sources', next);
-    while (runningEditSave) await runningEditSave;
-    // Another Project was selected meanwhile; its editor holds no folder.
+    await autosave.runSave('folder');
+    if (pendingFolder === folder) pendingFolder = null;
     if (!active || selection !== selectionVersion) {
       return { ok: false, error: '' };
     }
-    if (await saveSelectedProject()) return { ok: true, error: '' };
-    if (!active || selection !== selectionVersion) {
-      return { ok: false, error: '' };
-    }
+    if (folder.saved !== false) return { ok: true, error: '' };
     const error = state.editError;
     if (JSON.stringify(state.editForm.sources) === added) {
       state.editForm.sources = JSON.parse(previous);
@@ -689,8 +715,6 @@ export function createProjectsController({
     state.editError = '';
     state.statusMessage = '';
     const submittedForm = JSON.parse(JSON.stringify(state.editForm));
-    const { promise: settled, resolve: settle } = Promise.withResolvers();
-    runningEditSave = settled;
     try {
       const result = await operations.setProject(project.project_id, changes);
       if (!active || selection !== selectionVersion) {
@@ -732,8 +756,6 @@ export function createProjectsController({
         state.editSaving = false;
         flushPendingProjects();
       }
-      if (runningEditSave === settled) runningEditSave = null;
-      settle();
     }
   }
 
@@ -1101,6 +1123,7 @@ export function createProjectsController({
 
   return {
     applyScan,
+    autosave,
     cancelRemove,
     canSetOverride,
     clearAutoSave,
@@ -1132,8 +1155,6 @@ export function createProjectsController({
     replaceListField,
     scheduleAutoSave,
     scheduleToolAccessOverrideAutoSave,
-    savePendingOverrides,
-    saveSelectedProject,
     selectProject,
     selectedProject,
     setMemberOverride,
