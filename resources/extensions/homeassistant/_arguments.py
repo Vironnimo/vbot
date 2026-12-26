@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from core.tools._argument_repair import json_argument_decoder
-from core.tools.call_syntax import normalize_call_arguments
+from core.tools.call_syntax import normalize_call_arguments, spelling
 from core.tools.contracts import ToolContractError, compile_tool_contract
 
 # Identifier grammar; it also keeps request paths free of traversal.
@@ -25,6 +25,9 @@ ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
 
 # Service targets other than entities travel as service data.
 TARGET_FIELDS = ("area_id", "device_id", "floor_id", "label_id")
+_MISPLACED_TARGETS = frozenset(
+    {"area", "room", "floor", "device", "roomid", *map(spelling, TARGET_FIELDS)}
+)
 
 _LIST_ENTITIES_ALIASES = {
     "room": "area",
@@ -249,6 +252,14 @@ def _repair_list_services(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _repair_call_service(arguments: dict[str, Any]) -> dict[str, Any]:
+    # These are Home Assistant targets even when the shared unknown-field
+    # check would treat their values as inert labels. Never drop the target.
+    for key in arguments:
+        if spelling(key).removesuffix("s") in _MISPLACED_TARGETS:
+            raise ToolContractError(
+                f"ha_call_service was not run. {json.dumps(key)} cannot select a target. "
+                "Pass entity_id or use area_id, device_id, floor_id or label_id in data."
+            )
     _lift_target(arguments)
     data = arguments.get("data")
     if isinstance(data, dict) and "entity_id" in data:
