@@ -102,6 +102,22 @@ describe('rpc()', () => {
       method: 'agent.list',
       params: {},
     });
+    await expect(
+      api.rpc('agent.list', {}, { fetch: rpcFetch(null) }),
+    ).resolves.toBeNull();
+  });
+
+  it('rejects unencodable params before sending a request', async () => {
+    const fetch = rpcFetch();
+    const params = {};
+    params.self = params;
+    await expect(
+      api.rpc('agent.list', params, { fetch }),
+    ).rejects.toMatchObject({
+      code: RPC_ERROR_INVALID_CLIENT_REQUEST,
+      method: 'agent.list',
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -138,9 +154,33 @@ describe('rpc()', () => {
       { code: RPC_ERROR_HTTP, status: 503 },
     ],
     [
+      'an HTTP error with a plain-text body',
+      new Response('Forbidden', { status: 403 }),
+      { code: RPC_ERROR_HTTP, status: 403 },
+    ],
+    [
+      'a response interrupted after the headers',
+      {
+        ok: true,
+        status: 200,
+        json: vi.fn().mockRejectedValue(new TypeError('interrupted')),
+      },
+      { code: RPC_ERROR_NETWORK, status: 200 },
+    ],
+    [
+      'a successful HTTP response with invalid JSON',
+      new Response('{'),
+      { code: RPC_ERROR_RESPONSE, status: 200 },
+    ],
+    [
       'a response without an ok flag',
       jsonResponse({ result: {} }),
       { code: RPC_ERROR_RESPONSE },
+    ],
+    [
+      'a success without a result',
+      jsonResponse({ ok: true }, { status: 200 }),
+      { code: RPC_ERROR_RESPONSE, status: 200 },
     ],
   ])('rejects %s as an ApiClientError', async (_label, response, error) => {
     await expect(
