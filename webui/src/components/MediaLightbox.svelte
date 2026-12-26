@@ -47,6 +47,16 @@
     }
   }
 
+  function releaseVideoOnDestroy(video) {
+    return {
+      destroy() {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      },
+    };
+  }
+
   async function handleImageClick(event) {
     event.stopPropagation();
     if (zoomed) {
@@ -165,6 +175,7 @@
         <!-- Tool videos carry no captions to offer. -->
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
+          use:releaseVideoOnDestroy
           class="media-lightbox__video"
           src={item.src}
           controls
@@ -207,12 +218,15 @@
           : canZoom
             ? t('chat.image.zoomIn')
             : ''}
-        onerror={() => {
+        onerror={(event) => {
+          if (event.currentTarget !== imageElement) return;
           failedSrc = item.src;
           zoomed = false;
           canZoom = false;
         }}
-        onload={evaluateZoomable}
+        onload={(event) => {
+          if (event.currentTarget === imageElement) evaluateZoomable();
+        }}
         onclick={handleImageClick}
       />
     {/if}
