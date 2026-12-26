@@ -1,7 +1,7 @@
-"""Shared native record persistence and structural validation.
+"""Shared Factory persistence helpers and native record validation.
 
-Actor authority is established by the service; this owner validates references,
-revisions, execution epochs and the lifecycle facts that must commit together.
+The service establishes actor authority. This module validates references and
+revisions and records lifecycle events in the same transaction as the change.
 """
 
 from __future__ import annotations
@@ -166,15 +166,9 @@ def _insert(connection: sqlite3.Connection, kind: str, record: Json, actor: str)
     return value
 
 
-def _revision(
-    record: Json, expected_revision: int | None, expected_epoch: int | None = None
-) -> None:
+def _revision(record: Json, expected_revision: int | None) -> None:
     if expected_revision is not None and expected_revision != record["revision"]:
         raise _error("revision_conflict", "The record changed elsewhere. Refresh before saving.")
-    if expected_epoch is not None and expected_epoch != record.get("epoch"):
-        raise _error(
-            "stale_execution", "This execution no longer owns the task. Refresh its assignment."
-        )
 
 
 def _save(

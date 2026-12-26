@@ -17,6 +17,7 @@ from ._board_schema import SCHEMA_SQL as BOARD_SCHEMA_SQL
 from ._jobs_schema import ATTEMPT_MIGRATION
 from ._jobs_schema import SCHEMA_SQL as JOBS_SCHEMA_SQL
 from ._jobs_store import MAX_WEBHOOK_RUNS, FactoryJobsStore, receipt_position
+from ._native_records import _dump
 from ._native_schema import SCHEMA_SQL as NATIVE_SCHEMA_SQL
 from ._native_store import NativeFactoryStore
 from ._returns import SCHEMA_SQL as RETURNS_SCHEMA_SQL
@@ -81,10 +82,6 @@ CREATE INDEX comments_card ON comments(card_id, id);
 SCHEMA_SQL += NATIVE_SCHEMA_SQL
 SCHEMA_SQL += JOBS_SCHEMA_SQL
 SCHEMA_SQL += ASSIGNMENTS_SCHEMA_SQL + RETURNS_SCHEMA_SQL + BOARD_SCHEMA_SQL
-
-
-def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def _short_id(prefix: str) -> str:

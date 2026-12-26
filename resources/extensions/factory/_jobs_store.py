@@ -13,6 +13,7 @@ from core.utils.logging import get_logger
 from core.utils.timestamps import canonical_timestamp, utc_now_timestamp
 
 from ._jobs_schema import ATTENTION_FILTER
+from ._native_records import _dump, _error
 
 type Json = dict[str, Any]
 
@@ -33,16 +34,6 @@ _RUN_COLUMNS = (
     "id, factory_id, job_id, member_id, state, origin, group_id, participant_id, assignment_id, "
     "revision, created_at, updated_at, finished_at, body_json"
 )
-
-
-def _error(code: str, message: str) -> Any:
-    from .store import FactoryError
-
-    return FactoryError(code, message)
-
-
-def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def _new_job_id(connection: sqlite3.Connection) -> str:
