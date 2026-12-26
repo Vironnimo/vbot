@@ -18,7 +18,7 @@ constructing the entity. The on-disk anchor lifecycle and CRUD live in
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -31,7 +31,6 @@ from core.config_validation import (
     JsonObject,
     JsonValidationReport,
     add_error,
-    child_path,
     error_diagnostic,
     load_validated_json_file,
     validate_json_file,
@@ -42,7 +41,6 @@ from core.config_validation import (
     warn_unknown_keys,
 )
 from core.json_documents import (
-    OPAQUE,
     JsonDocumentFormat,
     JsonShape,
     json_document,
@@ -58,26 +56,43 @@ from core.projects.instructions import (
     SshFolderInstructions,
     resolve_instruction_files,
 )
-from core.projects.paths import normalize_cwd
 from core.projects.sources.catalog import detect_sources, initial_sources, normalize_sources
 from core.projects.sources.profile import SourceSelection
 from core.settings import (
-    SettingsValidationError,
     is_valid_project_id,
-    validate_temperature,
-    validate_thinking_effort,
-    validate_top_p,
 )
-from core.settings.normalizers import normalize_compaction_policy
 from core.settings.validation import (
-    COMPACTION_POLICY_SHAPE,
-    validate_optional_compaction_policy,
     validate_temperature_diagnostic,
     validate_thinking_effort_diagnostic,
     validate_top_p_diagnostic,
 )
 from core.utils.context_commands import context_commands_problem, normalize_context_commands
 from core.utils.timestamps import utc_now_timestamp
+
+from ._overrides import OVERRIDE_FIELDS as OVERRIDE_FIELDS
+from ._overrides import (
+    normalize_overrides,
+    override_shape,
+    overrides_from_data,
+    validate_override_schema,
+)
+from ._project_fields import InvalidProjectIdError as InvalidProjectIdError
+from ._project_fields import ProjectAlreadyExistsError as ProjectAlreadyExistsError
+from ._project_fields import ProjectError as ProjectError
+from ._project_fields import ProjectNotFoundError as ProjectNotFoundError
+from ._project_fields import SshProjectAccessError as SshProjectAccessError
+from ._project_fields import (
+    _normalize_cwd,
+    _normalize_project_display_name,
+    _validate_default_temperature,
+    _validate_default_thinking_effort,
+    _validate_default_top_p,
+    _validate_model_mappings,
+    _validate_optional_string,
+    _validate_project_id,
+    _validate_string_list,
+    _validate_switch,
+)
 
 if TYPE_CHECKING:
     from core.projects._ssh_repository import SshProjectSources
@@ -107,25 +122,6 @@ def project_tool_configurability_reason(
         return "requires_identity_agent"
     return None
 
-
-# The optional fields a per-agent override may carry. Each maps to the top tier of
-# the matching config-agent resolver chain (model / temperature / top_p / thinking effort);
-# ``tool_loading`` inherits each part it does not set from ``defaults.agent.tool_loading``;
-# ``permission_rules`` resolves per part over the repository profile and the defaults.
-OVERRIDE_FIELDS: frozenset[str] = frozenset(
-    {
-        "model",
-        "temperature",
-        "top_p",
-        "thinking_effort",
-        "compaction_policy",
-        "tool_access",
-        "tool_loading",
-        "permission_rules",
-        "permission_profile",
-        "project_memory_enabled",
-    }
-)
 
 _PROJECT_CONFIG_FIELDS = frozenset(
     {
@@ -164,10 +160,8 @@ def project_shape() -> JsonShape:
     """Return the modeled fields of ``project.json``.
 
     Built on first use because the Tools-owned ``tool_access`` and ``tool_loading``
-    fields are imported lazily (see :func:`_normalize_tool_access_policy`).
+    fields are imported lazily by the Team override schema.
     """
-    from core.tools.availability import TOOL_ACCESS_FIELDS
-    from core.tools.tool_loading import TOOL_LOADING_FIELDS
 
     return json_document(
         _PROJECT_CONFIG_FIELDS,
@@ -178,41 +172,11 @@ def project_shape() -> JsonShape:
             "ssh_directory": json_object(_SSH_DIRECTORY_FIELDS),
             "sources": json_list(json_object({"id", "enabled", "agent_paths"}), key="id"),
             "overrides": json_map(
-                json_object(
-                    OVERRIDE_FIELDS,
-                    {
-                        "compaction_policy": COMPACTION_POLICY_SHAPE,
-                        "tool_access": json_object(TOOL_ACCESS_FIELDS),
-                        "tool_loading": json_object(TOOL_LOADING_FIELDS),
-                        # An unknown part makes the Project invalid instead of being
-                        # left out, so the owner writes the whole set.
-                        "permission_rules": OPAQUE,
-                    },
-                ),
+                override_shape(),
                 drop_empty=True,
             ),
         },
     )
-
-
-class ProjectError(ValueError):
-    """Base error for expected project lifecycle failures."""
-
-
-class SshProjectAccessError(ProjectError):
-    """This caller lacks authority to select this SSH Project."""
-
-
-class ProjectAlreadyExistsError(ProjectError):
-    """Raised when creating a project whose id (or cwd) already exists."""
-
-
-class ProjectNotFoundError(ProjectError):
-    """Raised when a project cannot be found."""
-
-
-class InvalidProjectIdError(ProjectError):
-    """Raised when a project id is unsafe for filesystem use."""
 
 
 def validate_project_file(project_path: str | Path) -> JsonValidationReport:
@@ -316,7 +280,7 @@ def validate_project_data(data: Any) -> list[JsonDiagnostic]:
     validate_optional_string_list(
         diagnostics, "$.skills_project_disabled", data.get("skills_project_disabled")
     )
-    _validate_override_schema(diagnostics, "$.overrides", data.get("overrides"))
+    validate_override_schema(diagnostics, "$.overrides", data.get("overrides"))
     validate_string(diagnostics, "$.created_at", data.get("created_at"), required=False)
     validate_string(diagnostics, "$.updated_at", data.get("updated_at"), required=False)
     return diagnostics
@@ -331,87 +295,6 @@ def _validate_project_config_id(diagnostics: list[JsonDiagnostic], value: Any) -
             "$.project_id",
             "must be 1-64 characters using only letters, numbers, hyphen, or underscore",
         )
-
-
-def _validate_override_schema(diagnostics: list[JsonDiagnostic], path: str, value: Any) -> None:
-    if value is None:
-        return
-    if not isinstance(value, Mapping):
-        add_error(diagnostics, path, "must be an object")
-        return
-    for agent_id, override in value.items():
-        if not isinstance(agent_id, str) or not agent_id.strip():
-            add_error(diagnostics, path, "keys must be non-empty agent id strings")
-            continue
-        _validate_one_override_schema(diagnostics, child_path(path, agent_id), override)
-
-
-def _validate_one_override_schema(
-    diagnostics: list[JsonDiagnostic], path: str, override: Any
-) -> None:
-    if not isinstance(override, Mapping):
-        add_error(diagnostics, path, "must be an object")
-        return
-    if not override:
-        add_error(diagnostics, path, "must set at least one field")
-    override_shape = _override_shape()
-    warn_unknown_fields(diagnostics, path, override, override_shape, label="override field")
-    override = cast("Mapping[str, Any]", strip_unknown_fields(dict(override), override_shape))
-    if "project_memory_enabled" in override and not isinstance(
-        override["project_memory_enabled"], bool
-    ):
-        add_error(diagnostics, child_path(path, "project_memory_enabled"), "must be true or false")
-    if "model" in override and (
-        not isinstance(override["model"], str) or not override["model"].strip()
-    ):
-        add_error(diagnostics, child_path(path, "model"), "must be a non-empty string")
-    if "temperature" in override:
-        validate_temperature_diagnostic(
-            diagnostics,
-            child_path(path, "temperature"),
-            override["temperature"],
-            allow_none=False,
-        )
-    if "top_p" in override:
-        validate_top_p_diagnostic(
-            diagnostics, child_path(path, "top_p"), override["top_p"], allow_none=False
-        )
-    if "thinking_effort" in override:
-        validate_thinking_effort_diagnostic(
-            diagnostics,
-            child_path(path, "thinking_effort"),
-            override["thinking_effort"],
-            allow_none=False,
-        )
-    if "compaction_policy" in override:
-        validate_optional_compaction_policy(
-            diagnostics,
-            override["compaction_policy"],
-            child_path(path, "compaction_policy"),
-        )
-    if "tool_access" in override:
-        try:
-            _normalize_tool_access_policy(override["tool_access"])
-        except ValueError as error:
-            add_error(diagnostics, child_path(path, "tool_access"), str(error))
-    if "tool_loading" in override:
-        try:
-            _normalize_tool_loading(override["tool_loading"])
-        except ValueError as error:
-            add_error(diagnostics, child_path(path, "tool_loading"), str(error))
-    if "permission_profile" in override:
-        try:
-            _override_profile_name(override)
-        except ValueError as error:
-            add_error(diagnostics, child_path(path, "permission_profile"), str(error))
-    if "permission_rules" in override:
-        from core.permissions import normalize_permission_rules
-
-        try:
-            # A part this vBot does not know is an error too: it may restrict.
-            normalize_permission_rules(override["permission_rules"])
-        except ValueError as error:
-            add_error(diagnostics, child_path(path, "permission_rules"), str(error))
 
 
 @dataclass(frozen=True)
@@ -612,7 +495,7 @@ def build_project(
     validated_default_temperature = _validate_default_temperature(default_temperature)
     validated_default_thinking_effort = _validate_default_thinking_effort(default_thinking_effort)
     validated_default_top_p = _validate_default_top_p(default_top_p)
-    validated_auto_load = _validate_auto_load(auto_load)
+    validated_auto_load = _validate_string_list("auto_load", auto_load)
     try:
         validated_context_commands = normalize_context_commands(context_commands)
     except ValueError as error:
@@ -635,7 +518,7 @@ def build_project(
     validated_skills_disabled = _validate_string_list(
         "skills_project_disabled", skills_project_disabled
     )
-    validated_overrides = _validate_overrides(overrides)
+    validated_overrides = normalize_overrides(overrides)
     now = utc_now_timestamp()
     return Project(
         project_id=validated_id,
@@ -693,7 +576,7 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         memory_enabled=data.get("memory_enabled", True),
         context_commands=normalize_context_commands(data.get("context_commands")),
         skills_project_disabled=list(cast("list[str]", data.get("skills_project_disabled") or [])),
-        overrides=_overrides_from_data(data.get("overrides")),
+        overrides=overrides_from_data(data.get("overrides")),
         created_at=data.get("created_at") or timestamp_default,
         updated_at=data.get("updated_at") or timestamp_default,
     )
@@ -719,273 +602,6 @@ def validate_ssh_project_inputs(names: Any, sources: Any) -> None:
         raise ProjectError(str(error)) from error
 
 
-def _normalize_project_display_name(project_id: str, value: Any) -> str:
-    """Use the stable Project id when no display name is configured."""
-    if value is None:
-        return project_id
-    if not isinstance(value, str):
-        raise ProjectError("display_name must be a string or null")
-    return value if value.strip() else project_id
-
-
-def _normalize_cwd(cwd: str | os.PathLike[str]) -> Any:
-    try:
-        return normalize_cwd(cwd)
-    except ValueError as exc:
-        raise ProjectError(str(exc)) from exc
-
-
-def _validate_project_id(project_id: Any) -> str:
-    if not is_valid_project_id(project_id):
-        raise InvalidProjectIdError(
-            "Project id must be 1-64 characters using only letters, numbers, hyphen, or underscore"
-        )
-    return cast("str", project_id)
-
-
-def _validate_optional_string(field_name: str, value: Any) -> str:
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ProjectError(f"{field_name} must be a string")
-    return value
-
-
-def _validate_default_temperature(value: Any) -> float | None:
-    """Validate the optional project-default temperature via the canonical rule.
-
-    Delegates to ``core.settings.validate_temperature`` (the single sampling-range
-    authority) so the project default obeys the same ``[0, 2]`` bounds as an
-    agent's; ``None`` means "no project default". The settings error is rewrapped
-    as a :class:`ProjectError`, mirroring how the agent store wraps it.
-    """
-    try:
-        return validate_temperature(value, label="default_temperature", allow_none=True)
-    except SettingsValidationError as exc:
-        raise ProjectError(str(exc)) from exc
-
-
-def _validate_default_top_p(value: Any) -> float | None:
-    """Validate the optional project-default ``top_p`` via the canonical ``[0, 1]`` rule."""
-    try:
-        return validate_top_p(value, label="default_top_p", allow_none=True)
-    except SettingsValidationError as exc:
-        raise ProjectError(str(exc)) from exc
-
-
-def _validate_default_thinking_effort(value: Any) -> str | None:
-    """Validate the optional project-default thinking effort via the canonical rule.
-
-    Delegates to ``core.settings.validate_thinking_effort`` so the project default
-    accepts exactly the same effort ladder as an agent's; ``None`` means "no project
-    default".
-    """
-    try:
-        return validate_thinking_effort(value, label="default_thinking_effort", allow_none=True)
-    except SettingsValidationError as exc:
-        raise ProjectError(str(exc)) from exc
-
-
-def _validate_model_mappings(value: Any) -> dict[str, str]:
-    if not isinstance(value, dict) or any(
-        not isinstance(key, str)
-        or not key.strip()
-        or not isinstance(model, str)
-        or not model.strip()
-        for key, model in value.items()
-    ):
-        raise ProjectError("model_mappings must map non-empty Model wishes to vBot Model ids")
-    return dict(value)
-
-
-def _validate_switch(name: str, value: Any) -> bool:
-    if not isinstance(value, bool):
-        raise ProjectError(f"{name} must be true or false")
-    return value
-
-
-def _validate_auto_load(auto_load: list[str] | None) -> list[str]:
-    if auto_load is None:
-        return []
-    if not isinstance(auto_load, list):
-        raise ProjectError("auto_load must be a list of strings")
-    for item in auto_load:
-        if not isinstance(item, str) or not item.strip():
-            raise ProjectError("auto_load entries must be non-empty strings")
-    return list(auto_load)
-
-
-def _validate_string_list(field_name: str, values: list[str] | None) -> list[str]:
-    """Validate an optional list-of-non-empty-strings field; ``None`` → ``[]``."""
-    if values is None:
-        return []
-    if not isinstance(values, list):
-        raise ProjectError(f"{field_name} must be a list of strings")
-    for item in values:
-        if not isinstance(item, str) or not item.strip():
-            raise ProjectError(f"{field_name} entries must be non-empty strings")
-    return list(values)
-
-
-def _override_profile_name(override: Mapping[str, Any]) -> str:
-    from core.permissions import normalize_permission_profile_name
-
-    if "permission_rules" in override:
-        raise ProjectError("Choose a permission profile or inline permission rules.")
-    try:
-        return normalize_permission_profile_name(override["permission_profile"])
-    except ValueError as error:
-        raise ProjectError(str(error)) from error
-
-
-def _validate_overrides(value: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
-    """Validate the per-agent override map; ``None`` → ``{}``.
-
-    Each key is a non-empty ``agent_id`` string; each value is an override object with
-    any of the optional fields in :data:`OVERRIDE_FIELDS`. ``model`` is a non-empty
-    model string (shape only, exactly like ``default_model`` — the model's
-    *configured-ness* is the ``/model`` set-time gate, not a file-load concern, so a
-    credential going away never makes an existing ``project.json`` fail to load).
-    ``temperature``, ``top_p`` and ``thinking_effort`` reuse the canonical agent field validators,
-    so their ranges and effort ladder can never drift from an agent's. An empty
-    override object stands for an entry whose fields this vBot does not model (or whose
-    last modeled field was cleared): it overrides nothing, keeps the entry's unknown
-    fields on write, and is not written once it holds no field at all.
-    """
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ProjectError("overrides must be an object")
-    validated: dict[str, dict[str, Any]] = {}
-    for agent_id, override in value.items():
-        if not isinstance(agent_id, str) or not agent_id.strip():
-            raise ProjectError("overrides keys must be non-empty agent id strings")
-        validated[agent_id] = _validate_override(agent_id, override)
-    return validated
-
-
-def _validate_override(agent_id: str, override: Any) -> dict[str, Any]:
-    """Validate one agent's override object, returning a normalized copy."""
-    if not isinstance(override, dict):
-        raise ProjectError(f"overrides[{agent_id!r}] must be an object")
-    unknown = sorted(set(override) - OVERRIDE_FIELDS)
-    if unknown:
-        raise ProjectError(f"overrides[{agent_id!r}] has unknown fields: {', '.join(unknown)}")
-    validated: dict[str, Any] = {}
-    if "permission_profile" in override:
-        validated["permission_profile"] = _override_profile_name(override)
-    if "project_memory_enabled" in override:
-        validated["project_memory_enabled"] = _validate_switch(
-            "project_memory_enabled", override["project_memory_enabled"]
-        )
-    if "model" in override:
-        model = override["model"]
-        if not isinstance(model, str) or not model.strip():
-            raise ProjectError(f"overrides[{agent_id!r}].model must be a non-empty model string")
-        validated["model"] = model
-    if "temperature" in override:
-        validated["temperature"] = _validate_override_temperature(agent_id, override["temperature"])
-    if "top_p" in override:
-        validated["top_p"] = _validate_override_top_p(agent_id, override["top_p"])
-    if "thinking_effort" in override:
-        validated["thinking_effort"] = _validate_override_thinking_effort(
-            agent_id, override["thinking_effort"]
-        )
-    if "compaction_policy" in override:
-        try:
-            validated["compaction_policy"] = normalize_compaction_policy(
-                override["compaction_policy"]
-            )
-        except Exception as exc:
-            raise ProjectError(str(exc)) from exc
-    if "tool_access" in override:
-        try:
-            policy = _normalize_tool_access_policy(override["tool_access"])
-        except ValueError as exc:
-            raise ProjectError(str(exc)) from exc
-        validated["tool_access"] = policy.to_dict()
-    if "tool_loading" in override:
-        try:
-            validated["tool_loading"] = _normalize_tool_loading(override["tool_loading"])
-        except ValueError as exc:
-            raise ProjectError(f"overrides[{agent_id!r}].{exc}") from exc
-    if "permission_rules" in override:
-        from core.permissions import normalize_permission_rules, permission_rules_to_dict
-
-        try:
-            validated["permission_rules"] = permission_rules_to_dict(
-                normalize_permission_rules(override["permission_rules"])
-            )
-        except ValueError as exc:
-            raise ProjectError(f"overrides[{agent_id!r}].{exc}") from exc
-    return validated
-
-
-def _validate_override_temperature(agent_id: str, value: Any) -> float:
-    """Validate an override ``temperature`` via the canonical rule (``None`` is not one)."""
-    try:
-        temperature = validate_temperature(
-            value, label=f"overrides[{agent_id!r}].temperature", allow_none=False
-        )
-    except SettingsValidationError as exc:
-        raise ProjectError(str(exc)) from exc
-    return cast("float", temperature)
-
-
-def _validate_override_top_p(agent_id: str, value: Any) -> float:
-    """Validate an override ``top_p`` via the canonical rule (``None`` is not one)."""
-    try:
-        top_p = validate_top_p(value, label=f"overrides[{agent_id!r}].top_p", allow_none=False)
-    except SettingsValidationError as exc:
-        raise ProjectError(str(exc)) from exc
-    return cast("float", top_p)
-
-
-def _validate_override_thinking_effort(agent_id: str, value: Any) -> str:
-    """Validate an override ``thinking_effort`` via the canonical rule."""
-    try:
-        effort = validate_thinking_effort(
-            value, label=f"overrides[{agent_id!r}].thinking_effort", allow_none=False
-        )
-    except SettingsValidationError as exc:
-        raise ProjectError(str(exc)) from exc
-    return cast("str", effort)
-
-
-def _overrides_from_data(value: Any) -> dict[str, dict[str, Any]]:
-    """Return the persisted override map from validated data, normalizing shapes.
-
-    The Projects-owned schema validator runs before this, so a malformed value is
-    already rejected. An override that set only fields this vBot does not know is
-    empty after loading and stays in the map, so the Project writer keeps its
-    fields on disk.
-    """
-    if not isinstance(value, dict):
-        return {}
-    overrides: dict[str, dict[str, Any]] = {}
-    for agent_id, override in value.items():
-        if not isinstance(override, dict):
-            continue
-        fields = dict(override)
-        if fields.get("thinking_effort") == "":
-            del fields["thinking_effort"]  # The retired Provider default overrides nothing.
-        # A later edit rebuilds every override under strict input rules. Carry
-        # the same complete Policy a Run uses, or no override for a stored null.
-        policy = fields.pop("compaction_policy", None)
-        if policy is not None:
-            fields["compaction_policy"] = normalize_compaction_policy(
-                policy, use_defaults=True, stored=True
-            )
-        overrides[agent_id] = fields
-    return overrides
-
-
-def _override_shape() -> JsonShape:
-    overrides = project_shape().nested["overrides"]
-    assert overrides.values is not None
-    return overrides.values
-
-
 @cache
 def project_format() -> JsonDocumentFormat:
     """Return how ``project.json`` is versioned, preserved, and guarded."""
@@ -995,19 +611,3 @@ def project_format() -> JsonDocumentFormat:
         shape=project_shape(),
         validate=validate_project_data,
     )
-
-
-def _normalize_tool_access_policy(value: Any) -> Any:
-    """Import the Tools-owned policy validator lazily to avoid package cycles."""
-
-    from core.tools.availability import normalize_tool_access
-
-    return normalize_tool_access(value)
-
-
-def _normalize_tool_loading(value: Any) -> dict[str, Any]:
-    """Import the Tools-owned ``tool_loading`` validator lazily to avoid package cycles."""
-
-    from core.tools.tool_loading import normalize_tool_loading
-
-    return normalize_tool_loading(value)

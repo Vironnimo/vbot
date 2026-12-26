@@ -4,20 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from core.agents import SKILL_AGENT_CREATED_AT_KEY
 from core.database import SnapshotBarrier
 from core.permissions import (
-    PERMISSION_RULE_PARTS,
     PermissionCeiling,
     PermissionRules,
     PermissionRulesError,
-    normalize_permission_rules,
     permission_profile_catalog,
-    permission_rules_to_dict,
     resolve_permission_profile,
 )
+from core.projects._effective_config import EffectiveConfiguration as _EffectiveConfiguration
+from core.projects._effective_config import identity_resolution_error as _identity_resolution_error
 from core.projects._model_configuration import (
     ConnectionRestrictedModel,
     CredentialProbe,
@@ -38,23 +37,12 @@ from core.projects._resolution_context import (
     _skill_binding_key,
 )
 from core.projects._resolution_values import (
-    _build_config_agent,
-    _config_sampling_source,
-    _config_thinking_effort_source,
-    _config_tool_access_source,
     _effective_allowed_agents,
-    _identity_optional_source,
-    _identity_string_list_source,
-    _identity_string_source,
-    _overridden_model,
     _override_permission_rules,
     _project_agent_tool_access,
     _project_agent_tools,
-    _resolve_sampling,
-    _resolve_thinking_effort,
     effective_project_allowed_skills,
     inherited_permission_rules,
-    permission_rules_source,
     resolve_permission_rules,
 )
 from core.projects._runtime_agent import (
@@ -68,6 +56,7 @@ from core.projects._runtime_agent import (
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
     RuntimeAgent,
+    SessionMetadataStore,
     WorkingProjectMissingError,
 )
 from core.projects._session_resolution import (
@@ -79,23 +68,21 @@ from core.projects._session_resolution import (
 )
 from core.projects._ssh_repository import (
     require_source_access,
-    ssh_source_resolution,
     with_source_access,
 )
-from core.projects._team_resolution import TeamResolution, _profile_skill_allowed
+from core.projects._team_resolution import TeamResolution
 from core.projects._temporary_resolution import TemporaryResolution
 from core.projects.projects import ProjectError, ProjectNotFoundError
 from core.projects.sources import (
     AgentAdapter,
     AgentProfile,
     ScanResult,
-    definition_locations,
 )
 from core.sessions import AGENT_DEFAULT_PROJECT
 from core.settings import AgentDefaults
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
 from core.tools.availability import ToolAccess
-from core.tools.tool_loading import complete_tool_loading, inherit_tool_loading
+from core.tools.tool_loading import complete_tool_loading
 from core.utils.ssh_authority import ssh_work_allowed
 
 if TYPE_CHECKING:
@@ -109,7 +96,7 @@ if TYPE_CHECKING:
     from core.projects.store import ProjectStore
     from core.providers.providers import ProviderRegistry
     from core.runtime.interfaces import ProviderCredentialResolverProtocol
-    from core.sessions import SessionAddress, SessionWorkingProject, WorkingProjectChoice
+    from core.sessions import SessionAddress, WorkingProjectChoice
 
 
 __all__ = [
@@ -142,60 +129,9 @@ __all__ = [
 ]
 
 
-class SessionMetadataStore(Protocol):
-    """The Session metadata operations the resolver needs for Agent overrides and bindings."""
-
-    def working_project(self, address: SessionAddress) -> SessionWorkingProject: ...
-
-    async def working_project_async(self, address: SessionAddress) -> SessionWorkingProject: ...
-
-    def metadata_value(self, address: SessionAddress, key: str) -> Any: ...
-
-    async def metadata_value_async(self, address: SessionAddress, key: str) -> Any: ...
-
-    def mutate_metadata(
-        self,
-        address: SessionAddress,
-        mutation: Callable[[Any], None],
-        *,
-        expected_generation_id: str | None = None,
-    ) -> Any: ...
-
-    def ensure_metadata(
-        self,
-        address: SessionAddress,
-        mutation: Callable[[Any], None],
-        *,
-        create_missing: bool = False,
-    ) -> tuple[Any, Any]: ...
-
-    def inherited_access_agents(self) -> list[tuple[str | None, str]]: ...
-
-    def capture_missing_access(
-        self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
-    ) -> None: ...
-
-    def capture_missing_start_settings(
-        self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
-    ) -> None: ...
-
-    def get(self, address: SessionAddress) -> Any: ...
-
-    async def run_async(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any: ...
-
-
 def _no_project_skills(_project_id: str) -> frozenset[str]:
     """Default project-skill probe: a project with no own skills (bundled-only)."""
     return frozenset()
-
-
-def _identity_resolution_error(error: Exception) -> AgentResolutionError:
-    """Wrap an Identity Agent store failure, keeping a missing Agent precise."""
-    from core.agents.agents import AgentNotFoundError
-
-    if isinstance(error, AgentNotFoundError):
-        return ResolutionAgentNotFoundError(str(error))
-    return AgentResolutionError(str(error))
 
 
 class AgentResolver:
@@ -255,6 +191,8 @@ class AgentResolver:
         self._session_resolution = SessionResolution(self)
         self._team_resolution = TeamResolution(self)
         self._temporary_resolution = TemporaryResolution(self)
+
+        self._effective = _EffectiveConfiguration(self)
 
     def resolve_agent(
         self,
@@ -324,7 +262,7 @@ class AgentResolver:
         if project_id is None:
             agent: RuntimeAgent = self._resolve_identity_agent(agent_id)
         else:
-            agent = self._resolve_config_agent(
+            agent = self._effective.resolve_member(
                 project_snapshot
                 if project_snapshot is not None
                 else self._load_project(project_id),
@@ -480,7 +418,7 @@ class AgentResolver:
         return await workers.run(
             with_source_access,
             authority,
-            self._resolve_config_agent,
+            self._effective.resolve_member,
             project,
             agent_id,
             inherit_model,
@@ -783,7 +721,7 @@ class AgentResolver:
         """Resolve the effective inherited rules, refusing an unreadable shared default."""
         return resolve_permission_rules(
             (),
-            AgentDefaults.from_dict(self._global_agent_defaults()),
+            self.agent_defaults(),
             repository=member.permission_rules if member is not None else None,
         )
 
@@ -811,16 +749,6 @@ class AgentResolver:
                 SESSION_PROFILE_MISSING_MESSAGE.format(profile=overrides.permission_profile)
             ) from error
 
-    def _session_permission_rules_source(
-        self, agent_source: dict[str, Any], overrides: AgentOverrides
-    ) -> dict[str, Any]:
-        """The provenance with the Session's choice; an unavailable profile is reported."""
-        try:
-            resolved = self.session_profile_rules(overrides)
-        except AgentResolutionError as error:
-            return {**agent_source, "source": "session", "error": str(error)}
-        return _session_permission_rules_source(agent_source, resolved)
-
     def _identity_with_permissions(self, agent: Agent) -> Agent:
         if agent.permission_profile is not None:
             selected = self.permission_rules_for_profile(agent.permission_profile)
@@ -830,9 +758,7 @@ class AgentResolver:
         if agent.builtin is None:
             # The store baked a valid default; an invalid one refuses the Agent
             # unless its own rules set every part.
-            resolve_permission_rules(
-                (agent.permission_rules,), AgentDefaults.from_dict(self._global_agent_defaults())
-            )
+            resolve_permission_rules((agent.permission_rules,), self.agent_defaults())
         return agent
 
     def _team_permission_rules(self, project: Project, agent_id: str) -> PermissionRules | None:
@@ -841,148 +767,11 @@ class AgentResolver:
             return self.permission_rules_for_profile(profile)
         return _override_permission_rules(project, agent_id)
 
-    @ssh_source_resolution()
-    def _resolve_config_agent(
-        self,
-        project: Project,
-        agent_id: str,
-        inherit_model: str | None = None,
-        *,
-        model_override: str | None = None,
-        require_model: bool = True,
-    ) -> ConfigAgent:
-        project_id = project.project_id
-        team = self._team_resolution._project_team(project)
-        if agent_id not in {member.agent_id for member in team}:
-            raise ResolutionAgentNotFoundError(
-                f"agent '{agent_id}' is not on project '{project_id}' team"
-            )
-
-        # Single-agent config freshness: re-read the agent's source file now so a
-        # repo edit between the open-time scan and this run takes effect. The
-        # cached Team only told us the agent still belongs; the live config comes
-        # from disk.
-        scanned = self._team_resolution._read_agent_fresh(project, agent_id)
-        # Read the global tier once and feed it to all three chains, so one resolve
-        # never reads the settings file three times (model + temp + thinking).
-        global_defaults = AgentDefaults.from_dict(self._global_agent_defaults())
-        inherits_model = scanned.model == "inherit" and not self._usable_model_preference(
-            _overridden_model(project, agent_id)
-        )
-        if model_override is not None:
-            if require_model:
-                self.require_model_configured(model_override)
-            resolved_model = model_override
-        elif not require_model:
-            resolved_model = str(
-                self._config_model_source(project, scanned, global_defaults)["value"] or ""
-            )
-        elif inherits_model and inherit_model:
-            self.require_model_configured(inherit_model)
-            resolved_model = inherit_model
-        else:
-            resolved_model = self._resolve_model_or_raise(scanned, project, global_defaults)
-        resolved_temperature = _resolve_sampling("temperature", scanned, project, global_defaults)
-        resolved_top_p = _resolve_sampling("top_p", scanned, project, global_defaults)
-        resolved_thinking_effort = _resolve_thinking_effort(scanned, project, global_defaults)
-        tool_access = _project_agent_tool_access(project, scanned, self.default_tool_access())
-        allowed_skills = effective_project_allowed_skills(
-            project, self._project_skill_names(project_id)
-        )
-        allowed_skills = [name for name in allowed_skills if _profile_skill_allowed(scanned, name)]
-        allowed_agents = _effective_allowed_agents(scanned, team)
-        tools = _project_agent_tools(tool_access, allowed_agents)
-        scanned = self._team_resolution._preload_profile(project_id, scanned, allowed_skills)
-        result = _build_config_agent(
-            scanned,
-            resolved_model,
-            resolved_temperature,
-            resolved_thinking_effort,
-            tool_access,
-            allowed_skills,
-            tools,
-            project.overrides.get(agent_id, {}).get("compaction_policy"),
-            project_id=project_id,
-            resolved_top_p=resolved_top_p,
-            tool_loading=inherit_tool_loading(
-                project.overrides.get(agent_id, {}).get("tool_loading"),
-                global_defaults.tool_loading,
-            ),
-            permission_rules=resolve_permission_rules(
-                (self._team_permission_rules(project, agent_id),),
-                global_defaults,
-                repository=scanned.permission_rules,
-            ),
-            # A restricted member must not loosen its rules through a definition
-            # that would replace its own.
-            definition_locations=definition_locations(
-                project.repository_root(), project.sources, scanned.source
-            ),
-        )
-        return replace(
-            result,
-            permission_profile=project.overrides.get(agent_id, {}).get("permission_profile"),
-            project_memory_enabled=project.overrides.get(agent_id, {}).get(
-                "project_memory_enabled", True
-            ),
-            model_inherit=inherits_model,
-        )
-
     def effective_config(
         self, project_id: str | None, agent_id: str, *, session_id: str | None = None
     ) -> dict[str, dict[str, Any]]:
-        """Report, per run field, the effective value and the tier that supplied it.
-
-        The provenance-aware companion to :meth:`resolve_agent`, sharing the *same*
-        chain logic so the two can never drift. Each field maps to
-        ``{"value": ..., "source": ...}``:
-
-        - **Config agents** (``project_id`` set): fields ``model``, ``temperature``,
-          ``top_p``, ``thinking_effort``, ``tool_access``. Sources: ``"override"``
-          (the vBot override layer), ``"agent"`` (the repo-declared scanned value),
-          ``"project_default"``,
-          ``"global_default"``, or ``None`` when every tier fell through. Unlike
-          :meth:`resolve_agent`, a model chain that falls all the way through does
-          **not** raise here — it returns ``{"value": None, "source": None}`` (an
-          unknown project/agent still raises :class:`AgentResolutionError`). Each
-          tier is gated by the same ``is_configured`` model check, so an unconfigured
-          override/agent/default model falls through exactly as at run time.
-        - **Identity agents** (``project_id is None``): fields ``model``,
-          ``fallback_models``, ``temperature``, ``top_p``, ``thinking_effort``. Sources:
-          ``"agent"`` (the own persisted value) or ``"global_default"``, or ``None``
-          when neither has a value. No ``is_configured`` gating — this mirrors
-          ``core.agents._config.apply_defaults`` exactly: a default applies when the persisted
-          ``model`` is ``""`` / ``fallback_models`` is ``[]`` or
-          ``temperature``/``top_p``/``thinking_effort`` is ``None``.
-
-        ``thinking_effort`` also carries ``inherited``: the level that applies without
-        the edited layer (the Identity Agent's own value, a config agent's override).
-
-        With ``session_id``, each field that Session overrides reports its value
-        with source ``"session"``.
-        """
-        builtin = False
-        if project_id is None:
-            from core.agents.agents import AgentError
-
-            try:
-                raw = self._agents.get_raw(agent_id)
-            except AgentError as error:
-                raise _identity_resolution_error(error) from error
-            effective = self.effective_config_for_identity(raw)
-            builtin = raw.builtin is not None
-        else:
-            effective = self._config_effective_config(project_id, agent_id)
-        if session_id is not None:
-            overrides = self.session_overrides(_session_address(project_id, agent_id, session_id))
-            for name, value in overrides.agent_changes().items():
-                if name in effective:
-                    effective[name] = {"value": value, "source": "session"}
-            if overrides.changes_permission_rules and not builtin:
-                effective["permission_rules"] = self._session_permission_rules_source(
-                    effective["permission_rules"], overrides
-                )
-        return effective
+        """Report, per run field, the effective value and the tier that supplied it."""
+        return self._effective.report(project_id, agent_id, session_id=session_id)
 
     def agent_defaults(self) -> AgentDefaults:
         """Read the shared defaults for one resolution or roster projection."""
@@ -1033,135 +822,14 @@ class AgentResolver:
     def effective_config_for_member(
         self, project: Project, scanned: AgentProfile
     ) -> dict[str, dict[str, Any]]:
-        """Compute a config agent's effective config from an already-scanned member.
-
-        The cheap seam behind the team listing: it runs the *same* per-tier chain
-        logic as :meth:`effective_config` but takes a scanned profile the caller
-        already has, so building a team response never re-scans the repo once per
-        member. The chain logic itself still lives here (one place), not in the RPC
-        layer.
-        """
-        global_defaults = AgentDefaults.from_dict(self._global_agent_defaults())
-        return self._config_effective_from_scanned(project, scanned, global_defaults)
+        """Compute a config agent's effective config from an already-scanned member."""
+        return self._effective.for_member(project, scanned)
 
     def effective_config_for_identity(
         self, raw: Agent, *, defaults: AgentDefaults | None = None
     ) -> dict[str, dict[str, Any]]:
-        """Compute an Identity Agent's effective config from its persisted values.
-
-        The cheap seam behind the Agent listing, like :meth:`effective_config_for_member`:
-        *raw* is what ``AgentStore.get_raw`` returns, which the caller already
-        holds, so a roster read never rereads each ``agent.json``.
-        """
-        defaults = defaults or self.agent_defaults()
-        return {
-            "model": _identity_string_source(raw.model, defaults.model),
-            "fallback_models": _identity_string_list_source(
-                raw.fallback_models, defaults.fallback_models
-            ),
-            "temperature": _identity_optional_source(raw.temperature, defaults.temperature),
-            "top_p": _identity_optional_source(raw.top_p, defaults.top_p),
-            # ``inherited``: the level the Agent has without its own value.
-            "thinking_effort": {
-                **_identity_optional_source(raw.thinking_effort, defaults.thinking_effort),
-                "inherited": defaults.thinking_effort,
-            },
-            # Built-in Agents keep full access whatever is stored or inherited.
-            "permission_rules": (
-                {"value": None, "source": None, "parts": {}}
-                if raw.builtin is not None
-                else self._permission_source(
-                    "agent", raw.permission_profile, raw.permission_rules, defaults
-                )
-            ),
-        }
-
-    def _permission_source(
-        self,
-        source: str,
-        profile: str | None,
-        inline: PermissionRules | None,
-        defaults: AgentDefaults,
-        *,
-        repository: PermissionRules | None = None,
-    ) -> dict[str, Any]:
-        if profile is not None:
-            try:
-                inline = self.permission_rules_for_profile(profile)
-            except AgentResolutionError as error:
-                return {"value": None, "source": source, "parts": {}, "error": str(error)}
-            # Every part is set, so even an unreadable shared default is irrelevant.
-            return permission_rules_source(((source, inline),), AgentDefaults())
-        return permission_rules_source(((source, inline),), defaults, repository=repository)
-
-    def _config_effective_config(self, project_id: str, agent_id: str) -> dict[str, dict[str, Any]]:
-        project = self._load_project(project_id)
-        team = self._team_resolution._project_team(project)
-        if agent_id not in {member.agent_id for member in team}:
-            raise ResolutionAgentNotFoundError(
-                f"agent '{agent_id}' is not on project '{project_id}' team"
-            )
-        scanned = self._team_resolution._read_agent_fresh(project, agent_id)
-        global_defaults = AgentDefaults.from_dict(self._global_agent_defaults())
-        return self._config_effective_from_scanned(project, scanned, global_defaults)
-
-    def _config_effective_from_scanned(
-        self, project: Project, scanned: AgentProfile, global_defaults: AgentDefaults
-    ) -> dict[str, dict[str, Any]]:
-        return {
-            "model": self._config_model_source(project, scanned, global_defaults),
-            "temperature": _config_sampling_source(
-                "temperature", project, scanned, global_defaults
-            ),
-            "top_p": _config_sampling_source("top_p", project, scanned, global_defaults),
-            "thinking_effort": _config_thinking_effort_source(project, scanned, global_defaults),
-            "tool_access": _config_tool_access_source(project, scanned, self.default_tool_access()),
-            "project_memory_enabled": {
-                "value": project.overrides.get(scanned.agent_id, {}).get(
-                    "project_memory_enabled", True
-                ),
-                "source": (
-                    "override"
-                    if "project_memory_enabled" in project.overrides.get(scanned.agent_id, {})
-                    else "project_default"
-                ),
-            },
-            "permission_rules": self._permission_source(
-                "override",
-                project.overrides.get(scanned.agent_id, {}).get("permission_profile"),
-                _override_permission_rules(project, scanned.agent_id),
-                global_defaults,
-                repository=scanned.permission_rules,
-            ),
-        }
-
-    def _config_model_source(
-        self, project: Project, scanned: AgentProfile, global_defaults: AgentDefaults
-    ) -> dict[str, Any]:
-        """Return the effective model + source, gated by ``is_configured`` per tier.
-
-        Same chain as :meth:`_resolve_model_or_raise` (override → agent → project
-        default → global default) with each tier skipped when its model is not
-        configured here, but never raising: a fully-fallen-through chain reports
-        ``{"value": None, "source": None}``.
-        """
-        tiers = (
-            ("override", _overridden_model(project, scanned.agent_id)),
-            ("agent", self._team_resolution._profile_model(project, scanned)),
-            ("project_default", project.default_model),
-            ("global_default", str(global_defaults.model or "")),
-        )
-        for source, candidate in tiers:
-            if self._usable_model_preference(candidate):
-                return {"value": candidate, "source": source}
-        return {"value": None, "source": None}
-
-    def _usable_model_preference(self, model: str) -> bool:
-        # A pinned workspace remains the selected route even after its catalog
-        # changes. Chat must either use an explicit fallback or report the refusal.
-        return bool(model) and self._model_checker.is_configured(
-            model, defer_workspace_access="::" in model
-        )
+        """Compute an Identity Agent's effective config from its persisted values."""
+        return self._effective.for_identity(raw, defaults=defaults)
 
     def scan_project_report(self, project: Project) -> ScanResult:
         """Scan a project into Team + a **complete** report (incl. model + pointer findings).
@@ -1230,27 +898,6 @@ class AgentResolver:
             raise ResolutionProjectNotFoundError(str(error)) from error
         except ProjectError as error:
             raise AgentResolutionError(str(error)) from error
-
-    def _resolve_model_or_raise(
-        self, scanned: AgentProfile, project: Project, global_defaults: AgentDefaults
-    ) -> str:
-        """Run the model chain and return the first usable model, or raise.
-
-        Chain: override → agent model → project default → global default. The override
-        (``project.overrides[agent_id]["model"]`` — vBot-owned, data-dir only) is the
-        **top** tier, so an overridden model wins over the repo-declared one. Each
-        candidate counts only when it exists/is configured in this instance, so an
-        overridden model whose credential later vanished degrades to the repo value
-        rather than erroring (same ``is_configured`` gate as every tier). Falling all
-        the way through is a clear "cannot run" error.
-        """
-        effective = self._config_model_source(project, scanned, global_defaults)
-        if effective["value"]:
-            return str(effective["value"])
-        raise AgentResolutionError(
-            f"Agent '{scanned.agent_id}' has no usable Model; "
-            "set a Project default or a vBot override."
-        )
 
     def translated_profile(self, project: Project, scanned: AgentProfile) -> AgentProfile:
         return self._team_resolution.translated_profile(project, scanned)
@@ -1324,32 +971,3 @@ def build_agent_resolver(
         sessions=sessions,
         snapshot_barrier=snapshot_barrier,
     )
-
-
-def _session_permission_rules_source(
-    agent_source: dict[str, Any], overrides: AgentOverrides
-) -> dict[str, Any]:
-    """The ``permission_rules`` provenance with the Session's rule set over the Agent's.
-
-    Each part the Session sets reports source ``session``; the others keep the
-    level that supplied them, and an invalid default stays reported.
-    """
-    stored = agent_source.get("value")
-    agent_rules = normalize_permission_rules(stored) if stored is not None else None
-    effective = overrides.rules_over(agent_rules)
-    if overrides.permission_rules is None and effective == agent_rules:
-        # Session Grants under full access change nothing.
-        return agent_source
-    session_rules = overrides.permission_rules or {}
-    parts = {
-        **agent_source.get("parts", {}),
-        **{part: "session" for part in PERMISSION_RULE_PARTS if part in session_rules},
-    }
-    result: dict[str, Any] = {
-        "value": permission_rules_to_dict(effective) if effective is not None else None,
-        "source": "session",
-        "parts": parts,
-    }
-    if "error" in agent_source:
-        result["error"] = agent_source["error"]
-    return result

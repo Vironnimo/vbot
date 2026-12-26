@@ -57,7 +57,9 @@ The repository at `cwd` remains outside the anchor and is never mutated. Changin
 
 ## Store Contract
 
-`core/projects/store.py` owns persistence. For local repositories `normalize_cwd` resolves a case-preserving absolute real path without a trailing separator. `cwd_identity_key` additionally folds case only on Windows (`paths.py`, `test_paths.py`).
+`_project_fields.py` validates Project inputs. `_overrides.py` owns the Team override schema and keeps persisted-field diagnostics separate from stricter write-time normalization.
+
+`core/projects/store.py` owns persistence and compensated Anchor moves. `_catalog.py` coordinates catalog snapshots, visible listings and reorder transactions. `_archived_anchor.py` checks, converts and rewrites archived configurations. For local repositories `normalize_cwd` resolves a case-preserving absolute real path without a trailing separator. `cwd_identity_key` additionally folds case only on Windows (`paths.py`, `test_paths.py`).
 
 `ProjectStore.create` and `restore_files` under another id refuse reserved names (`InvalidProjectIdError`). `project.add` refuses a reserved slug derived from the display name with `invalid_request` and asks for a different `display_name`. Lookup through `_stored_project_dir` requires the exact spelling, including for `exists`, archive and Session-owner queries. A different case is `ProjectNotFoundError` on direct read (RPC `project_not_found`, including through Agent resolution). A persisted id that disagrees with its Anchor is `ProjectError` (`test_store.py`, `test_project_methods.py`).
 

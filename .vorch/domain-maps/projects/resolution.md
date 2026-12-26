@@ -40,6 +40,8 @@ The admission refusal `This Librarian Session has no verified Agent identity. It
 
 ## Model & Scalar Resolution
 
+`AgentResolver` uses `_effective_config.py` for Team configuration and provenance. A single-member lookup checks cached membership before reading the live definition. Listings reuse their scanned profiles. Both use the same Model tiers in `_effective_config.py` and scalar rules in `_resolution_values.py`.
+
 The model chain is:
 
 ```text

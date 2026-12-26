@@ -163,7 +163,7 @@ def detect_sources(
     selections: list[SourceSelection] | None = None,
 ) -> list[DetectedSource]:
     """Detect the catalog Sources present in ``root`` plus the Skill folders ``selections`` add."""
-    from core.skills import scan_skill_names
+    from core.skills import scan_project_skill_names
 
     adapters = default_adapters() if adapters is None else adapters
     definitions = [
@@ -205,10 +205,8 @@ def detect_sources(
             if definition.kind == "agents":
                 agents = tuple(adapters[definition.ecosystem].scan(root))
             elif definition.kind == "skills":
-                skill_names = frozenset(
-                    name
-                    for relative in skill_paths
-                    for name in scan_skill_names(root / relative, scan=skill_scan)
+                skill_names = scan_project_skill_names(
+                    [root / relative for relative in skill_paths], scan=skill_scan
                 )
             detected.append(DetectedSource(definition, agents, skill_names, tuple(paths)))
         except (OSError, SourceError) as error:

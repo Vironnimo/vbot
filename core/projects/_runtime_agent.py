@@ -28,7 +28,51 @@ if TYPE_CHECKING:
     from typing import Any
 
     from core.permissions import PermissionRules
+    from core.sessions import SessionAddress, SessionWorkingProject
     from core.tools.availability import ToolAccess
+
+
+class SessionMetadataStore(Protocol):
+    """The Session metadata operations the resolver needs for Agent overrides and bindings."""
+
+    def working_project(self, address: SessionAddress) -> SessionWorkingProject: ...
+
+    async def working_project_async(self, address: SessionAddress) -> SessionWorkingProject: ...
+
+    def metadata_value(self, address: SessionAddress, key: str) -> Any: ...
+
+    async def metadata_value_async(self, address: SessionAddress, key: str) -> Any: ...
+
+    def mutate_metadata(
+        self,
+        address: SessionAddress,
+        mutation: Callable[[Any], None],
+        *,
+        expected_generation_id: str | None = None,
+    ) -> Any: ...
+
+    def ensure_metadata(
+        self,
+        address: SessionAddress,
+        mutation: Callable[[Any], None],
+        *,
+        create_missing: bool = False,
+    ) -> tuple[Any, Any]: ...
+
+    def inherited_access_agents(self) -> list[tuple[str | None, str]]: ...
+
+    def capture_missing_access(
+        self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
+    ) -> None: ...
+
+    def capture_missing_start_settings(
+        self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
+    ) -> None: ...
+
+    def get(self, address: SessionAddress) -> Any: ...
+
+    async def run_async(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any: ...
+
 
 _CONFIG_AGENT_WORKSPACE = ""
 
