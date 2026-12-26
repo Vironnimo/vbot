@@ -419,11 +419,13 @@ def tool_result_payload_by_id(
 ) -> str | None:
     """Return the JSON text of payload *payload_id* of *owner_name* in any Session.
 
-    Copies of one payload share its id and its content, so any row serves.
+    Copies of one payload share its id and content. Ignore legacy copies
+    that retained the payload without its Result.
     """
     row = connection.execute(
-        "SELECT COALESCE(sealed_payload, payload_json) FROM tool_result_payloads "
-        "WHERE payload_id = ? AND owner_name = ? LIMIT 1",
+        "SELECT COALESCE(p.sealed_payload, p.payload_json) FROM tool_result_payloads AS p "
+        "JOIN tool_calls AS c ON c.call_key = p.call_key "
+        "WHERE p.payload_id = ? AND p.owner_name = ? AND c.result_entry_key IS NOT NULL LIMIT 1",
         (payload_id, owner_name),
     ).fetchone()
     return None if row is None else str(row[0])

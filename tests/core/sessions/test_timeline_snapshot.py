@@ -8,7 +8,7 @@ import pytest
 
 from core.chat import ChatMessage
 from core.chat.errors import ChatSessionError
-from core.chat.messages import ModelFallback
+from core.chat.messages import GoalEvent, ModelFallback
 from core.chat.usage import aggregate_session_usage
 from core.sessions._types import SessionRunAdmission
 from tests.core.sessions.history_fixtures import append_tool_fixture, complete_run
@@ -201,7 +201,8 @@ def test_incremental_reads_are_bounded_and_advance_across_hidden_records(manager
 
 
 def test_semantic_pages_replace_complete_runs_at_both_edges(manager):
-    session = manager.create("coder").start_run("first")
+    standalone = manager.create("coder")
+    session = standalone.start_run("first")
     session.append_many([ChatMessage.note("hidden first prefix"), ChatMessage.user("first")])
     initial = read(session, complete_runs=True)
     session.append_many(
@@ -210,22 +211,32 @@ def test_semantic_pages_replace_complete_runs_at_both_edges(manager):
             ChatMessage.assistant(content="two", model="test"),
         ]
     )
+    standalone.append(ChatMessage.note("", goal_event=GoalEvent("paused", reason="user")))
     complete_run(session, summary("first"))
     session = session.start_run("second")
     session.append_many([ChatMessage.note("hidden second prefix"), ChatMessage.user("second")])
+    standalone.append(ChatMessage.note("", goal_event=GoalEvent("paused", reason="user")))
     complete_run(session, summary("second"))
     appended = read(session, after=initial.after_cursor, limit=1, complete_runs=True)
     assert appended.incremental and appended.has_newer
     assert [message.content for message in appended.page.messages[:3]] == ["first", "one", "two"]
     assert appended.page.messages[-1].role == "run_summary"
-    assert appended.page.record_run_ids == ("first",) * 4
+    first = ("first", "first", "first", None, "first")
+    second = ("second", None, "second")
+    assert appended.page.record_run_ids == first
     latest = read(session, limit=1, complete_runs=True)
-    assert latest.page.record_run_ids == ("second",) * 2
+    assert latest.page.record_run_ids == second
     older = read(session, before=latest.page.before_cursor, limit=1, complete_runs=True)
-    assert older.page.record_run_ids == ("first",) * 4
+    assert older.page.record_run_ids == first
     assert not older.page.has_more
     assert older.page.before_cursor is None
     assert older.page.messages + latest.page.messages == read(session).page.messages
+    # The first page starts on the first standalone notice. The append
+    # batch ends on the second. Neither boundary may split a Run.
+    assert read(session, limit=5, complete_runs=True).page.record_run_ids == first + second
+    through_notice = read(session, after=initial.after_cursor, limit=7, complete_runs=True)
+    assert through_notice.page.record_run_ids == first + second
+    assert not through_notice.has_newer
 
 
 def test_legacy_before_page_ending_within_a_run_remains_incomplete(manager):

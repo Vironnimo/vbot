@@ -81,4 +81,6 @@ Materialization copies every live `entries` column, including additive columns u
 
 Materialization copies one Run per distinct source Run key across a descendant's ranges. If an older writer admitted distinct Runs under the same id, a deletion that would combine them refuses before committing, including when another ancestor was already materialized. The live fork keeps both histories and can continue under fresh Run ids.
 
+A fork that keeps a Tool declaration but cuts off its Result gets only the declaration, marked interrupted. Result fields and payloads stay with the Result. If a legacy history instead includes a Result without its declaration, detachment refuses before deleting the source because the copy would be unreadable.
+
 A copied Run stores its Chat History automation label from the exact source Run's Schedule or started Task input receipt, or carries forward the label of a copy. The fields are display-only. Notification state, Accessor receipts and Session input authority remain with the original records. Previously materialized Runs without that evidence retain unknown labels.

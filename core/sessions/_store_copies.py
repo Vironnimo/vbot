@@ -101,7 +101,8 @@ def copy_entries(
     pairs = [(new, old) for old, new in entry_map.items()]
     for table in _ENTRY_SIDE_TABLES:
         _copy_side_rows(connection, table, pairs)
-    _copy_tool_calls(connection, entry_map, now)
+    results = {int(row["entry_key"]) for row in rows if row["role"] == "tool"}
+    _copy_tool_calls(connection, entry_map, results, now)
     for row in rows:
         if row["role"] == "run_summary" and row["run_key"] is not None:
             connection.execute(
@@ -157,8 +158,26 @@ def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now
     return copied
 
 
+_OUTCOME_COLUMNS = {
+    "result_ok",
+    "error_code",
+    "error_retryable",
+    "error_attempts",
+    "started_at",
+    "duration_ms",
+}
+_RESULT_PAYLOAD_COLUMNS = {
+    f"{field}{suffix}"
+    for field in ("display_json", "timing_extra_json", "media_json")
+    for suffix in ("", "_zstd")
+}
+
+
 def _copy_tool_calls(
-    connection: sqlite3.Connection, entry_map: Mapping[int, int], now: str
+    connection: sqlite3.Connection,
+    entry_map: Mapping[int, int],
+    results: set[int],
+    now: str,
 ) -> None:
     if not entry_map:
         return
@@ -173,12 +192,18 @@ def _copy_tool_calls(
         f"FROM tool_calls WHERE entry_key {_KEYS} ORDER BY call_key",
         (_store_values._key_list(list(entry_map)),),
     ).fetchall()
-    payload_columns = _column_list(
-        [
-            column
-            for column in _table_columns(connection, "tool_call_payloads")
-            if column != "call_key"
-        ]
+    # A Result needs its declaration to decode. A legacy write may have
+    # linked it to an edited-away declaration. Keep the source intact then.
+    if results.difference(call["result_entry_key"] for call in calls):
+        raise ChatSessionError("Cannot detach fork history: Tool Result without its declaration")
+    payload_fields = [
+        column
+        for column in _table_columns(connection, "tool_call_payloads")
+        if column != "call_key"
+    ]
+    all_payloads = _column_list(payload_fields)
+    declaration_only = _column_list(
+        [column for column in payload_fields if column not in _RESULT_PAYLOAD_COLUMNS]
     )
     result_payload_columns = _column_list(
         [
@@ -188,24 +213,35 @@ def _copy_tool_calls(
         ]
     )
     for call in calls:
-        unfinished = call["status"] in {"pending", "running"}
-        result_key = call["result_entry_key"]
+        # An edit can cut between the declaration and the Result. Freeze
+        # only what this fork inherited, including for capability lookups.
+        result_key = entry_map.get(call["result_entry_key"])
+        unfinished = result_key is None and (
+            call["result_entry_key"] is not None
+            or call["status"] not in {"cancelled", "interrupted"}
+        )
         cursor = connection.execute(
             f"INSERT INTO tool_calls (entry_key, result_entry_key, status, completed_at, "
             f"{column_list}) VALUES ({', '.join('?' for _ in range(4 + len(columns)))})",
             (
                 entry_map[int(call["entry_key"])],
-                None if result_key is None else entry_map.get(int(result_key)),
+                result_key,
                 "interrupted" if unfinished else call["status"],
                 now if unfinished else call["completed_at"],
-                *(call[column] for column in columns),
+                *(
+                    None if result_key is None and column in _OUTCOME_COLUMNS else call[column]
+                    for column in columns
+                ),
             ),
         )
+        payload_columns = declaration_only if result_key is None else all_payloads
         connection.execute(
             f"INSERT INTO tool_call_payloads (call_key, {payload_columns}) "
             f"SELECT ?, {payload_columns} FROM tool_call_payloads WHERE call_key = ?",
             (cursor.lastrowid, call["call_key"]),
         )
+        if result_key is None:
+            continue
         connection.execute(
             f"INSERT INTO tool_result_payloads (call_key, {result_payload_columns}) "
             f"SELECT ?, {result_payload_columns} FROM tool_result_payloads "

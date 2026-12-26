@@ -120,6 +120,9 @@ async def test_started_calls_count_without_results_and_declarations_do_not(manag
         (first, True)
     ]
     assert changed.invocations[0].run_id == "run-one"
+    assert session.read_chat_history_snapshot(limit=1).page.record_run_ids == ("run-one",)
+    call = await session.load_run_tool_call_async("run-one", "assistant-run-run-one-tool_call-0")
+    assert call["result"] == _SUCCESS
     if termination == "restart":
         manager._store.execution.recover_interrupted_runs()
     else:
@@ -132,6 +135,8 @@ async def test_started_calls_count_without_results_and_declarations_do_not(manag
     ]
     assert session.tool_invocations_since(final.revision).invocations == ()
     assert session.read_chat_history_snapshot(limit=1).runs[0]["tool_call_count"] == 2
+    with pytest.raises(ChatSessionError):
+        session.append(ChatMessage.tool(tool_call_id="two", name="probe", content=_SUCCESS))
 
 
 @pytest.mark.asyncio
@@ -148,6 +153,11 @@ async def test_invocation_result_link_is_exact_and_transactional(manager):
     result = ChatMessage.tool(tool_call_id="one", name="probe", content=_SUCCESS)
     with pytest.raises(ChatSessionError):
         writer.append_many(
+            [replace(result, name="other")],
+            tool_results={"one": ToolResultFacts("completed", ok=True, invocation_key=key)},
+        )
+    with pytest.raises(ChatSessionError):
+        writer.append_many(
             [result],
             tool_results={"one": ToolResultFacts("completed", ok=True, invocation_key=key + 10)},
         )
@@ -159,6 +169,21 @@ async def test_invocation_result_link_is_exact_and_transactional(manager):
         [result], tool_results={"one": ToolResultFacts("completed", ok=True, invocation_key=key)}
     )
     assert len(session.tool_invocations_since().invocations) == 1
+
+
+def test_a_result_needs_a_current_declaration_after_an_edit(manager):
+    session = manager.create("coder")
+    user = ChatMessage.user("first")
+    declaration = ChatMessage.assistant(
+        model="test", content=None, tool_calls=[ToolCall(id="one", name="probe", arguments={})]
+    )
+    session.append_many([user, declaration])
+    session.apply_edit(user.id, [ChatMessage.user("replacement")])
+    result = ChatMessage.tool(tool_call_id="one", name="probe", content=_SUCCESS)
+    with pytest.raises(ChatSessionError):
+        session.append(result)
+    session.append_many([declaration, result])
+    assert [entry.role for entry in session.load_active()] == ["user", "assistant", "tool"]
 
 
 @pytest.mark.asyncio

@@ -125,6 +125,8 @@ async def test_side_chat_freezes_live_history_and_finds_the_latest_live_fork(man
     assert side.run_records() == ()
     with pytest.raises(ChatSessionError, match="inherited Run"):
         side.start_run("live")
+    with pytest.raises(ChatSessionError):
+        side.append(ChatMessage.tool(tool_call_id="call", name="read", content="Side result"))
     active.assistant_message_id = assistant.id
     active.append(ChatMessage.tool(tool_call_id="call", name="read", content="Later result"))
     complete_run(active, _summary("live"))
@@ -380,6 +382,27 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
     assert child.load_run_result(run_id="run-one") is None
     assert child.find_run_summary(run_id="run-one") is None
     assert grandchild.load_run_result(run_id="run-one") == inherited_result
+
+
+@pytest.mark.asyncio
+async def test_detaching_with_an_edited_away_tool_declaration_keeps_legacy_history(manager):
+    source = manager.create("agent")
+    _tool_run(source, "first", "original")
+    # A legacy writer could append a Result after replacing its declaration.
+    manager.database.write(
+        lambda db: db.execute(
+            "UPDATE entries SET superseded_at_seq = seq + 1 "
+            "WHERE entry_key IN (SELECT entry_key FROM tool_calls)"
+        )
+    )
+    child = await manager.fork(source.address)
+    before = child.load_active()
+    assert any(entry.role == "tool" for entry in before)
+    assert not any(entry.tool_calls for entry in before)
+    with pytest.raises(ChatSessionError):
+        manager.delete(source.address)
+    assert manager.exists(source.address)
+    assert child.load_active() == before
 
 
 @pytest.mark.asyncio
