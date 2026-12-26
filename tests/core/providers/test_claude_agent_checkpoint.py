@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -59,8 +60,21 @@ def test_retry_selects_the_request_after_results_and_steering(tmp_path: Path) ->
     ]
     _write(path, [*rows, REQUEST])
     results = ("b", "a")
-    assert checkpoint(path, session_id=SESSION, result_ids=results) == _id(6)
-    assert checkpoint(path, session_id=SESSION, result_ids=results, prompt_uuid=STEER) is None
+    retry = partial(checkpoint, path, session_id=SESSION, assistant_uuid=_id(3))
+    assert retry(result_ids=results) == _id(6)
+    assert retry(result_ids=results, prompt_uuid=STEER) is None
+    assert checkpoint(path, session_id=SESSION, result_ids=results) is None
+    # The next handoff reused the ids but stopped before its API request.
+    _write(
+        path,
+        [
+            *rows,
+            REQUEST,
+            _entry(7, "assistant", {"type": "tool_use", "id": "a"}),
+            _entry(8, "assistant", {"type": "tool_use", "id": "b"}),
+        ],
+    )
+    assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(8), result_ids=results) is None
     rows.extend(
         [
             _entry(7, "attachment", {"type": "queued_command", "source_uuid": STEER}),
@@ -70,14 +84,14 @@ def test_retry_selects_the_request_after_results_and_steering(tmp_path: Path) ->
         ]
     )
     _write(path, rows)
-    assert checkpoint(path, session_id=SESSION, result_ids=results, prompt_uuid=STEER) == _id(7)
-    assert checkpoint(path, session_id=SESSION, result_ids=("a",), prompt_uuid=STEER) is None
-    assert checkpoint(path, session_id=SESSION, result_ids=results) is None
+    assert retry(result_ids=results, prompt_uuid=STEER) == _id(7)
+    assert retry(result_ids=("a",), prompt_uuid=STEER) is None
+    assert retry(result_ids=results) is None
     assert checkpoint(path, session_id=SESSION, prompt_uuid=_id(0)) is None
     # A valid Result id must still point to its own Assistant block.
     rows[5]["parentUuid"] = rows[5]["sourceToolAssistantUUID"] = _id(3)
     _write(path, rows)
-    assert checkpoint(path, session_id=SESSION, result_ids=results, prompt_uuid=STEER) is None
+    assert retry(result_ids=results, prompt_uuid=STEER) is None
 
 
 def test_parked_tool_resumes_before_synthetic_results_or_a_direct_handoff(tmp_path: Path) -> None:
@@ -93,7 +107,7 @@ def test_parked_tool_resumes_before_synthetic_results_or_a_direct_handoff(tmp_pa
         [*rows, _entry(3, "user", {"type": "tool_result", "tool_use_id": "a", "is_error": True})],
     )
     assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(2)) == _id(2)
-    assert checkpoint(path, session_id=SESSION, result_ids=("a",)) is None
+    assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(2), result_ids=("a",)) is None
     rows.extend(
         [
             _entry(
@@ -108,7 +122,7 @@ def test_parked_tool_resumes_before_synthetic_results_or_a_direct_handoff(tmp_pa
     )
     _write(path, rows)
     assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(2)) == _id(2)
-    assert checkpoint(path, session_id=SESSION, result_ids=("a",)) is None
+    assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(2), result_ids=("a",)) is None
     assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(3)) is None
 
 
