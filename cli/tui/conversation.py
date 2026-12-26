@@ -96,10 +96,13 @@ class ConversationController:
                 if self.initial_ssh is not None
                 else self.roster
             )
-            if len(available) == 1:
+            if self.roster_loaded and len(available) == 1:
                 agent = available[0][1]
             else:
-                agent = await self.app.push_screen_wait(Picker("Choose an Agent", available))
+                title = (
+                    "Choose an Agent" if self.roster_loaded else "Choose an Agent · partial list"
+                )
+                agent = await self.app.push_screen_wait(Picker(title, available))
         if agent:
             session = self.initial_session
             if session is None and self.initial_project is None and self.initial_ssh is None:
@@ -138,7 +141,14 @@ class ConversationController:
                 if agents is None and projects is None:
                     raise ClientError("No Agent or Project list could be loaded.")
                 self._replace_roster(agents or {}, projects or {})
-                self.roster_loaded = agents is not None and projects is not None
+                self.roster_loaded = (
+                    agents is not None
+                    and isinstance(agents.get("agents"), list)
+                    and agents.get("complete", True) is True
+                    and projects is not None
+                    and isinstance(projects.get("projects"), list)
+                    and projects.get("incomplete", False) is False
+                )
                 return
 
     def invalidate_roster(self) -> None:
