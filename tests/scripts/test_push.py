@@ -10,6 +10,7 @@ import tarfile
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TextIO
 
 import pytest
@@ -220,35 +221,56 @@ def test_push_never_overwrites_a_moved_origin(
 
 
 @pytest.mark.parametrize(
-    ("wsl", "code", "output", "passed", "shown"),
+    ("startup", "code", "output", "passed", "shown"),
     [
-        (False, 0, "", False, "WSL is not installed"),
-        (True, 0, "1 passed\nflaky: tests/test_b.py::test_b\n", False, "tests/test_b.py::test_b"),
-        (True, 1, f"{FAILURE}\n1 failed\n", False, FAILURE),
-        (True, 2, "linux tests: uv 1.0 could not be installed\n", False, "uv 1.0 could not"),
+        ("missing", 0, "", False, "WSL is not installed"),
+        ("unsupported", 0, "", False, "systemd unavailable"),
+        ("timeout", 0, "", False, "timed out"),
+        ("cold", 0, "1 passed\n", True, ""),
+        (
+            "ready",
+            0,
+            "1 passed\nflaky: tests/test_b.py::test_b\n",
+            False,
+            "tests/test_b.py::test_b",
+        ),
+        ("ready", 1, f"{FAILURE}\n1 failed\n", False, FAILURE),
+        ("ready", 2, "linux tests: uv 1.0 could not be installed\n", False, "uv 1.0 could not"),
     ],
-    ids=["no wsl", "flaky", "failure", "setup failure"],
+    ids=["no wsl", "no systemd", "hung wsl", "cold start", "flaky", "failure", "setup failure"],
 )
 def test_linux_step_runs_the_checked_commit_in_wsl_and_never_skips(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
-    wsl: bool,
+    startup: str,
     code: int,
     output: str,
     passed: bool,
     shown: str,
 ) -> None:
     received: list[str] = []
+    pauses: list[float] = []
+    probes = 0
     run = subprocess.run
 
     def fake_run(command: list[str], **options: object) -> subprocess.CompletedProcess[object]:
+        nonlocal probes
         if command[0] == "git":
             return run(command, **options)  # type: ignore[call-overload,no-any-return]
-        if command in (
-            ["wsl.exe", "--exec", "true"],
-            ["wsl.exe", "--exec", "bash", "-c", push.WSL_USER_READY],
-        ):
-            return subprocess.CompletedProcess(command, 0, "")
+        if command == ["wsl.exe", "--exec", "bash", "-c", push.WSL_USER_READY]:
+            probes += 1
+            assert "stdin" not in options
+            assert options["timeout"]
+            if startup == "unsupported":
+                return subprocess.CompletedProcess(command, 78, "systemd unavailable")
+            if startup == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout=45)
+            if startup == "cold":
+                if probes == 1:
+                    return subprocess.CompletedProcess(command, 0, "WSL login failed")
+                if probes == 2:
+                    return subprocess.CompletedProcess(command, 1, "ActiveState=inactive")
+            return subprocess.CompletedProcess(command, 0, push.WSL_READY + "\n")
         # The budget covers the unpack, setup and tests, including child processes
         # and file cache, without limiting other WSL workloads.
         assert command[:5] == ["wsl.exe", "--exec", "systemd-run", "--user", "--scope"]
@@ -262,14 +284,24 @@ def test_linux_step_runs_the_checked_commit_in_wsl_and_never_skips(
             received.extend(member.name for member in archive)
         return subprocess.CompletedProcess(command, code, output.encode())
 
-    monkeypatch.setattr(push.shutil, "which", lambda name: "wsl.exe" if wsl else None)
+    monkeypatch.setattr(
+        push.shutil, "which", lambda name: None if startup == "missing" else "wsl.exe"
+    )
     monkeypatch.setattr(push.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        push, "time", SimpleNamespace(monotonic=push.time.monotonic, sleep=pauses.append)
+    )
 
-    step = push._linux_pytest_step(repo, io.StringIO())
+    log = io.StringIO()
+    step = push._linux_pytest_step(repo, log)
 
     assert step.passed is passed
     assert shown in step.note + step.details
-    assert ("feature.txt" in received) is wsl
+    assert probes == {"missing": 0, "cold": 3, "timeout": 3}.get(startup, 1)
+    assert len(pauses) == max(0, probes - 1) and all(delay > 0 for delay in pauses)
+    assert received.count("feature.txt") == int(startup in {"ready", "cold"})
+    if startup == "cold":
+        assert "ActiveState=inactive" in log.getvalue()
 
 
 @pytest.mark.parametrize(("initial", "retry"), [(0, None), (1, 0), (1, 1), (1, 2), (2, None)])

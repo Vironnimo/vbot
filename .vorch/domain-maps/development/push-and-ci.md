@@ -14,6 +14,8 @@ When `VBOT_TEST_SHARD` is set, every test file belongs to one shard based on its
 
 ## WSL test scope
 
+Before sending the archive, `push.py` requires a readiness signal from a separate systemd user scope with the test limits. A cold WSL boot can miss the user login even when `wsl.exe` exits successfully. The probe gets up to three 45-second attempts with a 25-second wait on Windows between attempts, allowing an idle distribution to stop on its own. No command stops the distribution or changes system settings. Only the probe retries. A failure after handing off the archive always blocks the push.
+
 The WSL suite runs alongside WebUI in four sequential CI-style shards with two workers each, releasing retained state between groups. `push.py` puts extraction, setup and all test processes in one systemd user scope: memory reclamation above 2.5 GiB, a hard 3 GiB limit including file cache, and no swap. An OOM kills the whole scope and fails the step, rather than retrying an incomplete suite. This needs WSL 2 with systemd and a working user manager; there is no unbounded fallback. The limit belongs to this test run, not the whole WSL VM: Linux, existing cache and other workloads add to the Windows Task Manager total. CI keeps its own concurrency.
 
 ## CI provisioning
