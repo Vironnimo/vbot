@@ -802,13 +802,13 @@ async def test_loop_started_runtime_owns_background_services_until_aclose(
     runtime = Runtime(config)
     runtime.start()
     try:
-        terminal_manager = runtime.terminal_manager
+        terminal_lifecycle = runtime.terminal_manager._lifecycle  # noqa: SLF001
         temporary_files = runtime.storage.temporary_files
         scratch_areas = runtime.scratch_areas
         command_sweeper = runtime.command_manager._sweeper  # noqa: SLF001
         sweepers = [
             manager._sweeper_task  # noqa: SLF001 - lifecycle resource under test.
-            for manager in (terminal_manager, temporary_files, scratch_areas)
+            for manager in (terminal_lifecycle, temporary_files, scratch_areas)
         ] + [command_sweeper]
         assert all(task is not None and not task.done() for task in sweepers)
         assert isinstance(runtime.cron_service, CronService)
@@ -835,7 +835,7 @@ async def test_loop_started_runtime_owns_background_services_until_aclose(
     assert gauges["runs.active"] == 0 and gauges["runs.queued"] == 0
     assert not performance.monitoring
     assert watchdog is not None and not watchdog.is_alive()
-    assert terminal_manager._sweeper_task is None  # noqa: SLF001
+    assert terminal_lifecycle._sweeper_task is None  # noqa: SLF001
     assert command_sweeper is not None and command_sweeper.done()
     assert temporary_files._sweeper_task is None  # noqa: SLF001
     assert scratch_areas._sweeper_task is None  # noqa: SLF001
