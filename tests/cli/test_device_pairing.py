@@ -16,6 +16,7 @@ from cli._server_target import resolve_instance
 from cli.device_pairing import devices_logout, devices_pair
 from cli.server_management import CommandResult, ServerInstance
 from cli.sign_ins import PendingPairing, SignIn, SignInEntry, SignInStore
+from tests.cli.cli_test_support import seed_sign_in
 
 ORIGIN = "https://vbot.example.com"
 TOKEN = "vbt_dev7_" + "t" * 43
@@ -211,6 +212,45 @@ def test_waiting_ends_with_the_decision(
     assert clock.sleeps == sleeps
     assert (SignInStore().sign_in(ORIGIN) is not None) is ok
     assert SignInStore().pending(ORIGIN) is None
+
+
+@pytest.mark.parametrize("during_poll", ["logout", "new_pairing", "new_sign_in", "same_approval"])
+def test_a_late_approval_preserves_the_current_sign_in_and_pairing(
+    remote: ServerInstance, clock: FakeClock, during_poll: str
+) -> None:
+    store = SignInStore()
+    server = FakeServer()
+    saved = store.entry(ORIGIN)
+
+    def change_during_poll(request: httpx.Request) -> httpx.Response:
+        nonlocal saved
+        response = server.handle(request)
+        if request.url.path == "/api/auth/pair/poll":
+            if during_poll == "logout":
+                assert devices_logout(remote, transport=server.transport()).ok
+            elif during_poll == "new_pairing":
+                store.save_pending(
+                    PendingPairing(ORIGIN, "pr_2", "other-secret", "3VJD-GYMA", "new", 1.9e9, 2.0)
+                )
+            elif during_poll == "new_sign_in":
+                seed_sign_in(SignIn(ORIGIN, TOKEN + "x", "dev8", "new", "2026-10-18T10:00:00Z"))
+            else:
+                assert _pair(remote, FakeServer(), clock).ok
+            saved = store.entry(ORIGIN)
+        return response
+
+    result = devices_pair(
+        remote,
+        transport=httpx.MockTransport(change_during_poll),
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+
+    assert result.ok is (during_poll == "same_approval")
+    assert ORIGIN in result.message and "dev7" in result.message
+    assert TOKEN not in result.message and POLL_SECRET not in result.message
+    assert store.entry(ORIGIN) == saved
+    assert "/api/rpc" not in server.paths
 
 
 def test_an_unfinished_pairing_continues_with_the_same_code(
@@ -413,7 +453,7 @@ def test_logout_revokes_the_device_and_always_deletes_the_sign_in(
     remote: ServerInstance, origin: str, reply: httpx.Response | Exception | None, outcome: str
 ) -> None:
     remote = resolve_instance(url=origin, data_dir=remote.data_dir)
-    SignInStore().save_sign_in(SignIn(origin, TOKEN, "dev7", "CLI on desk", "2026-10-17T10:00:00Z"))
+    seed_sign_in(SignIn(origin, TOKEN, "dev7", "CLI on desk", "2026-10-17T10:00:00Z"))
     server = FakeServer()
     if reply is not None:
         server.logout = reply
@@ -441,7 +481,7 @@ def test_logout_keeps_the_server_result_when_local_cleanup_fails(
     remote: ServerInstance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = SignInStore()
-    store.save_sign_in(SignIn(ORIGIN, TOKEN, "dev7", "desk", "2026-10-17T10:00:00Z"))
+    seed_sign_in(SignIn(ORIGIN, TOKEN, "dev7", "desk", "2026-10-17T10:00:00Z"))
 
     def fail(_store: SignInStore, _selected: SignInEntry) -> None:
         raise device_pairing.SignInStoreError("test sign-in store is read-only")
@@ -468,12 +508,12 @@ def test_logout_preserves_new_credentials_written_during_the_request(
     original = SignIn(ORIGIN, TOKEN, "dev7", "old", "2026-10-17T10:00:00Z")
     fresh = SignIn(ORIGIN, TOKEN + "x", "dev8", "new", "2026-10-18T10:00:00Z")
     pending = PendingPairing(ORIGIN, "pr_2", POLL_SECRET, "3VJD-GYMA", "new", 1.8e9, 2.0)
-    store.save_sign_in(original)
+    seed_sign_in(original)
     server = FakeServer()
 
     def replace_during_request(request: httpx.Request) -> httpx.Response:
         if replacement == "sign_in":
-            store.save_sign_in(fresh)
+            seed_sign_in(fresh)
         else:
             store.save_pending(pending)
         return server.handle(request)

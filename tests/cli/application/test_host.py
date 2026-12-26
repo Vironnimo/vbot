@@ -826,9 +826,10 @@ def test_a_desktop_client_tray_follows_the_desktop_server_and_sign_in(
     https_port: int,
     origin: str,
 ):
-    from cli.sign_ins import SignIn, SignInStore
+    from cli.sign_ins import SignIn
     from desktop.credentials import DEVICE_TOKENS_FILE_NAME, DeviceTokenStore
     from desktop.settings import config_dir, write_last_used
+    from tests.cli.cli_test_support import seed_sign_in
 
     monkeypatch.setenv("APPDATA", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
@@ -855,9 +856,7 @@ def test_a_desktop_client_tray_follows_the_desktop_server_and_sign_in(
     cli_token = "vbt_dev_00000000000000c1_" + "c" * 43
     desktop_device = "dev_00000000000000d2"
     desktop_token = f"vbt_{desktop_device}_" + "d" * 43
-    SignInStore().save_sign_in(
-        SignIn(origin, cli_token, "dev_00000000000000c1", "CLI", "2026-10-17T00:00:00Z")
-    )
+    seed_sign_in(SignIn(origin, cli_token, "dev_00000000000000c1", "CLI", "2026-10-17T00:00:00Z"))
     assert sign_in(origin) == cli_token
     DeviceTokenStore(config_dir() / DEVICE_TOKENS_FILE_NAME).save_device(
         origin, desktop_token, desktop_device

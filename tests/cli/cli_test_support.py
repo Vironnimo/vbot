@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from cli.server_management import ServerInstance, build_server_base_url
+from cli.sign_ins import PendingPairing, SignIn, SignInStore
 from core.access.local_token import create_local_access_token, publish_local_access_token
 from core.utils.logging import resolve_daily_log_path
 
@@ -53,6 +54,16 @@ def start_local_token(
     token = create_local_access_token(data_dir, port)
     publish_local_access_token(token, listening)
     return token.value
+
+
+def seed_sign_in(sign_in: SignIn) -> None:
+    """Complete a pairing in the isolated CLI sign-in store."""
+    store = SignInStore()
+    pairing = PendingPairing(
+        sign_in.origin, "pr_test", "test-secret", "K7QM-4XPA", sign_in.device_name, 1.8e9, 2.0
+    )
+    store.save_pending(pairing)
+    assert store.save_sign_in(sign_in, pairing=pairing)
 
 
 class FakeRpc:
