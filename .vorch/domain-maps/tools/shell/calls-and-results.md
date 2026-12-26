@@ -4,7 +4,7 @@ Read when changing what the shell Tool accepts, how it launches or refuses a cal
 
 ## Accepted spellings
 
-`_shell_arguments.py:normalize_shell_arguments` reads other harnesses' calls.
+`_shell_dialects.py:normalize_shell_arguments` reads other harnesses' calls.
 
 - Command: `cmd`, `script`, `commands` (one string or a one-item list), argv arrays, and OpenAI `local_shell` `action` objects (an explicit type must be `exec`). A `commands` list with several items fails, since they could be separate commands or the arguments of one.
 - An argv array is one invocation, joined into one host command line with each item one argument. On Windows an item is a bare word or a `powershell_literal`, and single-dash words containing a dot are quoted, because PowerShell would split them. A singleton array gets the same quoting.

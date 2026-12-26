@@ -1,6 +1,6 @@
 """Command details shared by shell calls and background task status and stop calls."""
 
-from core.tools._shell_arguments import shell_display_values
+from core.tools._shell_dialects import shell_display_values
 from core.tools._shell_hint_pipeline import reported_powershell_error_hint
 from core.tools._shell_results import duration, exit_code_text, stopped_because
 from core.tools._tool_display import display_notice, display_text

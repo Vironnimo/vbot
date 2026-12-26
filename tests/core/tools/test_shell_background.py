@@ -19,7 +19,7 @@ from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.runs import Run
 from core.tools import _command_output as command_output_module
-from core.tools import _shell_results as shell_results
+from core.tools import _shell_output as shell_output
 from core.tools import command_manager
 from core.tools import shell as shell_module
 from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME, register_background_tasks_tool
@@ -306,7 +306,7 @@ async def test_output_a_pipe_stage_holds_back_is_explained_while_running_and_aft
     powershell: bool,
 ) -> None:
     monkeypatch.setattr(shell_module, "_CONSOLE_READS_WAIT", True)
-    monkeypatch.setattr(shell_results, "_WINDOWS", powershell)
+    monkeypatch.setattr(shell_output, "_WINDOWS", powershell)
     # The command prints nothing before its pipe stage passes its output on.
     invocation = shell.call({"command": command})
     await shell.started()
