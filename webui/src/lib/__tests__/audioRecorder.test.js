@@ -109,9 +109,13 @@ describe('audioRecorder', () => {
     },
   );
 
-  it.each(['chunk', 'recorder'])(
-    'records in a supported format and names the file after the %s MIME type',
-    async (source) => {
+  it.each([
+    ['chunk', 'audio/mp4', 'm4a'],
+    ['recorder', 'Audio/MP4;codecs=mp4a.40.2', 'm4a'],
+    ['recorder', 'audio/wav', 'wav'],
+  ])(
+    'names the recording after the %s MIME type %s',
+    async (source, mimeType, extension) => {
       class OggRecorder extends FakeMediaRecorder {
         static isTypeSupported(mimeType) {
           return mimeType.startsWith('audio/ogg');
@@ -132,7 +136,7 @@ describe('audioRecorder', () => {
 
         start() {
           super.start();
-          this.mimeType = source === 'recorder' ? 'audio/mp4' : 'audio/ogg';
+          this.mimeType = source === 'recorder' ? mimeType : 'audio/ogg';
         }
 
         stop() {
@@ -149,12 +153,12 @@ describe('audioRecorder', () => {
       const recorded = untyped.stop();
       FakeMediaRecorder.lastInstance.emit('dataavailable', {
         data: new Blob(['aac'], {
-          type: source === 'chunk' ? 'audio/mp4' : '',
+          type: source === 'chunk' ? mimeType : '',
         }),
       });
       FakeMediaRecorder.lastInstance.emit('stop', {});
-      expect((await recorded).type).toBe('audio/mp4');
-      expect(untyped.filename()).toBe('recording.m4a');
+      expect((await recorded).type).toBe(mimeType.toLowerCase());
+      expect(untyped.filename()).toBe(`recording.${extension}`);
       ogg.cancel();
       untyped.cancel();
     },
@@ -200,7 +204,7 @@ describe('audioRecorder', () => {
     },
   );
 
-  it.each(['stop', 'error'])(
+  it.each(['stop', 'empty stop', 'error'])(
     'releases the microphone when the browser sends %s on its own',
     async (event) => {
       const track = { stop: vi.fn() };
@@ -212,11 +216,19 @@ describe('audioRecorder', () => {
       const native = FakeMediaRecorder.lastInstance;
       native.state = 'inactive';
       const error = new Error('Microphone disconnected');
-      native.emit(event, { error });
+      if (event === 'error') native.emit('error', { error });
+      else {
+        native.emit('dataavailable', {
+          data: new Blob(event === 'stop' ? ['audio'] : []),
+        });
+        native.emit('stop', {});
+      }
 
       expect(track.stop).toHaveBeenCalledOnce();
       expect(microphoneInUse()).toBe(false);
       if (event === 'error') await expect(recorder.stop()).rejects.toBe(error);
+      else if (event === 'empty stop')
+        await expect(recorder.stop()).rejects.toBeInstanceOf(Error);
       else await expect(recorder.stop()).resolves.toBeInstanceOf(Blob);
       expect(track.stop).toHaveBeenCalledOnce();
     },
