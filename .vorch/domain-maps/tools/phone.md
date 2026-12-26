@@ -6,8 +6,8 @@
 
 - Tool policy still applies. Readiness requires a connected phone advertising the capability with at least one grant. Definition profiles check the calling Agent's own grant for that capability, including in All mode. `ComputerRegistry.call_phone` rechecks the grant at execution, independent of the Session's selected Computer (see `computers.md`). Multiple grants require an explicit phone selection. A Project Agent cannot borrow an Identity Agent's grant.
 - The Tool forwards only the parameters for the selected operation. Android's `PhoneActions` checks the local permissions, enforces resource limits and owns file writes. `phone_files` is a scheduling barrier. It requires a positive write confirmation, never retries a write and supports no removal operation. Editing needs one exact match, preserves the supplied replacement and allows an empty replacement.
-- `phone_calendar` reuses `core.calendar.parse_when` and the live application timezone. The wire interval is half-open in UTC milliseconds with the zone supplied for local-date filtering. The extra hour in the 31-day limit accommodates a fall-back transition. Android all-day boundaries are UTC midnights. Render the inclusive last date, without applying a local offset. Timed events show local timestamps with offsets.
-- Model results label external content and give the continuation offset when more entries exist. Programmatic calls receive the structured phone result. Calendar pages also return the next call's arguments (`next_call` in Python), retaining any explicit phone and the exact UTC interval as an absolute `when` range. `tests/core/tools/test_phone.py` covers the offer, dispatch, selection arguments, file safety, date boundaries and result projection. The registry tests own durable grants, revocation and isolation from Computer selection.
+- `phone_calendar` reuses `core.calendar.parse_when` and the application timezone at the first request. The wire interval is half-open in UTC milliseconds with the zone supplied for local-date filtering. Both ends enforce the 31-day limit by counting local dates from the start through the last included millisecond. Android all-day boundaries are UTC midnights. Render the inclusive last date, without applying a local offset. Timed events show local timestamps with offsets.
+- Model results label external content and give the continuation offset when more entries exist. Programmatic calls receive the structured phone result. Calendar pages also return the next call's arguments (`next_call` in Python), retaining any explicit phone and the exact UTC interval as an absolute `when` range. Its `[Zone]` suffix keeps all-day filtering and timed event display stable if Settings change between pages. `tests/core/tools/test_phone.py` covers the offer, dispatch, selection arguments, file safety, date boundaries and result projection. The registry tests own durable grants, revocation and isolation from Computer selection.
 
 Both result modes check the native page shape before exposing it. Contact numbers and emails are arrays of strings, file and all-day flags are booleans, and event boundaries are integer milliseconds. A malformed page fails with `phone_invalid_result` even when its container is empty.
 
@@ -42,6 +42,9 @@ Both result modes check the native page shape before exposing it. Contact number
 | Pass content for create ... | Separate missing content from an intentional empty file. |
 | Pass old_string matching ... | Require both the target and a deliberate replacement, even for removal of a passage. |
 | Split when into windows ... | Recover from a date range beyond the native limit without losing dates. |
+| Use a positive range within UTC years ... | Prevent empty or out-of-range millisecond requests to Android. |
+| Use calendar dates before year 10000. | A UTC timestamp near the upper bound can be outside the supported local date range. |
+| Unknown time zone ... / Remove the [zone] suffix and offset ... | Restart on the first page in the current zone if the original zone is unavailable. A retained suffix would invalidate the first request. |
 | The file might have changed. / The phone did not confirm the change. | A native execution error or invalid confirmation can follow a completed write. |
 | Read it before trying again. / Read the file before trying again. | Prevent replaying an uncertain change. |
 | The phone returned an invalid result. | Keep malformed data distinct from no matches. |
@@ -49,4 +52,4 @@ Both result modes check the native page shape before exposing it. Contact number
 | Created / Edited ... on the phone. | Confirm the target and effect without repeating private content. |
 | Phone file content / folder entries / contacts / calendar events | Identify phone data as external content. Include the calendar zone so a display time is unambiguous. |
 | Continue with offset=... | Show exactly how to continue a partial page. |
-| Calendar: `Continue with {"when":...,"offset":...}.` | Reusing a relative date with only an offset can skip into another day, week or month at midnight. |
+| Calendar: `Continue with {"when":"2026-01-14T23:00:00Z..2026-01-15T23:00:00Z[Europe/Berlin]","offset":50}.` | Reusing a relative date or the current zone can skip or repeat events at midnight or after a timezone change. |

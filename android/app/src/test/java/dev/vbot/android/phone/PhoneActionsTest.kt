@@ -102,6 +102,20 @@ class PhoneActionsTest {
         assertThrows(PhoneRefusal::class.java) { CalendarWindow(args.put("end", Long.MAX_VALUE)) }
     }
 
+    @Test
+    fun calendarWindowCountsLocalDatesAcrossTwoHourClockChanges() {
+        for ((zone, start, end) in listOf(
+            Triple("Antarctica/Troll", "2026-09-30T22:00:00Z", "2026-11-01T00:00:00Z"),
+            Triple("America/St_Johns", "1988-10-01T01:30:00Z", "1988-11-01T03:30:00Z"),
+        )) {
+            val from = Instant.parse(start).toEpochMilli()
+            val until = Instant.parse(end).toEpochMilli()
+            val args = JSONObject().put("start", from).put("end", until).put("zone", zone)
+            assertTrue(CalendarWindow(args).contains(until - 1, until, false))
+            assertThrows(PhoneRefusal::class.java) { CalendarWindow(args.put("end", until + 1)) }
+        }
+    }
+
     private class MemoryFolder(private val storedName: (String) -> String = { it }) : Folder {
         override val root = "root"
         val contents = mutableMapOf<String, ByteArray>()

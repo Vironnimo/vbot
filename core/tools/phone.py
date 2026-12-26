@@ -10,6 +10,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfoNotFoundError
 
 from core.calendar import WHEN_GRAMMAR, CalendarValidationError, parse_when
 from core.computers import ComputerError, ComputerRegistry
@@ -32,6 +33,7 @@ _PHONE = {
     "description": "Phone name or id. Omit unless you have access to several phones.",
 }
 _MAX_OFFSET = 2_147_483_647 - 50  # Android needs room for one more page.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _OFFSET = {
     "type": "integer",
     "minimum": 0,
@@ -220,18 +222,7 @@ def _request(
             raise ToolContractError("Pass all or part of a contact's name in query.")
         return "search", {"query": query, "offset": offset}
     if resource == "calendar":
-        zone = timezone_name()
-        start, end = parse_when(
-            arguments["when"], now_utc=datetime.now(UTC), tz=named_timezone(zone)
-        )
-        if end - start > timedelta(days=31, hours=1):
-            raise ToolContractError("Split when into windows of at most 31 days each.")
-        return "list", {
-            "start": round(start.timestamp() * 1000),
-            "end": round(end.timestamp() * 1000),
-            "zone": zone,
-            "offset": offset,
-        }
+        return "list", _calendar_request(arguments["when"], offset, timezone_name)
 
     action = arguments["action"]
     path = arguments.get("path", "")
@@ -266,11 +257,42 @@ def _request(
     return action, params
 
 
+def _calendar_request(when: str, offset: int, timezone_name: Callable[[], str]) -> JsonObject:
+    # A continuation also pins the zone that Android uses to filter all-day events.
+    when = when.strip()
+    if offset and "Z.." in when and "Z[" in when and when.endswith("]"):
+        when, _, zone = when[:-1].rpartition("[")
+    else:
+        zone = timezone_name()
+    try:
+        tz = named_timezone(zone)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as error:
+        raise ToolContractError(
+            f"Unknown time zone {zone!r}. Remove the [zone] suffix and offset to start over "
+            "in the current time zone."
+        ) from error
+    start, end = parse_when(when, now_utc=datetime.now(UTC), tz=tz)
+    start_ms, end_ms = round(start.timestamp() * 1000), round(end.timestamp() * 1000)
+    if not 0 <= start_ms < end_ms <= 253_402_300_799_999:
+        raise ToolContractError("Use a positive range within UTC years 1970 through 9999.")
+    # Count the same local dates as Android's half-open, millisecond window.
+    try:
+        first = (_EPOCH + timedelta(milliseconds=start_ms)).astimezone(tz).date()
+        last = (_EPOCH + timedelta(milliseconds=end_ms - 1)).astimezone(tz).date()
+    except OverflowError as error:
+        raise ToolContractError("Use calendar dates before year 10000.") from error
+    if (last - first).days >= 31:
+        raise ToolContractError("Split when into windows of at most 31 days each.")
+    return {"start": start_ms, "end": end_ms, "zone": zone, "offset": offset}
+
+
 def _calendar_continuation(params: JsonObject, offset: int, phone: str | None) -> JsonObject:
-    """Reuse the exact half-open wire interval, even after a relative date rolls over."""
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    bounds = [(epoch + timedelta(milliseconds=params[key])).isoformat() for key in ("start", "end")]
-    call: JsonObject = {"when": "..".join(bounds), "offset": offset}
+    """Reuse the UTC interval and the local calendar even across Settings changes."""
+    bounds = [
+        (_EPOCH + timedelta(milliseconds=params[key])).isoformat().replace("+00:00", "Z")
+        for key in ("start", "end")
+    ]
+    call: JsonObject = {"when": f"{'..'.join(bounds)}[{params['zone']}]", "offset": offset}
     if phone is not None:
         call["phone"] = phone
     return call
