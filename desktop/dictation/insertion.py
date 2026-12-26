@@ -120,19 +120,21 @@ class ClipboardTextInserter:
     ) -> str:
         if cancel.is_set():
             return INSERT_CANCELLED
+        # If the snapshot fails, a concurrent copy may have caused that failure.
+        # Only the sequence from before the attempt is safe to replace.
+        before = self._host.clipboard_sequence()
         try:
             previous, before = self._host.read_clipboard_snapshot()
         except Exception:
             logger.info("The clipboard text could not be read; it will not be restored")
             previous = None
-            before = self._host.clipboard_sequence()
         if cancel.is_set():
             return INSERT_CANCELLED
         try:
             written = self._host.write_clipboard_text(text, expected_sequence=before)
         except Exception:
             logger.warning("Dictation could not write the clipboard", exc_info=True)
-            return INSERT_FAILED
+            written = None
         if written is None:
             return INSERT_CANCELLED if cancel.is_set() else INSERT_FAILED
         # Two quick pastes can share one restore. Carry the original text

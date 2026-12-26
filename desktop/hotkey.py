@@ -489,17 +489,17 @@ class HotkeyRegistration:
         self._spec = spec
         try:
             self._api = (api_factory or _Win32HotkeyApi)()
+            self._thread = threading.Thread(
+                target=self._run,
+                name=preference.thread_name,
+                daemon=True,
+            )
+            self._thread.start()
         except Exception:
-            logger.warning("%s support could not be loaded", self._label, exc_info=True)
+            logger.warning("%s registration could not start", self._label, exc_info=True)
+            self._thread = None
             self._error_code = HOTKEY_ERROR_FAILED
             return
-        self._thread = threading.Thread(
-            target=self._run,
-            name=preference.thread_name,
-            daemon=True,
-        )
-
-        self._thread.start()
         if not self._ready.wait(_REGISTER_TIMEOUT_SECONDS):
             logger.warning("%s registration did not finish in time", self._label)
             self.stop()
@@ -586,11 +586,14 @@ class HotkeyRegistration:
 
     def _loop(self, held_keys: tuple[tuple[int, ...], ...]) -> None:
         holding = False
-        escape_down = False
+        escape_down = self._needs_escape_poll() and self._api.key_down(VK_ESCAPE)
         while True:
-            message = self._api.next_message(HOLD_POLL_SECONDS if holding else None)
-            if message is None:
-                return
+            polling = holding or self._needs_escape_poll()
+            message = self._api.next_message(HOLD_POLL_SECONDS if polling else None)
+            # A press can be queued ahead of WM_QUIT during a rebind or shutdown.
+            with self._lock:
+                if self._cancelled or message is None:
+                    return
             message_id, wparam = message
             if message_id == WM_HOTKEY and wparam == HOTKEY_ID:
                 if self._handlers.on_release is not None:
@@ -602,10 +605,10 @@ class HotkeyRegistration:
                     escape_down = self._api.key_down(VK_ESCAPE)
                     self._call(self._handlers.on_escape)
             elif message_id == WM_ARM_ESCAPE:
-                if holding and wparam and not self._escape_wanted:
+                if wparam and not self._escape_wanted and self._handlers.on_escape is not None:
                     escape_down = self._api.key_down(VK_ESCAPE)
                 self._set_escape(bool(wparam))
-            if not holding:
+            if not holding and not self._needs_escape_poll():
                 continue
             # Windows reports bare Escape through WM_HOTKEY. Poll only edges
             # that its registration cannot deliver, including modified Escape.
@@ -617,9 +620,20 @@ class HotkeyRegistration:
             ):
                 self._call(self._handlers.on_escape)
             escape_down = escape_now
-            if not all(any(self._api.key_down(key) for key in group) for group in held_keys):
+            if holding and not all(
+                any(self._api.key_down(key) for key in group) for group in held_keys
+            ):
                 holding = False
                 self._call(self._handlers.on_release)
+
+    def _needs_escape_poll(self) -> bool:
+        # Toggle takes and transcription outlive the held shortcut. A failed
+        # registration leaves polling as the only way to notice Escape then.
+        return (
+            self._escape_wanted
+            and not self._escape_registered
+            and self._handlers.on_escape is not None
+        )
 
     def _set_escape(self, armed: bool) -> None:
         self._escape_wanted = armed

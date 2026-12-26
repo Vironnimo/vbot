@@ -28,6 +28,7 @@ from desktop.dictation.insertion import (
     INSERT_PASTED,
 )
 from desktop.dictation.pieces import PieceCutter
+from desktop.speech.capture import CaptureGap, CaptureSubscription
 from desktop.speech.microphone import MicrophoneService
 from desktop.speech.server_client import SpeechServerError, SpeechServerRejected
 from tests.desktop.hotkey_test_support import FakeHotkeyApi
@@ -442,8 +443,12 @@ def test_a_hold_take_ends_when_the_combination_is_let_go_and_a_tap_is_dropped(
     assert rig.controller.status()["last_failure"] is None
 
 
-@pytest.mark.parametrize("during", ["recording", "queued-done-cue", "transcribing", "inserting"])
-def test_escape_cancels_the_take_without_inserting(make_rig: Any, during: str) -> None:
+@pytest.mark.parametrize(
+    "during", ["recording", "recording-gap", "queued-done-cue", "transcribing", "inserting"]
+)
+def test_escape_cancels_the_take_without_inserting(
+    make_rig: Any, during: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     rig = make_rig()
     rig.inserter.wait_for_cancel = during == "inserting"
     if during != "inserting":
@@ -451,6 +456,16 @@ def test_escape_cancels_the_take_without_inserting(make_rig: Any, during: str) -
     if during == "queued-done-cue":
         rig.cues.done_playback = Future()
     rig.start_take()
+    if during == "recording-gap":
+        reading = threading.Event()
+
+        def late_gap(_subscription: CaptureSubscription, *, timeout: float) -> CaptureGap:
+            reading.set()
+            assert rig.server.cancel.wait(2)
+            return CaptureGap("overflow")
+
+        monkeypatch.setattr(CaptureSubscription, "read", late_gap)
+        assert reading.wait(2)
     if during == "queued-done-cue":
         rig.press()
         wait_until(lambda: "done" in rig.cues.played)
@@ -775,7 +790,9 @@ def test_settings_persist_mode_and_shortcut_and_reject_invalid_changes(
     assert stored["hotkey"]["key"] == "KeyJ"
 
 
-@pytest.mark.parametrize("change", ["rebind", "unregister", "registration-failure"])
+@pytest.mark.parametrize(
+    "change", ["rebind", "unregister", "registration-failure", "rebind-thread-failure"]
+)
 def test_a_take_ends_when_its_shortcut_is_replaced_or_lost(
     make_rig: Any, change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -784,6 +801,17 @@ def test_a_take_ends_when_its_shortcut_is_replaced_or_lost(
     rig.start_take()
     if change == "registration-failure":
         rig.api.messages.put(None)
+    elif change == "rebind-thread-failure":
+        start = threading.Thread.start
+
+        def fail_registration(thread: threading.Thread) -> None:
+            if thread.name == dictation.DICTATION_HOTKEY.thread_name:
+                raise RuntimeError("thread unavailable")
+            start(thread)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", fail_registration)
+            assert rig.controller.update({"key": "KeyJ"})["error_code"] == "hotkey_failed"
     elif change == "unregister":
         rig.server.release_transcription.clear()
         rig.press()
@@ -801,8 +829,9 @@ def test_a_take_ends_when_its_shortcut_is_replaced_or_lost(
     else:
         rig.controller.update({"key": "KeyJ"})
     rig.wait_idle()
-    if change == "registration-failure":
+    if change in {"registration-failure", "rebind-thread-failure"}:
         assert "failed" in rig.cues.played
+        assert rig.controller.status()["error_code"] == "hotkey_failed"
     assert rig.inserter.inserted == ([("Hallo Welt", TARGET_WINDOW)] if change == "rebind" else [])
 
 
