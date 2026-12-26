@@ -16,7 +16,6 @@ import pytest
 import respx
 
 import core.models.discovery as discovery_module
-import core.providers._catalog_refresh as provider_runtime_module
 from core.chat._model_step import ModelStepBoundary
 from core.chat._request_images import RequestImageBudget
 from core.chat._request_targets import RequestTargets
@@ -24,6 +23,7 @@ from core.chat.streaming import stream_stall_timeout
 from core.models.database import read_model_database_manifest
 from core.models.discovery import ModelDiscoveryError
 from core.models.models import Capabilities, Model, ModelRegistry, ReasoningCapabilities
+from core.providers import _catalog_refresh, _catalog_sources, _catalog_sweeps
 from core.providers.accounts import ConnectionRef
 from core.providers.adapter import request_input_budget
 from core.providers.errors import NetworkError
@@ -226,10 +226,8 @@ async def test_local_catalog_refresh_throttles_probes_and_logs_reachability_tran
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = [1000.0]
-    monkeypatch.setattr(
-        provider_runtime_module, "time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
-    ttl = provider_runtime_module.LOCAL_CATALOG_REFRESH_TTL_SECONDS
+    monkeypatch.setattr(_catalog_sweeps, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    ttl = _catalog_sweeps.LOCAL_CATALOG_REFRESH_TTL_SECONDS
     sweep_seconds: list[float] = []
     outcomes: list[Exception | None] = []
     calls: list[str] = []
@@ -303,9 +301,7 @@ async def test_picker_revisits_a_healthy_local_connection_while_another_is_still
     for key in ("lmstudio:local", "ollama:local"):
         runtime.storage.set_provider_connection_enabled(key, True)
     clock = [1000.0]
-    monkeypatch.setattr(
-        provider_runtime_module, "time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
+    monkeypatch.setattr(_catalog_sweeps, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     waiting, released, published = asyncio.Event(), asyncio.Event(), asyncio.Event()
     runtime.add_model_catalog_changed_callback(published.set)
     lmstudio_checks = 0
@@ -326,13 +322,13 @@ async def test_picker_revisits_a_healthy_local_connection_while_another_is_still
             await waiting.wait()
             await published.wait()
             # Let that Connection finish its cleanup and start its TTL before advancing time.
-            source = provider_runtime_module._source(
+            source = _catalog_sources._source(
                 runtime._provider_operations(), "lmstudio:local", runtime.providers.get("lmstudio")
             )
             async with source.lock:
                 assert runtime.models.get("lmstudio", "revision-1").name == "Local"
             assert not first.done()
-            clock[0] += provider_runtime_module.LOCAL_CATALOG_REFRESH_TTL_SECONDS + 1
+            clock[0] += _catalog_sweeps.LOCAL_CATALOG_REFRESH_TTL_SECONDS + 1
             await runtime.start_auto_catalog_refresh()
             assert runtime.models.get("lmstudio", "revision-2").name == "Local"
     finally:
@@ -371,7 +367,7 @@ async def test_local_catalog_refresh_stages_the_model_db_off_the_event_loop(
 
     monkeypatch.setattr(discovery_module, "fetch_model_catalog", _fetch_local_catalog)
     reloads = _record_reloads(runtime, monkeypatch)
-    begin = provider_runtime_module.begin_runtime_model_database_refresh
+    begin = _catalog_refresh.begin_runtime_model_database_refresh
     entered = threading.Event()
     release = threading.Event()
     threads: list[int] = []
@@ -385,9 +381,7 @@ async def test_local_catalog_refresh_stages_the_model_db_off_the_event_loop(
         staging_dirs.append(refresh.resources_dir)
         return refresh
 
-    monkeypatch.setattr(
-        provider_runtime_module, "begin_runtime_model_database_refresh", blocked_begin
-    )
+    monkeypatch.setattr(_catalog_refresh, "begin_runtime_model_database_refresh", blocked_begin)
     refreshing = asyncio.create_task(runtime.maybe_refresh_local_catalogs())
     try:
         assert await asyncio.to_thread(entered.wait, 5)

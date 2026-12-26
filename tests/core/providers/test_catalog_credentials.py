@@ -12,8 +12,8 @@ import httpx
 import pytest
 import respx
 
-import core.providers._catalog_refresh as catalog_refresh
 from core.models.models import ModelRegistry
+from core.providers import _catalog_sources
 from core.providers.account_catalogs import (
     AccountCatalogs,
     account_model_routes,
@@ -65,7 +65,7 @@ async def test_oauth_credential_honors_explicit_account_suffix(
     expected_account: str,
 ) -> None:
     _RecordingTokenGetter.instances = []
-    monkeypatch.setattr(catalog_refresh, "OAuthTokenGetter", _RecordingTokenGetter)
+    monkeypatch.setattr(_catalog_sources, "OAuthTokenGetter", _RecordingTokenGetter)
     credentials = _AccountResolvingCredentials()
     storage = StorageManager(tmp_path)
     runtime = ProviderRuntime(
@@ -210,17 +210,17 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
 
     respx.get("https://opencode.ai/inference/go/v1/models").mock(side_effect=hold_go)
     slow = asyncio.create_task(
-        catalog_refresh.refresh_account_catalogs(runtime, provider_id="opencode-go")
+        _catalog_sources.refresh_account_catalogs(runtime, provider_id="opencode-go")
     )
     try:
         async with asyncio.timeout(3):
             await started.wait()
             assert (
-                await catalog_refresh.refresh_account_catalogs(runtime, provider_id="opencode-go")
+                await _catalog_sources.refresh_account_catalogs(runtime, provider_id="opencode-go")
                 == []
             )
             assert (
-                await catalog_refresh.refresh_account_catalogs(runtime, provider_id=provider) == []
+                await _catalog_sources.refresh_account_catalogs(runtime, provider_id=provider) == []
             )
         assert not slow.done()
     finally:
@@ -235,14 +235,14 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
 
     memberships["Bearer personal"] = ["three"]
     assert (
-        await catalog_refresh.refresh_account_catalogs(runtime, provider_id=provider, force=True)
+        await _catalog_sources.refresh_account_catalogs(runtime, provider_id=provider, force=True)
         == []
     )
     restarted = resolver()
     assert account_model_routes(restarted, provider, route)("one") is None
     assert account_model_routes(restarted, provider, route)("three") == route + ":default"
     memberships["Bearer business"] = [" "]
-    errors = await catalog_refresh.refresh_account_catalogs(
+    errors = await _catalog_sources.refresh_account_catalogs(
         runtime, provider_id=provider, force=True
     )
     assert [error["connection_id"] for error in errors] == [route + ":work"]
@@ -252,7 +252,7 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
     memberships["Bearer business"] = ["two"]
     memberships["Bearer personal"] = []
     assert (
-        await catalog_refresh.refresh_account_catalogs(runtime, provider_id=provider, force=True)
+        await _catalog_sources.refresh_account_catalogs(runtime, provider_id=provider, force=True)
         == []
     )
     assert account_model_routes(credentials, provider, route)("three") is None

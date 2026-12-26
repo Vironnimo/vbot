@@ -80,7 +80,7 @@ Custom Provider discovery has no automatic refresh. When the runtime Model DB is
 
 - Discovery fetch/projection pipeline: `core/models/discovery.py`; request construction/fetching `_discovery_http.py`; Connection projection/merge/enrichment `_discovery_projection.py`
 - Model layers and assembly: `core/models/`, `models.md`
-- Refresh lifecycle, staging policy, credentials and reachability: `core/providers/runtime.py`, `core/providers/_catalog_refresh.py`; RPC transport: `server/rpc/model_methods.py`
+- `core/providers/runtime.py` owns refresh admission and shutdown. `_catalog_sources.py` selects and fetches Connection and Account catalogs, `_catalog_refresh.py` stages, publishes and reloads the Model DB, and `_catalog_sweeps.py` schedules local and native probes. RPC transport: `server/rpc/model_methods.py`
 - Refresh/restore contracts: `tests/server/rpc/test_model_methods_refresh.py`; discovery credentials: `tests/core/providers/test_catalog_credentials.py`
 - Provider-specific normalization: the concrete Adapter modules under `core/providers/`
 - Focused coverage: Provider catalog tests under `tests/core/providers/`, discovery/Models tests, and local-refresh Runtime/RPC tests
