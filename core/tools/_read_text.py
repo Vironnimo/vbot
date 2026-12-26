@@ -16,6 +16,8 @@ from itertools import chain, repeat
 from typing import IO, Any, override
 
 from core.tools._command_decoding import CommandOutputDecoder, add_line_range
+from core.tools._read_listing import ListingEntry as ListingEntry
+from core.tools._read_listing import ListingStat as ListingStat
 from core.tools._read_listing import render_directory_listing as render_directory_listing
 from core.tools._read_windows import (
     _TEXT_STREAM_CHUNK_CHARACTERS,
@@ -33,6 +35,9 @@ from core.tools._read_windows import (
 )
 from core.tools._read_windows import _truncate_utf8 as _truncate_utf8
 from core.tools._read_windows import add_line_numbers as add_line_numbers
+from core.tools._read_windows import parse_read_position as parse_read_position
+from core.tools._read_windows import read_continuation as read_continuation
+from core.tools._read_windows import render_text as render_text
 from core.tools._read_windows import render_text_file as render_text_file
 from core.tools._read_windows import render_text_page as render_text_page
 from core.tools._read_windows import render_text_window as render_text_window
