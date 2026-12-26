@@ -18,6 +18,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
+from core.chat.messages import assistant_text, final_answer_text
 from core.runs import (
     Run,
     RunCancelledError,
@@ -158,14 +159,13 @@ class PeerReplyForwarding:
         outcome: str,
         messages: list[ChatMessage],
     ) -> str | None:
-        progression = [m for m in messages if m.role in {"user", "assistant", "tool", "error"}]
-        last = progression[-1] if progression else None
-        if last is not None and _is_answer(last):
-            text = _text(last)
-            if is_silent_answer(text):
-                return None
-            if text:
-                outcome = "completed"
+        last = next(
+            (m for m in reversed(messages) if m.role in {"user", "assistant", "tool", "error"}),
+            None,
+        )
+        answer = final_answer_text(last) if last is not None else None
+        if is_silent_answer(answer):
+            return None
         fields: dict[str, Any] = {
             "title": title,
             "agent": run.agent_id,
@@ -173,44 +173,16 @@ class PeerReplyForwarding:
                 SessionAddress(run.project_id, run.agent_id, run.session_id), generation_id
             ),
         }
-        if outcome == "completed" and last is not None and _is_answer(last):
-            return PEER_REPLY_TEMPLATE.format(answer=_text(last), **fields)
+        if answer is not None:
+            return PEER_REPLY_TEMPLATE.format(answer=answer, **fields)
         partial = ""
         for message in reversed(messages):
-            if (
-                message.role == "assistant"
-                and (text := _text(message))
-                and not is_silent_answer(text)
-            ):
+            if (text := assistant_text(message)) and not is_silent_answer(text):
                 partial = PEER_REPLY_PARTIAL_TEMPLATE.format(text=text)
                 break
         if outcome == "completed":
             outcome = "ended"
         return PEER_REPLY_UNFINISHED_TEMPLATE.format(outcome=outcome, partial=partial, **fields)
-
-
-def _is_answer(message: ChatMessage) -> bool:
-    return (
-        message.role == "assistant"
-        and not message.interrupted
-        and not message.tool_calls
-        and message.phase != "commentary"
-        and bool(_text(message))
-    )
-
-
-def _text(message: ChatMessage | None) -> str | None:
-    content = getattr(message, "content", None)
-    if isinstance(content, str):
-        return content.strip() or None
-    if isinstance(content, list):
-        parts = [
-            block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
-            for block in content
-        ]
-        text = "\n".join(part for part in parts if isinstance(part, str) and part)
-        return text.strip() or None
-    return None
 
 
 def _log_delivery(delivery: asyncio.Future[None], *, run_id: str) -> None:

@@ -8,30 +8,24 @@ ones or changing the durable tree.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import secrets
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
-from pathlib import Path
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from weakref import WeakValueDictionary
 
 from core.database import DatabaseUnavailableError
 from core.runs import (
     Run,
     RunAdmissionBlockedError,
-    RunInterruptedError,
     RunKind,
     RunStatus,
-    is_silent_answer,
 )
 from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
-from core.storage.temp_files import artifact_owner
+from core.subagents._activity_files import SubAgentActivities
+from core.subagents._answers import _parent_answers, _run_address, _single_line, _turn_outcome
 from core.subagents._constants import (
     FACTS_ACTIVE_TURN,
     FACTS_NO_SIBLINGS_PENDING_TEXT,
@@ -39,38 +33,22 @@ from core.subagents._constants import (
     FACTS_QUEUED_INPUT,
     FACTS_RUNNING_TEMPLATE,
     FACTS_SIBLINGS_PENDING_TEMPLATE,
-    FORWARDED_ANSWER_TEMPLATE,
-    FORWARDED_CONTINUE_TEXT,
-    FORWARDED_FAILED_TEXT,
-    FORWARDED_HISTORY_KEPT_TEXT,
-    FORWARDED_NO_ANSWER_TEXT,
     FORWARDED_SECTION_TEMPLATE,
-    FORWARDED_USAGE_LIMIT_TEXT,
-    PROCESS_RESTART_REASON,
     REPLY_TO_USER_NOTICE_TEMPLATE,
-    SHUTDOWN_CANCEL_REASON,
-    USER_CANCEL_REASON,
 )
-from core.subagents.activity import SubAgentActivity
 from core.subagents.links import SubAgentLink, children, read_link
 from core.tools.terminal_manager import TerminalOwner
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
-from core.utils.paths import model_path
 from core.utils.retry import sleep_for_retry
-from core.utils.surrogates import without_lone_surrogates
-from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
-    from core.chat import ChatMessage
     from core.runs import ChatRunManager
     from core.runtime.interfaces import RuntimeServices
     from core.sessions import SubagentAnswerHandoff
 
 
 _LOGGER = get_logger("subagents")
-_ACTIVITY_CREATE_TIMEOUT_SECONDS = 1.0
-_ACTIVITY_LOOKUPS = BoundedWorkerPool(name="subagent-activity-lookup", max_workers=2, daemon=True)
 
 
 @dataclass(frozen=True)
@@ -83,138 +61,6 @@ class RunningEntry:
 
     def describe(self) -> str:
         return f"{self.kind} {self.id} ({self.label})" if self.label else f"{self.kind} {self.id}"
-
-
-@dataclass
-class _ActivityCreation:
-    task: asyncio.Task[SubAgentActivity | None]
-    waiters: int = 0
-
-
-class SubAgentActivities:
-    """Own the activity file of each Sub-Agent Session in this process."""
-
-    def __init__(self, runtime: RuntimeServices) -> None:
-        self._runtime = runtime
-        self._namespace = secrets.token_bytes(16)
-        self._files: WeakValueDictionary[tuple[SessionAddress, str | None], SubAgentActivity] = (
-            WeakValueDictionary()
-        )
-        self._watchers: set[asyncio.Task[None]] = set()
-        self._allocated = False
-        self._pending_gaps: OrderedDict[Path, None] = OrderedDict()
-        self._creating: dict[tuple[SessionAddress, str | None], _ActivityCreation] = {}
-        self._slow_writer: asyncio.Task[SubAgentActivity | None] | None = None
-
-    def _file_path(
-        self, address: SessionAddress, generation_id: str | None, parent: SessionAddress
-    ) -> Path:
-        # A restarted server and a replacement generation must each get a new transcript.
-        child = artifact_owner(address.project_id, address.agent_id, address.session_id)
-        identity = f"{child}/{generation_id or ''}".encode()
-        name = hashlib.blake2b(identity, key=self._namespace, digest_size=16).hexdigest()
-        owner = artifact_owner(parent.project_id, parent.agent_id, parent.session_id)
-        return self._runtime.storage.temporary_files.root / "subagents" / owner / f"{name}.md"
-
-    async def ensure(
-        self, address: SessionAddress, generation_id: str | None, *, parent: SessionAddress
-    ) -> SubAgentActivity | None:
-        """Return the Session's activity file, creating it on first use.
-
-        The file lies in the temporary-file folder of *parent*, which reads it.
-        """
-        key = (address, generation_id)
-        if (activity := self._files.get(key)) is not None:
-            return activity
-        if self._slow_writer is not None and not self._slow_writer.done():
-            return None
-        creation = self._creating.get(key)
-        if creation is None:
-            task = asyncio.create_task(
-                SubAgentActivity.create(
-                    self._runtime.storage.temporary_files,
-                    agent_id=address.agent_id,
-                    session_id=address.session_id,
-                    path=self._file_path(address, generation_id, parent),
-                    pending_gaps=self._pending_gaps,
-                )
-            )
-            creation = self._creating[key] = _ActivityCreation(task)
-            task.add_done_callback(lambda _done: self._finish_creation(key, creation))
-        creation.waiters += 1
-        try:
-            async with asyncio.timeout(_ACTIVITY_CREATE_TIMEOUT_SECONDS):
-                activity = await asyncio.shield(creation.task)
-            if activity is not None and key not in self._files:
-                self._files[key] = activity
-                self._allocated = True
-                # An allocation alone can outlive the Run that requested it. Runs and
-                # deliveries acquire their own leases on the same ordered writer.
-                activity.release()
-            return activity
-        except TimeoutError:
-            if self._slow_writer is None or self._slow_writer.done():
-                _LOGGER.warning("Sub-Agent activity writer delayed; continuing without a file")
-            self._slow_writer = creation.task
-            return None
-        except Exception:
-            # Report the shared allocation failure once when its waiters settle.
-            return None
-        finally:
-            creation.waiters -= 1
-            self._finish_creation(key, creation)
-
-    def _finish_creation(
-        self, key: tuple[SessionAddress, str | None], creation: _ActivityCreation
-    ) -> None:
-        task = creation.task
-        if self._slow_writer is task and task.done():
-            self._slow_writer = None
-            _LOGGER.info("Sub-Agent activity writer available again")
-        if creation.waiters or not task.done() or self._creating.get(key) is not creation:
-            return
-        del self._creating[key]
-        if task.cancelled():
-            return
-        if error := task.exception():
-            _LOGGER.warning(
-                "Sub-Agent activity file unavailable (session=%s)", key[0], exc_info=error
-            )
-        elif key not in self._files:
-            # Every caller timed out or was cancelled while the writer allocated.
-            activity = task.result()
-            if activity is not None:
-                activity.release()
-
-    async def paths(self, links: list[SubAgentLink]) -> dict[SessionAddress, str]:
-        """Return only transcripts still on disk after temporary-file cleanup."""
-
-        def retained() -> dict[SessionAddress, str]:
-            found = {}
-            for link in links:
-                path = self._file_path(link.session, link.generation_id, link.parent)
-                if path.is_file(follow_symlinks=False):
-                    found[link.session] = model_path(path.parent.resolve() / path.name)
-            return found
-
-        if not self._allocated or not links:
-            return {}
-        try:
-            async with asyncio.timeout(_ACTIVITY_CREATE_TIMEOUT_SECONDS):
-                lookup = await _ACTIVITY_LOOKUPS.submit_guarded(None, retained)
-                return await asyncio.shield(lookup)
-        except TimeoutError:
-            return {}
-
-    def follow(self, activity: SubAgentActivity, run: Run) -> None:
-        task = activity.follow(run)
-        self._watchers.add(task)
-        task.add_done_callback(self._watchers.discard)
-
-    async def drain(self) -> None:
-        """Wait until every activity file's text so far is on disk."""
-        await asyncio.gather(*(activity.drain() for activity in list(self._files.values())))
-        await SubAgentActivity.drain_writer()
 
 
 class SubAgentForwarding:
@@ -752,211 +598,6 @@ def is_working(runtime: RuntimeServices, address: SessionAddress) -> bool:
     ) is not None or bool(
         manager.list_queued(address.agent_id, address.session_id, project_id=address.project_id)
     )
-
-
-async def _turn_outcome(
-    runtime: RuntimeServices,
-    run: Run,
-    *,
-    generation_id: str | None = None,
-    answers_only: bool = False,
-) -> tuple[str, str | None, str, tuple[str, ...]] | None:
-    """Return the Run's outcome, how to continue, and every complete answer in persistence order.
-
-    Steering can continue a Run after a complete answer. Its return value is
-    only the last answer, so the Session is the source for the whole report.
-    A stopped or failed Run also retains its latest partial text. Silent
-    answers are left out; None when nothing is directed to the Parent.
-    """
-    # Recovered Runs keep their terminal status but not a live exception.
-    # A missing error object must never turn a failed handoff into success.
-    await run.wait_settled()
-    result = run.result
-    outcome = "completed"
-    continuation: str | None = FORWARDED_CONTINUE_TEXT
-    if run.status == RunStatus.CANCELLED:
-        if run.cancel_reason == USER_CANCEL_REASON:
-            outcome = "was cancelled by the user"
-            continuation = FORWARDED_HISTORY_KEPT_TEXT
-        elif run.cancel_reason in {SHUTDOWN_CANCEL_REASON, "update"}:
-            outcome = "stopped before it was complete because vBot shut down"
-        else:
-            outcome = "was cancelled"
-    elif run.status == RunStatus.INTERRUPTED:
-        if isinstance(run.error, RunInterruptedError) and run.error.cause == PROCESS_RESTART_REASON:
-            outcome = "stopped before it was complete because vBot restarted"
-        else:
-            outcome = "was interrupted"
-            failure = run.error.underlying() if isinstance(run.error, RunInterruptedError) else None
-            if failure is not None:
-                # vBot already repeated the request until its recovery gave up.
-                outcome = _with_reason(outcome, failure)
-                continuation = FORWARDED_FAILED_TEXT
-    elif run.status == RunStatus.FAILED:
-        outcome = "failed"
-        continuation = (
-            FORWARDED_USAGE_LIMIT_TEXT
-            if getattr(run.error, "failure_class", None) == "usage_limit"
-            else FORWARDED_FAILED_TEXT
-        )
-
-    session = await runtime.chat_sessions.get_async(_run_address(run))
-    expected = generation_id or run.expected_session_generation_id
-    if expected is not None and expected != session.generation_id:
-        return None
-    messages = await session.load_run_messages_async(run.id)
-    progression = [m for m in messages if m.role in {"user", "assistant", "tool", "error"}]
-    if run.status == RunStatus.FAILED:
-        # A Run recovered after a restart has only its persisted error message.
-        reason: object = run.error
-        if reason is None:
-            reason = next((m.content for m in reversed(progression) if m.role == "error"), None)
-        outcome = _with_reason(outcome, reason)
-    # A dedicated /compact Run returns the checkpoint itself. Merely storing
-    # one must not hide an ordinary turn's returned or persisted answer.
-    if not progression and getattr(result, "role", None) == "compaction_checkpoint":
-        return None
-    ended_silent = bool(progression) and _is_silent_answer(progression[-1])
-    # A successor admitted by Auto-Resume owns the unfinished follow-up.
-    # A stop during Compaction after a final answer also leaves it complete.
-    if answers_only or (
-        run.status == RunStatus.CANCELLED
-        and (ended_silent or (progression and _is_complete_answer(progression[-1])))
-    ):
-        outcome = "completed"
-    if outcome == "completed":
-        continuation = None
-    # Each entry keeps the destination at its own commit. A later Run or a later
-    # steering message cannot redirect earlier answers. The footer snapshots the
-    # terminal destination even when a Run failed without Assistant output.
-    final_target = next(
-        (
-            m.subagent_reply_target
-            for m in reversed(messages)
-            if m.subagent_reply_target is not None
-        ),
-        "parent" if run.run_kind.value in {"subagent", "system"} else "user",
-    )
-    answers = _parent_answers(messages)
-    latest = next(
-        (m for m in reversed(messages) if m.role == "assistant" and _message_text(m)), None
-    )
-    # Normal Runs persist their return value. Keep the returned text as a
-    # fallback for executors that return an answer without persisting it.
-    if (
-        result is not None
-        and getattr(result, "role", None) == "assistant"
-        and not _answer_was_saved(result, messages)
-    ):
-        if _message_text(result):
-            latest = replace(result, subagent_reply_target=final_target)
-        elif _is_silent_answer(result):
-            ended_silent = True
-    if (
-        latest is not None
-        and latest.subagent_reply_target == "parent"
-        # The saved complete answers and latest text come from the same read.
-        # Public Message ids can repeat even within a single Run.
-        and all(m is not latest for m in answers)
-        and (_is_complete_answer(latest) or outcome != "completed")
-    ):
-        answers.append(latest)
-    # The silent answer reports nothing: the Parent is not woken for it.
-    if not answers and (
-        answers_only or final_target != "parent" or (outcome == "completed" and ended_silent)
-    ):
-        return None
-    sections = [
-        FORWARDED_ANSWER_TEMPLATE.format(
-            kind="Answer" if _is_complete_answer(m) else "Partial answer",
-            message_id=m.id,
-            content=_message_text(m),
-        )
-        for m in answers
-    ]
-    return (
-        outcome,
-        continuation,
-        "\n\n".join(sections) or FORWARDED_NO_ANSWER_TEXT,
-        tuple(m.id for m in answers),
-    )
-
-
-def _answer_was_saved(result: ChatMessage, messages: list[ChatMessage]) -> bool:
-    # Sessions stamps the Run and recipient on a copy. Match the answer itself,
-    # including user-directed entries: a later target switch cannot redirect one.
-    content = without_lone_surrogates(result.content)
-    return any(
-        m.id == result.id
-        and m.role == "assistant"
-        and m.content == content
-        and m.phase == result.phase
-        and m.interrupted == result.interrupted
-        and bool(m.tool_calls) == bool(result.tool_calls)
-        for m in reversed(messages)
-    )
-
-
-def _parent_answers(messages: list[ChatMessage]) -> list[ChatMessage]:
-    return [m for m in messages if _is_complete_answer(m) and m.subagent_reply_target == "parent"]
-
-
-def _is_complete_answer(message: ChatMessage) -> bool:
-    return (
-        message.role == "assistant"
-        and bool(_message_text(message))
-        and not message.interrupted
-        and not message.tool_calls
-        and message.phase != "commentary"
-    )
-
-
-def _is_silent_answer(message: ChatMessage | Any) -> bool:
-    return (
-        getattr(message, "role", None) == "assistant"
-        and not getattr(message, "interrupted", False)
-        and not getattr(message, "tool_calls", None)
-        and is_silent_answer(_raw_text(message))
-    )
-
-
-def _message_text(message: ChatMessage | Any) -> str | None:
-    """The message's text, or None when it has none or is the silent answer."""
-    text = _raw_text(message)
-    return None if is_silent_answer(text) else text
-
-
-def _raw_text(message: ChatMessage | Any) -> str | None:
-    content = getattr(message, "content", None)
-    if isinstance(content, str):
-        return content.strip() or None
-    if isinstance(content, list):
-        parts = [
-            block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
-            for block in content
-        ]
-        text = "\n".join(part for part in parts if isinstance(part, str) and part)
-        return text.strip() or None
-    return None
-
-
-def _run_address(run: Run) -> SessionAddress:
-    return SessionAddress(
-        project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
-    )
-
-
-def _with_reason(outcome: str, reason: object) -> str:
-    try:
-        text = _single_line(str(reason or "")).rstrip(".")
-    except Exception, asyncio.CancelledError:
-        # An exception with a broken formatter cannot cost the Parent its answers.
-        return outcome
-    return f"{outcome}: {text}" if text else outcome
-
-
-def _single_line(value: str) -> str:
-    return " ".join(value.split())
 
 
 def _log_delivery(delivery: asyncio.Future[None], link: SubAgentLink, run_id: str | None) -> None:

@@ -893,6 +893,32 @@ class ChatMessage:
                 _message_validation._validate_history_edit_message(self)
 
 
+def assistant_text(message: ChatMessage) -> str | None:
+    """Trimmed text for reply forwarding, including unfinished Assistant output."""
+    if message.role != "assistant":
+        return None
+    # Persisted Assistant content is a string. A Run executor can also return
+    # an unsaved answer with text blocks.
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        return content.strip() or None
+    if isinstance(content, list):
+        parts = [
+            block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+            for block in content
+        ]
+        text = "\n".join(part for part in parts if isinstance(part, str) and part)
+        return text.strip() or None
+    return None
+
+
+def final_answer_text(message: ChatMessage) -> str | None:
+    """Return a complete answer, leaving Silent answer handling to its recipient."""
+    if message.interrupted or message.tool_calls or message.phase == "commentary":
+        return None
+    return assistant_text(message)
+
+
 def error_kind_llm_visible(kind: str) -> bool:
     """Return whether an error kind should be included in later provider context."""
     return ERROR_KIND_LLM_VISIBLE.get(kind, False)
