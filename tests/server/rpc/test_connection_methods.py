@@ -300,7 +300,9 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
         try:
             await asyncio.wait_for(probing.wait(), 2)
             listed = await asyncio.wait_for(rpc_result(state, "connection.list"), 2)
-            assert listed["connections"][0]["enabled"]
+            connection = listed["connections"][0]
+            assert connection["enabled"] and connection["usable"]
+            assert connection["external_auth"] == auth
         finally:
             release_probe.set()
             await request

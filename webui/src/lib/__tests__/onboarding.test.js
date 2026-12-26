@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import setupConnections from '../../../../tests/fixtures/setup_connections.json';
 
 import {
   agentNeedsModel,
@@ -109,6 +110,17 @@ function freshInstallSettings() {
 }
 
 describe('isOperational', () => {
+  it.each(setupConnections)(
+    'checks sign-in readiness for %j',
+    (connection, ready) => {
+      const settings = {
+        providers: { items: [{ id: 'test', connections: [connection] }] },
+      };
+      expect(isOperational(settings)).toBe(ready);
+      expect(onboardingProviders(settings)[0].connected).toBe(ready);
+    },
+  );
+
   it('is true only once any connection carries usable credentials', () => {
     expect(isOperational(freshInstallSettings())).toBe(false);
     expect(isOperational(undefined)).toBe(false);
