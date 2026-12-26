@@ -1122,7 +1122,15 @@ async def test_literal_short_tokens_keep_message_boundaries_in_overlapping_passa
 
 
 @pytest.mark.parametrize(
-    "repair", ["upgrade", "missing-trigger", "missing-table", "missing-revision"]
+    "repair",
+    [
+        "upgrade",
+        "missing-trigger",
+        "missing-table",
+        "missing-revision",
+        "rank_insert",
+        "rank_delete",
+    ],
 )
 async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repair: str) -> None:
     index = PassageIndex(tmp_path)
@@ -1143,6 +1151,8 @@ async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repai
             connection.execute("DROP TABLE passages_fts_tokens")
         elif repair == "missing-revision":
             connection.execute("DELETE FROM passage_rank_revision")
+        elif repair in {"rank_insert", "rank_delete"}:
+            connection.execute(f"DROP TRIGGER passages_{repair}")
         elif repair == "upgrade":
             connection.execute("DROP VIEW passages_fts_source")
             connection.execute("DROP TRIGGER passages_fts_insert")
@@ -1158,6 +1168,12 @@ async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repai
         assert [(item.text, session) for item, session, _ in rows] == [(text, "one")]
         assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", text)]
         assert await reopened.pending_texts(limit=1) == []
+        # Both triggers must advance the corpus revision again on future writes.
+        await _apply(reopened, _change("other", [_passage("beta")]))
+        _, inserted = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        await _apply(reopened, pruned=["other"])
+        _, deleted = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        assert len({after, inserted, deleted}) == 3
     finally:
         reopened.close()
 

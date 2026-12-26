@@ -99,16 +99,6 @@ CREATE TABLE passage_rank_revision (
   revision TEXT NOT NULL
 ) STRICT;
 
-CREATE TRIGGER passages_rank_insert AFTER INSERT ON passages BEGIN
-  INSERT INTO passage_rank_revision (singleton, revision) VALUES (1, lower(hex(randomblob(16))))
-    ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision;
-END;
-
-CREATE TRIGGER passages_rank_delete AFTER DELETE ON passages BEGIN
-  INSERT INTO passage_rank_revision (singleton, revision) VALUES (1, lower(hex(randomblob(16))))
-    ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision;
-END;
-
 CREATE TABLE store_header (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   provider_id TEXT NOT NULL,
@@ -148,7 +138,20 @@ CREATE TABLE indexer_state (
 """
 
 # Check these before recreating them. Schema reconciliation alone would
-# restore the queue objects without repairing lost rows or missed writes.
+# restore the triggers without accounting for missed writes.
+_ADVANCE_RANK = (
+    "INSERT INTO passage_rank_revision (singleton, revision) "
+    "VALUES (1, lower(hex(randomblob(16)))) "
+    "ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision"
+)
+_RANK_TRIGGERS = {
+    f"passages_rank_{event.lower()}": (
+        f"CREATE TRIGGER passages_rank_{event.lower()} AFTER {event} ON passages BEGIN "
+        f"{_ADVANCE_RANK}; END"
+    )
+    for event in ("INSERT", "DELETE")
+}
+
 _QUEUE_SCHEMA = {
     "pending_vectors": """
         CREATE TABLE pending_vectors (
@@ -205,6 +208,10 @@ class PassageIndexError(RuntimeError):
 
     It is never a SQLite error, so the kernel never takes it for damage.
     """
+
+
+class SpaceMovedError(PassageIndexError):
+    """Another writer changed the pinned space during an embedding operation."""
 
 
 class _UnrankableVectorsError(PassageIndexError):
@@ -348,7 +355,7 @@ def _load_sqlite_vec(connection: sqlite3.Connection) -> None:
 def _prepare_indexes(connection: sqlite3.Connection) -> None:
     """Repair missing FTS and vector objects without discarding valid embeddings."""
     source = "passages_fts_source"
-    fts_names = [source, *_FTS_TABLES, *_FTS_TRIGGERS]
+    fts_names = [source, *_FTS_TABLES, *_FTS_TRIGGERS, *_RANK_TRIGGERS]
     names = [*fts_names, _VECTOR_TABLE, _VECTOR_TRIGGER, *_QUEUE_SCHEMA]
     present = {
         str(row[0])
@@ -426,16 +433,13 @@ def _prepare_indexes(connection: sqlite3.Connection) -> None:
             if name not in present:
                 connection.execute(sql)
                 connection.execute(f"INSERT INTO {name}({name}) VALUES ('rebuild')")
-        for name, sql in _FTS_TRIGGERS.items():
+        for name, sql in (_FTS_TRIGGERS | _RANK_TRIGGERS).items():
             if name not in present:
                 connection.execute(sql)
-        # A rebuild can change BM25 scores without changing any Passage row.
+        # A rebuild can change BM25 scores. A missing rank trigger can
+        # leave an old cursor valid despite an earlier corpus change.
         if not fts_ready:
-            connection.execute(
-                "INSERT INTO passage_rank_revision (singleton, revision) "
-                "VALUES (1, lower(hex(randomblob(16)))) "
-                "ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision"
-            )
+            connection.execute(_ADVANCE_RANK)
         connection.execute("COMMIT")
     except BaseException:
         if connection.in_transaction:
@@ -535,8 +539,10 @@ class PassageIndex(PassageCatalog):
         """
         return await self.write(lambda connection: _use_space(connection, header))
 
-    async def use_observed_space(self, header: VectorHeader, observed: VectorHeader | None) -> bool:
-        """Pin a query's space only while its original observation still holds."""
+    async def use_observed_space(
+        self, header: VectorHeader | None, observed: VectorHeader | None
+    ) -> bool:
+        """Pin a space or clear an obsolete pin only while the observed generation holds."""
         observed_generation = observed.generation if observed is not None else None
 
         def pin(connection: sqlite3.Connection) -> bool:
@@ -545,7 +551,10 @@ class PassageIndex(PassageCatalog):
                 return False
             current_generation = current.generation if current is not None else None
             if current_generation != observed_generation:
-                raise PassageIndexError("the pinned embedding space changed during query embedding")
+                raise SpaceMovedError("the pinned embedding space changed during embedding")
+            if header is None:
+                _drop_vectors(connection)
+                return True
             return _use_space(connection, header)
 
         return await self.write(pin)
@@ -1269,6 +1278,7 @@ __all__ = [
     "LiteralQuery",
     "PassageIndex",
     "PassageIndexError",
+    "SpaceMovedError",
     "VectorHeader",
     "index_path",
     "literal_query",
