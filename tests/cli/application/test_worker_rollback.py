@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import operations, rollback, worker
+from cli.application import _update_data, operations, rollback, worker
 from cli.application.state import Operation, load_operation
 from core.database import DatabaseFormatError, Migration, open_database, read_marker, recovery
 from core.database.snapshots import create_data_snapshot, read_manifest, snapshot_root
@@ -205,7 +205,7 @@ def _newer_data(data_dir: Path, monkeypatch: pytest.MonkeyPatch):
     database = open_database(extra)
     add_note(database, "a newer database")
     database.close()
-    monkeypatch.setattr(worker, "_database_specs", lambda _dir: (spec, extra))
+    monkeypatch.setattr(_update_data, "_database_specs", lambda _dir: (spec, extra))
     return spec, extra
 
 
@@ -344,7 +344,7 @@ def test_restore_rechecks_writers_after_validating_the_selected_snapshot(
 
     monkeypatch.setattr(recovery, "restore_data_snapshot", preflight)
     monkeypatch.setattr(
-        worker,
+        _update_data,
         "_live_servers",
         lambda _dir: "another server is running" if checked and writer_still_live else None,
     )
@@ -396,7 +396,7 @@ def test_safety_restore_refuses_concurrent_writers_before_or_during_planning(
     monkeypatch.setattr(recovery, "restore_data_snapshot", preflight)
     monkeypatch.setattr(worker.processes, "start", start)
     monkeypatch.setattr(
-        worker,
+        _update_data,
         "_live_servers",
         lambda _dir: "another server is running" if changed and writer_still_live else None,
     )

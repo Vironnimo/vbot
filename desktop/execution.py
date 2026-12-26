@@ -9,128 +9,63 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
-import platform
-import re
-import sys
 import threading
-from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Protocol, override
+from typing import TYPE_CHECKING, Any, Protocol
 
-from core.utils.ids import new_id
-from core.utils.native_capabilities import (
-    MAX_FRAME_BYTES,
-    encode_native_frame,
-    qualified_capability_id,
-)
 from core.utils.workers import settle_before_cancelling
-from desktop._http import retry_after_seconds, shared_ssl_context
-from desktop.credentials import DeviceTokenStore, StoredComputerIdentity
+from desktop._execution_grants import (
+    SharingError,
+    apply_grants,
+    automatic_routing,
+    computer_name,
+    enabled_grants,
+    normalize_changes,
+)
+from desktop._execution_scope import ExecutionScope
+from desktop._execution_socket import (
+    ERROR_CODE,
+    NativeLink,
+    connect_socket,
+    handshake,
+)
+from desktop._execution_socket import (
+    MAX_PENDING_CALLS as MAX_PENDING_CALLS,
+)
+from desktop._execution_socket import (
+    Socket as Socket,
+)
+from desktop._http import retry_after_seconds
+from desktop.credentials import DeviceTokenStore
 from desktop.extensions import (
     BeforeReload,
     DesktopExtensionCatalog,
-    ExecutionHandler,
     HandlerFactory,
     NativeCapability,
 )
+from desktop.extensions import (
+    ExecutionHandler as ExecutionHandler,
+)
 from desktop.server_address import parse_server_address
 from desktop.settings import COMPUTER_SHARING_KEY, read_section, update_section
-from desktop.wakeword.sharing import WakewordRouting
 
 if TYPE_CHECKING:
     from desktop.wakeword.controller import VoiceController
 
 logger = logging.getLogger("vbot.desktop.execution")
-MAX_PENDING_CALLS = 64
 MAX_REMEMBERED_CALLS = 4096
 RETIREMENT_TIMEOUT = 10.0
-_WRITE_TIMEOUT = 15.0
-_wait_for_retirement = asyncio.wait
-_ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,79}")
-
-
-class SharingError(Exception):
-    """A Desktop sharing setting could not be applied."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.error_code = code
-
-
-async def _cleanup_capability(hook: Callable[[], Awaitable[None]]) -> None:
-    # gather() cannot collect a SystemExit once it escapes a child Task.
-    try:
-        await hook()
-    except SystemExit as error:
-        raise RuntimeError("Native capability cleanup called sys.exit()") from error
 
 
 class Authorization(Protocol):
     def header(self, server_url: str) -> str | None: ...
 
     def rejected(self, server_url: str, header: str | None) -> bool: ...
-
-
-class Socket(Protocol):
-    async def send(self, message: str | bytes) -> None: ...
-
-    async def recv(self) -> str | bytes: ...
-
-    async def close(self) -> None: ...
-
-
-@asynccontextmanager
-async def connect_socket(url: str, header: str | None) -> AsyncIterator[Socket]:
-    """Open one native socket with the same origin/TLS policy as Desktop HTTP."""
-    from websockets.asyncio.client import connect
-
-    class DirectConnection(connect):
-        @override
-        def process_redirect(self, exc: Exception) -> Exception:
-            # The greeting carries a separate Computer credential for this origin.
-            return exc
-
-    target = url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
-    options: dict[str, Any] = {
-        "additional_headers": {"Authorization": header} if header else {},
-        "max_size": MAX_FRAME_BYTES,
-        "proxy": None,
-        "open_timeout": 10,
-        "close_timeout": 2,
-        "ping_interval": 15,
-        "ping_timeout": 15,
-    }
-    if target.startswith("wss://"):
-        options["ssl"] = shared_ssl_context()
-    async with DirectConnection(f"{target.rstrip('/')}/ws/computers", **options) as socket:
-        yield socket
-
-
-@dataclass
-class _Scope:
-    origin: str
-    identity: StoredComputerIdentity
-    instance_id: str = field(default_factory=lambda: new_id("pci"))
-    server_instance: str | None = None
-    capability_updates: bool = False
-    catalog_revision: int = 0
-    handlers: dict[str, ExecutionHandler] = field(default_factory=dict)
-    ready: set[str] = field(default_factory=set)
-    declarations: dict[str, NativeCapability] = field(default_factory=dict)
-    retiring: dict[str, tuple[ExecutionHandler, NativeCapability]] = field(default_factory=dict)
-    retirement_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
-    calls: set[asyncio.Task[None]] = field(default_factory=set)
-    capability_calls: dict[asyncio.Task[None], str] = field(default_factory=dict)
-    seen: set[str] = field(default_factory=set)
-    seen_order: deque[str] = field(default_factory=deque)
-    connection: int = 0
-    closing: bool = False
 
 
 class ComputerSharing:
@@ -204,8 +139,8 @@ class ComputerSharing:
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changed: asyncio.Event | None = None
-        self._scope: _Scope | None = None
-        self._socket: Socket | None = None
+        self._scope: ExecutionScope | None = None
+        self._link: NativeLink | None = None
         self._connected = False
         self._serving_header: str | None = None
         self._welcomes = 0
@@ -251,10 +186,10 @@ class ComputerSharing:
             identity = self._identities.computer_identity(self._origin) if self._origin else None
             return {
                 "computer_id": identity.computer_id if identity else None,
-                "name": _computer_name(settings.get("name")),
+                "name": computer_name(settings.get("name")),
                 "server_url": self._server_url,
                 "connected": self._connected,
-                "capabilities": _enabled(settings, self._origin, choices),
+                "capabilities": enabled_grants(settings, self._origin, choices),
                 "capability_catalog": [item.describe() for item in choices.values()],
                 "extensions": [dict(record) for record in self._extension_records]
                 + [
@@ -264,9 +199,7 @@ class ComputerSharing:
                 ],
                 "reload_supported": self._reload_extensions is not None
                 and (
-                    self._socket is None
-                    or self._scope is not None
-                    and self._scope.capability_updates
+                    self._link is None or self._scope is not None and self._scope.capability_updates
                 ),
                 "reloading": self._reloading,
                 "catalog_revision": self._catalog_revision,
@@ -282,7 +215,7 @@ class ComputerSharing:
 
     def _sharing_choices(self) -> dict[str, NativeCapability]:
         return {
-            name: item for name, item in self._capabilities.items() if not _automatic_routing(item)
+            name: item for name, item in self._capabilities.items() if not automatic_routing(item)
         }
 
     @property
@@ -448,34 +381,7 @@ class ComputerSharing:
         confirm: Callable[[str, str], bool] | None,
     ) -> dict[str, Any]:
         choices = self._sharing_choices()
-        if not isinstance(changes, dict) or set(changes) - {"name", *choices}:
-            raise SharingError("computer_sharing_invalid", "Invalid computer sharing settings")
-        normalized: dict[str, Any] = {}
-        for name in choices:
-            if name in changes:
-                if not isinstance(changes[name], bool):
-                    raise SharingError(
-                        "computer_sharing_invalid", "A sharing choice must be boolean"
-                    )
-                if changes[name] and not self._available.get(name, False):
-                    raise SharingError(
-                        "computer_capability_unavailable", "This capability is unavailable"
-                    )
-                normalized[name] = changes[name]
-        if "name" in changes:
-            name = changes["name"]
-            if (
-                not isinstance(name, str)
-                or not name.strip()
-                or len(name.strip()) > 80
-                or not name.isprintable()
-            ):
-                raise SharingError(
-                    "computer_name_invalid", "Use a computer name of 1 to 80 printable characters"
-                )
-            normalized["name"] = name.strip()
-            if name.strip().casefold() == "server":
-                raise SharingError("computer_name_reserved", "Choose a name other than Server")
+        normalized = normalize_changes(changes, choices, self._available)
         with self._lock:
             if not self._origin or expected_server != self._server_url or self._closed:
                 raise SharingError(
@@ -483,14 +389,14 @@ class ComputerSharing:
                     "The selected server changed; open the settings again",
                 )
             origin = self._origin
-            grants = _enabled(self._settings, origin, choices)
+            grants = enabled_grants(self._settings, origin, choices)
             enabling = [
                 item
                 for name, item in choices.items()
                 if normalized.get(name) is True and not grants[name]
             ]
             renamed_to = normalized.get("name")
-            if renamed_to == _computer_name(self._settings.get("name")):
+            if renamed_to == computer_name(self._settings.get("name")):
                 renamed_to = None
             stopping = normalized.get("terminal") is False and grants.get("terminal", False)
             if stopping:
@@ -512,52 +418,14 @@ class ComputerSharing:
                     )
                 origin = self._origin
 
-                def apply(settings: dict[str, Any]) -> dict[str, Any]:
-                    if "name" in normalized:
-                        settings["name"] = normalized["name"]
-                    servers = settings.setdefault("servers", {})
-                    if not isinstance(servers, dict):
-                        raise SharingError(
-                            "computer_sharing_invalid",
-                            "Stored computer sharing settings are invalid",
-                        )
-                    grants = servers.setdefault(origin, {})
-                    if not isinstance(grants, dict):
-                        raise SharingError(
-                            "computer_sharing_invalid",
-                            "Stored computer sharing settings are invalid",
-                        )
-                    grants.update(
-                        {
-                            name: normalized[name]
-                            for name in self._capabilities
-                            if name in normalized
-                        }
-                    )
-                    sources = settings.setdefault("capability_sources", {})
-                    if not isinstance(sources, dict):
-                        raise SharingError(
-                            "computer_sharing_invalid", "Stored capability sources are invalid"
-                        )
-                    server_sources = sources.setdefault(origin, {})
-                    if not isinstance(server_sources, dict):
-                        raise SharingError(
-                            "computer_sharing_invalid", "Stored capability sources are invalid"
-                        )
-                    server_sources.update(
-                        {
-                            name: self._capabilities[name].source
-                            for name in self._capabilities
-                            if normalized.get(name) is True
-                        }
-                    )
-                    if any(normalized.get(name) is True for name in self._capabilities):
-                        # A failed identity write must not commit a new grant.
-                        self._identities.computer_identity(origin, create=True)
-                    return settings
-
-                updated = update_section(COMPUTER_SHARING_KEY, apply, self._settings_path)
-                self._settings = updated
+                apply = partial(
+                    apply_grants,
+                    normalized=normalized,
+                    origin=origin,
+                    capabilities=self._capabilities,
+                    identities=self._identities,
+                )
+                self._settings = update_section(COMPUTER_SHARING_KEY, apply, self._settings_path)
                 for capability in self._capabilities:
                     if normalized.get(capability) is False:
                         self._capability_errors.pop(capability, None)
@@ -569,6 +437,24 @@ class ComputerSharing:
         logger.info("Computer sharing settings changed (fields=%s)", ",".join(sorted(normalized)))
         self._report()
         return self.status()
+
+    def _require_reload_target_locked(self, expected_server: str) -> None:
+        """Recheck after consent and again after imports, before publishing the catalog."""
+        if (
+            expected_server != self._server_url
+            or self._closed
+            or self._quiescing
+            or self._switching_server
+        ):
+            raise SharingError(
+                "computer_server_changed",
+                "The selected server changed; open the settings again",
+            )
+        if self._link is not None and (self._scope is None or not self._scope.capability_updates):
+            raise SharingError(
+                "computer_reload_unavailable",
+                "This server does not support live native Extension reload",
+            )
 
     def reload_extensions(
         self, *, expected_server: str, confirm: Callable[[str, str], bool] | None = None
@@ -584,7 +470,7 @@ class ComputerSharing:
                     raise SharingError(
                         "computer_reload_unavailable", "Local Extension reload is unavailable"
                     )
-                if self._socket is not None and (
+                if self._link is not None and (
                     self._scope is None or not self._scope.capability_updates
                 ):
                     raise SharingError(
@@ -609,7 +495,7 @@ class ComputerSharing:
                             "computer_server_changed",
                             "The selected server changed; open the settings again",
                         )
-                    if self._socket is not None and (
+                    if self._link is not None and (
                         self._scope is None or not self._scope.capability_updates
                     ):
                         raise SharingError(
@@ -633,46 +519,16 @@ class ComputerSharing:
                     if not allowed:
                         raise SharingError("declined", "The local Extensions were not reloaded")
                 with self._lock:
-                    if (
-                        expected_server != self._server_url
-                        or self._closed
-                        or self._quiescing
-                        or self._switching_server
-                    ):
-                        raise SharingError(
-                            "computer_server_changed",
-                            "The selected server changed; open the settings again",
-                        )
-                    if self._socket is not None and (
-                        self._scope is None or not self._scope.capability_updates
-                    ):
-                        raise SharingError(
-                            "computer_reload_unavailable",
-                            "This server does not support live native Extension reload",
-                        )
+                    self._require_reload_target_locked(expected_server)
 
             try:
                 catalog = self._reload_extensions(self._extension_catalog, before_load)
                 with self._lock:
-                    if (
-                        expected_server != self._server_url
-                        or self._closed
-                        or self._quiescing
-                        or self._switching_server
-                    ):
-                        raise SharingError(
-                            "computer_server_changed",
-                            "The selected server changed; open the settings again",
-                        )
-                    if self._socket is not None and (
-                        self._scope is None or not self._scope.capability_updates
-                    ):
-                        raise SharingError(
-                            "computer_reload_unavailable",
-                            "This server does not support live native Extension reload",
-                        )
-                    previous_grants = _enabled(self._settings, self._origin, self._capabilities)
-                    next_grants = _enabled(self._settings, self._origin, catalog.capabilities)
+                    self._require_reload_target_locked(expected_server)
+                    previous_grants = enabled_grants(
+                        self._settings, self._origin, self._capabilities
+                    )
+                    next_grants = enabled_grants(self._settings, self._origin, catalog.capabilities)
                     previous_active = {
                         name: item.identity
                         for name, item in self._capabilities.items()
@@ -739,7 +595,7 @@ class ComputerSharing:
                 with self._lock:
                     origin, server_url = self._origin, self._server_url
                     settings = self._settings
-                    grants = _enabled(settings, origin, self._capabilities)
+                    grants = enabled_grants(settings, origin, self._capabilities)
                     enabled = {
                         name
                         for name, allowed in grants.items()
@@ -763,7 +619,7 @@ class ComputerSharing:
                     if self._scope is not None and self._scope.identity != identity:
                         await self._close_scope()
                     if self._scope is None:
-                        self._scope = _Scope(origin, identity)
+                        self._scope = ExecutionScope(origin, identity)
                     scope = self._scope
                     await self._configure(scope)
                     # A settings change must still retire revoked handlers while
@@ -779,7 +635,7 @@ class ComputerSharing:
                             continue
                         del self._retry_at[origin]
                     await self._run_connection(
-                        scope, server_url, _computer_name(settings.get("name"))
+                        scope, server_url, computer_name(settings.get("name"))
                     )
                     retry_seconds = 1.0
                 except _ServerRestartedError:
@@ -804,7 +660,7 @@ class ComputerSharing:
                     self._loop = None
                     self._changed = None
 
-    async def _run_connection(self, scope: _Scope, server_url: str, name: str) -> None:
+    async def _run_connection(self, scope: ExecutionScope, server_url: str, name: str) -> None:
         """Refresh native handlers without breaking another handler's admitted calls."""
         assert self._changed is not None
         serving = asyncio.create_task(self._serve(scope, server_url, name))
@@ -836,10 +692,10 @@ class ComputerSharing:
                             (self._reloading or configuring is not None)
                             and not self._closed
                             and self._origin == scope.origin
-                            and self._socket is not None
+                            and self._link is not None
                             and scope.capability_updates
                             # A capability frame cannot change hello metadata or sign-in.
-                            and _computer_name(self._settings.get("name")) == name
+                            and computer_name(self._settings.get("name")) == name
                             and self._authorization.header(server_url) == self._serving_header
                         )
                     if not refresh:
@@ -859,10 +715,10 @@ class ComputerSharing:
                         configuring = asyncio.create_task(self._configure(scope, live=True))
                         continue
                     configuring = None
-                    socket = self._socket
-                    if socket is not None:
-                        await self._send(
-                            socket, {"type": "capabilities", "capabilities": sorted(scope.ready)}
+                    link = self._link
+                    if link is not None:
+                        await link.send(
+                            {"type": "capabilities", "capabilities": sorted(scope.ready)}
                         )
                     with self._lock:
                         self._reloading = False
@@ -873,88 +729,24 @@ class ComputerSharing:
                 task.cancel()
             await asyncio.gather(*owned, return_exceptions=True)
 
-    async def _configure(self, scope: _Scope, *, live: bool = False) -> None:
-        errors: dict[str, str] = {}
+    async def _configure(self, scope: ExecutionScope, *, live: bool = False) -> None:
         with self._lock:
             declarations = dict(self._capabilities)
             revision = self._catalog_revision
             enabled = {
                 name
-                for name, allowed in _enabled(self._settings, self._origin, declarations).items()
+                for name, allowed in enabled_grants(
+                    self._settings, self._origin, declarations
+                ).items()
                 if allowed and self._available[name]
             }
-        retired = {
-            name
-            for name in scope.handlers
-            if name not in enabled
-            or scope.declarations[name].identity != declarations[name].identity
-        }
-        self._start_retirements(scope, retired)
-        if scope.retirement_tasks:
-            # One budget covers the entire batch. A timed-out close or admitted
-            # call remains owned and quarantined; cancelling its await could hide
-            # a still-running worker and incorrectly admit a second handler.
-            await _wait_for_retirement(scope.retirement_tasks.values(), timeout=RETIREMENT_TIMEOUT)
-        for capability, task in tuple(scope.retirement_tasks.items()):
-            if not task.done():
-                errors[capability] = "retirement: timeout; cleanup still pending"
-                continue
-            scope.retirement_tasks.pop(capability)
-            if task.cancelled():
-                errors[capability] = "close: CancelledError"
-                continue
-            try:
-                task.result()
-                scope.retiring.pop(capability)
-            except Exception as error:
-                errors[capability] = f"close: {type(error).__name__}"
-        for capability in sorted(enabled):
-            if capability in scope.retiring:
-                continue
-            try:
-                handler = scope.handlers.get(capability)
-                if handler is None:
-                    declaration = declarations[capability]
-
-                    def emit(
-                        event: str,
-                        data: dict[str, Any],
-                        cap: str = capability,
-                        declared: NativeCapability = declaration,
-                    ) -> None:
-                        self._emit(scope, cap, declared, event, data)
-
-                    handler = declaration.factory(emit)
-                    if isinstance(handler, WakewordRouting):
-                        if self._voice is None:
-                            raise RuntimeError("Desktop Voice is unavailable")
-                        handler.bind(self._voice, scope.origin)
-                    scope.handlers[capability] = handler
-                    scope.declarations[capability] = declaration
-                    if not all(
-                        callable(getattr(handler, method, None))
-                        for method in ("execute", "disconnected", "close")
-                    ):
-                        raise TypeError("A capability factory must return an execution handler")
-                ready = getattr(handler, "ready", None)
-                reason = await ready() if ready is not None else None
-                if reason is None:
-                    scope.ready.add(capability)
-                    continue
-                errors[capability] = str(reason)
-            except (Exception, SystemExit) as error:
-                errors[capability] = type(error).__name__
-            # Failed initialization must not break another capability's native
-            # lifetime or advertise the incomplete handler on the next link.
-            failed = scope.handlers.pop(capability, None)
-            scope.ready.discard(capability)
-            scope.declarations.pop(capability, None)
-            if failed is not None and callable(getattr(failed, "close", None)):
-                try:
-                    await failed.close()
-                except (Exception, SystemExit) as error:
-                    errors[capability] += f"; close: {type(error).__name__}"
-                    scope.retiring[capability] = failed, declarations[capability]
+        errors = await scope.configure(
+            declarations,
+            enabled,
+            voice=self._voice,
+            emit_event=self._emit,
+            retirement_timeout=RETIREMENT_TIMEOUT,
+        )
         with self._lock:
             self._capability_errors = errors
             scope.catalog_revision = revision
@@ -966,29 +758,7 @@ class ComputerSharing:
                 "computer_capability_unavailable", "The shared capabilities are unavailable"
             )
 
-    def _start_retirements(self, scope: _Scope, retired: set[str]) -> None:
-        for capability in retired:
-            scope.ready.discard(capability)
-            scope.retiring[capability] = (
-                scope.handlers.pop(capability),
-                scope.declarations.pop(capability),
-            )
-        for capability, (handler, _declaration) in scope.retiring.items():
-            if capability not in scope.retirement_tasks:
-                scope.retirement_tasks[capability] = asyncio.create_task(
-                    self._retire_handler(scope, capability, handler)
-                )
-
-    async def _retire_handler(
-        self, scope: _Scope, capability: str, handler: ExecutionHandler
-    ) -> None:
-        """Close exactly once while pending; retain every admitted call to settlement."""
-        await _cleanup_capability(handler.close)
-        pending = [task for task, name in scope.capability_calls.items() if name == capability]
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-
-    async def _serve(self, scope: _Scope, server_url: str, name: str) -> None:
+    async def _serve(self, scope: ExecutionScope, server_url: str, name: str) -> None:
         with self._lock:
             if self._origin != scope.origin or self._closed:
                 return
@@ -998,35 +768,7 @@ class ComputerSharing:
         try:
             async with self._connector(server_url, header) as socket:
                 offered_revision = scope.catalog_revision
-                async with asyncio.timeout(_WRITE_TIMEOUT):
-                    await socket.send(
-                        json.dumps(
-                            {
-                                "type": "hello",
-                                "protocol": 1,
-                                "computer_id": scope.identity.computer_id,
-                                "key": scope.identity.key,
-                                "instance_id": scope.instance_id,
-                                "name": name,
-                                "platform": sys.platform,
-                                "capabilities": sorted(scope.handlers),
-                                "binary_results": True,
-                            }
-                        )
-                    )
-                welcome = _message(await asyncio.wait_for(socket.recv(), timeout=10))
-                if welcome.get("type") == "error":
-                    raise _refusal(welcome)
-                if (
-                    welcome.get("type") != "welcome"
-                    or welcome.get("protocol") != 1
-                    or welcome.get("computer_id") != scope.identity.computer_id
-                    or welcome.get("instance_id") != scope.instance_id
-                    or not isinstance(welcome.get("server_instance"), str)
-                ):
-                    raise SharingError(
-                        "computer_protocol_error", "The server returned an invalid welcome"
-                    )
+                welcome = await handshake(socket, scope, name)
                 with self._lock:
                     server_instance = welcome["server_instance"]
                     registered_id = welcome.get("registered_id", scope.identity.computer_id)
@@ -1051,52 +793,12 @@ class ComputerSharing:
                         return
                     scope.connection += 1
                     self._welcomes += 1
-                    self._socket = socket
-                self._set_connection(True, None)
-                binary_results = welcome.get("binary_results") is True
-                while True:
-                    message = _message(await socket.recv())
-                    if message.get("type") == "error":
-                        raise _refusal(message)
-                    if message.get("type") != "call":
-                        raise SharingError(
-                            "computer_protocol_error", "The server sent an invalid request"
-                        )
-                    call_id = message.get("id")
-                    if not isinstance(call_id, str) or not 1 <= len(call_id) <= 128:
-                        raise SharingError(
-                            "computer_protocol_error", "The request has no valid identity"
-                        )
-                    if call_id in scope.seen:
-                        await self._failure(
-                            socket,
-                            call_id,
-                            "computer_duplicate_call",
-                            "This request was already received; no action was repeated",
-                        )
-                        continue
-                    if len(scope.calls) >= MAX_PENDING_CALLS:
-                        await self._failure(
-                            socket,
-                            call_id,
-                            "computer_busy",
-                            "The computer has too many pending operations; nothing was started",
-                        )
-                        continue
-                    scope.seen.add(call_id)
-                    task = asyncio.create_task(
-                        self._call(
-                            scope, socket, scope.connection, message, binary_results=binary_results
-                        )
+                    link = NativeLink(
+                        socket, scope, binary_results=welcome.get("binary_results") is True
                     )
-                    scope.calls.add(task)
-                    task.add_done_callback(scope.calls.discard)
-                    capability = message.get("capability")
-                    if isinstance(capability, str):
-                        scope.capability_calls[task] = capability
-                        task.add_done_callback(
-                            lambda completed: scope.capability_calls.pop(completed, None)
-                        )
+                    self._link = link
+                self._set_connection(True, None)
+                await link.serve(self._call)
         except Exception as error:
             refusal = _access_refusal(error)
             if refusal == "auth_required" and self._authorization.rejected(server_url, header):
@@ -1110,39 +812,17 @@ class ComputerSharing:
                 self._retry_at[scope.origin] = monotonic() + delay
             raise
         finally:
-            self._socket = None
+            self._link = None
             scope.connection += 1
             self._set_connection(False, self._error_code)
-            await settle_before_cancelling(self._disconnect_handlers(scope))
+            await settle_before_cancelling(scope.disconnect())
 
-    @staticmethod
-    async def _disconnect_handlers(scope: _Scope) -> None:
-        handlers = tuple(scope.handlers.items())
-        results = await asyncio.gather(
-            *(_cleanup_capability(handler.disconnected) for _, handler in handlers),
-            return_exceptions=True,
-        )
-        for (capability, _), result in zip(handlers, results, strict=True):
-            if isinstance(result, BaseException):
-                logger.warning(
-                    "Desktop capability disconnect failed (capability=%s error_type=%s)",
-                    capability,
-                    type(result).__name__,
-                )
-
-    async def _call(
-        self,
-        scope: _Scope,
-        socket: Socket,
-        connection: int,
-        request: dict[str, Any],
-        *,
-        binary_results: bool,
-    ) -> None:
+    async def _call(self, link: NativeLink, request: dict[str, Any]) -> None:
+        scope = link.scope
         call_id = request["id"]
         starting_terminal = False
         try:
-            if scope.connection != connection or scope is not self._scope:
+            if self._link is not link or scope is not self._scope:
                 return
             capability, operation, params = (
                 request.get("capability"),
@@ -1154,7 +834,7 @@ class ComputerSharing:
                 handler, "read_only_operations", ()
             )
             with self._lock:
-                grants = _enabled(self._settings, self._origin, self._capabilities)
+                grants = enabled_grants(self._settings, self._origin, self._capabilities)
                 if (
                     self._origin != scope.origin
                     or not isinstance(capability, str)
@@ -1197,14 +877,10 @@ class ComputerSharing:
                 raise RuntimeError("Native capability called sys.exit()") from error
             if not isinstance(result, dict):
                 raise TypeError("A computer capability returned an invalid result")
-            await self._send(
-                socket,
-                {"type": "result", "id": call_id, "ok": True, "result": result},
-                binary_results=binary_results,
-            )
+            await link.result(call_id, result)
         except Exception as error:
             code = getattr(error, "code", getattr(error, "error_code", None))
-            if not isinstance(code, str) or not _ERROR_CODE.fullmatch(code):
+            if not isinstance(code, str) or not ERROR_CODE.fullmatch(code):
                 code = "computer_execution_error"
                 message = (
                     "The computer operation failed; its effects are unknown. "
@@ -1213,7 +889,7 @@ class ComputerSharing:
                 logger.error("Computer operation failed (error_type=%s)", type(error).__name__)
             else:
                 message = str(error)
-            await self._failure(socket, call_id, code, message)
+            await link.failure(call_id, code, message)
         finally:
             # Pending requests remain deduplicated even while newer requests
             # exhaust the bounded history of completed operations.
@@ -1225,44 +901,18 @@ class ComputerSharing:
                     self._starting_terminals -= 1
             self._report()
 
-    async def _send(
-        self, socket: Socket, message: dict[str, Any], *, binary_results: bool = False
-    ) -> None:
-        if self._socket is not socket:
-            return
-        encoded = encode_native_frame(message, binary_results=binary_results)
-        try:
-            async with asyncio.timeout(_WRITE_TIMEOUT):
-                await socket.send(encoded)
-        except Exception:
-            # A stalled writer may still receive. End its link so the receive
-            # loop reconnects, without redirecting this reply to a new socket.
-            with contextlib.suppress(Exception):
-                await socket.close()
-
-    async def _failure(self, socket: Socket, call_id: str, code: str, message: str) -> None:
-        await self._send(
-            socket,
-            {
-                "type": "result",
-                "id": call_id,
-                "ok": False,
-                "error": {"code": code, "message": message[:4000]},
-            },
-        )
-
     def _emit(
         self,
-        scope: _Scope,
+        scope: ExecutionScope,
         capability: str,
         declaration: NativeCapability,
         event: str,
         data: dict[str, Any],
     ) -> None:
         def deliver() -> None:
-            socket = self._socket
+            link = self._link
             if (
-                socket is None
+                link is None
                 or self._scope is not scope
                 or scope.declarations.get(capability) is not declaration
                 or capability not in scope.ready
@@ -1271,8 +921,7 @@ class ComputerSharing:
             ):
                 return
             task = asyncio.create_task(
-                self._send(
-                    socket,
+                link.send(
                     {"type": "event", "capability": capability, "event": event, "data": data},
                 )
             )
@@ -1288,30 +937,9 @@ class ComputerSharing:
         scope = self._scope
         if scope is None:
             return
-        self._socket = None
+        self._link = None
         scope.connection += 1
-        scope.closing = True
-        await self._disconnect_handlers(scope)
-        self._start_retirements(scope, set(scope.handlers))
-        tasks = tuple(scope.retirement_tasks.items())
-        closed = await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
-        for (capability, _), result in zip(tasks, closed, strict=True):
-            scope.retirement_tasks.pop(capability)
-            if isinstance(result, BaseException):
-                logger.warning(
-                    "Desktop capability close failed (capability=%s error_type=%s)",
-                    capability,
-                    type(result).__name__,
-                )
-            else:
-                scope.retiring.pop(capability)
-        if scope.retiring:
-            raise SharingError(
-                "computer_capability_unavailable",
-                "Could not close the previous computer capabilities",
-            )
-        if scope.calls:
-            await asyncio.gather(*tuple(scope.calls), return_exceptions=True)
+        await scope.close()
         self._scope = None
 
     def _set_connection(self, connected: bool, error_code: str | None) -> None:
@@ -1339,59 +967,6 @@ class _ServerRestartedError(Exception):
     pass
 
 
-def _message(raw: str | bytes) -> dict[str, Any]:
-    message = json.loads(raw)
-    if not isinstance(message, dict):
-        raise SharingError("computer_protocol_error", "The server sent an invalid message")
-    return message
-
-
-def _refusal(message: dict[str, Any]) -> SharingError:
-    """The server's own reason, such as an identity conflict, instead of a protocol error."""
-    error = message.get("error")
-    code = error.get("code") if isinstance(error, dict) else None
-    wording = error.get("message") if isinstance(error, dict) else None
-    if not isinstance(code, str) or not _ERROR_CODE.fullmatch(code):
-        code = "computer_protocol_error"
-    return SharingError(
-        code,
-        wording if isinstance(wording, str) else "The server refused this computer",
-    )
-
-
-def _automatic_routing(item: NativeCapability) -> bool:
-    # A same-name local Extension must still require an explicit grant.
-    return (
-        item.source == "builtin:wakeword"
-        and item.id == qualified_capability_id("wakeword", "routing")
-        and item.factory is WakewordRouting
-    )
-
-
-def _enabled(
-    settings: dict[str, Any], origin: str, capabilities: Mapping[str, NativeCapability]
-) -> dict[str, bool]:
-    servers = settings.get("servers")
-    grants = servers.get(origin) if isinstance(servers, dict) else None
-    sources = settings.get("capability_sources")
-    server_sources = sources.get(origin) if isinstance(sources, dict) else None
-
-    def enabled(name: str, item: NativeCapability) -> bool:
-        if _automatic_routing(item):
-            return True
-        if not isinstance(grants, dict) or grants.get(name) is not True:
-            return False
-        if isinstance(server_sources, dict) and name in server_sources:
-            return bool(server_sources[name] == item.source)
-        return not item.source or item.source.startswith("builtin:")
-
-    return {name: enabled(name, item) for name, item in capabilities.items()}
-
-
-def _computer_name(value: Any) -> str:
-    return value if isinstance(value, str) and value else platform.node() or "This computer"
-
-
 def _access_refusal(error: Exception) -> str | None:
     response = getattr(error, "response", None)
     received = getattr(error, "rcvd", None)
@@ -1409,6 +984,4 @@ def _connection_error(error: Exception) -> str:
     if refusal := _access_refusal(error):
         return refusal
     code = getattr(error, "error_code", None)
-    return (
-        code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else "computer_disconnected"
-    )
+    return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else "computer_disconnected"

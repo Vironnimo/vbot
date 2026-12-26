@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import session_compaction, worker
+from cli.application import _update_data, session_compaction, worker
 from cli.application.state import (
     ApplicationError,
     Installation,
@@ -136,7 +136,7 @@ def test_client_only_execution_never_targets_snapshots_or_starts_servers(
         worker.processes, "stop", lambda *_args, **_kwargs: pytest.fail("must not stop")
     )
     monkeypatch.setattr(
-        worker, "create_update_snapshot", lambda *_args, **_kwargs: calls.append("snapshot")
+        _update_data, "create_update_snapshot", lambda *_args, **_kwargs: calls.append("snapshot")
     )
     monkeypatch.setattr(
         worker, "validate_release", lambda *_args, **_kwargs: calls.append("validate")
@@ -296,10 +296,10 @@ def test_a_busy_server_is_stopped_at_once_after_arming_the_agent_continuation(
 
     monkeypatch.setattr(worker, "wait_for_handoff", acknowledged)
     monkeypatch.setattr(
-        worker.time, "sleep", lambda _seconds: pytest.fail("the update must not wait")
+        _update_data.time, "sleep", lambda _seconds: pytest.fail("the update must not wait")
     )
     monkeypatch.setattr(
-        worker,
+        _update_data,
         "create_update_snapshot",
         lambda *_args, **_kwargs: sequence.append("snapshot"),
     )
@@ -352,7 +352,7 @@ def test_a_server_the_update_cannot_stop_normally_fails_it_before_anything_chang
     monkeypatch.setattr(worker.processes, "stop", lambda *_a, **_k: pytest.fail("must not stop"))
     monkeypatch.setattr(worker.processes, "start", lambda *_a, **_k: pytest.fail("must not start"))
     monkeypatch.setattr(
-        worker, "create_update_snapshot", lambda *_a, **_k: pytest.fail("must not snapshot")
+        _update_data, "create_update_snapshot", lambda *_a, **_k: pytest.fail("must not snapshot")
     )
 
     def control(_install, method, _operation, **_extra):
@@ -454,14 +454,14 @@ def test_candidate_failure_restores_the_update_snapshot_before_the_previous_vers
     helper_admission = ExitStack()
     waits: list[float] = []
     _patch_server_update(monkeypatch, install)
-    restore_snapshot = worker.restore_update_snapshot
+    restore_snapshot = _update_data.restore_update_snapshot
 
     def restore(directory, snapshot, **kwargs):
         with pytest.raises(RuntimeError), server_control_claim(directory, 9999):
             pytest.fail("automatic restore must exclude new server claims")
         return restore_snapshot(directory, snapshot, **kwargs)
 
-    monkeypatch.setattr(worker, "restore_update_snapshot", restore)
+    monkeypatch.setattr(_update_data, "restore_update_snapshot", restore)
 
     def start(_install, *, version_id=None, verification=False, breakaway=True):
         assert breakaway is False
@@ -483,7 +483,7 @@ def test_candidate_failure_restores_the_update_snapshot_before_the_previous_vers
         helper_admission.close()
 
     monkeypatch.setattr(
-        worker, "time", SimpleNamespace(monotonic=worker.time.monotonic, sleep=settle)
+        _update_data, "time", SimpleNamespace(monotonic=_update_data.time.monotonic, sleep=settle)
     )
     monkeypatch.setattr(worker.processes, "start", start)
     with helper_admission, caplog.at_level(logging.DEBUG, logger="vbot.application.update"):
@@ -568,7 +568,7 @@ def test_a_candidate_that_changed_nothing_needs_no_restore(
     )
     _patch_server_update(monkeypatch, install)
     monkeypatch.setattr(
-        worker, "restore_update_snapshot", lambda *_a, **_k: pytest.fail("nothing to restore")
+        _update_data, "restore_update_snapshot", lambda *_a, **_k: pytest.fail("nothing to restore")
     )
     starts = []
 
@@ -598,8 +598,8 @@ def test_automatic_rollback_preserves_data_and_stays_stopped_with_a_foreign_clai
     )
     operation.save(install)
     _patch_server_update(monkeypatch, install)
-    monkeypatch.setattr(worker, "_CLAIM_SETTLE_SECONDS", 0.0)
-    check_claims = worker._live_servers
+    monkeypatch.setattr(_update_data, "_CLAIM_SETTLE_SECONDS", 0.0)
+    check_claims = _update_data._live_servers
     starts: list[str | None] = []
     with ExitStack() as stack:
 
@@ -620,7 +620,7 @@ def test_automatic_rollback_preserves_data_and_stays_stopped_with_a_foreign_clai
             return running
 
         monkeypatch.setattr(worker.processes, "start", start)
-        monkeypatch.setattr(worker, "_live_servers", check)
+        monkeypatch.setattr(_update_data, "_live_servers", check)
         worker.run(install, operation.id)
 
     saved = load_operation(install, operation.id)
@@ -727,7 +727,7 @@ def test_an_interrupted_restore_needs_attention_with_the_repeat_command(
         raise DatabaseUnavailableError("injected restore failure")
 
     monkeypatch.setattr(worker.processes, "start", start)
-    monkeypatch.setattr(worker, "restore_update_snapshot", interrupted_restore)
+    monkeypatch.setattr(_update_data, "restore_update_snapshot", interrupted_restore)
     worker.run(install, operation.id)
 
     saved = load_operation(install, operation.id)
@@ -744,28 +744,28 @@ def _snapshot_fails(monkeypatch: pytest.MonkeyPatch, _data_dir: Path) -> None:
     def failed_snapshot(*_args, **_kwargs):
         raise DatabaseUnavailableError("insufficient snapshot reserve")
 
-    monkeypatch.setattr(worker, "create_update_snapshot", failed_snapshot)
+    monkeypatch.setattr(_update_data, "create_update_snapshot", failed_snapshot)
 
 
 def _server_claims_cannot_be_read(monkeypatch: pytest.MonkeyPatch, _data_dir: Path) -> None:
     def unreadable(_data_dir):
         raise PermissionError("access denied")
 
-    monkeypatch.setattr(worker, "live_server_ports", unreadable)
+    monkeypatch.setattr(_update_data, "live_server_ports", unreadable)
     monkeypatch.setattr(
-        worker, "create_update_snapshot", lambda *_a, **_k: pytest.fail("no snapshot")
+        _update_data, "create_update_snapshot", lambda *_a, **_k: pytest.fail("no snapshot")
     )
 
 
 def _data_changes_after_the_snapshot(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> None:
-    real_snapshot = worker.create_update_snapshot
+    real_snapshot = _update_data.create_update_snapshot
 
     def snapshot_then_foreign_write(*args, **kwargs):
         taken = real_snapshot(*args, **kwargs)
         _write_document(data_dir, "settings.json", '{"format_version": 1, "theme": "light"}\n')
         return taken
 
-    monkeypatch.setattr(worker, "create_update_snapshot", snapshot_then_foreign_write)
+    monkeypatch.setattr(_update_data, "create_update_snapshot", snapshot_then_foreign_write)
 
 
 @pytest.mark.parametrize(
@@ -831,7 +831,7 @@ def test_post_pointer_normal_start_failure_needs_attention_without_data_restore(
     starts: list[tuple[str | None, bool]] = []
     _patch_server_update(monkeypatch, install)
     monkeypatch.setattr(
-        worker,
+        _update_data,
         "restore_update_snapshot",
         lambda *_args, **_kwargs: pytest.fail("a verified candidate's snapshot is stale"),
     )

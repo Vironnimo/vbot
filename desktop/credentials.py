@@ -24,7 +24,6 @@ import base64
 import binascii
 import contextlib
 import copy
-import ctypes
 import json
 import logging
 import os
@@ -39,8 +38,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.utils import dpapi
 from core.utils.ids import is_safe_id, new_id
-from desktop import _windows
 
 logger = logging.getLogger("vbot.desktop.credentials")
 
@@ -52,7 +51,6 @@ _DPAPI_TOKEN_KEY = "token_dpapi"
 _DEVICE_ID_KEY = "device_id"
 _PAIRED_AT_KEY = "paired_at"
 DEVICE_TOKEN_PATTERN = re.compile(r"vbt_(dev_[0-9a-z]{16})_[A-Za-z0-9_-]{43}")
-_DPAPI_UI_FORBIDDEN = 0x1  # CRYPTPROTECT_UI_FORBIDDEN: never prompt, fail instead.
 
 
 class CredentialStoreError(OSError):
@@ -301,7 +299,7 @@ def _stored(origin: str, record: dict[str, Any]) -> StoredSignIn:
 def _protect(token: str, origin: str) -> dict[str, str]:
     """Return the record fields that keep ``token`` on this platform."""
     if sys.platform == "win32":
-        blob = _dpapi(token.encode("ascii"), _entropy(origin), protect=True)
+        blob = _windows_token(dpapi.protect, token.encode("ascii"), origin)
         return {_DPAPI_TOKEN_KEY: base64.b64encode(blob).decode("ascii")}
     return {_TOKEN_KEY: token}
 
@@ -312,7 +310,7 @@ def _unprotect(record: dict[str, Any], origin: str) -> str | None:
     if isinstance(wrapped, str) and sys.platform == "win32":
         try:
             blob = base64.b64decode(wrapped.encode("ascii"), validate=True)
-            return _dpapi(blob, _entropy(origin), protect=False).decode("ascii")
+            return _windows_token(dpapi.unprotect, blob, origin).decode("ascii")
         except UnicodeError, binascii.Error, CredentialStoreError:
             logger.warning(
                 "The stored sign-in for %s cannot be opened by this Windows user", origin
@@ -322,63 +320,17 @@ def _unprotect(record: dict[str, Any], origin: str) -> str | None:
     return plain if isinstance(plain, str) else None
 
 
-def _entropy(origin: str) -> bytes:
-    # Binds each wrapped token to its server origin.
-    return f"vbot-desktop-device-token:{origin}".encode()
-
-
-def _dpapi(data: bytes, entropy: bytes, *, protect: bool) -> bytes:
-    """Wrap or unwrap ``data`` with DPAPI for the current Windows user."""
-    if sys.platform != "win32":
-        raise CredentialStoreError("Windows DPAPI is not available on this system")
-    from ctypes import wintypes
-
-    class DataBlob(ctypes.Structure):
-        _fields_ = (
-            ("cbData", wintypes.DWORD),
-            ("pbData", ctypes.POINTER(ctypes.c_char)),
-        )
-
+def _windows_token(operation: Callable[[bytes, bytes], bytes], data: bytes, origin: str) -> bytes:
+    """Bind the stored credential to this server and translate native failures."""
+    entropy = f"vbot-desktop-device-token:{origin}".encode()
     try:
-        crypt32 = _windows.win32_library("crypt32")
-        kernel32 = _windows.win32_library("kernel32")
+        return operation(data, entropy)
     except OSError as exc:
         raise CredentialStoreError("Windows DPAPI could not be loaded") from exc
-    function = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
-    function.argtypes = [
-        ctypes.POINTER(DataBlob),
-        ctypes.c_void_p,
-        ctypes.POINTER(DataBlob),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(DataBlob),
-    ]
-    function.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-
-    input_buffer = ctypes.create_string_buffer(data, len(data))
-    entropy_buffer = ctypes.create_string_buffer(entropy, len(entropy))
-    input_blob = DataBlob(len(data), ctypes.cast(input_buffer, ctypes.POINTER(ctypes.c_char)))
-    entropy_blob = DataBlob(
-        len(entropy), ctypes.cast(entropy_buffer, ctypes.POINTER(ctypes.c_char))
-    )
-    output_blob = DataBlob()
-    if not function(
-        ctypes.byref(input_blob),
-        None,
-        ctypes.byref(entropy_blob),
-        None,
-        None,
-        _DPAPI_UI_FORBIDDEN,
-        ctypes.byref(output_blob),
-    ):
-        action = "protect" if protect else "unprotect"
+    except dpapi.DpapiError as exc:
+        if exc.code is None:
+            raise CredentialStoreError("Windows DPAPI is not available on this system") from exc
+        action = "protect" if operation is dpapi.protect else "unprotect"
         raise CredentialStoreError(
-            f"Windows DPAPI could not {action} the sign-in (error {_windows.win32_last_error()})"
-        )
-    try:
-        return ctypes.string_at(output_blob.pbData, output_blob.cbData)
-    finally:
-        kernel32.LocalFree(ctypes.cast(output_blob.pbData, ctypes.c_void_p))
+            f"Windows DPAPI could not {action} the sign-in (error {exc.code})"
+        ) from exc

@@ -572,10 +572,11 @@ class SignInRig:
         self.settings_file = _settings(tmp_path)
         self.window = FakeWindow()
         self.clock = Clock()
+        self.probe = probe_returning(PROBE_WEBUI_AVAILABLE, access_mode)
         self.controller = ConnectionController(
             settings_file=self.settings_file,
             window=self.window,
-            probe=probe_returning(PROBE_WEBUI_AVAILABLE, access_mode),
+            probe=lambda target: self.probe(target),
             access=self.access,
             clock=self.clock,
         )
@@ -637,7 +638,7 @@ def test_a_superseded_connect_cannot_activate_or_start_pairing(
             newer_choice()
         return DesktopProbeResult(PROBE_WEBUI_AVAILABLE, target)
 
-    monkeypatch.setattr(controller, "_probe", probe)
+    rig.probe = probe
     if pending == "probe":
         prepared = controller.prepare_connect(CLOUD_HOST, 443)
     else:
@@ -1034,15 +1035,13 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
     with caplog.at_level(logging.INFO, logger="vbot.desktop.connection"):
         try:
             if recovery == "during_connect":
-                monkeypatch.setattr(rig.controller, "_probe", probe_during_refusal)
+                rig.probe = probe_during_refusal
                 assert rig.controller.prepare_connect(*NAS).status == PROBE_WEBUI_AVAILABLE
             else:
                 refuse_sign_in()
                 assert entered.wait(5)
             if recovery == "new_connect":
-                monkeypatch.setattr(
-                    rig.controller, "_probe", probe_returning(PROBE_WEBUI_AVAILABLE)
-                )
+                rig.probe = probe_returning(PROBE_WEBUI_AVAILABLE)
                 rig.controller.prepare_connect(*NAS)
             elif recovery == "closed":
                 rig.controller.close()

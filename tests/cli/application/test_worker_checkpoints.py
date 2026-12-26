@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import operations, state, update_checkpoints, worker
+from cli.application import _update_data, operations, state, update_checkpoints, worker
 from cli.application.state import Installation, Operation, exclusive, load_operation, write_json
 from core.database import (
     DatabaseCorruptError,
@@ -121,7 +121,7 @@ def test_candidate_starts_after_durable_capture_and_reports_outcome_before_final
             raise refusal
         finish(current, record)
 
-    monkeypatch.setattr(worker, "offline_data_change", offline)
+    monkeypatch.setattr(_update_data, "offline_data_change", offline)
     monkeypatch.setattr(update_rollback, "capture_update_checkpoint", capture_while_offline)
     monkeypatch.setattr(worker.processes, "start", start)
     monkeypatch.setattr(update_checkpoints, "finish", finalize_after_completion)

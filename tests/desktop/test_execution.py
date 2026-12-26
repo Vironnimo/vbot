@@ -20,7 +20,7 @@ from websockets.frames import Close
 from websockets.http11 import Request, Response
 
 from core.utils.native_capabilities import decode_binary_result
-from desktop import execution, servers
+from desktop import _execution_scope, _execution_socket, execution, servers
 from desktop.connection import ConnectionController
 from desktop.credentials import CredentialStoreError, DeviceTokenStore, StoredComputerIdentity
 from desktop.execution import ComputerSharing, SharingError
@@ -797,7 +797,7 @@ async def test_a_disconnected_call_settles_without_sending_its_reply_to_another_
 
             monkeypatch.setattr(first, "send", stalled_send)
             monkeypatch.setattr(first, "close", close_link)
-            monkeypatch.setattr(execution, "_WRITE_TIMEOUT", 0)
+            monkeypatch.setattr(_execution_socket, "_WRITE_TIMEOUT", 0)
             handlers[0].release.set()
             await asyncio.wait_for(closed.wait(), timeout=2)
         sharing.update({"name": "Reconnected"}, expected_server=url)
@@ -1550,7 +1550,7 @@ async def test_reload_quarantines_unsettled_handlers_with_one_bounded_wait_and_a
             {task for task in snapshot if not task.done()},
         )
 
-    monkeypatch.setattr(execution, "_wait_for_retirement", controlled_wait)
+    monkeypatch.setattr(_execution_scope, "_wait_for_retirement", controlled_wait)
     sharing = ComputerSharing(
         settings_path=tmp_path / "settings.json",
         identities=DeviceTokenStore(tmp_path / "device-tokens.json"),
