@@ -21,6 +21,7 @@ class ContainerCommands(Commands):
         self.containers: dict[str, dict] = {}
         self.image = "sha256:" + "a" * 64
         self.connections: list[dict] = []
+        self.machine_running = True
         self.context = "first"
         self.endpoint = "unix:///first.sock"
 
@@ -29,7 +30,7 @@ class ContainerCommands(Commands):
         del timeout
         self.calls.append(args)
         command = args[1:]
-        if command[0] == "--context":
+        if command[0] in {"--context", "--connection"}:
             command = command[2:]
         output = ""
         if command[:2] == ["context", "inspect"]:
@@ -37,6 +38,17 @@ class ContainerCommands(Commands):
             output = json.dumps([context] if self.context else [])
         elif command[:3] == ["system", "connection", "list"]:
             output = json.dumps(self.connections)
+        elif command[:2] == ["machine", "list"]:
+            output = json.dumps(
+                [
+                    {"Name": item["Name"], "Running": self.machine_running}
+                    for item in self.connections
+                ]
+            )
+        elif command[:2] == ["machine", "start"]:
+            self.machine_running = True
+        elif command[0] == "info" and not self.machine_running:
+            return subprocess.CompletedProcess(args, 1, "", "")
         elif command[:2] == ["container", "ls"]:
             output = "\n".join(self.containers)
         elif command[:2] == ["container", "inspect"]:
@@ -231,6 +243,29 @@ def test_service_remove_only_removes_owned_containers_and_keeps_runtime(managed)
         not (call[1:3] == ["image", "rm"] or call[1] == "machine") for call in commands.calls
     )
     assert (service.directory / "settings.yml").is_file()
+
+
+def test_service_resumes_machine_initialization_without_a_default_connection(managed, monkeypatch):
+    service, commands = managed
+    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(
+        prerequisites, "executable", lambda name: None if name == "docker" else name
+    )
+    monkeypatch.setattr(services, "discover_runtime", prerequisites.discover_runtime)
+    service.save(service.read(), action="install", state="running", phase="prerequisites")
+    commands.connections = [{"Name": service.machine, "URI": "ssh://user@localhost:1234"}]
+    commands.machine_running = False
+    status = service.status()
+    assert status["state"] == "action_required" and status["plan"]["requires_prerequisites"]
+    plan_id = status["plan"]["id"]
+    service.admit("install", plan_id=plan_id, allow_prerequisites=True)
+    service.execute("install", plan_id=plan_id, allow_prerequisites=True)
+    record = service.read()
+    assert record["installed"] and record["machine"] == service.machine
+    assert record["runtime_options"] == ["--connection", service.machine]
+    assert [call for call in commands.calls if call[1] == "machine" and call[2] != "list"] == [
+        ["podman", "machine", "start", "--update-connection=false", service.machine]
+    ]
 
 
 @pytest.mark.parametrize("action", ["remove", "uninstall"])

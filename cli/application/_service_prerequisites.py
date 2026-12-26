@@ -110,7 +110,7 @@ def _json(commands: Commands, args: list[str]) -> object:
 
 
 def _windows_podman(
-    commands: Commands, path: str, saved_options: tuple[str, ...] | None
+    commands: Commands, path: str, saved_options: tuple[str, ...] | None, resume_machine: str | None
 ) -> ContainerRuntime | None:
     """Skip a remote default during discovery. Only an empty list allows machine setup."""
     connections = _json(commands, [path, "system", "connection", "list", "--format", "json"])
@@ -124,6 +124,13 @@ def _windows_podman(
         if isinstance(item, dict)
         and (item.get("Name") == saved_options[1] if saved_options else item.get("Default") is True)
     ]
+    if not matches and saved_options is None and resume_machine:
+        # An interruption after machine init can leave no default by design.
+        matches = [
+            item
+            for item in connections
+            if isinstance(item, dict) and item.get("Name") == resume_machine
+        ]
     if len(matches) != 1:
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     name = matches[0].get("Name")
@@ -138,7 +145,7 @@ def _windows_podman(
     if not endpoint.scheme or not endpoint.hostname or port == 0:
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     if endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        if saved_options is None:
+        if saved_options is None and matches[0].get("Default") is True:
             return None
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     return ContainerRuntime("podman", path, ("--connection", name), endpoint=uri)
@@ -173,7 +180,11 @@ def _docker_runtime(
 
 
 def discover_runtime(
-    commands: Commands, *, preferred: str = "", saved_options: tuple[str, ...] | None = None
+    commands: Commands,
+    *,
+    preferred: str = "",
+    saved_options: tuple[str, ...] | None = None,
+    resume_machine: str | None = None,
 ) -> ContainerRuntime | None:
     """Select a local runtime, never a remote Docker/Podman context."""
     if saved_options is not None and not _valid_target(preferred, saved_options):
@@ -194,7 +205,7 @@ def discover_runtime(
                 raise ActionRequiredError(_START_RUNTIME)
             continue
         elif sys.platform == "win32":
-            podman = _windows_podman(commands, path, saved_options)
+            podman = _windows_podman(commands, path, saved_options, resume_machine)
             if podman is None:
                 if pending is not None:
                     return pending

@@ -200,6 +200,9 @@ class ManagedService:
             self.commands,
             preferred=preferred,
             saved_options=tuple(saved) if target_required or saved else None,
+            resume_machine=self.machine
+            if record.get("phase") in ("queued", "prerequisites")
+            else None,
         )
 
     def _plan(self, record: JsonObject) -> _InstallationPlan:
@@ -304,11 +307,6 @@ class ManagedService:
                         runtime = prepare_runtime(
                             self.commands, runtime, machine=self.machine, package=plan.package
                         )
-                        record["machine"] = (
-                            self.machine
-                            if runtime.options == ("--connection", self.machine)
-                            else ""
-                        )
                 elif (
                     action == "start"
                     and runtime is not None
@@ -331,6 +329,8 @@ class ManagedService:
                     raise ActionRequiredError(
                         "Start the container runtime, then resume the selected operation"
                     )
+                if runtime.options == ("--connection", self.machine):
+                    record["machine"] = self.machine
                 self.save(record, runtime=runtime.kind, runtime_options=list(runtime.options))
                 if action == "remove":
                     self._remove(runtime)
