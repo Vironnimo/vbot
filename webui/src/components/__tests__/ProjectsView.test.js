@@ -685,6 +685,7 @@ describe('ProjectsView list and selection', () => {
   });
 
   it('reloads the catalogs and the Project list when their refresh tokens change', async () => {
+    const initial = serveProject();
     const props = reactiveProps({
       modelsRefreshToken: 0,
       projectsRefreshToken: 0,
@@ -701,17 +702,33 @@ describe('ProjectsView list and selection', () => {
     await waitForCondition(() => rpcCalls('model.list') > modelListBefore);
     expect(rpcCalls('connection.list')).toBeGreaterThan(connectionListBefore);
 
+    await waitForCondition(() => inputById('project-edit-auto-load'));
+    setInputValue('project-edit-auto-load', 'docs/unfinished');
+    props.projectsRefreshToken += 1;
+    flushSync();
+    await waitForCondition(() => showProjectMock.mock.calls.length === 2);
+    expect(inputById('project-edit-auto-load').value).toBe('docs/unfinished');
+
+    // The same relative path would refer to another repository after a re-point.
+    const moved = { ...initial, cwd: 'C:/repos/moved' };
+    listProjectsMock.mockResolvedValue({ projects: [moved] });
+    showProjectMock.mockResolvedValue({ project: moved, scan: cleanScan() });
+    props.projectsRefreshToken += 1;
+    flushSync();
+    await waitForCondition(() => showProjectMock.mock.calls.length === 3);
+    expect(inputById('project-edit-auto-load').value).toBe('');
+
     listProjectsMock.mockResolvedValue({
       projects: [
         project({ project_id: 'external', display_name: 'External project' }),
       ],
     });
-    props.projectsRefreshToken = 1;
+    props.projectsRefreshToken += 1;
     flushSync();
     await waitForCondition(() =>
       document.querySelector('[data-testid="project-panel-external"]'),
     );
-    expect(listProjectsMock).toHaveBeenCalledTimes(2);
+    expect(listProjectsMock).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -1388,6 +1405,36 @@ describe('ProjectsView Project settings', () => {
     );
   });
 
+  it('keeps Session-start commands editable while their autosave runs', async () => {
+    const initial = serveProject();
+    const write = Promise.withResolvers();
+    setProjectMock.mockReturnValueOnce(write.promise);
+    view.mount();
+    await selectDemo();
+    const id = 'project-context-commands';
+    const input = inputById(id);
+    input.focus();
+    await runThroughAutosave(() => setInputValue(id, 'first'));
+    expect(setProjectMock).toHaveBeenCalledExactlyOnceWith('demo', {
+      context_commands: ['first'],
+    });
+    expect(input.disabled).toBe(false);
+    setInputValue(id, 'first\nsecond');
+    const saved = { ...initial, context_commands: ['first'] };
+    listProjectsMock.mockResolvedValue({ projects: [saved] });
+    write.resolve({ project: saved, scan: cleanScan() });
+    await waitForCondition(() =>
+      document.querySelector('[data-testid="project-save-demo"]'),
+    );
+    expect(input.value).toBe('first\nsecond');
+    expect(document.activeElement).toBe(input);
+    buttonByTestId('project-save-demo').click();
+    await waitForCondition(() => setProjectMock.mock.calls.length === 2);
+    expect(setProjectMock).toHaveBeenLastCalledWith('demo', {
+      context_commands: ['first', 'second'],
+    });
+  });
+
   it('auto-saves each Project edit after the debounce without a Save click', async () => {
     const records = {
       demo: project({ project_id: 'demo', display_name: 'Demo' }),
@@ -1467,9 +1514,14 @@ describe('ProjectsView auto-load files', () => {
   it.each(['typed path', 'completion', 'browser'])(
     'adds and removes auto-load files through %s and auto-saves them',
     async (method) => {
-      let record = serveProject({ auto_load: ['AGENTS.md'] });
+      // A stored duplicate must survive adding another file. Remove only
+      // the clicked occurrence.
+      const initial =
+        method === 'typed path' ? ['AGENTS.md', 'AGENTS.md'] : ['AGENTS.md'];
+      let record = serveProject({ auto_load: initial });
       setProjectMock.mockImplementation(async (_id, changes) => {
         record = { ...record, ...changes };
+        listProjectsMock.mockResolvedValue({ projects: [record] });
         return { project: record, scan: cleanScan() };
       });
       view.mount();
@@ -1522,7 +1574,7 @@ describe('ProjectsView auto-load files', () => {
           await settle();
           document.querySelector('.path-browser__row').click();
           flushSync();
-          expect(autoLoadNames()).toEqual(['AGENTS.md']);
+          expect(autoLoadNames()).toEqual(initial);
           document
             .querySelector('.path-browser .modal-footer .btn-primary')
             .click();
@@ -1550,7 +1602,7 @@ describe('ProjectsView auto-load files', () => {
             'project-edit-auto-load',
             method === 'completion' ? '.context/' : filePath,
           );
-          expect(autoLoadNames()).toEqual(['AGENTS.md']);
+          expect(autoLoadNames()).toEqual(initial);
           if (method === 'completion') {
             await settle();
             expect(rpcMock).toHaveBeenCalledWith('filesystem.list', {
@@ -1564,28 +1616,28 @@ describe('ProjectsView auto-load files', () => {
             flushSync();
           } else {
             enter({ isComposing: true });
-            expect(autoLoadNames()).toEqual(['AGENTS.md']);
+            expect(autoLoadNames()).toEqual(initial);
           }
           enter();
         }
-        expect(autoLoadNames()).toEqual(['AGENTS.md', filePath]);
+        expect(autoLoadNames()).toEqual([...initial, filePath]);
         expect(input.value).toBe('');
         await settle(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
         expect(setProjectMock).toHaveBeenCalledExactlyOnceWith('demo', {
-          auto_load: ['AGENTS.md', filePath],
+          auto_load: [...initial, filePath],
         });
 
         // Choosing a listed file again clears the draft without duplicating it.
         setInputValue('project-edit-auto-load', filePath);
         enter();
-        expect(autoLoadNames()).toEqual(['AGENTS.md', filePath]);
+        expect(autoLoadNames()).toEqual([...initial, filePath]);
         expect(input.value).toBe('');
         buttonByTestId('project-auto-load-remove-0').click();
         flushSync();
         await settle(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
         expect(setProjectMock).toHaveBeenCalledTimes(2);
         expect(setProjectMock).toHaveBeenLastCalledWith('demo', {
-          auto_load: [filePath],
+          auto_load: [...initial.slice(1), filePath],
         });
       } finally {
         vi.useRealTimers();
@@ -1595,9 +1647,9 @@ describe('ProjectsView auto-load files', () => {
 
   it('moves auto-load files with Alt+Arrow keys, keeps focus, respects boundaries and auto-saves', async () => {
     const original = serveProject({
-      auto_load: ['AGENTS.md', 'docs/guide.md', 'NOTES.md'],
+      auto_load: ['AGENTS.md', 'docs/guide.md', 'AGENTS.md', 'NOTES.md'],
     });
-    const expected = ['docs/guide.md', 'AGENTS.md', 'NOTES.md'];
+    const expected = ['docs/guide.md', 'AGENTS.md', 'AGENTS.md', 'NOTES.md'];
     setProjectMock.mockImplementation(async () => {
       const saved = { ...original, auto_load: expected };
       listProjectsMock.mockResolvedValue({ projects: [saved] });
@@ -1606,8 +1658,9 @@ describe('ProjectsView auto-load files', () => {
     view.mount();
     await selectDemo();
     const row = (file) =>
-      document.querySelector(
-        `.projects-file-list [data-sortable-key="${file}"]`,
+      [...document.querySelectorAll('.projects-file-row')].find(
+        (entry) =>
+          entry.querySelector('.projects-file-name').textContent === file,
       );
     const press = (file, key) => {
       row(file).focus();
@@ -1623,7 +1676,7 @@ describe('ProjectsView auto-load files', () => {
     };
     press('AGENTS.md', 'ArrowUp');
     press('NOTES.md', 'ArrowDown');
-    expect(autoLoadNames()).toEqual(['AGENTS.md', 'docs/guide.md', 'NOTES.md']);
+    expect(autoLoadNames()).toEqual(original.auto_load);
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     press('AGENTS.md', 'ArrowDown');
@@ -1770,16 +1823,47 @@ describe('ProjectsView Skill whitelist', () => {
   });
 
   it('re-scans Team and Skills through the single repository action', async () => {
-    serveProject({}, { skills: [] });
+    const record = serveProject({}, { skills: [] });
     view.mount();
 
     await waitForCondition(() => showProjectMock.mock.calls.length === 1);
     await waitForCondition(
       () => !buttonByTestId('project-repository-rescan').disabled,
     );
+    const source = { id: 'claude.agents', enabled: true };
+    showProjectMock.mockResolvedValue({
+      project: {
+        ...record,
+        sources: [source],
+        instruction_status: { main_file: 'CLAUDE.md', missing: [] },
+      },
+      scan: cleanScan({
+        sources: [
+          {
+            ...source,
+            ecosystem: 'claude',
+            kind: 'agents',
+            detected: true,
+            agents: 1,
+          },
+        ],
+        team: [member()],
+      }),
+    });
     buttonByTestId('project-repository-rescan').click();
 
-    await waitForCondition(() => showProjectMock.mock.calls.length === 2);
+    await waitForCondition(() =>
+      document.querySelector('.projects-team-member'),
+    );
+    expect(showProjectMock).toHaveBeenCalledTimes(2);
+    expect(toggleByAriaLabel('Toggle Claude Code')).toBeTruthy();
+    expect(
+      document.querySelector('[data-testid="project-main-instruction-file"]')
+        .textContent,
+    ).toContain('CLAUDE.md');
+    expect(
+      document.querySelector('[data-testid="project-save-demo"]'),
+    ).toBeNull();
     expect(
       document.querySelector('[data-testid="project-team-refresh"]'),
     ).toBeNull();

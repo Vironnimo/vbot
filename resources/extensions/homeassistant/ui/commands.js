@@ -47,6 +47,13 @@ export function commandDraft(command) {
   };
 }
 
+// In valid JSON each colon outside a string marks one object member.
+// JSON.parse keeps only the last value of a repeated key, so a round trip
+// loses members exactly when a key repeats within the same object.
+function memberCount(json) {
+  return json.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length - 1;
+}
+
 export function draftCommand(draft, previous) {
   const phrase = draft.phrase.trim();
   if (!phrase) throw new Error(t('haWakeword.phraseRequired'));
@@ -58,6 +65,8 @@ export function draftCommand(draft, previous) {
   } catch {
     throw new Error(t('haWakeword.invalidJson'));
   }
+  if (memberCount(draft.extra) !== memberCount(JSON.stringify(args)))
+    throw new Error(t('haWakeword.duplicateKey'));
   for (const { key } of toolFields[draft.tool]) {
     const value = draft.values[key]?.trim();
     if (!value) continue;

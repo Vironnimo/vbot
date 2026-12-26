@@ -12,6 +12,7 @@
     archiveDeletionText,
     archiveKindLabel,
     archiveMemberCounts,
+    archiveSessionAgentLabel,
     canRestoreAs,
     isPurgeable,
     missingScopeEntryId,
@@ -92,7 +93,9 @@
       <span class="archive-detail__count">{count}</span>
     </div>
     <ul class="s-group archive-items">
-      {#each items as session (session.session_id + session.agent_id + (session.project_id ?? ''))}
+      <!-- archive.show returns members in immutable order. A Session address
+           can name more than one generation. -->
+      {#each items as session, index (index)}
         <li class="archive-item">
           <span class="archive-item__main">
             <span class="archive-item__title">{itemTitle(session)}</span>
@@ -282,7 +285,7 @@
           {#if entry.kind === 'session' && entry.agent_id}
             <div class="archive-fact">
               <dt>{t('archive.detail.agent')}</dt>
-              <dd>{agentName(entry.agent_id)}</dd>
+              <dd>{archiveSessionAgentLabel(entry, agentNames)}</dd>
             </div>
           {/if}
           {#if entry.kind === 'session' && entry.project_id}
@@ -359,7 +362,7 @@
           </ul>
         </section>
       {/if}
-      {#if sessions.length > 0}
+      {#if sessions.length > 0 || moreSessions > 0}
         {@render memberSection(
           'archive-detail-sessions',
           t('archive.detail.sessions'),
@@ -372,7 +375,7 @@
         )}
       {/if}
 
-      {#if reflections.length > 0}
+      {#if reflections.length > 0 || moreReflections > 0}
         <!-- In a Session's entry every Reflection is that Session's; elsewhere
              its title names the Session it reflected on. -->
         {@render memberSection(

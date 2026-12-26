@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from core.tools.tools import ToolContext
@@ -79,10 +79,12 @@ class _Call:
     arguments: dict[str, Any]
     context: ToolContext | None
     result: asyncio.Future[dict[str, Any]]
-    # Whether a request of this call may have reached the server.
+    # Whether any request could have reached the server.
     delivered: bool
     # The connection task that admitted the call.
     owner: asyncio.Task[None] | None
+    # HTTP requests handed to the SDK, until we have evidence of delivery or refusal.
+    pending_http: set[str | int] = field(default_factory=set)
     # The known Tool contract before waiting for a connection or queue slot.
     input_schema: dict[str, Any] | None = None
     canonical_context: ToolContext | None = None
@@ -98,6 +100,10 @@ class _Call:
     server_task: TaskRun | None = None
     # Whether this call resumes *server_task* of an earlier call whose connection was lost.
     resuming: bool = False
+
+    @property
+    def possibly_sent(self) -> bool:
+        return self.delivered or bool(self.pending_http)
 
 
 _CURRENT_CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar(

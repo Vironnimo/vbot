@@ -15,6 +15,7 @@ from core.tools._read_text import (
     _entry_name,
     _listing_order,
     _LogDecoding,
+    _needs_bom_strip,
     _open_text,
     _past_line_end,
     _split_stream_fragments,
@@ -60,11 +61,11 @@ def read_path(resolved: FileTarget, arguments: JsonObject, *, command_log: bool)
 
     def chunks() -> Iterator[str]:
         with _open_text(resolved, log, encoding) as handle:
-            first = True
+            strip_bom = _needs_bom_strip(encoding)
             while chunk := handle.read(_TEXT_STREAM_CHUNK_CHARACTERS):
-                if first:
+                if strip_bom:
                     chunk = chunk.removeprefix("\ufeff")
-                    first = False
+                    strip_bom = False
                 yield chunk
 
     return window(chunks, position, arguments.get("limit"))

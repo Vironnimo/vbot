@@ -294,12 +294,16 @@ async def test_digital_silence_and_invalid_audio(monkeypatch: pytest.MonkeyPatch
         assert not events
         assert (await transcribe(executor)).text == "first"
         monkeypatch.setattr(speech_input, "MAX_TRANSCRIPTION_SECONDS", 0.1)
-        for rejected in (b"broken", wav(np.zeros(3200))):
+        for rejected, too_large in (
+            (b"broken", False),
+            (wav(np.zeros(3200)), True),
+            (wav(np.ones(16), rate=48_000), False),
+        ):
             with pytest.raises(speech_input.SpeechInputError) as failure:
                 await executor.transcribe(
                     "first", rejected, filename="a.wav", media_type="audio/wav", options={}
                 )
-            assert failure.value.too_large == (rejected != b"broken")
+            assert failure.value.too_large is too_large
             assert executor.memory_status()["models"][0]["loaded"]
         assert (await transcribe(executor)).text == "first"
         assert [event[1] for event in events] == ["load", "transcribe", "transcribe"]

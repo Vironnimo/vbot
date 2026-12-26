@@ -104,7 +104,19 @@ def test_profile_offers_real_choices_in_order() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["recover", "denied", "moved", "stop", "active", "published", "fallback"]
+    "outcome",
+    [
+        "recover",
+        "denied",
+        "moved",
+        "stop",
+        "active",
+        "published",
+        "fallback",
+        "directory-replaced",
+        "video-replaced",
+        "replaced-before-delivery",
+    ],
 )
 async def test_accepted_video_survives_restart_and_delivers_original_job_once(
     tmp_path: Path, outcome: str, current_session_store_template: Path
@@ -246,6 +258,9 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
 
             guard.side_effect = authorize
             resumed = VideoRecovery(cast(Any, runtime), guard)
+            (job,) = manager.video_jobs.pending()
+            assert job.usage_call_id is None
+            path = directory / f"{job.id}.mp4"
 
             async def deliver(
                 _address: Any,
@@ -256,15 +271,31 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                 **kwargs: Any,
             ) -> None:
                 assert _address == address and expected_session_generation_id == generation
-                assert await kwargs["filter_body"](_address, body) == body
+                if outcome == "replaced-before-delivery":
+                    path.write_bytes(b"replacement")
+                filtered = await kwargs["filter_body"](_address, body)
+                if outcome == "replaced-before-delivery":
+                    assert path.name in body and path.name not in filtered
+                else:
+                    assert filtered == body
                 manager.get(address).append(
-                    replace(ChatMessage.note(body), completion_receipts=(notice_id,))
+                    replace(ChatMessage.note(filtered), completion_receipts=(notice_id,))
                 )
 
             runtime.trigger_service.submit_completion.side_effect = deliver
-            (job,) = manager.video_jobs.pending()
-            assert job.usage_call_id is None
-            if outcome == "published":
+            if outcome in {"recover", "directory-replaced"}:
+                # An unavailable mount can return. Only a confirmed replacement
+                # makes collection terminal.
+                offline = tmp_path / "offline"
+                directory.rename(offline)
+                await resumed._try_collect(job)
+                client.collect_existing.assert_not_awaited()
+                runtime.trigger_service.submit_completion.assert_not_awaited()
+                if outcome == "recover":
+                    offline.rename(directory)
+                else:
+                    directory.write_bytes(b"replacement")
+            if outcome in {"published", "video-replaced"}:
                 runtime.trigger_service.submit_completion.side_effect = OSError(
                     "shutdown before input"
                 )
@@ -274,11 +305,20 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                 (job,) = manager.video_jobs.pending()
                 runtime.trigger_service.submit_completion.reset_mock()
                 runtime.trigger_service.submit_completion.side_effect = deliver
+                if outcome == "video-replaced":
+                    path.write_bytes(b"replacement")
             if outcome == "active":
                 assert job.state == "pending"
             await resumed._try_collect(job)
             assert client.generate.await_count == (2 if outcome == "fallback" else 1)
-            if outcome in {"recover", "active", "published", "fallback"}:
+            if outcome in {"directory-replaced", "video-replaced", "replaced-before-delivery"}:
+                replacement = directory if outcome == "directory-replaced" else path
+                assert replacement.read_bytes() == b"replacement"
+                assert client.collect_existing.await_count == int(outcome != "directory-replaced")
+                runtime.trigger_service.submit_completion.assert_awaited_once()
+                assert path.name not in (manager.get(address).load()[-1].content or "")
+                assert manager.video_jobs.pending()[0].state == "finished"
+            elif outcome in {"recover", "active", "published", "fallback"}:
                 # A second crash after publishing the notice still has its atomic receipt.
                 manager.close()
                 manager = runtime.chat_sessions = ChatSessionManager(data)

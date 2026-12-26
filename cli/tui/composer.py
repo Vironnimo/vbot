@@ -247,6 +247,12 @@ async def copy(app: ConversationApp) -> None:
 
 
 async def input_history(app: ConversationApp) -> None:
+    view = app._require_conversation("Input history")
+    if view is None:
+        return
+    editor = app.query_one("#composer", TextArea)
+    current = _picker_target(app, view, editor)
+
     def draft_label(value: dict[str, Any], text: str) -> str:
         session = value.get("session") or "new conversation"
         return f"Unsent draft · {value.get('agent', '')} · {session} · {text}"
@@ -261,32 +267,29 @@ async def input_history(app: ConversationApp) -> None:
     ]
     choices.extend((one_line(text), text) for text in reversed(app.submissions.history))
     selected = await app.push_screen_wait(Picker("Input history", choices, search_text=search_text))
-    if selected:
-        if isinstance(selected, dict):
-            roots = selected.get("mention_roots", {})
-            if view := app.conversation:
-                for path in selected["mentions"]:
-                    if path in view.mentions and roots.get(path) != view.mention_roots.get(path):
-                        app._notice(
-                            f"Cannot combine drafts. {format_mention(path)} "
-                            "belongs to different working directories.",
-                            error=True,
-                        )
-                        return
-            app.query_one("#composer", TextArea).insert(selected["text"])
-            if app.conversation:
-                existing = {item["attachment_id"] for item in app.conversation.attachments}
-                app.conversation.attachments.extend(
-                    item
-                    for item in selected["attachments"]
-                    if item["attachment_id"] not in existing
+    if not selected or not current():
+        return
+    if isinstance(selected, dict):
+        roots = selected.get("mention_roots", {})
+        for path in selected["mentions"]:
+            if path in view.mentions and roots.get(path) != view.mention_roots.get(path):
+                app._notice(
+                    f"Cannot combine drafts. {format_mention(path)} "
+                    "belongs to different working directories.",
+                    error=True,
                 )
-                for path in selected["mentions"]:
-                    app.conversation.select_mention(path, roots.get(path))
-                app.submissions.changed(app.conversation)
-                app._header()
-        else:
-            app.query_one("#composer", TextArea).insert(selected)
+                return
+        existing = {item["attachment_id"] for item in view.attachments}
+        view.attachments.extend(
+            item for item in selected["attachments"] if item["attachment_id"] not in existing
+        )
+        for path in selected["mentions"]:
+            view.select_mention(path, roots.get(path))
+        app.submissions.changed(view)
+        app._header()
+        selected = selected["text"]
+    if selected:
+        editor.replace(selected, *editor.selection, maintain_selection_offset=False)
 
 
 async def help(app: ConversationApp) -> None:

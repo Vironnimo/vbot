@@ -421,7 +421,7 @@ export function buildModelSelectOptions({
     catalogOptions.some(
       (option) =>
         option.value === selectedValue ||
-        option.value === canonicalSelectedValue,
+        (option.value === canonicalSelectedValue && !option.soleAccountValue),
     ) ||
     selectedModelOption
   ) {
@@ -632,7 +632,10 @@ function connectionModelOptions(
   if (usableAccounts.length === 1) {
     // Keep an existing pin exact, but leave new selections on automatic routing.
     const pin = `${automatic.value}:${usableAccounts[0].id}`;
-    if (model.available_accounts) automatic.soleAccountValue = pin;
+    // If only a named Account remains, the automatic route no longer stands
+    // for an explicit :default pin. Keep that missing pin unavailable.
+    if (model.available_accounts || usableAccounts[0].id !== DEFAULT_ACCOUNT_ID)
+      automatic.soleAccountValue = pin;
     if (selectedValue === pin) automatic.value = pin;
   }
   if (usableAccounts.length <= 1) {
@@ -712,7 +715,7 @@ function splitConnectionSuffix(suffix) {
 }
 
 function usableConnectionsByProvider(connections) {
-  const connectionsByProvider = {};
+  const connectionsByProvider = Object.create(null);
 
   for (const connection of connections) {
     if (!connection?.usable || !connection.provider_id) {

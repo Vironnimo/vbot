@@ -18,7 +18,7 @@ import {
   TERMINAL_STREAM_IDLE,
   TERMINAL_STREAM_CONNECTED,
   TERMINAL_STREAM_SNAPSHOT,
-  defaultTerminalGroupId,
+  groupWithTerminalCounts,
   visibleTerminals,
   terminalIsFinished,
   reconcileTerminalList,
@@ -252,6 +252,18 @@ export function createTerminalsController({
 
   function applyStreamSummary(summary) {
     const terminal = mergeTerminalSummary(state, summary);
+    // A pin from another window can reach this socket before the list
+    // refresh. Release the hidden stream before it can paint or send input.
+    if (
+      terminal &&
+      !visibleTerminals(state).some(
+        (item) => item.terminal_id === terminal.terminal_id,
+      )
+    ) {
+      reconcileTerminalSelection(state);
+      reconcileStreams();
+      return null;
+    }
     cancelInputIfUnavailable(terminal);
     return terminal;
   }
@@ -274,6 +286,7 @@ export function createTerminalsController({
         }),
       onReady: (ansi, summary) => {
         const terminal = applyStreamSummary(summary);
+        if (!terminal) return;
         const finished = terminalIsFinished(terminal);
         setStreamView(terminalId, {
           status: finished
@@ -289,8 +302,10 @@ export function createTerminalsController({
         }
       },
       onOutput: (data) => onOutput(terminalId, data),
-      onSnapshot: (ansi, summary) =>
-        onSnapshot(terminalId, ansi, applyStreamSummary(summary)),
+      onSnapshot: (ansi, summary) => {
+        const terminal = applyStreamSummary(summary);
+        if (terminal) onSnapshot(terminalId, ansi, terminal);
+      },
       onState: (summary) => {
         const terminal = applyStreamSummary(summary);
         if (terminalIsFinished(terminal)) {
@@ -411,88 +426,10 @@ export function createTerminalsController({
     const terminals = (result?.terminals ?? []).filter(
       (terminal) => !closingIds.has(terminal?.terminal_id),
     );
-    const groups = (result?.groups ?? []).flatMap((group) => {
-      const removed = (result?.terminals ?? []).filter(
-        (terminal) =>
-          closingIds.has(terminal?.terminal_id) &&
-          terminal?.group_id === group.group_id,
-      ).length;
-      if (removed === 0) {
-        return [group];
-      }
-      const nextCount = Math.max(0, Number(group.terminal_count) - removed);
-      if (nextCount === 0 && group.kind !== 'user') {
-        return [];
-      }
-      const removedLive = (result?.terminals ?? []).filter(
-        (terminal) =>
-          closingIds.has(terminal?.terminal_id) &&
-          terminal?.group_id === group.group_id &&
-          !terminalIsFinished(terminal),
-      ).length;
-      return [
-        {
-          ...group,
-          terminal_count: nextCount,
-          live_count: Math.max(0, Number(group.live_count) - removedLive),
-        },
-      ];
-    });
+    const groups = (result?.groups ?? [])
+      .map((group) => groupWithTerminalCounts(group, terminals))
+      .filter((group) => group.kind === 'user' || group.terminal_count > 0);
     return { ...result, terminals, groups };
-  }
-
-  // Remove one Terminal Session from the local projection: close its stream,
-  // drop it from the list, keep the sidebar group count in sync, and move
-  // the selection to a surviving terminal. Used by the optimistic close
-  // path, where the tile must disappear before the server-side stop
-  // completes.
-  function removeTerminalFromState(terminalId) {
-    const item = state.terminals.find(
-      (terminal) => terminal.terminal_id === terminalId,
-    );
-    if (!item) {
-      return null;
-    }
-    const connection = connections.get(terminalId);
-    if (connection) {
-      closeStream(connection);
-    }
-    state.terminals = state.terminals.filter(
-      (terminal) => terminal.terminal_id !== terminalId,
-    );
-    const groupIndex = state.groups.findIndex(
-      (group) => group.group_id === item.group_id,
-    );
-    if (groupIndex >= 0) {
-      const group = state.groups[groupIndex];
-      const nextCount = Math.max(0, Number(group.terminal_count) - 1);
-      const liveCount = Math.max(
-        0,
-        Number(group.live_count) - (terminalIsFinished(item) ? 0 : 1),
-      );
-      if (nextCount === 0 && group.kind !== 'user') {
-        state.groups = state.groups.filter(
-          (candidate) => candidate.group_id !== group.group_id,
-        );
-        if (state.selectedGroupId === group.group_id) {
-          state.selectedGroupId = defaultTerminalGroupId(state);
-        }
-      } else {
-        state.groups[groupIndex] = {
-          ...group,
-          terminal_count: nextCount,
-          live_count: liveCount,
-        };
-      }
-    }
-    state.lingeringIds = state.lingeringIds.filter((id) => id !== terminalId);
-    if (state.historyTerminalId === terminalId) {
-      state.historyTerminalId = '';
-    }
-    if (state.selectedTerminalId === terminalId) {
-      state.selectedTerminalId = visibleTerminals(state)[0]?.terminal_id ?? '';
-    }
-    return item;
   }
 
   // Close one Terminal Session with a single click. The tile is removed from
@@ -510,7 +447,15 @@ export function createTerminalsController({
     state.closing = terminalId;
     state.actionError = '';
     closingIds.add(terminalId);
-    removeTerminalFromState(terminalId);
+    // A new launch or move can precede its catalog refresh. Project the
+    // remaining members exactly as we do for a list received during close.
+    reconcileTerminalList(
+      state,
+      filterClosingTerminals({
+        groups: state.groups,
+        terminals: state.terminals,
+      }),
+    );
     // Leaving history or an emptied view exposes new tiles immediately.
     reconcileStreams();
     try {

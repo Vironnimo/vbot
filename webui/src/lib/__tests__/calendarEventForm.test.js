@@ -287,6 +287,63 @@ describe('calendar event form', () => {
     expect(days.end_date).toBe('2026-09-12');
   });
 
+  it('keeps the stored duration when moving an end into or out of a DST gap', () => {
+    const stored = event({
+      tz_name: 'Europe/Berlin',
+      start: '2026-03-29T01:30:00',
+      end: '2026-03-29T02:30:00',
+      start_utc: '2026-03-29T00:30:00+00:00',
+      end_utc: '2026-03-29T01:30:00+00:00',
+      rrule: 'FREQ=DAILY',
+    });
+    const occurrence = {
+      ...stored,
+      end: '2026-03-29T03:30:00',
+      timezone: stored.tz_name,
+      original_start: stored.start,
+    };
+    const overridden = {
+      ...stored,
+      end: '2026-03-29T01:45:00',
+      overrides: { [stored.start]: { start: stored.start, end: stored.end } },
+    };
+    for (const baseline of [
+      eventFormValues(stored),
+      occurrenceFormValues(occurrence, 'UTC', stored),
+      occurrenceFormValues(occurrence, 'UTC', overridden),
+    ]) {
+      expect(baseline.end_time).toBe('03:30');
+      const moved = { ...baseline };
+      moveEventStart(moved, { start_date: '2026-03-30' });
+      expect(moved.end_time).toBe('02:30');
+      expect(eventFormPayload(moved, { baseline })).toEqual({
+        start: '2026-03-29T23:30:00.000Z',
+        end: '2026-03-30T00:30:00.000Z',
+      });
+      moveEventStart(moved, { start_date: baseline.start_date });
+      expect(eventFormPayload(moved, { baseline })).toEqual({});
+      const longer = { ...baseline, end_time: '04:30' };
+      moveEventStart(longer, { start_date: '2026-03-30' });
+      expect(longer.end_time).toBe('04:30');
+    }
+
+    const baseline = eventFormValues(
+      event({
+        tz_name: stored.tz_name,
+        start: '2026-03-28T01:30:00',
+        end: '2026-03-28T02:30:00',
+        rrule: stored.rrule,
+      }),
+    );
+    const moved = { ...baseline };
+    moveEventStart(moved, { start_date: '2026-03-29' });
+    // Calendar infers the nominal 02:30 end. Its UTC instant alone would
+    // change all following occurrences to end at 03:30.
+    expect(eventFormPayload(moved, { baseline })).toEqual({
+      start: '2026-03-29T00:30:00.000Z',
+    });
+  });
+
   it.each([
     ['10:00:10', '10:01:50', '11:01:40'],
     ['10:00:20', '10:00:50', '11:00:30'],

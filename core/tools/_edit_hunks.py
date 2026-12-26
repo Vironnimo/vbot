@@ -387,7 +387,9 @@ def _first_occurrence(
     """
     start = section.start if hunk.hints else previous
     first = None
-    if start is not None and not copied:
+    # Searching a suffix with none of the winning matches could select a
+    # looser one (for example, a line at another indentation level).
+    if start is not None and not copied and section.start + found.spans[-1][0] >= start:
         first = _match_hunk(content[start:], hunk, first=True)
     if start is None or not isinstance(first, FuzzyReplacement):
         details, values = _ambiguity(content, found, section.start)
@@ -563,11 +565,22 @@ def _splice(
     Unchanged lines keep their actual bytes; added lines take the file's line
     ending, and the indentation and typography the match carried over.
     """
-    if [t for p, t in hunk.lines if p in " -"] == [t for p, t in hunk.lines if p in " +"]:
-        return PlacedEdit(content, notes)
     window = content[offset:]
-    old, new = _hunk_text(hunk, " -"), _hunk_text(hunk, " +")
     start, end = found.before_spans[0]
+    trailing = _BREAK.match(window, end)
+    through_ending = trailing.end() if trailing else end
+    if hunk.no_newline and through_ending != len(window):
+        raise _PatchError(
+            "invalid_patch", template="no_newline_position", path=path, label=hunk.label
+        )
+    if hunk.is_identity():
+        # An explicit change to the last line break still applies. Keep the
+        # matched text itself byte for byte, even for a normalized match.
+        if hunk.no_newline and trailing:
+            cut = offset + end
+            return PlacedEdit(content[:cut], notes, EditSpan(cut, len(content), cut))
+        return PlacedEdit(content, notes)
+    old, new = _hunk_text(hunk, " -"), _hunk_text(hunk, " +")
     after_start, after_end = found.after_spans[0]
     actual = _line_parts(window[start:end])
     if found.strategy != "exact" and any(
@@ -597,14 +610,8 @@ def _splice(
             label=hunk.label,
             details=_not_found(content, old, source="patch"),
         )
-    trailing = _BREAK.match(window, end)
     final_ending = trailing.group() if trailing else ""
-    if trailing:
-        end = trailing.end()
-    if hunk.no_newline and end != len(window):
-        raise _PatchError(
-            "invalid_patch", template="no_newline_position", path=path, label=hunk.label
-        )
+    end = through_ending
     if actual:
         actual[-1] = (actual[-1][0], final_ending)
     added_ending = final_ending

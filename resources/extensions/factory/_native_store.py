@@ -11,6 +11,7 @@ from typing import Any
 from core.utils.timestamps import utc_now_timestamp
 from vbot_extension_sdk import write_profile_assignment
 
+from ._assignments import stop_assignment
 from ._native_dispatch import NativeDispatchStore
 from ._native_records import (
     Json,
@@ -26,6 +27,40 @@ from ._native_records import (
     _text,
 )
 from ._native_topics import NativeTopicStore
+
+
+def retire_factory_work(connection: sqlite3.Connection, factory_id: str) -> None:
+    """A restore can precede the next scheduler pass or the final Session drain."""
+    now = utc_now_timestamp()
+    assignments = connection.execute(
+        "SELECT id FROM factory_assignments WHERE factory_id=? "
+        "AND state IN ('active','paused','blocked','draft')",
+        (factory_id,),
+    ).fetchall()
+    for (identifier,) in assignments:
+        stop_assignment(connection, identifier, now)
+    connection.execute(
+        "UPDATE factory_returns SET state='retired' WHERE factory_id=? "
+        "AND state IN ('pending','bound','reviewing','blocked')",
+        (factory_id,),
+    )
+    deliveries = connection.execute(
+        "SELECT id FROM native_deliveries WHERE factory_id=? AND state='conversation'",
+        (factory_id,),
+    ).fetchall()
+    for (identifier,) in deliveries:
+        delivery = _get(connection, "delivery", identifier)
+        _save(connection, "delivery", delivery, {"state": "retired"}, "factory", "retired")
+    # Legacy discussions dispatch posts past this cursor. Keep the history,
+    # but a restored Factory may only deliver new posts.
+    connection.execute(
+        "UPDATE native_topic_participants AS p SET read_sequence=tail.sequence FROM ("
+        "SELECT t.id, (SELECT MAX(sequence) FROM native_posts WHERE topic_id=t.id) AS sequence "
+        "FROM native_topics t WHERE t.factory_id=? AND t.state='open' "
+        "AND NOT COALESCE(json_extract(t.body_json,'$.native_chat'),0)"
+        ") tail WHERE p.topic_id=tail.id AND p.read_sequence<tail.sequence",
+        (factory_id,),
+    )
 
 
 class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
@@ -148,6 +183,8 @@ class NativeFactoryStore(NativeDispatchStore, NativeTopicStore):
             if proposed["project_id"] != previous["project_id"]:
                 raise _error("immutable_field", "A Factory cannot move to another Project.")
             _member(connection, factory_id, proposed["leader_member_id"])
+            if proposed["state"] == "archived":
+                retire_factory_work(connection, factory_id)
             return _save(connection, "factory", previous, patch, actor, "updated")
 
         return await self.database.run_async(

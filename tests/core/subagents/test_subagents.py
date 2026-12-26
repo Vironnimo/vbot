@@ -65,7 +65,7 @@ from core.subagents._constants import (
     FACTS_QUEUED_INPUT,
     MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE,
 )
-from core.subagents.links import descendants, link_session
+from core.subagents.links import SubAgentLink, descendants, link_session
 from core.tools.terminal_manager import (
     TerminalClosedError,
     TerminalManager,
@@ -885,6 +885,7 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
         assert original_run is not None
         await original_run.wait_settled()
         [old_state] = await harness.coordinator.subagents(harness.parent)
+        old_tree = descendants(harness.sessions, harness.parent, strict=True)
         assert old_state.activity_file is not None
         original_session = harness.sessions.get(child)
         old_generation = original_session.generation_id
@@ -933,6 +934,19 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     try:
         await current.wait_admitted()
         assert await harness.coordinator.stop_subagent(harness.context(), old_state) == "idle"
+        # Stop all read the old tree on the Sessions worker just before the
+        # replacement. Neither its new Run nor its Queue belongs to this tree.
+        queued = await harness.manager.enqueue(child, harness.loop.run_executor("next task"))
+        read = harness.sessions.run_async
+
+        async def stale_tree(operation, *args, **kwargs):
+            if operation is descendants:
+                return old_tree
+            return await read(operation, *args, **kwargs)
+
+        monkeypatch.setattr(harness.sessions, "run_async", stale_tree)
+        assert await harness.coordinator.stop_tree(harness.parent) == 0
+        assert not queued.future.done()
         assert not current.cancel_requested
     finally:
         gate.set()
@@ -1162,14 +1176,15 @@ async def test_answer_names_the_work_the_subagent_still_runs(
     assert (FACTS_QUEUED_INPUT in notice.body) is (follow_up == "running-and-queued")
 
 
-@pytest.mark.parametrize("redirect_after_answer", [False, True])
+@pytest.mark.parametrize("scenario", ["sequential", "redirected", "concurrent"])
 async def test_answer_names_the_parents_other_subagents_whose_answers_are_still_to_come(
     harness: SubAgentHarness,
-    redirect_after_answer: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
 ) -> None:
     gate = harness.loop.hold("slow")
     slow = await harness.spawn("slow")
-    if redirect_after_answer:
+    if scenario == "redirected":
         turn = harness.loop.turns[0]
         await turn.input_persisted.wait()
         assert turn.run is not None
@@ -1178,15 +1193,29 @@ async def test_answer_names_the_parents_other_subagents_whose_answers_are_still_
         await child.append_many_async(
             [ChatMessage.user("Continue here")], subagent_reply_target="user"
         )
-    await harness.spawn("fast")
-    first = await harness.answer_for(harness.loop.turns[-1])
-    assert harness.triggers.to(harness.parent) == [first]
-    assert slow["id"] in first.body and "Do slow" in first.body
+    if scenario == "concurrent":
+        # Both answers have read their siblings before either can submit.
+        ready = asyncio.Barrier(2)
+        forwarding = harness.coordinator._forwarding  # noqa: SLF001
+        siblings = forwarding._answering_siblings  # noqa: SLF001
+
+        async def concurrent_siblings(link: SubAgentLink) -> list[SubAgentLink]:
+            result = await siblings(link)
+            await ready.wait()
+            return result
+
+        monkeypatch.setattr(forwarding, "_answering_siblings", concurrent_siblings)
+    fast = await harness.spawn("fast")
+    if scenario != "concurrent":
+        first = await harness.answer_for(harness.loop.turns[-1])
+        assert harness.triggers.to(harness.parent) == [first]
+        assert slow["id"] in first.body and "Do slow" in first.body
 
     gate.set()
     await harness.settle()
-    last = harness.triggers.to(harness.parent)[1].body
-    assert last.endswith(FACTS_NO_SIBLINGS_PENDING_TEXT)
+    first, last = harness.triggers.to(harness.parent)
+    assert slow["id"] in first.body and fast["id"] in first.body
+    assert last.body.endswith(FACTS_NO_SIBLINGS_PENDING_TEXT)
 
 
 @pytest.mark.parametrize("content", ["also tests", "?"])
@@ -1542,14 +1571,14 @@ async def test_a_tree_stop_silences_a_terminal_run_still_forwarding(
 
     entered, release = asyncio.Event(), asyncio.Event()
     forwarding = harness.coordinator._forwarding  # noqa: SLF001
-    siblings = forwarding._siblings_text  # noqa: SLF001
+    siblings = forwarding._answering_siblings  # noqa: SLF001
 
-    async def held_siblings(link: Any, run_id: str) -> str | None:
+    async def held_siblings(link: SubAgentLink) -> list[SubAgentLink]:
         entered.set()
         await release.wait()
-        return await siblings(link, run_id)
+        return await siblings(link)
 
-    monkeypatch.setattr(forwarding, "_siblings_text", held_siblings)
+    monkeypatch.setattr(forwarding, "_answering_siblings", held_siblings)
     try:
         # An automatic continuation may have no generation precondition.
         for _ in range(2 if stop == "discard-failure" else 1):

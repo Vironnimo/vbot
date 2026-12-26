@@ -219,9 +219,11 @@ class NativeFactoryExecution:
             self.service.request_schedule()
             return
         factory_id = record["id"] if resource == "factories" else record["factory_id"]
-        if resource == "factories" and record["state"] == "archived":
+        archived = resource == "factories" and record["state"] == "archived"
+        retired = resource == "members" and record["state"] == "retired"
+        if archived:
             self.service.management.factory_archived(factory_id)
-        if resource == "members" and record["state"] == "retired":
+        if retired:
             self.sessions.invalidate_jobs(factory_id)
         executions = await self._all(
             "list_executions",
@@ -230,28 +232,25 @@ class NativeFactoryExecution:
             member_id=record["id"] if resource == "members" else None,
         )
         for execution in executions:
-            archive = (resource == "factories" and record["state"] == "archived") or (
-                resource == "members"
-                and record["state"] == "retired"
-                and execution["member_id"] == record["id"]
-            )
-            if archive:
+            if archived or (retired and execution["member_id"] == record["id"]):
                 await self.sessions.drain(execution, archive=True)
             elif execution["state"] not in _TERMINAL | {"draining"}:
                 await self._fence(execution)
         if resource in {"factories", "members"}:
             await self.service.job_triggers.sync()
             job_execution = self.service.job_execution
-            if (resource == "factories" and record["state"] == "archived") or (
-                resource == "members" and record["state"] == "retired"
-            ):
+            if archived or retired:
                 for run in await self.service.records().jobs.list_active_runs():
                     if run["factory_id"] == factory_id and (
-                        resource == "factories" or run["member_id"] == record["id"]
+                        archived or run["member_id"] == record["id"]
                     ):
                         await job_execution.cancel_run(run["id"])
             await self.service._badge()
         self.service.request_schedule()
+        if archived:
+            host = self.service.host
+            if host is not None and host.services is not None:
+                host.services.publish("assignments")
 
     async def _fence(self, execution: Json) -> bool:
         if await self._valid(execution):

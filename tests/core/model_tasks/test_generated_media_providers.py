@@ -20,6 +20,7 @@ from core.model_tasks.speech_audio import pcm_to_wav
 from core.model_tasks.video_providers import (
     ProviderVideoClient,
     VideoJobEndedError,
+    VideoJobUncollectableError,
     VideoJobUnfinishedError,
 )
 from core.providers.errors import (
@@ -140,17 +141,19 @@ async def test_extra_options_cannot_redirect_the_model(medium: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("created", "polled", "outcome_unknown"),
+    ("created", "polled"),
     [
         # A submitted job without a usable id may already be running and billed.
-        pytest.param({"id": None, "status": "pending"}, None, True, id="missing-job-id"),
-        pytest.param({"id": "", "status": "pending"}, None, True, id="empty-job-id"),
-        pytest.param({"id": "job-1", "status": 123}, None, True, id="malformed-created-status"),
+        pytest.param({"id": None, "status": "pending"}, None, id="missing-job-id"),
+        pytest.param({"id": "", "status": "pending"}, None, id="empty-job-id"),
+        pytest.param({"id": "  "}, None, id="blank-job-id"),
+        pytest.param({"id": ".."}, None, id="parent-job-id"),
+        pytest.param({"id": "\ud800"}, None, id="unencodable-job-id"),
+        pytest.param({"id": "job-1", "status": 123}, None, id="malformed-created-status"),
         # A known job whose state is unreadable may still finish and be billed.
         pytest.param(
             {"id": "job-1", "status": "pending"},
             {"id": "job-1", "status": []},
-            True,
             id="malformed-polled-status",
         ),
     ],
@@ -158,17 +161,38 @@ async def test_extra_options_cannot_redirect_the_model(medium: str) -> None:
 @pytest.mark.asyncio
 @respx.mock
 async def test_malformed_video_job_fails_without_resubmission(
-    created: dict[str, object], polled: dict[str, object] | None, outcome_unknown: bool
+    created: dict[str, object], polled: dict[str, object] | None
 ) -> None:
-    create = respx.post("https://openrouter.ai/api/v1/videos").respond(202, json=created)
+    create = respx.post("https://openrouter.ai/api/v1/videos").respond(
+        202, text=json.dumps(created)
+    )
     poll = respx.get("https://openrouter.ai/api/v1/videos/job-1").respond(200, json=polled)
 
-    with pytest.raises(ProviderError) as caught:
-        await _openrouter_video_client().generate("A river at dawn", options={}, poll_interval=0)
+    accepted = AsyncMock()
+    with pytest.raises(ProviderOutcomeUnknownError) as caught:
+        await _openrouter_video_client().generate(
+            "A river at dawn", options={}, poll_interval=0, accepted=accepted
+        )
 
-    assert isinstance(caught.value, ProviderOutcomeUnknownError) is outcome_unknown
+    assert caught.value.operation_key
     assert caught.value.retryable is False
     assert (create.call_count, poll.call_count) == (1, 0 if polled is None else 1)
+    if polled is None:
+        accepted.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_google_video_rejects_unusable_ids_on_creation_and_recovery() -> None:
+    create = respx.post(GOOGLE_INTERACTIONS_URL).respond(200, json={"id": "."})
+    accepted = AsyncMock()
+    client = _google_video_client()
+    with pytest.raises(ProviderOutcomeUnknownError):
+        await client.generate("test", options={}, poll_interval=0, accepted=accepted)
+    accepted.assert_not_awaited()
+    with pytest.raises(VideoJobUncollectableError):
+        await client.collect_existing(".", GOOGLE_BASE)
+    assert create.call_count == 1
 
 
 @pytest.mark.asyncio

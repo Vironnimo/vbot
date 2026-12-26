@@ -56,16 +56,25 @@
       : count;
   });
 
+  // A stored path can occur more than once. Keep each occurrence sortable
+  // without changing its key when another file moves past it.
+  let fileRows = $derived.by(() => {
+    const counts = Object.create(null);
+    return projectsState.editForm.auto_load.map((path) => {
+      const occurrence = counts[path] ?? 0;
+      counts[path] = occurrence + 1;
+      return { id: JSON.stringify([path, occurrence]), path };
+    });
+  });
+
   function addAutoLoadEntries(paths) {
     const previous = projectsState.editForm.auto_load;
-    const next = [
-      ...new Set([
-        ...previous,
-        ...paths.map((path) => path.trim()).filter(Boolean),
-      ]),
-    ];
-    if (next.length !== previous.length)
-      projectsController.updateEditField('auto_load', next);
+    const present = new Set(previous);
+    const added = [...new Set(paths.map((path) => path.trim()))].filter(
+      (path) => path && !present.has(path),
+    );
+    if (added.length)
+      projectsController.updateEditField('auto_load', [...previous, ...added]);
     projectsState.autoLoadDraft = '';
   }
 
@@ -147,15 +156,15 @@
               class="projects-file-list"
               itemClass="projects-file-row"
               itemFocusable
-              items={projectsState.editForm.auto_load}
-              getKey={(filePath) => filePath}
-              getLabel={(filePath) => filePath}
+              items={fileRows}
+              getLabel={(row) => row.path}
               disabled={projectsState.editSaving}
               aria-label={t('projects.instructions.additional')}
               onReorder={(from, to) =>
                 projectsController.moveAutoLoadEntry(from, to)}
             >
-              {#snippet item(filePath, index)}
+              {#snippet item(row, index)}
+                {@const filePath = row.path}
                 <span
                   class="projects-file-name"
                   use:tooltip={{
@@ -235,7 +244,6 @@
             value={projectsState.editForm.context_commands}
             placeholder={t('projects.contextCommands.placeholder')}
             ariaLabel={t('projects.contextCommands.title')}
-            disabled={projectsState.editSaving}
             onInput={(next) =>
               projectsController.updateEditField('context_commands', next)}
           />

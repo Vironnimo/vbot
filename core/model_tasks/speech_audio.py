@@ -20,8 +20,24 @@ from core.model_tasks.speech_types import SpeechAudioCallback, SpeechAudioChunk
 from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
 
 MAX_SPEECH_BYTES = 64 * 1024 * 1024
+WAV_MEDIA_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
+_SYNTHESIS_FORMATS = {
+    **dict.fromkeys(WAV_MEDIA_TYPES, "wav"),
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/ogg": "opus",
+    "audio/opus": "opus",
+    "audio/aac": "aac",
+    "audio/flac": "flac",
+    "audio/pcm": "pcm",
+}
 _PIPE_BYTES = 256 * 1024
 _DECODERS = OwnerWorkerPools[object](name="speech-decode", max_workers=1)
+
+
+def synthesis_format_from_media_type(media_type: str) -> str | None:
+    """Choose the same decoder, loudness encoder and file suffix for a response."""
+    return _SYNTHESIS_FORMATS.get(media_type.partition(";")[0].strip().lower())
 
 
 def _validate_pcm_format(sample_rate_hz: int | None, channels: int) -> None:
@@ -148,7 +164,8 @@ def _decode(
     options = {"probesize": "4096", "analyzeduration": "0"}
     if audio_format == "pcm":
         _validate_pcm_format(pcm_sample_rate, pcm_channels)
-        options.update(sample_rate=str(pcm_sample_rate), channels=str(pcm_channels))
+        # FFmpeg's raw PCM demuxer ignores "channels" and defaults to mono.
+        options.update(sample_rate=str(pcm_sample_rate), ch_layout=f"{pcm_channels}c")
     format_name = {"pcm": "s16le", "opus": "ogg"}.get(audio_format, audio_format)
     decoded_bytes = 0
 

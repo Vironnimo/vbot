@@ -22,7 +22,9 @@ Polling checks the job every 10 seconds (`VIDEO_POLL_INTERVAL_SECONDS`) for at m
 
 OpenRouter has no endpoint to cancel or delete a job (only submit, poll and download), so a submitted job runs and is billed whether or not vBot still waits. Caller cancellation remains cancellation: `generate` raises `CancelledError` at once. A cancel while the job is polled hands the running poll (same deadline, same Usage observer) to the `VideoService`, which follows it in a `video-job-cost` task until the job ends: a completed status records its reported cost on the create call's Usage; the video is not downloaded. When the cost cannot be recorded (deadline, a non-retryable status failure, or Runtime shutdown, whose `VideoService.aclose` stops every followed job after the Runs drained), one WARNING names the job id and Model so the charge can be traced. A cancel during the create request or the download follows nothing: the create attempt records itself as cancelled, and a completed poll has already recorded the cost. A restart ends cost-only watchers. Collection receipts for Session work survive it.
 
-Non-null job statuses must be strings before polling logic inspects them. Malformed initial statuses retain outcome-unknown classification; malformed poll statuses fail as ordinary non-retryable Provider errors without resubmission. Missing/null statuses and unknown string values remain pending rather than claiming an unverified terminal meaning.
+Both routes require a nonblank UTF-8 job id that is a usable URL path segment. The HTTP client normalizes away `.` and `..` even after URL encoding. Creation rejects these ids before recording a receipt, and recovery never polls them from older receipts.
+
+Non-null job statuses must be strings before polling logic inspects them. Malformed initial statuses retain outcome-unknown classification. A malformed poll status keeps the accepted job available for collection without resubmission. Missing/null statuses and unknown string values remain pending.
 
 Durable `video_generation` accounting starts at each create POST attempt. Poll responses may enrich the accepted create call with reported Usage; status and content GETs never add Model calls. Consumption survives a failed download or artifact write. Tool callers pass their internal execution scope; absent Provider counters or costs remain unknown. `test_task_usage.py` covers polling enrichment followed by download failure, and a cancelled generation whose job later reports its cost or is logged by id at shutdown.
 
@@ -34,7 +36,9 @@ Shutdown cancels the owned status polls and drains their cost watchers, includin
 
 The receipt stores the Usage id of the exact accepted create attempt. A recovery status response can enrich that original call before download or terminal failure, with the normal Usage update semantics. A missing measurement, a receipt without a Usage id, or an unavailable ledger does not block collection. Recovery does not add a Model request for a status poll.
 
-The receipt records the digest and selected filename before publication. On another pass an already published matching file is reused. A normal Tool result confirms foreground delivery. A background result is acknowledged in the same transaction as the completion input, including grouped Extension continuations. A missing job, definitive refusal or changed destination produces a terminal notice. A response with no accepted job id never enters background collection.
+The receipt records the digest and selected filename before publication. Recovery reuses a matching file and checks the stored digest again when delivering the path. A file replacing the directory or a different file occupying the published path ends collection without another download. An unavailable directory can return, so its receipt stays pending.
+
+A normal Tool result confirms foreground delivery. A background result is acknowledged in the same transaction as the completion input, including grouped Extension continuations. A missing job, definitive refusal or changed destination produces a terminal notice. A response with no accepted job id never enters background collection.
 
 ## Agent-facing text
 

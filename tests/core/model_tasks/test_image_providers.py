@@ -478,6 +478,24 @@ async def test_generate_decodes_every_image_with_its_media_type(
             "no image",
             id="google-no-candidate",
         ),
+        pytest.param(
+            "google",
+            httpx.Response(200, json={"candidates": [{"finishReason": []}]}),
+            None,
+            id="google-malformed-finish",
+        ),
+        pytest.param(
+            "google",
+            httpx.Response(200, json={"promptFeedback": {"blockReason": {"bad": True}}}),
+            None,
+            id="google-malformed-block",
+        ),
+        pytest.param(
+            "google",
+            httpx.Response(200, json=_google_answer({"text": "   "})),
+            None,
+            id="google-empty-reply",
+        ),
         # A cut-off answer is no decision by the Model to render nothing.
         pytest.param(
             "google",

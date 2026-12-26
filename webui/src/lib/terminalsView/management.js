@@ -1,6 +1,7 @@
 import {
   visibleTerminals,
   reconcileTerminalLaunchHistory,
+  reconcileTerminalSelection,
   mergeTerminalSummary,
   reconcileGroup,
   errorMessage,
@@ -164,30 +165,43 @@ export function createTerminalManagement({
   // Show a terminal in another view: a group or a conversation (`groupId`),
   // or where it started (`null`). The tile moves at once; the list follows.
   async function moveTerminal(terminalId, groupId) {
-    const terminal = state.terminals.find(
+    const index = state.terminals.findIndex(
       (item) => item.terminal_id === terminalId,
     );
+    const terminal = state.terminals[index];
     if (!terminal || isUnavailable()) {
       return false;
+    }
+    function applyMove(summary) {
+      mergeTerminalSummary(state, summary);
+      reconcileTerminalSelection(state);
+      reconcileStreams();
     }
     state.actionError = '';
     const target = groupId ?? terminal.home_group_id;
     if (target) {
-      mergeTerminalSummary(state, {
+      applyMove({
         ...terminal,
         group_id: target,
         pinned: groupId !== null,
       });
-      reconcileStreams();
     }
+    // A refresh, another move or a close can replace this projection while
+    // the request is pending. Only confirm or undo our own move.
+    const projected = state.terminals[index];
     try {
       const result = await api.moveTerminal(terminalId, groupId);
-      if (!isDestroyed()) {
-        mergeTerminalSummary(state, result?.terminal);
+      if (
+        !isDestroyed() &&
+        result?.terminal &&
+        state.terminals.includes(projected)
+      ) {
+        applyMove(result.terminal);
       }
       return true;
     } catch (error) {
       if (!isDestroyed()) {
+        if (target && state.terminals.includes(projected)) applyMove(terminal);
         state.actionError = errorMessage(error);
       }
       return false;

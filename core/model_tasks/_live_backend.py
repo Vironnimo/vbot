@@ -107,9 +107,10 @@ class LiveBackend:
         self._session_id: str | None = None
         self._turn = asyncio.Lock()
         self._run: Run | None = None
-        self._pending: set[asyncio.Future[Run]] = set()
+        # Keep each request registered across the Queue-to-Run handoff. The
+        # Queue may resolve the future before the waiter runs or is cancelled.
+        self._requests: set[asyncio.Future[Run]] = set()
         self._outcomes: dict[str, asyncio.Task[str]] = {}
-        self._waiters: dict[str, int] = {}
         self._closed = False
 
     @property
@@ -167,40 +168,41 @@ class LiveBackend:
                 else:
                     item.future.cancel()
                 return _STOPPED
-            self._pending.add(item.future)
+            self._requests.add(item.future)
         try:
             run = await item.future
-        finally:
-            self._pending.discard(item.future)
-        if self._closed:
-            run.request_cancel()
-            return _STOPPED
-        outcome = self._outcomes.get(run.id)
-        if outcome is None:
-            self._run = run
-            outcome = asyncio.create_task(
-                self._outcome(run, on_progress), name=f"live-backend-answer:{run.id}"
-            )
-            self._outcomes[run.id] = outcome
-            # At most four delegations can still be attaching to a Run.
-            for old_id, old in list(self._outcomes.items())[:-16]:
-                if old.done():
-                    del self._outcomes[old_id]
-        self._waiters[run.id] = self._waiters.get(run.id, 0) + 1
-        try:
+            if self._closed:
+                return _STOPPED
+            outcome = self._outcomes.get(run.id)
+            if outcome is None:
+                self._run = run
+                outcome = asyncio.create_task(
+                    self._outcome(run, on_progress), name=f"live-backend-answer:{run.id}"
+                )
+                self._outcomes[run.id] = outcome
+                # At most four delegations can still be attaching to a Run.
+                for old_id, old in list(self._outcomes.items())[:-16]:
+                    if old.done():
+                        del self._outcomes[old_id]
             return await asyncio.shield(outcome)
         finally:
-            self._waiters[run.id] -= 1
-            if self._waiters[run.id] == 0:
-                del self._waiters[run.id]
-                if not outcome.done():
+            self._requests.discard(item.future)
+            assigned = _assigned_run(item.future)
+            if assigned is not None and not any(
+                _assigned_run(other) is assigned for other in self._requests
+            ):
+                outcome = self._outcomes.get(assigned.id)
+                if outcome is None:
+                    # Cancelled after admission but before attaching to the Run.
+                    assigned.request_cancel()
+                elif not outcome.done():
                     outcome.cancel()
                     await asyncio.gather(outcome, return_exceptions=True)
 
     async def aclose(self, *, finish_request: bool = False) -> None:
         """Release Live Tools, allowing a successful hangup's admitted batch to finish."""
         self._closed = True
-        for future in list(self._pending):
+        for future in list(self._requests):
             future.cancel()
         run = self._run
         try:
@@ -221,13 +223,15 @@ class LiveBackend:
             raise
         finally:
             pending = {outcome for outcome in self._outcomes.values() if not outcome.done()}
-            if pending:
-                _, pending = await asyncio.wait(pending, timeout=_CLOSE_SECONDS)
+            try:
+                if pending:
+                    await asyncio.wait(pending, timeout=_CLOSE_SECONDS)
+            finally:
+                if self._session_id is not None:
+                    self._hosts.unbind(self._session_id, self._host)
                 for outcome in pending:
                     outcome.cancel()
-            await asyncio.gather(*self._outcomes.values(), return_exceptions=True)
-            if self._session_id is not None:
-                self._hosts.unbind(self._session_id, self._host)
+                await asyncio.gather(*self._outcomes.values(), return_exceptions=True)
 
     async def _create_session(self) -> str:
         session = await self._sessions.create_async(
@@ -362,6 +366,12 @@ def _effect(name: str, result: Any, masker: SecretMasker) -> str:
     if len(text) > _EFFECT_CHARS:
         text = masker.guard_slice(text, 0, _EFFECT_CHARS - 3).rstrip() + "..."
     return text
+
+
+def _assigned_run(future: asyncio.Future[Run]) -> Run | None:
+    if future.done() and not future.cancelled() and future.exception() is None:
+        return future.result()
+    return None
 
 
 async def _settled(run: Run) -> None:

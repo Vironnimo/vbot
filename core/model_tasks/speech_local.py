@@ -584,7 +584,6 @@ class LocalSpeechExecutor:
         try:
             segments: list[dict[str, Any]] = []
             languages: set[str] = set()
-            saw_samples = False
 
             def recognize(
                 samples: Any, engine: LocalTranscriptionEngine, effective: dict[str, Any]
@@ -596,7 +595,6 @@ class LocalSpeechExecutor:
 
             with closing(_audio_chunks(audio, check_cancel=cancellation.check)) as chunks:
                 for start, samples in chunks:
-                    saw_samples = True
                     cancellation.check()
                     # Exact digital silence needs no model and must not invent text.
                     if not samples.any():
@@ -617,8 +615,6 @@ class LocalSpeechExecutor:
                         )
                         if result.language:
                             languages.add(result.language)
-            if not saw_samples:
-                raise ValueError("Audio contains no samples")
             return SpeechTranscriptionResult(
                 text=" ".join(segment["text"] for segment in segments),
                 language=next(iter(languages)) if len(languages) == 1 else None,

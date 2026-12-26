@@ -16,7 +16,13 @@ from urllib.parse import quote
 
 import httpx
 
-from core.model_tasks.speech_audio import MAX_SPEECH_BYTES, decode_speech_audio, pcm_to_wav
+from core.model_tasks.speech_audio import (
+    MAX_SPEECH_BYTES,
+    WAV_MEDIA_TYPES,
+    decode_speech_audio,
+    pcm_to_wav,
+    synthesis_format_from_media_type,
+)
 from core.model_tasks.speech_input import SpeechInputError, TranscriptionInputPolicy
 from core.model_tasks.speech_types import (
     SpeechAudioCallback,
@@ -46,7 +52,6 @@ _INLINE_AUDIO_CHUNK_BYTES = 3 * 256 * 1024
 # Gemini answers TTS and transcription only once the whole result exists; a
 # transcript of up to an hour of audio or minutes of speech take longer.
 GOOGLE_SPEECH_TIMEOUT = 600.0
-_WAV_MEDIA_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
 # Gemini Transcribe input media types (aistudio.google.com/docs/transcribe,
 # reviewed 2026-11-17), keyed by vBot's prepared audio formats.
 _GOOGLE_TRANSCRIPTION_MEDIA_TYPES = {
@@ -571,18 +576,7 @@ class ProviderSpeechClient(ProviderTaskClient):
         async def _consume(response: httpx.Response) -> SpeechSynthesisResult:
             assert on_audio is not None
             content_type = _speech_content_type(response, response_format)
-            media_type = content_type.split(";", 1)[0].strip().lower()
-            audio_format = {
-                "audio/mpeg": "mp3",
-                "audio/mp3": "mp3",
-                "audio/wav": "wav",
-                "audio/x-wav": "wav",
-                "audio/ogg": "opus",
-                "audio/opus": "opus",
-                "audio/aac": "aac",
-                "audio/flac": "flac",
-                "audio/pcm": "pcm",
-            }.get(media_type, response_format)
+            audio_format = synthesis_format_from_media_type(content_type) or response_format
             rate, channels = (
                 _pcm_format(content_type, self._provider.id) if audio_format == "pcm" else (None, 1)
             )
@@ -662,7 +656,7 @@ def audio_format_from(filename: str = "", media_type: str = "") -> str:
     """Infer the audio format string expected by provider STT endpoints."""
 
     media_type_lower = media_type.split(";", 1)[0].lower().strip()
-    if media_type_lower in _WAV_MEDIA_TYPES:
+    if media_type_lower in WAV_MEDIA_TYPES:
         return "wav"
     media_type_formats = {
         "audio/mpeg": "mp3",
@@ -922,7 +916,7 @@ def _google_audio(candidate: Mapping[str, Any] | None) -> list[tuple[bytes, int,
             raise ValueError("Speech response exceeds the audio size limit")
         audio = base64.b64decode(encoded, validate=True)
         media_type = mime_type.split(";", 1)[0].strip().lower()
-        if media_type in _WAV_MEDIA_TYPES:
+        if media_type in WAV_MEDIA_TYPES:
             try:
                 with wave.open(io.BytesIO(audio)) as reader:
                     if reader.getsampwidth() != 2:

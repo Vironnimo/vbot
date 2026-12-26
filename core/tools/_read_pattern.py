@@ -25,6 +25,7 @@ from core.tools._read_text import (
     ReadPage,
     _line_gutter,
     _LogDecoding,
+    _needs_bom_strip,
     _split_stream_fragments,
     _truncate_utf8,
     _Utf8Notes,
@@ -60,6 +61,7 @@ class _SearchInput(io.RawIOBase):
     def __init__(self, raw: IO[bytes]) -> None:
         self.raw = raw
         self.remaining = _INPUT_LIMIT
+        self.exceeded = False
         self.deadline = time.monotonic() + _SEARCH_SECONDS
 
     @override
@@ -68,12 +70,17 @@ class _SearchInput(io.RawIOBase):
 
     @override
     def readinto(self, buffer: Buffer) -> int:
+        if self.exceeded:
+            return 0
         if time.monotonic() >= self.deadline:
             raise _SearchLimitError("the search reached its time limit")
         view = memoryview(buffer).cast("B")
         data = self.raw.read(min(len(view), self.remaining or 1))
         if len(data) > self.remaining:
-            raise _SearchLimitError("the file exceeds the search input limit")
+            # An exception here would discard the last short read still inside
+            # TextIOWrapper. Let it drain, then reject the unfinished line.
+            self.exceeded = True
+            return 0
         self.remaining -= len(data)
         view[: len(data)] = data
         return len(data)
@@ -89,7 +96,11 @@ def render_matching_path(
 ) -> ReadPage:
     encoding = arguments.get("encoding")
     log = _LogDecoding(track_lines=not programmatic) if command_log and encoding is None else None
-    with resolved.open("rb") as raw, io.BufferedReader(_SearchInput(raw)) as limited:
+    with (
+        resolved.open("rb") as raw,
+        _SearchInput(raw) as source_bytes,
+        io.BufferedReader(source_bytes) as limited,
+    ):
         source = io.BufferedReader(log.decode(limited)) if log else limited
         errors = _UTF8_ERRORS if not log and encoding in (None, "utf-8", "utf-8-sig") else "replace"
         with io.TextIOWrapper(
@@ -97,7 +108,7 @@ def render_matching_path(
         ) as stream:
             chunks = iter(lambda: stream.read(_TEXT_STREAM_CHUNK_CHARACTERS), "")
             return _render_matches(
-                _complete_lines(chunks, strip_bom=True),
+                _complete_lines(chunks, strip_bom=_needs_bom_strip(encoding), source=source_bytes),
                 arguments,
                 label,
                 log=log,
@@ -121,12 +132,15 @@ def render_matching_text(
     )
 
 
-def _complete_lines(chunks: Iterable[str], *, strip_bom: bool) -> Iterator[str]:
+def _complete_lines(
+    chunks: Iterable[str], *, strip_bom: bool, source: _SearchInput | None = None
+) -> Iterator[str]:
     """Yield whole decoded lines without passing a truncated prefix to the regex."""
     parts: list[str] = []
     length = 0
     consumed = 0
     held_cr = ""
+    stopped = ""
     for chunk in chunks:
         if strip_bom:
             chunk = chunk.removeprefix("\ufeff")
@@ -144,10 +158,16 @@ def _complete_lines(chunks: Iterable[str], *, strip_bom: bool) -> Iterator[str]:
                 parts.clear()
                 length = 0
         if len(chunk) > available:
-            raise _SearchLimitError("the text exceeds the search input limit")
+            stopped = "the text exceeds the search input limit"
+            break
         consumed += len(chunk)
-    if parts or held_cr:
+    if source is not None and source.exceeded:
+        stopped = "the file exceeds the search input limit"
+    # A trailing CR ends a line regardless of whether LF follows the boundary.
+    if held_cr or (parts and not stopped):
         yield "".join(parts)
+    if stopped:
+        raise _SearchLimitError(stopped)
 
 
 def _compile(pattern: str, ignore_case: bool) -> tuple[re.Pattern[str], str]:

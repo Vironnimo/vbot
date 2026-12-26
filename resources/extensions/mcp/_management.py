@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -291,23 +292,35 @@ class ManagementJobs:
         self._inputs = inputs
         self._on_finish = on_finish
         self._tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+        self._completed: deque[str] = deque()
 
     def start(self, coroutine: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
-        completed = [identifier for identifier, task in self._tasks.items() if task.done()]
-        for identifier in completed[:-MAX_FINISHED_JOBS]:
-            self._tasks.pop(identifier)
         identifier = new_id("job", claim=lambda candidate: candidate not in self._tasks)
+
+        def finished(task: asyncio.Task[dict[str, Any]]) -> None:
+            if not task.cancelled():
+                task.exception()
+            # A slow job can finish after many later ones. Its result is the newest.
+            self._completed.append(identifier)
+            if len(self._completed) > MAX_FINISHED_JOBS:
+                del self._tasks[self._completed.popleft()]
+            if self._on_finish is not None:
+                self._on_finish(identifier)
+
         self._tasks[identifier] = asyncio.create_task(coroutine, name=f"mcp-job:{identifier}")
-        self._tasks[identifier].add_done_callback(_observe)
-        if self._on_finish is not None:
-            on_finish = self._on_finish
-            self._tasks[identifier].add_done_callback(lambda _task: on_finish(identifier))
+        self._tasks[identifier].add_done_callback(finished)
         return self.status(identifier)
 
-    def status(self, identifier: str) -> dict[str, Any]:
+    def _task(self, identifier: str) -> asyncio.Task[dict[str, Any]]:
         task = self._tasks.get(identifier)
         if task is None:
             raise ValueError("Unknown MCP management job")
+        return task
+
+    def status(self, identifier: str) -> dict[str, Any]:
+        return self._status(identifier, self._task(identifier))
+
+    def _status(self, identifier: str, task: asyncio.Task[dict[str, Any]]) -> dict[str, Any]:
         if not task.done():
             return {"job_id": identifier, "state": "running", "requests": self._inputs.list()}
         if task.cancelled():
@@ -321,28 +334,19 @@ class ManagementJobs:
 
     async def wait(self, identifier: str) -> dict[str, Any]:
         """The status of the job once it has finished, however it ended."""
-        task = self._tasks.get(identifier)
-        if task is None:
-            raise ValueError("Unknown MCP management job")
+        task = self._task(identifier)
         await asyncio.gather(task, return_exceptions=True)
-        return self.status(identifier)
+        # A burst of completions may already have evicted it from the cache.
+        return self._status(identifier, task)
 
     async def cancel(self, identifier: str) -> dict[str, Any]:
-        task = self._tasks.get(identifier)
-        if task is None:
-            raise ValueError("Unknown MCP management job")
-        task.cancel()
+        self._task(identifier).cancel()
         return await self.wait(identifier)
 
     async def close(self) -> None:
         for task in self._tasks.values():
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
-
-
-def _observe(task: asyncio.Task[dict[str, Any]]) -> None:
-    if not task.cancelled():
-        task.exception()
 
 
 async def check_connection(runner: ConnectionRunner) -> dict[str, Any]:
@@ -640,9 +644,10 @@ class ConnectionManagement:
             return self._status(identifier)
         if operation == "disconnect":
             previous = self._service.runners.get(identifier)
+            was_active = previous is not None and previous.state != "disconnected"
             await self._service._stop(identifier)
             self._service._runner(config)
-            if previous is not None and previous.state != "disconnected":
+            if was_active:
                 self._service.api.logger.info(
                     "MCP connection disconnected (connection=%s)", identifier
                 )

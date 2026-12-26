@@ -164,6 +164,21 @@ describe('terminal catalog', () => {
     ]);
     expect(streams).toHaveLength(2);
     expect(state.streams['manual-1'].status).toBe('connecting');
+    expect(state.groups[0]).toMatchObject({
+      terminal_count: 2,
+      live_count: 2,
+      working_count: 2,
+    });
+
+    // The catalog invalidation for the new launch has not arrived yet.
+    await controller.closeTerminal('manual-1');
+    expect(state.groups[0]).toMatchObject({
+      terminal_count: 1,
+      live_count: 1,
+      working_count: 1,
+    });
+    expect(state.selectedTerminalId).toBe('term-1');
+    expect(streams[0].connection.close).not.toHaveBeenCalled();
   });
 
   it('removes a running terminal at once, stops it in the background, and keeps it hidden from reloads meanwhile', async () => {
@@ -320,7 +335,13 @@ describe('terminal catalog', () => {
     );
     expect(Object.keys(state.streams)).toEqual(['term-1']);
 
-    // A pin from another window moves the selection off the canvas.
+    // A pin from another window can reach the socket before the catalog.
+    const returning = streams.at(-1);
+    returning.emit(readyEvent('term-1', 2, '', { group_id: 'g2' }));
+    expect(returning.connection.close).toHaveBeenCalledOnce();
+    expect(state.selectedTerminalId).toBe('');
+    expect(Object.keys(state.streams)).toEqual([]);
+
     api.listTerminals.mockResolvedValueOnce({
       groups: [userGroup('g1', 'Work', 1), userGroup('g2', 'Play', 2)],
       terminals: [
@@ -345,6 +366,24 @@ describe('terminal catalog', () => {
     await controller.loadTerminals();
     expect(state.selectedGroupId).toBe('');
     expect(state.selectedTerminalId).toBe('');
+  });
+
+  it('restores a rejected move even if the catalog cannot be reloaded', async () => {
+    const { state, api, controller } = await startTerminals({
+      groups: [userGroup('g1', 'Work', 1), userGroup('g2', 'Play', 0)],
+      terminals: [terminal('term-1', { group_id: 'g1' })],
+    });
+    api.moveTerminal.mockRejectedValueOnce(new Error('move refused'));
+    api.listTerminals.mockRejectedValueOnce(new Error('refresh failed'));
+
+    const moving = controller.moveTerminal('term-1', 'g2');
+    expect(state.selectedTerminalId).toBe('');
+    expect(Object.keys(state.streams)).toEqual([]);
+    await expect(moving).resolves.toBe(false);
+    expect(state.selectedTerminalId).toBe('term-1');
+    expect(Object.keys(state.streams)).toEqual(['term-1']);
+    expect(state.actionError).toBe('move refused');
+    expect(state.listError).toBe('refresh failed');
   });
 
   it('reorders a group optimistically and persists the order', async () => {
@@ -414,35 +453,40 @@ describe('terminal streams', () => {
   });
 
   it.each([
-    ['a sequence gap', 'gap'],
-    ['a closed socket', ''],
-  ])('reconnects only the terminal hit by %s', async (_cause, errorCode) => {
-    vi.useFakeTimers();
-    const { state, streams } = await startTerminals({
-      terminals: [terminal('term-1'), terminal('term-2')],
-    });
-    streams[0].emit(readyEvent('term-1', 4));
-    streams[1].emit(readyEvent('term-2', 10));
-    streams[1].emit({ type: 'terminal_output', sequence: 11, data: 'ok' });
+    ['a sequence gap', 9, true],
+    ['a full renderer buffer', 5, false],
+    ['a closed socket', null, true],
+  ])(
+    'reconnects only the terminal hit by %s',
+    async (_cause, sequence, accepted) => {
+      vi.useFakeTimers();
+      const { state, streams } = await startTerminals({
+        terminals: [terminal('term-1'), terminal('term-2')],
+        controller: { onOutput: (id) => id !== 'term-1' || accepted },
+      });
+      streams[0].emit(readyEvent('term-1', 4));
+      streams[1].emit(readyEvent('term-2', 10));
+      streams[1].emit({ type: 'terminal_output', sequence: 11, data: 'ok' });
 
-    if (errorCode === 'gap') {
-      streams[0].emit({ type: 'terminal_output', sequence: 9, data: 'gap' });
-      expect(streams[0].connection.close).toHaveBeenCalled();
-    } else {
-      streams[0].close();
-    }
-    expect(state.streams['term-1']).toMatchObject({
-      status: 'reconnecting',
-      errorCode,
-    });
+      if (sequence !== null) {
+        streams[0].emit({ type: 'terminal_output', sequence, data: 'gap' });
+        expect(streams[0].connection.close).toHaveBeenCalled();
+      } else {
+        streams[0].close();
+      }
+      expect(state.streams['term-1']).toMatchObject({
+        status: 'reconnecting',
+        errorCode: sequence === null ? '' : 'gap',
+      });
 
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(streams).toHaveLength(3);
-    expect(state.streams['term-2']).toMatchObject({
-      status: 'connected',
-      errorCode: '',
-    });
-  });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(streams).toHaveLength(3);
+      expect(state.streams['term-2']).toMatchObject({
+        status: 'connected',
+        errorCode: '',
+      });
+    },
+  );
 
   it('stops reconnecting when the server closes the socket for lost access', async () => {
     vi.useFakeTimers();

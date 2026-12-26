@@ -11,6 +11,7 @@ import io
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import chain
 from typing import TYPE_CHECKING, Any, cast, override
 
 from core.model_tasks.constants import (
@@ -108,22 +109,30 @@ def iter_decoded_frames(
             check_cancel()
         with av.open(io.BytesIO(audio), mode="r") as container:
             resampler = av.AudioResampler(format=sample_format, layout="mono", rate=sample_rate)
-            for frame in _validated_frames(container, check_cancel):
-                yield from _resample_frames(resampler, frame)
-            if check_cancel is not None:
-                check_cancel()
-            yield from _resample_frames(resampler, None)
+            yield from _resample_frames(container, resampler, check_cancel)
     except av.error.FFmpegError as error:
         raise SpeechInputError("Audio input could not be decoded") from error
 
 
-def _resample_frames(resampler: Any, frame: Any) -> list[Any]:
-    try:
-        return cast(list[Any], resampler.resample(frame))
-    except ValueError as error:
-        # PyAV reports a changing decoded format/rate/layout as ValueError,
-        # not FFmpegError. This is bad input, not a failure of a local model.
-        raise SpeechInputError("Audio input could not be resampled") from error
+def _resample_frames(
+    container: Any, resampler: Any, check_cancel: Callable[[], None] | None
+) -> Generator[Any]:
+    """Very short recordings can decode but yield no samples even after flushing."""
+    saw_samples = False
+    for frame in chain(_validated_frames(container, check_cancel), (None,)):
+        if frame is None and check_cancel is not None:
+            check_cancel()
+        try:
+            converted = resampler.resample(frame)
+        except ValueError as error:
+            # PyAV reports a changing decoded format/rate/layout as ValueError.
+            raise SpeechInputError("Audio input could not be resampled") from error
+        for output in converted:
+            if output.samples:
+                saw_samples = True
+                yield output
+    if not saw_samples:
+        raise SpeechInputError("Audio input contains no audio samples")
 
 
 class _LimitedOutput(io.BytesIO):
@@ -377,12 +386,8 @@ def _convert(
 
     resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
 
-    def frames() -> Generator[Any]:
-        for frame in _validated_frames(container, check_cancel):
-            yield from _resample_frames(resampler, frame)
-        yield from _resample_frames(resampler, None)
-
-    return _encode(frames(), output_format, rate, "mono", policy.max_audio_bytes, check_cancel)
+    frames = _resample_frames(container, resampler, check_cancel)
+    return _encode(frames, output_format, rate, "mono", policy.max_audio_bytes, check_cancel)
 
 
 def _encode(

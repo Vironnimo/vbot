@@ -256,6 +256,39 @@ describe('Projects controller loading', () => {
     expect(state.projects).toMatchObject([{ project_id: 'new-project' }]);
   });
 
+  it('retains pending edits and newly discovered Sources when a scan finishes', async () => {
+    const read = deferred();
+    const agent = { id: 'claude.agents', enabled: true };
+    const folder = { id: 'folder:old', enabled: true };
+    const discovered = { id: 'opencode.agents', enabled: false };
+    const { controller, state } = await loadedController(
+      { sources: [agent, folder] },
+      {
+        showProject: vi
+          .fn()
+          .mockResolvedValueOnce({ scan: {} })
+          .mockReturnValueOnce(read.promise),
+      },
+    );
+    const scanning = controller.refreshScan();
+    controller.updateEditField('display_name', 'Renamed');
+    controller.updateEditField('sources', [{ ...agent, enabled: false }]);
+    read.resolve({
+      project: {
+        ...controller.selectedProject(),
+        sources: [agent, folder, discovered],
+      },
+      scan: {},
+    });
+    await scanning;
+
+    expect(state.projects[0].sources).toEqual([agent, folder, discovered]);
+    expect(controller.pendingChanges()).toEqual({
+      display_name: 'Renamed',
+      sources: [{ ...agent, enabled: false }, discovered],
+    });
+  });
+
   it('keeps a saved Team override after an older scan finishes', async () => {
     const stale = deferred();
     const scan = (model) => ({

@@ -663,6 +663,23 @@ async def test_reports_quote_text_as_the_file_has_it(tmp_path, line, edit, shown
             "ambiguous_match",
             id="mixed-and-decoded-targets",
         ),
+        # Each pair of adjacent decomposed accents matches the decoded locator.
+        pytest.param(
+            "e\u0301" * 3,
+            (r"\u00e9\u00e9", "x"),
+            False,
+            None,
+            "ambiguous_match",
+            id="overlapping-normalized-targets",
+        ),
+        pytest.param(
+            "e\u0301" * 3,
+            (r"\u00e9\u00e9", "x"),
+            True,
+            "xe\u0301",
+            None,
+            id="leftmost-normalized-target",
+        ),
         pytest.param(
             'label = "\\u2212 °"\nlabel = "− °"\n',
             ('label = "\\u2212 \\u00b0"', 'label = "\\u2212 \\u00b0!"'),

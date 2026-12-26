@@ -27,30 +27,71 @@ JsonValidator = Callable[[Any], list["JsonDiagnostic"]]
 FORMAT_VERSION_FIELD = "format_version"
 
 
-def decode_json_document(text: str) -> Any:
-    """Decode JSON without letting a second root version hide the first.
-
-    Only the document root owns the version. Object hooks see nested objects
-    too, so check the identity of the decoded root before rejecting a duplicate.
-    """
+def decode_json_document(text: str, *, diagnostics: list[JsonDiagnostic] | None = None) -> Any:
+    """Reject ambiguous root versions. Other repeated keys read as their last value."""
     # Keep the fast decoder for ordinary documents, especially large catalogs.
     # Unicode escapes are the only other spelling of this ASCII key in JSON.
-    if text.count(FORMAT_VERSION_FIELD) < 2 and "\\u" not in text:
+    if diagnostics is None and text.count(FORMAT_VERSION_FIELD) < 2 and "\\u" not in text:
         return json.loads(text)
 
-    ambiguous: JsonObject | None = None
+    # Keep references even to shadowed objects so their ids cannot be reused.
+    duplicates: dict[int, tuple[JsonObject, set[str]]] = {}
 
     def as_object(pairs: list[tuple[str, Any]]) -> JsonObject:
-        nonlocal ambiguous
         fields = dict(pairs)
-        if len(fields) != len(pairs) and sum(key == FORMAT_VERSION_FIELD for key, _ in pairs) > 1:
-            ambiguous = fields
+        if len(fields) != len(pairs):
+            seen: set[str] = set()
+            repeated: set[str] = set()
+            for key, _ in pairs:
+                if key in seen:
+                    repeated.add(key)
+                seen.add(key)
+            duplicates[id(fields)] = fields, repeated
         return fields
 
     document = json.loads(text, object_pairs_hook=as_object)
-    if ambiguous is not None and ambiguous is document:
+    if id(document) in duplicates and FORMAT_VERSION_FIELD in duplicates[id(document)][1]:
         raise json.JSONDecodeError("Multiple top-level format_version fields", text, 0)
+    if duplicates and diagnostics is not None:
+        # Object hooks run bottom up. Resolve paths only for affected documents,
+        # once the enclosing objects and array indices are known.
+        pending = [("$", document)]
+        while pending:
+            path, value = pending.pop()
+            if isinstance(value, dict):
+                entry = duplicates.get(id(value))
+                for key, child in value.items():
+                    if entry and key in entry[1]:
+                        diagnostics.append(
+                            JsonDiagnostic(
+                                "warning",
+                                child_path(path, key),
+                                "Duplicate JSON key. Reads use the last value. "
+                                "Saving is blocked until the duplicate is removed.",
+                                code="duplicate_key",
+                            )
+                        )
+                    if isinstance(child, (dict, list)):
+                        pending.append((child_path(path, key), child))
+            elif isinstance(value, list):
+                pending.extend(
+                    (f"{path}[{index}]", child)
+                    for index, child in enumerate(value)
+                    if isinstance(child, (dict, list))
+                )
     return document
+
+
+def decode_json_document_for_update(text: str) -> Any:
+    """Protect source documents rewritten outside the regular writer during conversion."""
+    diagnostics: list[JsonDiagnostic] = []
+    data = decode_json_document(text, diagnostics=diagnostics)
+    if diagnostics:
+        first = diagnostics[0]
+        raise JsonConfigValidationError(
+            f"{first.path}: {first.message}", diagnostics=tuple(diagnostics)
+        )
+    return data
 
 
 class ValidatedConfigFiles:
@@ -188,7 +229,9 @@ def load_validated_json_file(
     missing_default: Any = None,
 ) -> Any:
     """Decode and validate one JSON file, raising a stable configuration error."""
-    document = _load_and_validate_json_file(Path(file_path), validator, missing_ok=missing_ok)
+    document = _load_and_validate_json_file(
+        Path(file_path), validator, missing_ok=missing_ok, check_duplicates=False
+    )
     if not document.report.ok:
         details = "; ".join(format_report_diagnostics(document.report))
         raise JsonConfigValidationError(
@@ -405,6 +448,7 @@ def _load_and_validate_json_file(
     *,
     missing_ok: bool,
     owner_only: bool = False,
+    check_duplicates: bool = True,
 ) -> _ValidatedDocument:
     # Check the entry itself. A dangling link is an unreadable document,
     # not permission to load defaults or overwrite it as a new file.
@@ -420,8 +464,12 @@ def _load_and_validate_json_file(
             report=JsonValidationReport(file_path=file_path, exists=False, diagnostics=diagnostics)
         )
 
+    findings: list[JsonDiagnostic] = []
     try:
-        data = decode_json_document(read_replaced_text(file_path, owner_only=owner_only))
+        data = decode_json_document(
+            read_replaced_text(file_path, owner_only=owner_only),
+            diagnostics=findings if check_duplicates else None,
+        )
     except UnicodeError:
         return _ValidatedDocument(
             report=JsonValidationReport(
@@ -463,7 +511,7 @@ def _load_and_validate_json_file(
         report=JsonValidationReport(
             file_path=file_path,
             exists=True,
-            diagnostics=tuple(validator(data)),
+            diagnostics=(*findings, *validator(data)),
         ),
         data=data,
     )

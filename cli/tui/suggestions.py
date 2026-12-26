@@ -37,6 +37,7 @@ class ComposerSuggestions:
         self.loading: set[tuple[Any, ...]] = set()
         self.catalog_revision = 0
         self._completed: tuple[tuple[Any, ...], int, Trigger] | None = None
+        self._offered_key: tuple[Any, ...] | None = None
 
     def invalidate(self) -> None:
         """Retire cached and pending catalogs after server changes or reconnect."""
@@ -55,7 +56,7 @@ class ComposerSuggestions:
         except ScreenStackError:
             return False
 
-    def refresh(self, editor: TextArea | None = None) -> None:
+    def refresh(self, editor: TextArea | None = None, *, keep_current: bool = False) -> None:
         """Offer the values the draft's token stands for, as the WebUI composer does."""
         view = self.app.conversation
         composer = editor if editor is not None else self.app._composer()
@@ -80,6 +81,14 @@ class ComposerSuggestions:
         if trigger is None:
             self.close()
             return
+        if (
+            keep_current
+            and view.key == self._offered_key
+            and row == self.state.row
+            and trigger == self.state.trigger
+        ):
+            return
+        self._offered_key = view.key
         self.state.trigger = trigger
         self.state.row = row
         candidates = self.candidates(view, trigger)
@@ -208,13 +217,20 @@ class ComposerSuggestions:
         )
         self.close()
 
-    async def accept(self) -> None:
-        """Take the highlighted suggestion, replacing the token it stands for."""
+    async def accept(self) -> bool:
+        """Consume Enter for a current suggestion or a pending catalog read."""
+        # A paste can reach TextArea immediately before Enter, with its
+        # Changed message still queued. Never replace the previous token.
+        highlighted = self.state.selected()
+        self.refresh(keep_current=True)
         view = self.app.conversation
         trigger = self.state.trigger
         suggestion = self.state.selected()
         if view is None or trigger is None or suggestion is None:
-            return
+            return self.state.pending
+        if suggestion != highlighted:
+            # Let the user see the new choice before it could run a command.
+            return True
         editor = self.app.query_one("#composer", TextArea)
         row = self.state.row
         if suggestion.kind in {"command", "skill"}:
@@ -233,3 +249,4 @@ class ComposerSuggestions:
         self.app._header()
         if suggestion.send:
             self.app.action_send()
+        return True

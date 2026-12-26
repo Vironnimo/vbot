@@ -18,6 +18,7 @@ export default Object.freeze({
   'haWakeword.extra': 'Additional arguments (JSON)',
   'haWakeword.invalidJson': 'Enter additional arguments as a JSON object.',
   'haWakeword.duplicateArgument': 'Enter {key} in one field only.',
+  'haWakeword.duplicateKey': 'Use each key only once per JSON object.',
   'haWakeword.phraseRequired': 'Enter a spoken phrase.',
   'haWakeword.removeTitle': 'Remove “{phrase}”?',
   'haWakeword.removeBody':

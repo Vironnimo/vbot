@@ -77,6 +77,7 @@ from core.calendar.when import looks_like_date
 from core.config_validation import JsonDiagnostic
 from core.json_documents import (
     JsonDocumentWriteError,
+    check_json_document_writable,
     has_retained_id,
     write_json_document,
 )
@@ -982,6 +983,12 @@ class CalendarService(CalendarProjection):
     ) -> None:
         self._ensure_storage_exists()
         try:
+            if replace_legacy:
+                previous = check_json_document_writable(self._events_path, CALENDAR_EVENTS_FORMAT)
+                if previous is not None and not is_legacy_events_document(previous):
+                    raise CalendarStorageError(
+                        "The legacy Calendar file changed. Reload it before saving."
+                    )
             write_json_document(
                 self._events_path,
                 {

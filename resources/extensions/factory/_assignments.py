@@ -184,6 +184,25 @@ def progress(db: sqlite3.Connection, assignment_id: str) -> None:
     )
 
 
+def stop_assignment(db: sqlite3.Connection, assignment_id: str, now: str) -> None:
+    from ._returns import retire
+
+    db.execute(
+        "UPDATE factory_assignments SET state='stopped',waiting_reason='',updated_at=?,"
+        "revision=revision+1,recovery_count=0 WHERE id=?",
+        (now, assignment_id),
+    )
+    db.execute(
+        "UPDATE factory_participants SET state='stopped',updated_at=? WHERE assignment_id=?",
+        (now, assignment_id),
+    )
+    db.execute(
+        "UPDATE factory_decisions SET state='retired' WHERE assignment_id=? AND state='open'",
+        (assignment_id,),
+    )
+    retire(db, assignment_id)
+
+
 def _decision(row: sqlite3.Row) -> Json:
     item = dict(row)
     item.update(json.loads(item.pop("body_json")))
@@ -608,7 +627,7 @@ class AssignmentStore:
         return await self.database.write_async(write)
 
     async def change_state(self, assignment_id: str, action: str, revision: int) -> Json:
-        from ._returns import enqueue, retire
+        from ._returns import enqueue
 
         def write(db: sqlite3.Connection) -> Json:
             current = assignment(db, assignment_id)
@@ -631,24 +650,15 @@ class AssignmentStore:
             if action == "resume" and factory["state"] != "active":
                 raise _error("inactive_factory", "Resume this Factory first.")
             now = utc_now_timestamp()
+            if action == "stop":
+                stop_assignment(db, assignment_id, now)
+                return assignment(db, assignment_id)
             db.execute(
                 "UPDATE factory_assignments SET state=?,waiting_reason='',updated_at=?,"
                 "revision=revision+1,recovery_count=0 WHERE id=?",
                 (target, now, assignment_id),
             )
-            if action == "stop":
-                db.execute(
-                    "UPDATE factory_participants SET state='stopped',updated_at=? WHERE "
-                    "assignment_id=?",
-                    (now, assignment_id),
-                )
-                db.execute(
-                    "UPDATE factory_decisions SET state='retired' WHERE assignment_id=? "
-                    "AND state='open'",
-                    (assignment_id,),
-                )
-                retire(db, assignment_id)
-            elif action == "resume":
+            if action == "resume":
                 enqueue(
                     db,
                     factory_id=current["factory_id"],

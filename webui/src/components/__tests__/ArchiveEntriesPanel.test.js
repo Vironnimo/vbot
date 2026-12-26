@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 
 import { init, t } from '../../lib/i18n.js';
 import {
@@ -332,6 +332,27 @@ describe('ArchiveEntriesPanel', () => {
     },
   );
 
+  it('updates earlier deletion dates when another client changes retention between pages', async () => {
+    const cursor = { archived_at: NOTES.archived_at, entry_id: NOTES.entry_id };
+    listMock
+      .mockResolvedValueOnce(
+        page([{ ...NOTES, purge_at: null }], {
+          next_cursor: cursor,
+          retention_days: null,
+        }),
+      )
+      .mockResolvedValueOnce(page([CODER]))
+      .mockResolvedValue(page([NOTES, CODER]));
+    mountView();
+    await waitForCondition(() => row(NOTES.entry_id));
+    button(t('archive.loadMore')).click();
+    await waitForCondition(() => row(CODER.entry_id));
+    const status = (id) =>
+      row(id).querySelector('.archive-row__status').textContent;
+    expect(status(NOTES.entry_id)).toBe(status(CODER.entry_id));
+    expect(archiveRetention.days).toBe(30);
+  });
+
   it('adopts that automatic deletion is paused while vBot cannot read the period', async () => {
     // Settings still report the default period.
     archiveRetention.days = 30;
@@ -594,6 +615,39 @@ describe('ArchiveEntriesPanel', () => {
     },
   );
 
+  it.each(['restore', 'purge'])(
+    'leaves navigation alone when %s finishes after leaving Settings',
+    async (action) => {
+      const navigation = createStandaloneNavigation([CODER.entry_id]);
+      const pending = Promise.withResolvers();
+      listMock.mockResolvedValue(page([CODER]));
+      showMock.mockResolvedValue(detailOf(CODER));
+      mountView({ navigation });
+      await waitForCondition(() =>
+        document.getElementById('archive-detail-title'),
+      );
+      if (action === 'restore') {
+        restoreMock.mockReturnValueOnce(pending.promise);
+        button(t('archive.action.restore')).click();
+      } else {
+        purgeMock.mockReturnValueOnce(pending.promise);
+        button(t('archive.deletePermanently')).click();
+        flushSync();
+        dialogButton(t('archive.deletePermanently')).click();
+      }
+      expect(
+        action === 'restore' ? restoreMock : purgeMock,
+      ).toHaveBeenCalledTimes(1);
+      await unmount(mounted);
+      mounted = null;
+      pending.resolve({ warnings: [], purged: [{ entry_id: CODER.entry_id }] });
+      await pending.promise;
+      await tick();
+      expect(navigation.place).toEqual([CODER.entry_id]);
+      expect(listMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('follows the selected row across refresh pages and checks again before confirmation', async () => {
     const cursor = { archived_at: NOTES.archived_at, entry_id: NOTES.entry_id };
     listMock
@@ -744,7 +798,15 @@ describe('ArchiveEntriesPanel', () => {
     );
     expect(previewPurgeMock).toHaveBeenCalledTimes(1);
     dialogButton(t('archive.purgeAll.everythingAction')).click();
+    flushSync();
+    // The new row is outside the confirmed set, even while deletion runs.
+    select(added.label);
     await waitForCondition(() => onToast.mock.calls.length === 2);
+    expect(
+      row(added.entry_id)
+        .querySelector('[role="checkbox"]')
+        .getAttribute('aria-checked'),
+    ).toBe('true');
     expect(purgeMock).toHaveBeenLastCalledWith({
       confirmationToken: 'preview-token',
     });
@@ -754,6 +816,36 @@ describe('ArchiveEntriesPanel', () => {
       variant: 'success',
     });
   });
+
+  it.each(['one entry', 'a selection'])(
+    'closes an open deletion confirmation for %s when another entry opens',
+    async (target) => {
+      const navigation = createStandaloneNavigation();
+      listMock.mockResolvedValue(page([CODER, NOTES]));
+      showMock.mockImplementation((id) =>
+        Promise.resolve(detailOf(id === CODER.entry_id ? CODER : NOTES)),
+      );
+      mountView({ navigation });
+      await waitForCondition(() => row(CODER.entry_id));
+      if (target === 'one entry') {
+        navigation.navigate([CODER.entry_id]);
+        await waitForCondition(() =>
+          document.getElementById('archive-detail-title'),
+        );
+      } else select(CODER.label);
+      button(t('archive.deletePermanently')).click();
+      await waitForCondition(() => document.querySelector('[role="dialog"]'));
+      navigation.navigate([NOTES.entry_id]);
+      await waitForCondition(
+        () =>
+          document
+            .getElementById('archive-detail-title')
+            ?.textContent.trim() === NOTES.label,
+      );
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(purgeMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['open an entry', 'hide and return', 'select and deselect a row'])(
     'retires a bulk-delete preview when users %s',
@@ -837,6 +929,64 @@ describe('ArchiveEntriesPanel', () => {
     dialogButton(t('archive.purgeAll.everythingAction')).click();
     await waitForCondition(() => onToast.mock.calls.length === 2);
     expect(purgeMock).toHaveBeenLastCalledWith({ confirmationToken: 'fresh' });
+  });
+
+  it('shows a Project Agent by its Team id even when an Identity Agent shares that id', async () => {
+    const session = { ...NOTES, agent_id: 'reviewer', project_id: 'demo' };
+    listMock.mockResolvedValue(page([session]));
+    showMock.mockResolvedValue(detailOf(session));
+    mountView({
+      agents: [{ id: 'reviewer', name: 'Unrelated personal Agent' }],
+      projects: [{ project_id: 'demo', display_name: 'Sample project' }],
+    });
+    await waitForCondition(() => row(session.entry_id));
+    expect(row(session.entry_id).textContent).toContain(
+      t('archive.row.agentInProject', {
+        agent: 'reviewer',
+        project: 'Sample project',
+      }),
+    );
+    row(session.entry_id).querySelector('.archive-row__main').click();
+    await waitForCondition(() => document.querySelector('.archive-facts'));
+    expect(document.querySelector('.archive-facts').textContent).toContain(
+      'reviewer',
+    );
+  });
+
+  it('shows distinct Project Sessions and counts Reflections beyond the first page', async () => {
+    const project = entry({
+      entry_id: 'e-project',
+      kind: 'project',
+      subject_id: 'demo',
+      session_count: 102,
+      review_fork_count: 2,
+    });
+    const sessions = Array.from({ length: 100 }, (_, i) => ({
+      project_id: 'demo',
+      agent_id: 'coder',
+      session_id: 'session-' + i,
+    }));
+    // These addresses have the same concatenated ids.
+    sessions[0].session_id = 'notes';
+    sessions[1].agent_id = 'scoder';
+    sessions[1].session_id = 'note';
+    listMock.mockResolvedValue(page([project]));
+    showMock.mockResolvedValue({ ...detailOf(project), sessions });
+    mountView({ navigation: createStandaloneNavigation([project.entry_id]) });
+    await waitForCondition(() =>
+      document.getElementById('archive-detail-sessions'),
+    );
+    const titles = document.querySelectorAll(
+      '[aria-labelledby="archive-detail-sessions"] .archive-item__title',
+    );
+    expect(titles).toHaveLength(100);
+    expect(titles[0].textContent.trim()).toBe('notes');
+    expect(titles[1].textContent.trim()).toBe('note');
+    expect(
+      document.querySelector(
+        '[aria-labelledby="archive-detail-reflections"] .archive-item--more',
+      )?.textContent,
+    ).toContain(t('archive.detail.moreReflections', { count: 2 }));
   });
 
   it('shows the review forks of a Session entry as its Reflections', async () => {

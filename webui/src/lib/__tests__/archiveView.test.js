@@ -225,6 +225,15 @@ describe('archive view rules', () => {
       }),
     ],
     [
+      'both permanent deletions and entries already removed by another action',
+      { purged: [{}], gone: ['e1'] },
+      () => ({
+        title: t('archive.purge.successOne'),
+        message: t('archive.purge.goneOne'),
+        variant: 'success',
+      }),
+    ],
+    [
       'entries another action already removed as done',
       { purged: [], gone: ['e1', 'e2'] },
       () => ({

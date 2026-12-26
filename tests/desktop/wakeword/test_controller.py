@@ -233,6 +233,7 @@ class CountingDetector(AmplitudeDetector):
 @dataclass
 class Rig:
     voice: VoiceController
+    settings_path: Path
     microphone: MicrophoneService
     sink: RecordingSink
     sd: FedSoundDevice
@@ -438,6 +439,7 @@ def voice_rig(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> Iterator[Call
         )
         rig = Rig(
             voice=voice,
+            settings_path=path,
             microphone=microphone,
             sink=sink,
             sd=sd,
@@ -706,8 +708,9 @@ def test_a_failing_command_keeps_listening(voice_rig: Callable[..., Rig]) -> Non
 async def test_shared_routing_is_scoped_to_command_phrases_and_the_connected_origin(
     voice_rig: Callable[..., Rig],
 ) -> None:
-    rig = voice_rig(settings={"enabled": False})
-    rig.voice.update_config({"phrase_actions": {OKAY: {"type": "live_voice", "mode": "toggle"}}})
+    rig = voice_rig(
+        settings={"enabled": False, "server_profiles": {}, "model_actions": {OKAY: "live_voice"}}
+    )
     before_routing = set(threading.enumerate())
     routing = WakewordRouting(lambda *_: None)
     routing.bind(rig.voice, SERVER)
@@ -715,6 +718,7 @@ async def test_shared_routing_is_scoped_to_command_phrases_and_the_connected_ori
     try:
         original = await routing.execute("show", {})
         assert "active_microphone" not in original and "recording" not in original
+        assert original["phrases"][0]["action"] == {"type": "live_voice", "mode": "start"}
         for invalid in (
             {"active_model_ids": [HEY]},
             {"enabled": True},
@@ -752,6 +756,22 @@ async def test_shared_routing_is_scoped_to_command_phrases_and_the_connected_ori
         assert result["default_session_id"] == "fixed"
         assert result["phrases"][1]["effective"]["agent_id"] == "other"
         assert result["phrases"][1]["effective"]["session_behavior"] == "active"
+
+        # A settings edit after the listener loaded must survive a sparse CLI change.
+        def edit(raw: dict[str, Any]) -> dict[str, Any]:
+            raw["server_profiles"][SERVER]["phrase_actions"] = {
+                HEY: {"type": "live_voice", "mode": "start"},
+                OKAY: {"type": "command", "agent_id": "other", "session_behavior": "active"},
+            }
+            return raw
+
+        desktop_settings.update_section(desktop_settings.WAKEWORD_KEY, edit, rig.settings_path)
+        with pytest.raises(VoiceConfigError):
+            await routing.execute("set", change)
+        result = await routing.execute("set", {"phrase": OKAY, "session_behavior": "active"})
+        assert not result["changed"]
+        assert result["phrases"][0]["effective"]["agent_id"] == "other"
+        assert result["phrases"][1]["effective"] == {"type": "live_voice", "mode": "start"}
     finally:
         await routing.close()
         # Routing owns a separate worker and signals shutdown without joining.

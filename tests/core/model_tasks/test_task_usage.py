@@ -520,14 +520,12 @@ async def test_recovered_video_enriches_only_the_accepted_post_after_restart(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("finishes", "close_in_caller"),
-    [(True, False), (False, False), (False, True)],
-    ids=["job-finishes", "shutdown-first", "shutdown-before-follower-starts"],
+    "outcome",
+    ["job-finishes", "shutdown-first", "shutdown-before-follower-starts", "shutdown-interrupted"],
 )
 @respx.mock
 async def test_cancelled_video_generation_follows_its_paid_job(
-    finishes: bool,
-    close_in_caller: bool,
+    outcome: str,
     recorder: UsageRecorder,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -548,13 +546,14 @@ async def test_cancelled_video_generation_follows_its_paid_job(
     respx.post(BASE + "/videos").respond(200, json={"id": "job-7", "status": "pending"})
     respx.get(BASE + "/videos/job-7").mock(side_effect=status)
     content = respx.get(BASE + "/videos/job-7/content?index=0").respond(200, content=b"v")
-    service = VideoService(_Bindings(), _runtime(), usage_recorder=recorder)
+    recovery = AsyncMock(spec=VideoRecovery) if outcome == "shutdown-interrupted" else None
+    service = VideoService(_Bindings(), _runtime(), usage_recorder=recorder, recovery=recovery)
 
     async def generate() -> None:
         try:
             await service.generate("video")
         finally:
-            if close_in_caller:
+            if outcome == "shutdown-before-follower-starts":
                 await service.aclose()
 
     generation = asyncio.create_task(generate())
@@ -563,11 +562,27 @@ async def test_cancelled_video_generation_follows_its_paid_job(
     with pytest.raises(asyncio.CancelledError):
         await generation
 
+    finishes = outcome == "job-finishes"
     if finishes:
         release.set()
         followers = [t for t in asyncio.all_tasks() if t.get_name() == "video-job-cost"]
         await asyncio.wait_for(asyncio.gather(*followers), timeout=1)
-    await service.aclose()
+    if recovery is not None:
+        closing, release_recovery = asyncio.Event(), asyncio.Event()
+
+        async def hold_recovery() -> None:
+            closing.set()
+            await release_recovery.wait()
+
+        recovery.close.side_effect = hold_recovery
+        shutdown = asyncio.create_task(service.aclose())
+        await closing.wait()
+        shutdown.cancel()
+        release_recovery.set()
+        with pytest.raises(asyncio.CancelledError):
+            await shutdown
+    else:
+        await service.aclose()
     assert poll_ended.is_set()
 
     _, records = read_ledger(recorder)

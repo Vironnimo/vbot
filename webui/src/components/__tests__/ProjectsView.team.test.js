@@ -48,6 +48,32 @@ function memberDetail(agentId) {
 describe('ProjectsView Team', () => {
   const view = setupProjectsViewSuite();
 
+  it('shows every shadowed definition from one file, even without an active Team', async () => {
+    const profile = (display_name) =>
+      member({
+        agent_id: 'review',
+        display_name,
+        source_path: 'opencode.json',
+      });
+    const shadowed = [profile('Review'), profile('REVIEW')];
+    const project = serveProject({}, { team: [profile('review')], shadowed });
+    view.mount();
+    const rows = () =>
+      document.querySelectorAll('#project-detail-panel-team details ul li');
+    await waitForCondition(() => rows().length === 2);
+    expect(rows()[0].textContent).toContain('Review');
+    expect(rows()[1].textContent).toContain('REVIEW');
+
+    // A Source restricted to other paths keeps all its profiles shadowed.
+    showProjectMock.mockResolvedValue({
+      project,
+      scan: cleanScan({ shadowed: [profile('review'), ...shadowed] }),
+    });
+    buttonByTestId('project-repository-rescan').click();
+    await waitForCondition(() => rows().length === 3);
+    expect(document.querySelector('.projects-team-member')).toBeNull();
+  });
+
   it('shows effective values with their provenance and unset values as muted', async () => {
     serveProject(
       {},

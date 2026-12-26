@@ -51,7 +51,7 @@ from core.utils.errors import VBotError
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.tls import shared_ssl_context
-from core.utils.workers import cancel_and_wait, finish_despite_cancel
+from core.utils.workers import cancel_and_wait, finish_despite_cancel, settle_before_cancelling
 
 _LOGGER = get_logger(__name__)
 
@@ -210,7 +210,7 @@ class GoogleLiveWire:
         self._lock = asyncio.Lock()
         self._state_changed = asyncio.Event()
         self._pending: list[WireEvent] = list(session.start())
-        self._resumer: asyncio.Task[None] | None = None
+        self._resumer: asyncio.Task[bool] | None = None
         self._closing = False
 
     @property
@@ -242,12 +242,18 @@ class GoogleLiveWire:
                             continue
                         unplanned = 0
                         async with self._lock:
+                            if self._socket is not socket:
+                                break
                             step = self._session.receive(message)
                             with contextlib.suppress(WireSendError):
                                 await self._send(step.commands)
                         self._state_changed.set()
                         if step.resume:
                             self._start_resume()
+                        # A timer may have finalized a stalled caption while
+                        # the reader was waiting for the next message.
+                        for event in self._take_pending():
+                            yield event
                         for event in step.events:
                             yield event
                     code, reason = _close_of(socket)
@@ -331,17 +337,14 @@ class GoogleLiveWire:
         return pending
 
     def _start_resume(self) -> None:
-        if self._closing or (self._resumer is not None and not self._resumer.done()):
+        if self._closing:
+            return
+        self._session.resume_started()
+        if self._resumer is not None and not self._resumer.done():
             return
         self._resumer = asyncio.create_task(
-            self._resume_planned(), name=f"live-google-resume:{self._call_id}"
+            self._resume(), name=f"live-google-resume:{self._call_id}"
         )
-
-    async def _resume_planned(self) -> None:
-        if not await self._resume():
-            # The current connection serves until the server drops it.
-            async with self._lock:
-                self._session.resume_failed()
 
     async def _resume(self) -> bool:
         """Open a connection that continues the session and swap it in."""
@@ -368,24 +371,28 @@ class GoogleLiveWire:
                 type(exc).__name__,
             )
             return False
-        async with self._lock:
-            if self._closing:
-                old = socket
-            else:
+        # Until the swap commits, the resumer owns the new socket. After
+        # that it owns the retired socket, even if a held send is cancelled.
+        old = socket
+        try:
+            async with self._lock:
+                if self._closing:
+                    return False
                 old, self._socket = self._socket, socket
                 step = self._session.attach()
+                self._pending.extend(step.events)
                 with contextlib.suppress(WireSendError):
                     await self._send(step.commands)
-                self._pending.extend(step.events)
-        self._state_changed.set()
-        with contextlib.suppress(Exception):
-            await old.close()
-        return old is not socket
+            return True
+        finally:
+            self._state_changed.set()
+            with contextlib.suppress(Exception):
+                await settle_before_cancelling(old.close())
 
     async def _run_timer(self) -> None:
         """Re-check the gate and the resume deadline when one of them passes."""
 
-        while True:
+        while not self._closing:
             self._state_changed.clear()
             deadline = self._session.next_deadline()
             if deadline is None:
@@ -397,10 +404,9 @@ class GoogleLiveWire:
                 continue
             async with self._lock:
                 step = self._session.tick()
-                try:
+                self._pending.extend(step.events)
+                with contextlib.suppress(WireSendError):
                     await self._send(step.commands)
-                except WireSendError:
-                    return
             if step.resume:
                 self._start_resume()
 

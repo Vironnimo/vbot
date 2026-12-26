@@ -80,13 +80,6 @@ async def test_synthesize_artifact_persists_metadata(tmp_path: Path) -> None:
     assert artifact.file_path.parent == DataDirectoryLayout(tmp_path).speech
     assert artifact.file_path.read_bytes() == b"audio"
     assert artifact.file_path.suffix == ".mp3"
-    wav = _wav_audio_bytes()
-    with patch.object(
-        service, "synthesize", return_value=SpeechSynthesisResult(wav, "audio/x-wav", "mp3")
-    ):
-        recording = await service.synthesize_artifact("hello")
-    assert recording.file_path.suffix == ".wav"
-    assert recording.file_path.read_bytes() == wav
     read_artifact = service.get_artifact
 
     def read_on_worker(artifact_id: str) -> Any:
@@ -109,6 +102,40 @@ async def test_synthesize_artifact_persists_metadata(tmp_path: Path) -> None:
         await service.synthesize_artifact("hello")
     assert saving.value.directory == DataDirectoryLayout(tmp_path).speech
     assert saving.value.reason == "the disk is full"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media_type", ["audio/x-wav", "Audio/WAVE"])
+@respx.mock
+async def test_wav_response_overrides_requested_pcm_for_playback_and_storage(tmp_path, media_type):
+    from core.model_tasks import TaskModelBinding
+    from tests.core.model_tasks.test_speech_providers import OPENROUTER_BASE, _client
+    from tests.core.model_tasks.test_task_execution import _StubModelTasks
+
+    binding = TaskModelBinding(
+        TASK_TEXT_TO_SPEECH, "openrouter/test::api-key", {"response_format": "pcm"}
+    )
+    service = SpeechService(_StubModelTasks(binding), cast(Any, object()), tmp_path)
+    respx.post(f"{OPENROUTER_BASE}/audio/speech").respond(
+        200, content=_wav_audio_bytes(), headers={"content-type": f"{media_type};rate=48000"}
+    )
+    heard = bytearray()
+
+    async def listen(chunk: SpeechAudioChunk) -> None:
+        heard.extend(chunk.audio)
+
+    try:
+        with patch(
+            "core.model_tasks.speech.prepare_task_client",
+            return_value=_client("openrouter", "test"),
+        ):
+            recording = await service.synthesize_artifact("hello", on_audio=listen)
+        assert recording.file_path.suffix == ".wav"
+        assert heard == bytes(4800 * 2)
+        with wave.open(str(recording.file_path), "rb") as saved:
+            assert saved.readframes(saved.getnframes()) == heard
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio
@@ -408,7 +435,7 @@ async def test_preparation_and_preload_load_only_the_bound_local_engine(
         assert executor.prepare.call_count == (state == "loading")
         executor.prepare.reset_mock()
         service.preload_configured()
-        await asyncio.gather(*service._preload_jobs.values())
+        await asyncio.gather(*service._preload_jobs)
         if preloads:
             executor.prepare.assert_called_once_with(
                 cast(str, target).removeprefix("local/"), options
@@ -423,6 +450,47 @@ async def test_preparation_and_preload_load_only_the_bound_local_engine(
         )
     finally:
         executor.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_superseded_preload_checks_before_closing_engines(tmp_path):
+    executor = LocalSpeechExecutor(engines=[])
+    service = SpeechService(
+        _SttModelTasks("local/first", {"preload": True}),
+        cast(Any, object()),
+        tmp_path,
+        local_executor=executor,
+    )
+    started, release, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def prepare(*_args):
+        nonlocal calls
+        calls += 1
+        first = calls == 1
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if first:
+                await release.wait()
+                settled.set()
+            else:
+                release.set()
+
+    async def close():
+        assert settled.is_set()
+
+    try:
+        with patch.object(executor, "prepare", prepare), patch.object(executor, "aclose", close):
+            for _ in range(2):
+                started.clear()
+                service.preload_configured([TASK_SPEECH_TO_TEXT])
+                await asyncio.wait_for(started.wait(), 2)
+            await asyncio.wait_for(service.aclose(), 2)
+    finally:
+        release.set()
+        await service.aclose()
 
 
 @pytest.mark.parametrize(
@@ -472,7 +540,7 @@ async def test_prepare_transcription_skips_an_unavailable_local_primary(
                 await asyncio.wait_for(backup_loading.wait(), 2)
             finally:
                 release.set()
-                await asyncio.gather(*service._preload_jobs.values())
+                await asyncio.gather(*service._preload_jobs)
     finally:
         service.close()
 
@@ -797,13 +865,17 @@ async def test_unrelated_and_ambiguous_stt_failures_do_not_reencode_or_fail_over
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("too_large", [False, True], ids=["undecodable", "converted-limit"])
+@pytest.mark.parametrize("case", ["undecodable", "converted-limit", "empty-after-resampling"])
 async def test_provider_input_rejection_remains_an_input_error_without_sending(
-    tmp_path: Path, too_large: bool
+    tmp_path: Path, case: str
 ) -> None:
     client = _CapturingProviderSpeechClient(frozenset({"wav"}), max_audio_bytes=1024)
+    if case == "empty-after-resampling":
+        client = _CapturingProviderSpeechClient(frozenset({"flac"}), prefer_flac=True)
+        audio = _wav_audio_bytes(samples=16)
+    else:
+        audio = _webm_audio_bytes() if case == "converted-limit" else b"not an audio recording"
     service = SpeechService(_ProviderSttModelTasks(), cast(Any, object()), tmp_path)
-    audio = _webm_audio_bytes() if too_large else b"not an audio recording"
     try:
         with (
             patch(
@@ -813,7 +885,7 @@ async def test_provider_input_rejection_remains_an_input_error_without_sending(
             pytest.raises(SpeechInputError) as error,
         ):
             await service.transcribe(audio)
-        assert error.value.too_large is too_large
+        assert error.value.too_large is (case == "converted-limit")
         assert client.audio == b""
     finally:
         await service.aclose()
@@ -867,6 +939,23 @@ async def test_speech_logs_provider_error_at_warning_without_traceback(
 
 
 @pytest.mark.asyncio
+async def test_shutdown_blocks_new_synthesis_and_stops_pending_provider_submission(tmp_path):
+    service = SpeechService(_ProviderTtsModelTasks(), cast(Any, object()), tmp_path)
+    client = AsyncMock()
+
+    async def prepare(*_args, **_kwargs):
+        await service.aclose()
+        return client
+
+    with patch("core.model_tasks.speech.prepare_task_client", side_effect=prepare) as prepared:
+        for _ in range(2):
+            with pytest.raises(SpeechConfigurationError):
+                await service.synthesize("hello")
+    prepared.assert_awaited_once()
+    client.synthesize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_synthesize_preserves_unknown_provider_outcome(
     tmp_path: Path,
     caplog: Any,
@@ -891,13 +980,13 @@ async def test_synthesize_preserves_unknown_provider_outcome(
     assert caplog.records
 
 
-def _wav_audio_bytes() -> bytes:
+def _wav_audio_bytes(*, samples: int = 4_800) -> bytes:
     output = io.BytesIO()
     with wave.open(output, "wb") as wav_file:
         wav_file.setnchannels(1)
         wav_file.setsampwidth(2)
         wav_file.setframerate(48_000)
-        wav_file.writeframes(b"\x00\x00" * 4_800)
+        wav_file.writeframes(b"\x00\x00" * samples)
     return output.getvalue()
 
 

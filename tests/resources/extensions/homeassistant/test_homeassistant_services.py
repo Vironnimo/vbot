@@ -442,6 +442,9 @@ async def test_call_service_reads_other_call_shapes_exactly(
         ({"domain": "light/../x", "service": "turn_on"}, "is not a Home Assistant domain name"),
         ({"domain": "42", "service": "turn_on"}, "is not a Home Assistant domain name"),
         ({"domain": "light", "service": "turn/on"}, "is not a Home Assistant service name"),
+        ({"action": "light.turn_on", "area": "kitchen"}, '"area"'),
+        ({"action": "light.turn_on", "devices": "fan"}, '"devices"'),
+        ({"action": "light.turn_on", "floorid": "upstairs"}, '"floorid"'),
         ({"action": "light.turn_on", "target": {"floor": "1"}}, "target cannot hold floor"),
         ({"action": "light.turn_on", "target": ""}, "target is empty"),
         ({"action": "light.turn_on", "target": {}, "data": {"brightness": 1}}, "target is empty"),
@@ -471,7 +474,7 @@ async def test_call_service_refuses_unclear_calls_before_any_request(
     result = await dispatch(tools, HA_CALL_SERVICE_NAME, arguments)
 
     error = assert_failure_envelope(result, "invalid_arguments")
-    assert error["message"].startswith("ha_call_service was not run: ")
+    assert error["message"].startswith("ha_call_service was not run")
     assert fragment in error["message"]
     assert not respx.calls
 

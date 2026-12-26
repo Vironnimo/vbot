@@ -7,6 +7,7 @@ from typing import Any, override
 from unittest.mock import ANY
 
 import pytest
+from textual import events
 from textual.widgets import Static, TextArea
 
 from cli.tui.app import ConversationApp
@@ -141,8 +142,12 @@ async def test_typing_a_slash_offers_commands_and_enter_runs_the_one_shown() -> 
         await pilot.pause()
         editor = app.query_one("#composer", TextArea)
 
-        editor.insert("/hel")
+        # The terminal can deliver the paste and Enter in one burst, before
+        # TextArea has notified the app about the draft change.
+        app.post_message(events.Paste("/hel"))
+        app.post_message(events.Key("enter", "\r"))
         await pilot.pause()
+        assert not server.sent.is_set()
         assert _bar(app).has_class("visible")
         assert _bar(app).options.option_count == 1
 
@@ -154,6 +159,20 @@ async def test_typing_a_slash_offers_commands_and_enter_runs_the_one_shown() -> 
         assert stream["content"] == "/help"
         assert editor.text == ""
         assert not _bar(app).has_class("visible")
+
+        editor.insert("/he")
+        await pilot.pause()
+        assert _bar(app).has_class("visible")
+        await pilot.press("escape")
+        app.post_message(events.Paste("l"))
+        app.post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert _bar(app).has_class("visible")
+        app.post_message(events.Paste("per test"))
+        app.post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        sends = [params["content"] for method, params in server.calls if method == "chat.stream"]
+        assert sends == ["/help", "/helper test"]
 
 
 @pytest.mark.asyncio
@@ -454,8 +473,10 @@ async def test_enter_sends_and_shift_enter_keeps_a_new_line() -> None:
         editor = app.query_one("#composer", TextArea)
 
         # Shift+Enter reaches the composer and inserts a line instead of sending.
-        editor.insert("first")
+        editor.insert("first!")
+        await pilot.press("shift+left")
         await pilot.press("shift+enter")
+        assert editor.selection.is_empty
         editor.insert("second")
         await pilot.pause()
         assert editor.text == "first\nsecond"

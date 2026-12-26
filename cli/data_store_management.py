@@ -888,7 +888,7 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
             parts.append(
                 "left "
                 + ", ".join(live.invalid)
-                + " unchanged: not readable as JSON; `vbot doctor config` names the problem"
+                + " unchanged: cannot safely convert. Run `vbot doctor config` for details."
             )
         return "; ".join(parts) or "nothing changed", {
             "automation_converted": bool(automation),

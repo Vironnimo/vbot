@@ -13,7 +13,7 @@ import base64
 import binascii
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, override
+from typing import Any, TypeGuard, override
 from urllib.parse import quote
 
 import httpx
@@ -40,6 +40,7 @@ from core.providers.task_client import (
 from core.utils.errors import ConfigError, VBotError
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries
+from core.utils.surrogates import replace_lone_surrogates
 from core.utils.workers import cancel_and_wait
 
 JsonObject = dict[str, Any]
@@ -91,7 +92,7 @@ class VideoJobUnfinishedError(ProviderOutcomeUnknownError):
 
 
 class VideoJobUncollectableError(VideoJobUnfinishedError):
-    """A completed interaction contains video data vBot cannot read."""
+    """An unusable stored id or unreadable inline data prevents collection."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +212,8 @@ class ProviderVideoClient(ProviderTaskClient):
         """Check one accepted job once, keeping credentials and the id on its original endpoint."""
         if origin != self._base_url:
             raise ConfigError("Video endpoint changed after submission")
+        if not _usable_job_id(job_id):
+            raise VideoJobUncollectableError(job_id, "invalid stored video job id")
         job = _GOOGLE_JOB if self._provider.adapter == "google" else _OPENROUTER_JOB
         status = await self._job_status(job_id, job)
         if on_usage is not None and (usage := self._video_usage(status)) is not None:
@@ -452,11 +455,22 @@ def _check_status(payload: Mapping[str, Any]) -> None:
         raise ProviderError("Video generation failed: invalid job status.", retryable=False)
 
 
+def _usable_job_id(value: object) -> TypeGuard[str]:
+    # quote(..., safe="") leaves dot segments intact. HTTP clients normalize
+    # those segments away, so they cannot identify a job at its original path.
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and value not in (".", "..")
+        and replace_lone_surrogates(value) == value
+    )
+
+
 def _parse_created_video_response(response: httpx.Response) -> tuple[str, JsonObject]:
     payload = _parse_video_response(response)
     _check_status(payload)
     job_id = payload.get("id")
-    if not isinstance(job_id, str) or not job_id:
+    if not _usable_job_id(job_id):
         raise ProviderError("OpenRouter did not return a video job id.", retryable=False)
     return job_id, payload
 
@@ -565,7 +579,7 @@ def _parse_created_interaction(response: httpx.Response) -> tuple[str, JsonObjec
     payload = _parse_interaction(response)
     _check_status(payload)
     job_id = payload.get("id")
-    if not isinstance(job_id, str) or not job_id:
+    if not _usable_job_id(job_id):
         raise ProviderError("Google did not return a video interaction id.", retryable=False)
     return job_id, payload
 

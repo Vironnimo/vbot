@@ -49,6 +49,12 @@ GUTTER_NOTE = "Note: Removed read-output line-number prefixes"
         ("start\nlast\n", "@@\n+above\n last", "start\nabove\nlast\n"),
         ("same\nfirst\nsame\n", "@@\n-same\n+new\n*** End of File", "same\nfirst\nnew\n"),
         ("old\n", "@@\n-old\n+new\n\\ No newline at end of file", "new"),
+        # Only the final line break changes, even when the copied line lacks indentation.
+        (
+            "first\r\n  old\r\n",
+            "@@ first\n-old\n+old\n\\ No newline at end of file",
+            "first\r\n  old",
+        ),
         ("a\n\nb\n", "@@\n a\n\n-b\n+c", "a\n\nc\n"),
         ("foobar\nfoo\n", "@@\n-foo\n+new", "foobar\nnew\n"),
         ('pattern = r"\\n"\n', '@@\n-pattern = r"\\n"\n+pattern = r"\\t"', 'pattern = r"\\t"\n'),
@@ -175,20 +181,25 @@ async def test_read_gutters_are_removed_without_corrupting_added_lines(tmp_path,
     assert GUTTER_NOTE in text(result)
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "hunk",
+    ("name", "arguments"),
     [
-        "@@\n 1:20| alpha\n-2:20| old\n+new\n 3:20| omega",
-        "@@\n alpha\n-2| old\n+2:20| new\n omega",
-        "@@\n-2:20| old\n+new",
+        ("apply_patch", {"patch": update("@@\n 1:20| alpha\n-2:20| old\n+new\n 3:20| omega")}),
+        ("apply_patch", {"patch": update("@@\n alpha\n-2| old\n+2:20| new\n omega")}),
+        ("apply_patch", {"patch": update("@@\n-2:20| old\n+new")}),
+        # The fragment of line 4 also stands alone on line 2.
+        ("edit", {"path": "file.txt", "old_string": "4:8| old", "new_string": "new"}),
+        ("apply_patch", {"path": "file.txt", "old_string": "2| old", "new_string": "4:8| new"}),
     ],
 )
-def test_damaged_continuation_or_inconsistent_gutters_fail_closed(tmp_path, hunk):
+async def test_damaged_continuation_or_inconsistent_gutters_fail_closed(tmp_path, name, arguments):
     path = tmp_path / "file.txt"
-    path.write_bytes(b"alpha\nold\nomega\n")
-    result = apply(tmp_path, update(hunk))
+    before = b"alpha\nold\nomega\nprefix old\n"
+    path.write_bytes(before)
+    result = await call(tmp_path, arguments, name=name)
     assert result["error"]["code"] == "line_numbered_content"
-    assert path.read_bytes() == b"alpha\nold\nomega\n"
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -783,6 +794,7 @@ async def test_text_in_another_normalization_form_is_edited_in_the_files_form(
     [
         ("@@ section\n+inserted\n*** End of File", "text_not_found"),
         ("@@ section\n+inserted\n\\ No newline at end of file", "invalid_patch"),
+        ("@@\n-section\n+section\n\\ No newline at end of file", "invalid_patch"),
         ("@@\n-section\n+new\n*** End of File", "text_not_found"),
     ],
 )
@@ -1046,6 +1058,8 @@ def test_first_occurrence_after_an_at_at_line_or_previous_change_is_changed(
     [
         # Every occurrence comes before the previous change.
         "@@\n-end\n+END\n@@\n-x=0\n+x=1",
+        # The new indented line isn't one of the two exact matches.
+        "@@\n-end\n+    x=0\n@@\n-x=0\n+x=1",
         # A change in an earlier Update of the same file orders nothing.
         "@@\n-start\n+START\n*** Update File: file.txt\n@@\n-x=0\n+x=1",
         # After a failed hunk, the earlier change no longer tells which one is meant.
@@ -1058,7 +1072,9 @@ def test_previous_change_orders_only_later_occurrences_of_the_same_update(tmp_pa
     result = apply(tmp_path, update(body))
     assert edit_outcome(result["data"]["content"]) == "partial"
     assert "the lines to replace occur 2 times (lines 2, 3)" in text(result)
-    assert path.read_bytes().count(b"x=0") == 2
+    after = path.read_bytes()
+    assert after.splitlines()[1:3] == [b"x=0", b"x=0"]
+    assert b"x=1" not in after
 
 
 def test_context_anchor_does_not_leak_to_next_file_or_edit(tmp_path):

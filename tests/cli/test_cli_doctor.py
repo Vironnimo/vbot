@@ -72,7 +72,7 @@ def test_doctor_config_reports_every_config_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "settings.json").write_text(
-        json.dumps({"format_version": 1, "server_port": 8500}), encoding="utf-8"
+        '{"format_version":1,"server_port":8400,"server_port":8500}', encoding="utf-8"
     )
     agent_dir = tmp_path / "agents" / "broken"
     agent_dir.mkdir(parents=True)
@@ -103,8 +103,10 @@ def test_doctor_config_reports_every_config_file(
         f"data_dir: {tmp_path.resolve()}",
         "files_checked: 2",
         "errors: 1",
-        "warnings: 1",
-        "valid_files: 1",
+        "warnings: 2",
+        "valid_files: 0",
+        "$.server_port",
+        "keep a single entry",
         "agents/broken/agent.json",
         "$.temperature",
         # A retired field is an unknown field: reported, kept on disk, not an error.

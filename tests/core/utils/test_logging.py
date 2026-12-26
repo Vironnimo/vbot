@@ -75,13 +75,17 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(
     """A constructed manager is active at once; a nested one hands back on close."""
     vbot_logger = logging.getLogger("vbot")
     vbot_logger.handlers = []
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(tmp_path)
     outer = LogManager(
         level="DEBUG",
-        data_dir=tmp_path / "outer",
+        data_dir="outer",
         current_date_provider=lambda: date(2026, 5, 10),
     )
 
     try:
+        monkeypatch.chdir(other)
         logging.getLogger("vbot.runtime.direct").info("Inherited handler path")
         # Config coerces a mistyped numeric LOG_LEVEL (such as "1.5") to a float.
         inner = LogManager(
@@ -297,7 +301,7 @@ def test_log_manager_close_limits_the_wait_for_a_stalled_sweep(
 
 
 def test_opening_a_day_deletes_only_daily_log_files_past_the_retention(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """At start and at each rollover, in the background; nothing else in the directory."""
     caplog.set_level(logging.INFO, logger="vbot.logging")
@@ -316,8 +320,15 @@ def test_opening_a_day_deletes_only_daily_log_files_past_the_retention(
     (logs_dir / "2026-06-03.log").mkdir()
     dates = DateSequence(date(2026, 9, 29), date(2026, 9, 29), date(2026, 9, 30))
 
-    _write_through(DailyFileHandler(logs_dir, current_date_provider=dates), "start", "next day")
+    # A delayed open, sweep and rollover must all stay in the configured directory.
+    other = tmp_path / "other"
+    _write_files(other / "logs", {"2026-06-30.log": 10})
+    monkeypatch.chdir(tmp_path)
+    handler = DailyFileHandler("logs", current_date_provider=dates)
+    monkeypatch.chdir(other)
+    _write_through(handler, "start", "next day")
 
+    assert list((other / "logs").iterdir()) == [other / "logs" / "2026-06-30.log"]
     assert sorted(path.name for path in logs_dir.iterdir()) == sorted(
         [*unrelated, "2026-06-03.log", "2026-07-02.log", "2026-09-29.log", "2026-09-30.log"]
     )

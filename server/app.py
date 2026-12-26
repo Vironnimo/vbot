@@ -738,10 +738,12 @@ def create_app(
             if await _stream_websocket_events(websocket, stream):
                 # The file's watcher stopped; the accessor reads again and reconnects.
                 await websocket.close(code=1011, reason="log stream ended")
-        except ValueError as exc:
-            await websocket.close(code=1008, reason=str(exc))
-        except FileNotFoundError as exc:
-            await websocket.close(code=1008, reason=str(exc))
+        except ValueError:
+            # A WebSocket close reason has only 123 UTF-8 bytes. Neither a
+            # submitted name nor a full filesystem path belongs in this frame.
+            await websocket.close(code=1008, reason="invalid log file name or cursor")
+        except FileNotFoundError:
+            await websocket.close(code=1008, reason="log file not found")
         except OSError as exc:
             # A share lock or a virus scanner can deny a read for a moment; the
             # accessor's reconnect reads again and resubscribes.

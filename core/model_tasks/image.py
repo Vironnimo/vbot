@@ -425,7 +425,8 @@ class ImageService:
                     "Image generation refused by the provider for target=%s",
                     _safe_target_label(target_ref),
                 )
-                raise ImageRefusedError(exc.reason) from exc
+                reason = _safe_error_text(exc.reason, target_ref) if exc.reason else None
+                raise ImageRefusedError(reason) from exc
             except ProviderOutcomeUnknownError as exc:
                 from core.model_tasks.image_providers import ImageCarrierError
 

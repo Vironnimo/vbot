@@ -55,13 +55,13 @@ describe('CustomProviderModal', () => {
     );
     expect(rpcMock).not.toHaveBeenCalled();
 
-    input('custom-provider-id', 'local-ai');
+    input('custom-provider-id', 'existing');
     input('custom-provider-name', 'Local AI');
     input('custom-provider-base-url', 'http://127.0.0.1:8080/v1');
     chooseDropdownOption('custom-provider-auth', 'No API key');
     button('Add Model').click();
     flushSync();
-    input('custom-model-0-id', 'chat-model');
+    input('custom-model-0-id', '__proto__');
     input('custom-model-0-name', 'Chat Model');
     input('custom-model-0-context', '65536');
     input('custom-model-0-output', '2048');
@@ -69,10 +69,21 @@ describe('CustomProviderModal', () => {
     input('custom-model-0-voices-0', 'Temporary');
     input('custom-model-0-voices-1', 'Lina, Studio');
     input('custom-model-0-voices-0', '');
+    rpcMock.mockRejectedValueOnce(
+      new ApiClientError('settings_conflict', 'ID conflict'),
+    );
+    button('Save').click();
+    await waitForCondition(() =>
+      document.querySelector('#custom-provider-form [role="alert"]'),
+    );
+    expect(rpcMock.mock.calls[0][1].expected_revision).toBe('absent');
+    expect(onSaved).not.toHaveBeenCalled();
+    input('custom-provider-id', 'local-ai');
     button('Save').click();
 
-    await waitForCondition(() => rpcMock.mock.calls.length === 1);
-    expect(rpcMock).toHaveBeenCalledWith('provider.custom_save', {
+    await waitForCondition(() => onSaved.mock.calls.length === 1);
+    expect(rpcMock).toHaveBeenLastCalledWith('provider.custom_save', {
+      expected_revision: 'absent',
       provider: {
         id: 'local-ai',
         name: 'Local AI',
@@ -82,7 +93,7 @@ describe('CustomProviderModal', () => {
         models_endpoint: '/models',
         defaults: {},
         models: {
-          'chat-model': {
+          ['__proto__']: {
             name: 'Chat Model',
             context_window: 65536,
             max_output_tokens: 2048,

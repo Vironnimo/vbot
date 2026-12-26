@@ -872,6 +872,53 @@ async def test_an_inflight_failure_cannot_change_a_new_pass(
     assert (await indexer.status()).indexed == 1
 
 
+@pytest.mark.parametrize("during", ["binding-reset", "document-embedding"])
+async def test_indexer_preserves_a_newer_query_pin(
+    index: PassageIndex,
+    sessions: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+    during: str,
+) -> None:
+    _conversation(sessions, "one", "fruit", 1)
+    embeddings = _Embeddings()
+    indexer = _indexer(index, sessions, embeddings)
+    header = dataclasses.replace(VectorHeader.for_space(embeddings.resolve_space()), dimension=5)
+    read_header = index.read_header
+    embed = embeddings.embed
+    pinned: VectorHeader | None = None
+
+    async def pin_for_query() -> None:
+        nonlocal pinned
+        if pinned is None:
+            embeddings.dimension = header.dimension
+            await index.use_space(header)
+            pinned = await read_header()
+
+    async def pin_after_read() -> VectorHeader | None:
+        previous = await read_header()
+        await pin_for_query()
+        return previous
+
+    async def pin_during_request(
+        texts: list[str], *, purpose: str | None = None
+    ) -> EmbeddingResult:
+        result = await embed(texts, purpose=purpose)
+        await pin_for_query()
+        return result
+
+    if during == "binding-reset":
+        await index.use_space(dataclasses.replace(header, space_fingerprint="obsolete"))
+        monkeypatch.setattr(index, "read_header", pin_after_read)
+    else:
+        monkeypatch.setattr(embeddings, "embed", pin_during_request)
+
+    await indexer.run_pass()
+    current = await read_header()
+    assert current == header and current is not None and pinned is not None
+    assert current.generation == pinned.generation
+    assert (await index.counts()).indexed == 1
+
+
 async def test_rebuild_records_completion_for_an_empty_index(
     index: PassageIndex,
     sessions: ChatSessionManager,

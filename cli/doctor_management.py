@@ -24,6 +24,9 @@ _SCOPE = (
     "are not checked."
 )
 _RECOMMENDATIONS = {
+    "duplicate_key": (
+        "Compare the occurrences in this object and keep a single entry with the intended value."
+    ),
     "unknown_field": (
         "This version does not use this field. Remove it if it is obsolete; "
         "keep it if another vBot version still needs it."

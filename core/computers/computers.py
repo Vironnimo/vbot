@@ -75,6 +75,19 @@ class ComputerConnection:
     def closed(self) -> bool:
         return self.ended.is_set()
 
+    def discard_finished_requests(self) -> None:
+        """Free queued frames even when the socket is blocked on an earlier write."""
+        if self.closed:
+            return
+        # Rotate the bounded queue once, without yielding to the socket writer.
+        for _ in range(self.outgoing.qsize()):
+            queued = self.outgoing.get_nowait()
+            assert queued is not None  # Only a closed link queues the sentinel.
+            future = self.pending.get(queued[0])
+            if future is not None and not future.done():
+                self.outgoing.put_nowait(queued)
+            self.outgoing.task_done()
+
     def withdraw_phone_calls(self, *, agent_id: str | None = None) -> None:
         """Stop queued calls and withhold pending replies when either grant is withdrawn."""
         for request_id, (caller, capability) in self.phone_calls.items():
@@ -82,6 +95,8 @@ class ComputerConnection:
                 future = self.pending[request_id]
                 if not future.done():
                     future.set_exception(_phone_access_revoked())
+        if self.phone_calls:
+            self.discard_finished_requests()
 
 
 def _phone_access_revoked() -> ComputerError:
@@ -90,6 +105,18 @@ def _phone_access_revoked() -> ComputerError:
         "Phone access was withdrawn. The operation might have run. "
         "Check its effects before repeating it.",
     )
+
+
+def _computer_timeout() -> ComputerError:
+    return ComputerError(
+        "computer_timeout",
+        "The computer did not answer in time; the request's effects are unknown. "
+        "Inspect its state before repeating it.",
+    )
+
+
+def _no_desktop() -> ComputerError:
+    return ComputerError("computer_offline", "No Desktop computer is connected. Nothing was sent.")
 
 
 def _call_frame_fits(frame: str, request: dict[str, Any]) -> bool:
@@ -724,16 +751,14 @@ class ComputerRegistry:
                 "The computer is busy. Nothing was sent; try again after pending work finishes.",
             ) from error
         except TimeoutError as error:
-            raise ComputerError(
-                "computer_timeout",
-                "The computer did not answer in time; the request's effects are unknown. "
-                "Inspect its state before repeating it.",
-            ) from error
+            raise _computer_timeout() from error
         finally:
             connection.phone_calls.pop(request_id, None)
             connection.pending.pop(request_id, None)
             if not future.done():
                 future.cancel()
+            if future.cancelled():
+                connection.discard_finished_requests()
 
     def call_sync(
         self,
@@ -756,21 +781,29 @@ class ComputerRegistry:
         self, request: Callable[[], Coroutine[Any, Any, dict[str, Any]]], timeout: float
     ) -> dict[str, Any]:
         loop = self._loop
-        if loop is None or loop.is_closed():
-            raise ComputerError(
-                "computer_offline", "No Desktop computer is connected. Nothing was sent."
-            )
+        if loop is None or not loop.is_running():
+            raise _no_desktop()
         try:
             current = asyncio.get_running_loop()
         except RuntimeError:
             current = None
         if current is loop:
             raise RuntimeError("call_sync cannot block the computer connection's Event Loop")
-        future = asyncio.run_coroutine_threadsafe(request(), loop)
+        work = request()
+        try:
+            future = asyncio.run_coroutine_threadsafe(work, loop)
+        except RuntimeError as error:
+            work.close()
+            if loop.is_closed():
+                raise _no_desktop() from error
+            raise
         try:
             return future.result(timeout + 5)
-        except BaseException:
+        except BaseException as error:
             future.cancel()
+            # A stalled Event Loop can miss the request's own deadline.
+            if isinstance(error, TimeoutError):
+                raise _computer_timeout() from error
             raise
 
     def close(self) -> None:

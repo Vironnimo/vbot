@@ -76,7 +76,7 @@ export function createLocalProviderModels(context) {
   }
 
   function groupLocalModelsByProvider(models) {
-    const grouped = {};
+    const grouped = Object.create(null);
     for (const model of models) {
       if (!model?.provider_id) {
         continue;

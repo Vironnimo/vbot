@@ -135,15 +135,33 @@ describe('model favorites', () => {
     expect(favorite('openai/gpt-5.2').active).toBe(false);
   });
 
+  it('saves repeated clicks in order and reconciles overlapping replies across Models', async () => {
+    const first = deferred();
+    transport.save.mockReturnValueOnce(first.promise);
+    const added = favorite('demo/one').toggle();
+    const removed = favorite('demo/one').toggle();
+    expect(favorite('demo/one').active).toBe(false);
+    expect(transport.save).toHaveBeenCalledTimes(1);
+    saved = ['demo/one'];
+    await favorite('demo/two').toggle();
+    first.resolve({ models: ['demo/one'] });
+    await Promise.all([added, removed]);
+    expect(saved).toEqual(['demo/two']);
+    expect(favorite('demo/one').active).toBe(false);
+    expect(favorite('demo/two').active).toBe(true);
+  });
+
   it('takes the change of another window, but not over a running save', async () => {
     const save = deferred();
     transport.save.mockReturnValueOnce(save.promise);
     const toggled = favorite('openai/gpt-5.2').toggle();
 
+    saved = ['openai/gpt-5.2', 'other/model'];
     await loadModelFavorites();
     expect(favorite('openai/gpt-5.2').active).toBe(true);
+    expect(favorite('other/model').active).toBe(false);
 
-    save.resolve({ models: ['openai/gpt-5.2', 'other/model'] });
+    save.resolve({ models: ['openai/gpt-5.2'] });
     await toggled;
     expect(favorite('other/model').active).toBe(true);
 
@@ -154,6 +172,7 @@ describe('model favorites', () => {
 
   it('tells the user about a failed save and returns to the stored favorites', async () => {
     transport.save.mockRejectedValueOnce(new Error('offline'));
+    transport.load.mockRejectedValueOnce(new Error('offline'));
 
     await favorite('openai/gpt-5.2').toggle();
 

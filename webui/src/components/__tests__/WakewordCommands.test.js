@@ -98,6 +98,14 @@ it('creates a fixed call, preserves newer edits during autosave and removes the 
   });
   button(t('common.edit')).click();
   await settle();
+  const duplicate = '{"target":{"area_id":"kitchen","area\\u005fid":"hall"}}';
+  enter('extra', duplicate);
+  expect(await autosave.flush()).toBe(false);
+  await settle();
+  expect(operation).toHaveBeenCalledTimes(2);
+  expect(document.getElementById('extra').value).toBe(duplicate);
+  const data = { items: [{ text: '"area_id":' }, { text: '1:2' }] };
+  enter('extra', JSON.stringify({ data }));
   enter('phrase', 'Küche an');
   let release;
   gate = new Promise((resolve) => {
@@ -111,6 +119,7 @@ it('creates a fixed call, preserves newer edits during autosave and removes the 
   expect(document.getElementById('aliases').value).toBe('Küchenlicht an');
   expect(await autosave.flush()).toBe(true);
   expect(commands[0].aliases).toEqual(['Küchenlicht an']);
+  expect(commands[0].arguments.data).toEqual(data);
   button(t('common.close')).click();
   await settle();
   invalidate({ change: { resource: 'wakeword_commands' } });

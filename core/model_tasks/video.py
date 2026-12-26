@@ -230,13 +230,15 @@ class VideoService:
         """Stop following cancelled jobs; each one still running logs its job id."""
 
         jobs = dict(self._cancelled_jobs)
-        if self.recovery is not None:
-            await self.recovery.close()
-        for polling in jobs.values():
-            polling.cancel()
         # A watcher may not have started yet. Cancel its owned poll directly,
         # then let the watcher record that the job's final cost remains unknown.
-        await settle_before_cancelling(asyncio.gather(*jobs, return_exceptions=True))
+        for polling in jobs.values():
+            polling.cancel()
+        try:
+            if self.recovery is not None:
+                await self.recovery.close()
+        finally:
+            await settle_before_cancelling(asyncio.gather(*jobs, return_exceptions=True))
 
     def generation_profile(self) -> VideoProfile:
         """Return what the configured video Model offers, without a request."""

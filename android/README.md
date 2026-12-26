@@ -49,6 +49,23 @@ for a few seconds and return before the deadline. The link should reconnect
 automatically once the wait expires. If the app stays hidden instead, it
 should reconnect only when reopened.
 
+Check these timing cases with a test proxy and an isolated VPN profile.
+Count requests by path without logging their bodies or credentials.
+
+- For a new connection, let the server receive `/api/auth/pair/start` and
+  drop its response. Even with automatic VPN enabled, only an explicit
+  retry should issue another start.
+- Make the initial status check fail. Start a VPN manually, restore the
+  route and tap **Try again** before the delayed VPN retry. Verify that
+  only one pairing starts and the approval code stays the same.
+- In a lifecycle simulation, enable background access and stop the
+  Activity before Android delivers `LinkService.onStartCommand`. Fire the
+  one-second pause timer, then deliver the service start. The service
+  should restore the connection without reopening the app.
+- Keep the profile's background VPN option enabled, turn off **Background
+  connection** and drop the socket just after the app stops. The VPN
+  should stay off.
+
 ## Google Play
 
 The application ID is `dev.vbot.android`. Before each new Play upload, increase

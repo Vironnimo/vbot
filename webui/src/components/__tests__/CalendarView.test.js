@@ -1106,7 +1106,15 @@ describe('CalendarView', () => {
       'creates a %s with reminder delivery in one request',
       async (kind) => {
         serveWindow(calendarWindow());
-        mountedComponent = await mountCalendarView();
+        const listeners = new Set();
+        const props = reactiveProps({
+          agentsRefreshToken: 0,
+          subscribeAgentRenames(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        });
+        mountedComponent = await mountCalendarView(props);
         button(t('calendar.newEvent')).click();
         flushSync();
         if (kind === 'reminder') {
@@ -1126,7 +1134,33 @@ describe('CalendarView', () => {
             ?.textContent.includes('Main'),
         );
         typeInto('calendar-form-title-input', 'Call dentist');
-        if (kind === 'appointment') typeInto('calendar-reminder-minutes', '60');
+        const notify = document.getElementById('calendar-form-notify');
+        if (kind === 'appointment') {
+          typeInto('calendar-reminder-minutes', '60');
+          notify.click();
+          flushSync();
+        }
+        // A renamed Agent can have its old id reassigned while the target
+        // picker is open or while the user temporarily disables delivery.
+        const backend = rpcMock.getMockImplementation();
+        rpcMock.mockImplementation((method, params) =>
+          method === 'agent.list'
+            ? Promise.resolve({
+                agents: [
+                  { id: 'main', name: 'Replacement' },
+                  { id: 'desk', name: 'Renamed' },
+                ],
+              })
+            : backend(method, params),
+        );
+        for (const listener of listeners) listener('main', 'desk');
+        props.agentsRefreshToken += 1;
+        if (kind === 'appointment') notify.click();
+        await waitForCondition(() =>
+          document
+            .getElementById('calendar-reminder-target')
+            ?.textContent.includes('Renamed'),
+        );
         button(
           kind === 'reminder'
             ? t('calendar.form.createReminder')
@@ -1134,7 +1168,7 @@ describe('CalendarView', () => {
         ).click();
         await waitForCondition(() => rpcCalls('calendar.create').length === 1);
         const [payload] = rpcCalls('calendar.create');
-        expect(payload.target).toBe('main');
+        expect(payload.target).toBe('desk');
         if (kind === 'reminder') {
           expect(payload.kind).toBe('reminder');
           expect(payload).not.toHaveProperty('end');

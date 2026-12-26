@@ -193,8 +193,30 @@ def test_a_section_write_preserves_an_unreadable_document(
         assert stream.read() == original
 
 
-@pytest.mark.parametrize("original", [b"not json", b'{"label": "\xff"}', b"[]", b"null"])
-def test_a_section_write_preserves_a_malformed_document(tmp_path: Path, original: bytes) -> None:
+def test_window_save_preserves_a_dangling_settings_link(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.json"
+    try:
+        settings_file.symlink_to(tmp_path / "missing.json")
+    except OSError as exc:
+        pytest.skip(f"Cannot create a symbolic link: {exc}")
+    with pytest.raises(FileNotFoundError):
+        desktop_settings.write_window_size(1280, 800, settings_file)
+    assert settings_file.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("original", "readable"),
+    [
+        (b"not json", {}),
+        (b'{"label": "\xff"}', {}),
+        (b"[]", {}),
+        (b"null", {}),
+        (rb'{"other":[{"x":1,"\u0078":2}]}', {"other": [{"x": 2}]}),
+    ],
+)
+def test_a_section_write_preserves_a_malformed_document(
+    tmp_path: Path, original: bytes, readable: dict[str, Any]
+) -> None:
     settings_file = tmp_path / "settings.json"
     settings_file.write_bytes(original)
     mutations: list[dict[str, Any]] = []
@@ -203,7 +225,7 @@ def test_a_section_write_preserves_a_malformed_document(tmp_path: Path, original
         mutations.append(section)
         return {"enabled": True}
 
-    assert desktop_settings.read_settings(settings_file) == {}
+    assert desktop_settings.read_settings(settings_file) == readable
     with pytest.raises(ValueError):
         desktop_settings.write_window_size(1280, 800, settings_file)
     with pytest.raises(ValueError):

@@ -25,12 +25,16 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
     private var waiting: Pair<Server, Notice?>? = null
 
     fun cancel() {
+        cancelPending()
+        temporary?.close()
+        temporary = null
+    }
+
+    private fun cancelPending() {
         epoch++
         pending = null
         waiting = null
         main.removeCallbacksAndMessages(null)
-        temporary?.close()
-        temporary = null
     }
 
     fun close() {
@@ -131,6 +135,8 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
 
     private fun connect(saved: Server?) {
         val api = temporary ?: return
+        // A manual retry can beat a delayed VPN retry on this same transport.
+        cancelPending()
         busy("Connecting", api.origin)
         async({ api.signedIn(saved?.token.orEmpty()) }) { valid ->
             if (valid && saved != null) {
@@ -142,6 +148,9 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
                 app.servers.forget(saved.origin)
                 ui.signedOut()
             } else {
+                // Only the status probe is safe to repeat automatically after VPN handoff.
+                // The server may have created a pairing even when its reply was lost.
+                allowVpn = false
                 busy("Requesting approval", api.origin)
                 async({ api.startPairing(name) }) { request ->
                     val panel = Panel(ui, centered = true)

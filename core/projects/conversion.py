@@ -51,7 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from core.config_validation import decode_json_document
+from core.config_validation import JsonDiagnostic, decode_json_document
 from core.json_documents import (
     DURABLE_DOCUMENTS,
     FORMAT_VERSION_FIELD,
@@ -240,8 +240,9 @@ def _convert_file(path: Path, *, snapshot_document: bool = True) -> ConversionRe
     read raises ``OSError``. ``snapshot_document`` is false for an archived
     payload, which no data snapshot holds.
     """
+    diagnostics: list[JsonDiagnostic] = []
     try:
-        data = decode_json_document(path.read_text(encoding="utf-8"))
+        data = decode_json_document(path.read_text(encoding="utf-8"), diagnostics=diagnostics)
     except FileNotFoundError:
         return "current"
     except ValueError, RecursionError:
@@ -250,6 +251,8 @@ def _convert_file(path: Path, *, snapshot_document: bool = True) -> ConversionRe
         return "invalid"
     version = data.get(FORMAT_VERSION_FIELD)
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return "invalid"
+    if diagnostics and is_convertible_project_version(version):
         return "invalid"
     converted = converted_project_document(data)
     if converted is None:

@@ -31,7 +31,6 @@ import binascii
 import json
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from email.message import Message
@@ -62,7 +61,6 @@ INPUT_MIME_TYPE = f"audio/pcm;rate={RELAY_SAMPLE_RATE}"
 _TURN_STALL_SECONDS = 60.0
 # Resume before the server drops a connection it announced with goAway.
 _GO_AWAY_MARGIN_SECONDS = 5.0
-_REMEMBERED_IDS = 256
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)s$")
 
 Clock = Callable[[], float]
@@ -84,23 +82,6 @@ class _Step:
 class _Playback:
     samples: int = 0
     played: int = 0
-
-
-class _Recent:
-    """The most recent ids, bounded."""
-
-    def __init__(self, limit: int = _REMEMBERED_IDS) -> None:
-        self._limit = limit
-        self._items: OrderedDict[str, None] = OrderedDict()
-
-    def __contains__(self, key: object) -> bool:
-        return key in self._items
-
-    def put(self, key: str) -> None:
-        self._items[key] = None
-        self._items.move_to_end(key)
-        while len(self._items) > self._limit:
-            self._items.popitem(last=False)
 
 
 class GoogleSession:
@@ -148,7 +129,7 @@ class GoogleSession:
         self._user_speaking = False
         self._announcements: list[str] = []
         self._awaiting: dict[str, str] = {}
-        self._handled_calls = _Recent()
+        self._handled_calls: set[str] = set()
         # Messages for the next connection, held while none is attached.
         self._held: list[JsonObject] = []
         # Only the accessor knows what its AudioWorklet actually rendered.
@@ -298,6 +279,7 @@ class GoogleSession:
 
         step = _Step()
         self._attached = False
+        self._resume_by = None
         self._end_turn(step)
         self._user_speaking = False
         step.events.append(WireConnection(reconnecting=True))
@@ -319,8 +301,8 @@ class GoogleSession:
         step.commands.extend(self._flush())
         return step
 
-    def resume_failed(self) -> None:
-        """A planned resume failed; the connection serves until the server drops it."""
+    def resume_started(self) -> None:
+        """Consume the deadline once, even while opening the new connection."""
         self._resume_by = None
 
     def resumes_after(self, code: int | None) -> bool:
@@ -477,7 +459,7 @@ class GoogleSession:
             if not isinstance(call_id, str) or not call_id or call_id in self._handled_calls:
                 continue
             name = name if isinstance(name, str) else ""
-            self._handled_calls.put(call_id)
+            self._handled_calls.add(call_id)
             self._awaiting[call_id] = name
             self._touch_turn()
             # The call prepares every name and argument spelling itself.

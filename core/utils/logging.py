@@ -449,8 +449,10 @@ class DailyFileHandler(logging.FileHandler):
         current_date_provider: Callable[[], date] | None = None,
         encoding: str = "utf-8",
     ) -> None:
-        self._logs_dir = Path(logs_dir)
-        self._retention_key = os.path.normcase(os.path.abspath(self._logs_dir))
+        # FileHandler anchors the first file at construction. Keep the sweep
+        # and every rollover there too, even after a working-directory change.
+        self._logs_dir = Path(os.path.abspath(logs_dir))
+        self._retention_key = os.path.normcase(self._logs_dir)
         self._retention: Future[None] | None = None
         self._current_date_provider = current_date_provider or date.today
         self._active_date = self._current_date_provider()
@@ -699,7 +701,9 @@ class LogManager:
                 the ``VBOT_LOG_STDIO`` environment variable (on unless ``0``).
         """
         self._level: int = self._resolve_level(level)
-        self._data_dir = Path(data_dir).expanduser() if data_dir is not None else None
+        self._data_dir = (
+            Path(os.path.abspath(Path(data_dir).expanduser())) if data_dir is not None else None
+        )
         self._current_date_provider = current_date_provider or date.today
         self._enable_console = (
             self._console_logging_enabled_from_env() if enable_console is None else enable_console

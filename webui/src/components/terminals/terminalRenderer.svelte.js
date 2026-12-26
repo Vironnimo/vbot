@@ -29,8 +29,9 @@ export function createTerminalRenderer({
   const tileHosts = new Map();
   const rendererPromises = new Map();
   const pendingSnapshots = new Map();
-  const pendingOutputs = new Map();
   /* eslint-enable svelte/prefer-svelte-reactivity */
+
+  const MAX_PENDING_OUTPUT_CHARS = 1_048_576;
 
   const TERMINAL_BASE_FONT_SIZE = 12;
 
@@ -81,7 +82,6 @@ export function createTerminalRenderer({
     tileHosts.delete(terminalId);
     rendererPromises.delete(terminalId);
     pendingSnapshots.delete(terminalId);
-    pendingOutputs.delete(terminalId);
     const tile = tileRegistry.get(terminalId);
     if (!tile) {
       return;
@@ -234,13 +234,7 @@ export function createTerminalRenderer({
     if (pending) {
       pendingSnapshots.delete(terminalId);
       writeSnapshot(terminalId, pending.ansi, pending.terminal);
-    }
-    const queued = pendingOutputs.get(terminalId);
-    if (queued) {
-      pendingOutputs.delete(terminalId);
-      for (const data of queued) {
-        xtermInstance.write(data);
-      }
+      if (pending.output) xtermInstance.write(pending.output);
     }
     scheduleFit(terminalId);
     if (pendingFocusTerminalId === terminalId) {
@@ -475,13 +469,12 @@ export function createTerminalRenderer({
   }
 
   function onSnapshot(terminalId, ansi, snapshotTerminal) {
-    pendingSnapshots.set(terminalId, {
-      ansi,
-      terminal: snapshotTerminal,
-    });
-    pendingOutputs.delete(terminalId);
-    const tile = tileRegistry.get(terminalId);
-    if (!tile) {
+    if (!tileRegistry.has(terminalId)) {
+      pendingSnapshots.set(terminalId, {
+        ansi,
+        terminal: snapshotTerminal,
+        output: '',
+      });
       return;
     }
     writeSnapshot(terminalId, ansi, snapshotTerminal);
@@ -491,16 +484,24 @@ export function createTerminalRenderer({
     const tile = tileRegistry.get(terminalId);
     if (tile) {
       tile.xterm.write(data);
-    } else {
-      const queued = pendingOutputs.get(terminalId) ?? [];
-      queued.push(data);
-      pendingOutputs.set(terminalId, queued.slice(-256));
+      return true;
     }
+    // While xterm loads, keep every byte since the snapshot. A missing
+    // prefix would corrupt the screen, so report a gap on overflow.
+    const pending = pendingSnapshots.get(terminalId);
+    if (
+      !pending ||
+      pending.output.length + data.length > MAX_PENDING_OUTPUT_CHARS
+    ) {
+      pendingSnapshots.delete(terminalId);
+      return false;
+    }
+    pending.output += data;
+    return true;
   }
 
   function onClear(terminalId) {
     pendingSnapshots.delete(terminalId);
-    pendingOutputs.delete(terminalId);
     scrolledBackByTerminal[terminalId] = false;
     tileRegistry.get(terminalId)?.xterm?.reset();
   }

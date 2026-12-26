@@ -293,7 +293,7 @@ class ConnectionRunner:
                 call.server_task.kept = True
             call.result.set_exception(
                 ValueError("The MCP connection was closed or reconfigured while the call ran")
-                if call.delivered
+                if call.possibly_sent
                 else InvocationNotSentError(
                     "The MCP connection was closed or reconfigured before the call was sent"
                 )
@@ -310,7 +310,7 @@ class ConnectionRunner:
         call.retry = True
         call.result.set_exception(
             ValueError(f"The connection was lost while the call ran: {reason}")
-            if call.delivered
+            if call.possibly_sent
             else InvocationNotSentError(f"Connection lost: {reason}")
         )
 
@@ -806,11 +806,6 @@ class ConnectionRunner:
         else:
             _LOGGER.warning("MCP connection failed (connection=%s): %s", self.id, self.error)
 
-    def _mark_delivered(self) -> None:
-        call = _CURRENT_CALL.get()
-        if call is not None and call.runner is self:
-            call.delivered = True
-
     async def _authorized_tools(self, context: ToolContext) -> tuple[str, ...] | None:
         check = self._authorize(context) if self._authorize is not None else None
         return await check if check is not None else None
@@ -932,7 +927,7 @@ class ConnectionRunner:
                 )
                 call.result.set_exception(
                     ValueError(detail)
-                    if call.delivered
+                    if call.possibly_sent
                     else InvocationNotSentError(detail, cancelled=True)
                 )
             else:

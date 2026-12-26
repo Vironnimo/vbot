@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from core.utils.file_status import is_link_status
+from core.utils.file_status import is_dir_strict, is_link_status
 from core.utils.ids import is_reserved_name
 from core.utils.logging import (
     extract_websocket_path_from_message,
@@ -388,6 +388,7 @@ def _advance_tails(
     """Advance several readers of one file to the same state of that file."""
 
     try:
+        _require_log_file(file_path)
         handle = file_path.open("rb")
     except FileNotFoundError:
         return [
@@ -402,8 +403,8 @@ def _advance_tails(
 def _read_tail(file_path: Path) -> _LogTail:
     """Return a tail at the file's current end without reading a page of it."""
 
-    _reject_log_links(file_path)
     try:
+        _require_log_file(file_path)
         handle = file_path.open("rb")
     except FileNotFoundError:
         return _MISSING_TAIL
@@ -424,8 +425,8 @@ def _read_subscribe_start(
     file's cursor) replays as a reset with the newest page.
     """
 
-    _reject_log_links(file_path)
     try:
+        _require_log_file(file_path)
         handle = file_path.open("rb")
     except FileNotFoundError:
         catch_up = _reset_event(file_name, [], None) if watcher_tail.exists else None
@@ -484,8 +485,8 @@ def _resync_event(file_path: Path, file_name: str, tail: _LogTail) -> JsonObject
 
     if not tail.exists:
         return _reset_event(file_name, [], None)
-    _reject_log_links(file_path)
     try:
+        _require_log_file(file_path)
         handle = file_path.open("rb")
     except FileNotFoundError:
         return _reset_event(file_name, [], None)
@@ -499,25 +500,31 @@ def _directory_stamp(directories: tuple[Path, ...]) -> tuple[int | None, ...]:
     return tuple(_path_modified_ns(directory) for directory in directories)
 
 
-def _reject_log_links(path: Path) -> None:
-    for candidate in (path.parent, path):
-        try:
-            if is_link_status(candidate.lstat()):
-                raise ValueError("log files must not be links")
-        except FileNotFoundError:
-            continue
+def _require_log_file(path: Path) -> os.stat_result:
+    """A watched path can cease to name a regular file between any two reads."""
+    parent = path.parent.lstat()
+    if is_link_status(parent):
+        raise ValueError("log files must not be links")
+    if not stat.S_ISDIR(parent.st_mode):
+        raise FileNotFoundError(f"log file not found: {path.name}")
+    status = path.lstat()
+    if is_link_status(status):
+        raise ValueError("log files must not be links")
+    if not stat.S_ISREG(status.st_mode):
+        raise FileNotFoundError(f"log file not found: {path.name}")
+    return status
 
 
 def _path_modified_ns(path: Path) -> int | None:
     try:
-        return path.stat().st_mtime_ns
+        return path.lstat().st_mtime_ns
     except FileNotFoundError:
         return None
 
 
 def _file_metadata_changed(file_path: Path, tail: _LogTail) -> bool:
     try:
-        file_stat = file_path.stat()
+        file_stat = _require_log_file(file_path)
     except FileNotFoundError:
         return tail.exists
     return (
@@ -544,12 +551,12 @@ class LogReader:
     def __init__(
         self, data_dir: str | Path, *, additional_directories: Mapping[str, Path] | None = None
     ) -> None:
-        self._logs_dir = Path(data_dir).expanduser() / "logs"
+        self._logs_dir = Path(data_dir).expanduser().absolute() / "logs"
         self._directories = {"": self._logs_dir}
         for namespace, directory in (additional_directories or {}).items():
             if not re.fullmatch(r"[a-z][a-z0-9_-]*", namespace):
                 raise ValueError("invalid log namespace")
-            self._directories[namespace] = directory
+            self._directories[namespace] = directory.absolute()
 
     def list_files(self) -> JsonObject:
         daily: list[str] = []
@@ -611,7 +618,6 @@ class LogReader:
         catalog: bool,
         content: bool,
     ) -> _WatchRefresh:
-        _reject_log_links(file_path)
         refresh = _WatchRefresh()
         if catalog:
             refresh.directory_modified_ns, refresh.catalog = self.read_catalog()
@@ -622,12 +628,16 @@ class LogReader:
         return refresh
 
     def watch_directories(self) -> tuple[Path, ...]:
-        return tuple(directory for directory in self._directories.values() if directory.is_dir())
+        return tuple(
+            directory
+            for directory in self._directories.values()
+            if is_dir_strict(directory, follow_symlinks=False)
+        )
 
     def _iter_log_files(self) -> Iterable[str]:
         for namespace, directory in self._directories.items():
             try:
-                if is_link_status(directory.lstat()):
+                if not is_dir_strict(directory, follow_symlinks=False):
                     continue
                 for path in directory.iterdir():
                     if not _is_log_basename(path.name):
@@ -639,7 +649,7 @@ class LogReader:
                         continue
                     if stat.S_ISREG(status.st_mode) and not is_link_status(status):
                         yield f"{namespace}/{path.name}" if namespace else path.name
-            except FileNotFoundError:
+            except FileNotFoundError, NotADirectoryError:
                 continue
 
     def file_path(self, file_name: str) -> Path:
@@ -648,15 +658,8 @@ class LogReader:
         return self._directories[namespace] / name
 
     def resolve_existing_file(self, file_name: str) -> Path:
-        normalized_name = self._normalize_file_name(file_name)
-        file_path = self.file_path(normalized_name)
-        if is_link_status(file_path.parent.lstat()):
-            raise ValueError("log files must not be links")
-        status = file_path.lstat()
-        if is_link_status(status):
-            raise ValueError("log files must not be links")
-        if not stat.S_ISREG(status.st_mode):
-            raise FileNotFoundError(f"log file not found: {normalized_name}")
+        file_path = self.file_path(file_name)
+        _require_log_file(file_path)
         return file_path
 
     def _normalize_file_name(self, file_name: str) -> str:

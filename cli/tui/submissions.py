@@ -311,21 +311,20 @@ class SubmissionController:
         view = self.app.conversation
         if view is None or id(view) in self.pending:
             return
-        if self.app.suggestions.state.visible:
-            # Enter takes the highlighted suggestion instead of sending the
-            # half-typed token; while its catalog is still loading, it waits.
-            await self.app.suggestions.accept()
-            return
-        if self.app.suggestions.state.pending:
-            # The catalog behind the token is still being read; wait for it rather
-            # than sending a half-typed `@path` or `/model` argument as text.
+        # Enter can precede TextArea.Changed after a paste. Capture the draft
+        # before checking suggestions and before a checkpoint can yield to edits.
+        text = self.app.query_one("#composer", TextArea).text
+        draft = kept_draft(text)
+        if draft != view.draft:
+            view.draft = draft
+            self.app.suggestions.state.dismissed = False
+        if await self.app.suggestions.accept():
             return
         if not view.available and not view.uncertain:
             self.app._notice(
                 "This conversation is no longer available. Choose a live Session first."
             )
             return
-        text = self.app.query_one("#composer", TextArea).text
         secret_argument = secret_command_argument(text)
         if secret_argument == "" and view.available:
             # A bare `/secret` opens the masked form instead of sending.
@@ -544,7 +543,6 @@ class SubmissionController:
                 view.uncertain_submission = None
                 if retry:
                     view.retry_submission = submitted
-                view.draft = text
                 self.changed(view)
                 self.app._notice(
                     f"Could not save the local draft. Your message was not sent. {exc}",

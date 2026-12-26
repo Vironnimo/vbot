@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from dataclasses import replace
 
 from core.tools._decorated_insert import place_before_decorators
-from core.tools._edit_diagnostics import _ambiguity, _not_found
+from core.tools._edit_diagnostics import _ambiguity, _candidates, _not_found
 from core.tools._edit_locations import (
     _BREAK,
     _GUTTER_WARNING,
@@ -17,10 +18,16 @@ from core.tools._edit_locations import (
     _covers_lines,
     _deviations,
     _Found,
+    _has_continuation_gutter,
     _new_text_line,
     _poststate,
 )
-from core.tools._fuzzy_text import TypographyMatchError, _inside_crlf
+from core.tools._fuzzy_text import (
+    TypographyMatchError,
+    _inside_crlf,
+    _leftmost_non_overlapping,
+    _line_starts,
+)
 from core.tools._patch_syntax import _Hunk, _PatchError, _Replacement, quoted
 from core.tools.arguments import (
     TEXT_LINE_BREAK,
@@ -68,6 +75,13 @@ def _replace_text(content: str, hunk: _Hunk, path: object) -> PlacedEdit:
     stripped = strip_line_number_gutters(old) if found is None else None
     if stripped is not None:
         # Text copied from read output: its gutters cover whole lines.
+        if _has_continuation_gutter(old) or _has_continuation_gutter(new):
+            raise _PatchError(
+                "line_numbered_content",
+                path=path,
+                label=hunk.label,
+                details=_candidates(content, old),
+            )
         stripped_new = strip_line_number_gutters(new)
         found = replace_fuzzy(
             content,
@@ -235,27 +249,27 @@ def _replace_unicode_escapes(
     # whose escape spellings all stand for characters.
     decoded = {spelling: characters for _, _, spelling, characters in parts}
     old = _with_characters(replacement.old, decoded)
-    found = replace_fuzzy(content, old, old, replace_all=True, typographic=True)
-    if isinstance(found, FuzzyReplacement):
-        for span in found.before_spans:
+    # Collect overlapping matches too. Only the combined set of literal and
+    # decoded targets can decide ambiguity or which occurrences replace_all takes.
+    found = replace_fuzzy(content, old, old, replace_all=False, typographic=True)
+    if found is not None:
+        for span in found.spans if isinstance(found, AmbiguousFuzzyMatch) else found.before_spans:
             candidates.setdefault(span, (old, decoded, decoded))
     spans = sorted(candidates)
     if not spans:
         return None, replacement, ""
     if len(spans) > 1 and not replacement.replace_all:
+        starts = _line_starts(content)
         return (
             AmbiguousFuzzyMatch(
                 len(spans),
-                [count_line_breaks(content, 0, start) + 1 for start, _ in spans],
+                [bisect_right(starts, start) for start, _ in spans],
                 tuple(spans),
             ),
             replacement,
             "",
         )
-    selected: list[tuple[int, int]] = []
-    for span in spans:
-        if not selected or span[0] >= selected[-1][1]:
-            selected.append(span)
+    selected = _leftmost_non_overlapping(spans)
     # A new escape is read as a character only if every changed place proves
     # that spelling. New escape types and matching literal spellings stay literal.
     escaped = dict(candidates[selected[0]][1])

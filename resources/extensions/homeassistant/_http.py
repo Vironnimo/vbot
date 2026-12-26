@@ -58,7 +58,7 @@ def _extract_error_detail(response: httpx.Response, token: str) -> str:
     fallback = _hide_token(response.text, token).strip().removeprefix(f"{response.status_code}: ")
     if fallback:
         return fallback[:300]
-    return response.reason_phrase or "request failed"
+    return _hide_token(response.reason_phrase, token) or "request failed"
 
 
 def _error_text(error: Exception, token: str) -> str:
