@@ -20,6 +20,7 @@ from core.sessions import (
     _store_attachments,
     _store_catalog,
     _store_change_stats,
+    _store_context,
     _store_continuation,
     _store_conversation,
     _store_external_notes,
@@ -32,8 +33,11 @@ from core.sessions import (
     _store_operations,
     _store_prompts,
     _store_queries,
+    _store_retarget,
+    _store_run_history,
     _store_search,
     _store_timeline,
+    _store_transfers,
     _store_usage,
     _store_values,
     _takeovers,
@@ -487,7 +491,7 @@ class SessionStore:
             else None
         )
         return self._execute_write(
-            lambda connection: _store_mutations.move(
+            lambda connection: _store_transfers.move(
                 connection,
                 source,
                 target,
@@ -534,7 +538,7 @@ class SessionStore:
     ) -> tuple[SessionAddress, bool, str]:
         """Return the fork, whether this call created it, and its exact generation."""
         return self._execute_write(
-            lambda connection: _store_mutations.fork(
+            lambda connection: _store_transfers.fork(
                 connection,
                 source,
                 target_scope,
@@ -564,7 +568,7 @@ class SessionStore:
                 for session_id, run_id in session_runs
                 if connection.execute(
                     "SELECT 1 FROM sessions AS s JOIN runs AS r ON r.session_key = s.session_key "
-                    f"WHERE {_store_mutations._renamed_session('s')} AND s.session_id = ? "
+                    f"WHERE {_store_retarget._renamed_session('s')} AND s.session_id = ? "
                     "AND r.run_id = ? AND r.inherited = 0 LIMIT 1",
                     (agent_id, session_id, run_id),
                 ).fetchone()
@@ -575,7 +579,7 @@ class SessionStore:
 
     def retarget_identity_agent(self, old_agent_id: str, new_agent_id: str) -> int:
         return self._execute_write(
-            lambda connection: _store_mutations.retarget_identity_agent(
+            lambda connection: _store_retarget.retarget_identity_agent(
                 connection, old_agent_id, new_agent_id
             )
         )
@@ -584,20 +588,20 @@ class SessionStore:
         self, old_agent_id: str, new_agent_id: str
     ) -> tuple[SessionIdentityReferenceUpdate, ...]:
         return self._execute_write(
-            lambda connection: _store_mutations.retarget_identity_agent_references(
+            lambda connection: _store_retarget.retarget_identity_agent_references(
                 connection, old_agent_id, new_agent_id
             )
         )
 
     def inherited_access_agents(self) -> list[tuple[str | None, str]]:
-        return self._read(_store_mutations.inherited_access_agents)
+        return self._read(_store_retarget.inherited_access_agents)
 
     def capture_missing_access(
         self, project_id: str | None, agent_id: str, bind: Callable[[JsonObject], None]
     ) -> None:
         """Bind inherited access for live and individually archived Sessions."""
         self._execute_write(
-            lambda connection: _store_mutations.capture_missing_access(
+            lambda connection: _store_retarget.capture_missing_access(
                 connection, project_id, agent_id, bind
             )
         )
@@ -606,7 +610,7 @@ class SessionStore:
         self, project_id: str | None, agent_id: str, bind: Callable[[JsonObject], None]
     ) -> None:
         self._execute_write(
-            lambda connection: _store_mutations.capture_missing_start_settings(
+            lambda connection: _store_retarget.capture_missing_start_settings(
                 connection, project_id, agent_id, bind
             )
         )
@@ -621,7 +625,7 @@ class SessionStore:
         matching: Mapping[str, str] | None = None,
     ) -> int:
         return self._execute_write(
-            lambda connection: _store_mutations.retarget_metadata_value(
+            lambda connection: _store_retarget.retarget_metadata_value(
                 connection, agent_id, key, old_value, new_value, matching=matching
             )
         )
@@ -1176,29 +1180,31 @@ class SessionStore:
         address: SessionAddress,
     ) -> tuple[str | None, int, JsonObject | None, JsonObject, list[ChatMessage]]:
         return self._read_decoded(
-            lambda connection: _store_history.status_snapshot(connection, address)
+            lambda connection: _store_context.status_snapshot(connection, address)
         )
 
     def running_run_records(self) -> dict[tuple[str, int], list[SessionRunRecord]]:
-        return self._read(_store_history.running_run_records)
+        return self._read(_store_run_history.running_run_records)
 
     def run_records(
         self, address: SessionAddress, expected_generation_id: str | None = None
     ) -> tuple[SessionRunRecord, ...]:
         return self._read(
-            lambda connection: _store_history.run_records(
+            lambda connection: _store_run_history.run_records(
                 connection, address, expected_generation_id
             )
         )
 
     def reflection_runs(self, address: SessionAddress) -> list[JsonObject]:
-        return self._read(lambda connection: _store_history.reflection_runs(connection, address))
+        return self._read(
+            lambda connection: _store_run_history.reflection_runs(connection, address)
+        )
 
     def run_messages(
         self, address: SessionAddress, run_id: str, *, expected_generation_id: str | None = None
     ) -> list[ChatMessage]:
         return self._read_decoded(
-            lambda connection: _store_history.run_messages(
+            lambda connection: _store_run_history.run_messages(
                 connection, address, run_id, expected_generation_id=expected_generation_id
             )
         )
@@ -1221,7 +1227,7 @@ class SessionStore:
         expected_generation_id: str | None = None,
     ) -> JsonObject | None:
         return self._read_decoded(
-            lambda connection: _store_history.run_tool_call(
+            lambda connection: _store_run_history.run_tool_call(
                 connection, address, run_id, tool_id, expected_generation_id=expected_generation_id
             )
         )
@@ -1234,7 +1240,7 @@ class SessionStore:
         work_id: str | None = None,
     ) -> ChatMessage | None:
         return self._read_decoded(
-            lambda connection: _store_history.run_summary(
+            lambda connection: _store_run_history.run_summary(
                 connection, address, run_id=run_id, work_id=work_id
             )
         )
@@ -1249,7 +1255,7 @@ class SessionStore:
         expected_generation_id: str | None = None,
     ) -> SessionRunResult | None:
         return self._read_decoded(
-            lambda connection: _store_history.run_result(
+            lambda connection: _store_run_history.run_result(
                 connection,
                 address,
                 run_id=run_id,
@@ -1271,7 +1277,7 @@ class SessionStore:
     ) -> builtins.list[JsonObject]:
         """Return bounded conversation text beside a search anchor."""
         return self._read(
-            lambda connection: _store_history.recall_context(
+            lambda connection: _store_context.recall_context(
                 connection,
                 address,
                 message_id,

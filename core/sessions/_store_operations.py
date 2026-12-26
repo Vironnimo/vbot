@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from core.chat.errors import ChatSessionError
 from core.sessions import (
     _store_codec,
+    _store_decode,
     _store_history,
     _store_lineage,
     _store_mutations,
@@ -83,7 +84,7 @@ def _edit_target(
     rows = _store_lineage.ordered_rows(
         connection,
         ranges,
-        columns=_store_codec.ENTRY_COLUMNS,
+        columns=_store_decode.ENTRY_COLUMNS,
         where="e.entry_id = ? AND e.role = 'user'",
         params=(target_message_id,),
         descending=True,
@@ -91,7 +92,7 @@ def _edit_target(
     )
     if not rows:
         raise ChatSessionError(_NOT_EDITABLE)
-    batch = _store_codec.select_batch(connection, rows)
+    batch = _store_decode.select_batch(connection, rows)
     takeover = _store_timeline.latest_takeover(connection, ranges)
     if not _store_timeline._editable(batch, rows[0], takeover):
         raise ChatSessionError(_NOT_EDITABLE)

@@ -33,13 +33,18 @@ from core.sessions import (
     ChatSessionManager,
     _store_archive,
     _store_archive_backfill,
+    _store_archive_purge,
+    _store_archive_queries,
+    _store_archive_restore,
     _store_catalog,
+    _store_context,
     _store_fts,
     _store_history,
     _store_links,
     _store_mutations,
     _store_owned,
     _store_queries,
+    _store_run_history,
     _store_search,
     _store_timeline,
     _store_values,
@@ -337,11 +342,11 @@ def _session_reads(address: SessionAddress, anchor: str) -> dict[str, Callable[[
         )()
 
     return {
-        "recall_context": lambda r: _store_history.recall_context(r, address, anchor),
+        "recall_context": lambda r: _store_context.recall_context(r, address, anchor),
         "rows_since_start": lambda r: _store_history.message_rows_since(r, address, None),
         "snapshot_complete": lambda r: snapshot(r, complete=True),
         "snapshot_bounded": lambda r: snapshot(r, complete=False),
-        "status": lambda r: _store_history.status_snapshot(r, address)(),
+        "status": lambda r: _store_context.status_snapshot(r, address)(),
         "active_user_count": lambda r: _store_history.active_user_message_count(
             r, address, limit=2
         ),
@@ -350,14 +355,14 @@ def _session_reads(address: SessionAddress, anchor: str) -> dict[str, Callable[[
         ),
         "latest_note": lambda r: _store_history.latest_note(r, address, content_prefix="x"),
         "skill_activations": lambda r: _store_history.current_skill_activation_messages(r, address),
-        "run_result": lambda r: _store_history.run_result(r, address, run_id="run-two")(),
-        "run_messages": lambda r: _store_history.run_messages(r, address, "run-two"),
-        "run_tool_call": lambda r: _store_history.run_tool_call(
+        "run_result": lambda r: _store_run_history.run_result(r, address, run_id="run-two")(),
+        "run_messages": lambda r: _store_run_history.run_messages(r, address, "run-two"),
+        "run_tool_call": lambda r: _store_run_history.run_tool_call(
             r, address, "run-two", "assistant-run-run-two-tool_call-0"
         )(),
-        "run_records": lambda r: _store_history.run_records(r, address, None),
+        "run_records": lambda r: _store_run_history.run_records(r, address, None),
         "descriptor_sources": lambda r: _store_catalog.descriptor_sources(r, [address])(),
-        "reflection_runs": lambda r: _store_history.reflection_runs(r, address),
+        "reflection_runs": lambda r: _store_run_history.reflection_runs(r, address),
         "review_forks": lambda r: _store_mutations.review_fork_addresses(r, address),
     }
 
@@ -372,7 +377,7 @@ def test_every_session_read_over_a_fork_is_indexed(history, read) -> None:
 
 def test_fork_reads_see_the_inherited_view(history) -> None:
     address, anchor, connection = history
-    context = _store_history.recall_context(connection, address, anchor)
+    context = _store_context.recall_context(connection, address, anchor)
     assert [item["role"] for item in context] == ["user"]
     snapshot = _store_timeline.chat_history_snapshot(
         connection,
@@ -385,7 +390,7 @@ def test_fork_reads_see_the_inherited_view(history) -> None:
         complete_run_segment=True,
     )()
     assert [(run["run_id"], run["complete"]) for run in snapshot.runs] == [("run-two", True)]
-    run = _store_history.run_result(connection, address, run_id="run-two")()
+    run = _store_run_history.run_result(connection, address, run_id="run-two")()
     assert run is not None and run.assistant is not None and run.assistant.id == anchor
 
 
@@ -393,7 +398,7 @@ def test_history_context_and_output_measurements_seek_by_role(history) -> None:
     address, _anchor, connection = history
     _, ranges = _store_history.current_view(connection, address)
     recorder, statements = _recording(connection)
-    _store_history.context_batch(recorder, ranges)
+    _store_context.context_batch(recorder, ranges)
 
     anchor_statements = [(sql, params) for sql, params in statements if "SELECT e.seq FROM" in sql]
     assert any("e.role = 'assistant'" in sql for sql, _ in anchor_statements)
@@ -767,7 +772,7 @@ def test_archive_entry_reads_and_transitions_use_their_indexes(manager) -> None:
         cursor = ArchiveEntryCursor(utc_now_timestamp(), "arc_zzzz")
         for index, page_filter in filters.items():
             details = plans(
-                partial(_store_archive.page, filters=page_filter, cursor=cursor, limit=10)
+                partial(_store_archive_queries.page, filters=page_filter, cursor=cursor, limit=10)
             )
             assert any(index in detail for detail in details), details
             assert any("archive_entry_trees_by_entry" in detail for detail in details), details
@@ -775,38 +780,40 @@ def test_archive_entry_reads_and_transitions_use_their_indexes(manager) -> None:
         assert any(
             "archive_entries_by_subject" in detail
             for detail in plans(
-                lambda recorder: _store_archive.newest_entry_id(recorder, "project", "project")
+                lambda recorder: _store_archive_queries.newest_entry_id(
+                    recorder, "project", "project"
+                )
             )
         )
         for after in (None, ledger.entry(entry.entry_id)):
-            due = partial(_store_archive.due, before="9999", after=after, limit=10)
+            due = partial(_store_archive_queries.due, before="9999", after=after, limit=10)
             assert any("archive_entries_due" in detail for detail in plans(due))
         assert any(
             "archive_entries_unsettled" in detail
-            for detail in plans(_store_archive.unsettled, scans="archive_entries_unsettled")
+            for detail in plans(_store_archive_queries.unsettled, scans="archive_entries_unsettled")
         )
         assert any(
             "archive_entry_trees" in detail
             for detail in plans(
-                lambda recorder: _store_archive.is_recorded(
+                lambda recorder: _store_archive_queries.is_recorded(
                     recorder, f"archive/entries/{entry.entry_id}"
                 )
             )
         )
         purge = plans(
             lambda recorder: (
-                _store_archive.begin_purge(recorder, entry.entry_id),
-                _store_archive.purge_next_session(recorder, entry.entry_key),
+                _store_archive_purge.begin_purge(recorder, entry.entry_id),
+                _store_archive_purge.purge_next_session(recorder, entry.entry_key),
             )
         )
         assert any("archive_entry_sessions_by_entry" in detail for detail in purge), purge
 
         def archive_session(recorder: sqlite3.Connection) -> None:
             ref = _store_archive.archive_session(recorder, live, None)
-            _store_archive.members(recorder, ref.entry_key, None)
-            _store_archive.holds_one_session(recorder, ref.entry_key)
-            _store_archive.taken_addresses(recorder, ref.entry_key, session_id="renamed")
-            _store_archive.unproven_parent_link_count(recorder, ref.entry_key)
+            _store_archive_queries.members(recorder, ref.entry_key, None)
+            _store_archive_queries.holds_one_session(recorder, ref.entry_key)
+            _store_archive_restore.taken_addresses(recorder, ref.entry_key, session_id="renamed")
+            _store_archive_restore.unproven_parent_link_count(recorder, ref.entry_key)
 
         # Review forks are found from their source, and members from each other.
         archived = plans(archive_session)

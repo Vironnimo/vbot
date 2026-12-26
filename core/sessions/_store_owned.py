@@ -13,6 +13,7 @@ from core.chat.errors import ChatSessionError
 from core.runs import RunExecutionOwner
 from core.sessions import (
     _store_archive,
+    _store_archive_purge,
     _store_codec,
     _store_metadata,
     _store_mutations,
@@ -184,7 +185,7 @@ def delete_temporary_group(
         "DELETE FROM temporary_group_titles WHERE owner_name = ? AND group_id = ?",
         (owner_name, group_id),
     )
-    _store_archive.delete_empty_owner_group_entries(
+    _store_archive_purge.delete_empty_owner_group_entries(
         connection, owner_name=owner_name, group_id=group_id
     )
     return len(keys)

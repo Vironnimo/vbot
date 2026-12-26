@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Any
 from core.chat.errors import ChatSessionError
 from core.sessions import (
     _store_auto_resume,
-    _store_codec,
+    _store_context,
+    _store_decode,
     _store_history,
     _store_lineage,
+    _store_run_history,
     _store_values,
     _store_visibility,
 )
@@ -104,7 +106,7 @@ def _latest_output_measurements(
     return latest
 
 
-def _editable(batch: _store_codec.EntryBatch, row: sqlite3.Row, takeover_seq: int) -> bool:
+def _editable(batch: _store_decode.EntryBatch, row: sqlite3.Row, takeover_seq: int) -> bool:
     """A User entry with plain text, no named sender and no later Agent takeover."""
     key = int(row["entry_key"])
     text = batch.text.get(key)
@@ -142,7 +144,7 @@ def _latest_user_positions(
 
 
 def _editable_sequences(
-    connection: sqlite3.Connection, ranges: Sequence[ViewRange], batch: _store_codec.EntryBatch
+    connection: sqlite3.Connection, ranges: Sequence[ViewRange], batch: _store_decode.EntryBatch
 ) -> frozenset[int]:
     """Only the newest current User row of a public id is addressable by an edit."""
     takeover = latest_takeover(connection, ranges)
@@ -161,7 +163,7 @@ def _editable_sequences(
 
 
 def _message_page(
-    batch: _store_codec.EntryBatch,
+    batch: _store_decode.EntryBatch,
     editable: frozenset[int],
     fork_point: int,
     *,
@@ -188,7 +190,7 @@ def run_page(
     run_id: str,
     expected_generation_id: str | None,
 ) -> Callable[[], SessionMessagePage]:
-    fork_point, full_view, batch = _store_history.run_batch(
+    fork_point, full_view, batch = _store_run_history.run_batch(
         connection, address, run_id, expected_generation_id
     )
     editable = _editable_sequences(connection, full_view, batch)
@@ -207,7 +209,7 @@ def _page(
     excluded_roles: Sequence[str],
     complete_run_segment: bool,
     rows_only: bool,
-) -> tuple[_store_codec.EntryBatch, bool, int | None]:
+) -> tuple[_store_decode.EntryBatch, bool, int | None]:
     """Read one page; with ``rows_only`` just its entry rows, for a caller that rereads them."""
     where, params = _role_filter(excluded_roles)
     cutoff = int(state["next_seq"])
@@ -241,7 +243,7 @@ def _page(
     rows = _store_lineage.ordered_rows(
         connection,
         ranges,
-        columns=_store_codec.ENTRY_COLUMNS,
+        columns=_store_decode.ENTRY_COLUMNS,
         where=where,
         params=params,
         upper=cutoff,
@@ -258,15 +260,15 @@ def _page(
                 rows = _store_lineage.ordered_rows(
                     connection,
                     ranges,
-                    columns=_store_codec.ENTRY_COLUMNS,
+                    columns=_store_decode.ENTRY_COLUMNS,
                     where=where,
                     params=params,
                     lower=int(start[0]),
                     upper=cutoff,
                 )
     if rows_only or not rows:
-        return _store_codec.EntryBatch(rows), False, None
-    batch = _store_codec.select_batch(connection, rows)
+        return _store_decode.EntryBatch(rows), False, None
+    batch = _store_decode.select_batch(connection, rows)
     page_floor = int(rows[0]["seq"])
     has_more = (
         _store_history.view_seq(connection, ranges, where=where, params=params, upper=page_floor)
@@ -323,7 +325,7 @@ def _background_records(
 def _page_runs(
     connection: sqlite3.Connection,
     ranges: Sequence[ViewRange],
-    batch: _store_codec.EntryBatch,
+    batch: _store_decode.EntryBatch,
     *,
     through: int,
     incremental: bool,
@@ -452,7 +454,7 @@ def chat_history_snapshot(
         rows = _store_lineage.ordered_rows(
             connection,
             ranges,
-            columns=_store_codec.ENTRY_COLUMNS,
+            columns=_store_decode.ENTRY_COLUMNS,
             where=where,
             params=params,
             lower=after[1],
@@ -461,9 +463,9 @@ def chat_history_snapshot(
         has_more, page_floor = False, None
         if complete_runs:
             # The Runs these rows touch are read below, with their side rows.
-            batch = _store_codec.EntryBatch(rows)
+            batch = _store_decode.EntryBatch(rows)
         else:
-            batch = _store_codec.select_batch(connection, rows)
+            batch = _store_decode.select_batch(connection, rows)
     else:
         batch, has_more, page_floor = _page(
             connection,
@@ -543,7 +545,7 @@ def chat_history_snapshot(
     editable = _editable_sequences(connection, full_view, batch)
     if include_summary_state:
         usage = _store_history.session_usage(connection, state)
-        context = _store_history.context_batch(connection, full_view)
+        context = _store_context.context_batch(connection, full_view)
         run_usage = _store_history.latest_run_usage(connection, full_view, context)
         output = _latest_output_measurements(connection, full_view)
         background = _background_records(
@@ -557,7 +559,7 @@ def chat_history_snapshot(
         )
     else:
         usage, run_usage = {}, None
-        context, output, background = _store_codec.EntryBatch([]), {}, []
+        context, output, background = _store_decode.EntryBatch([]), {}, []
     has_newer = through < int(state["next_seq"])
     runs = _page_runs(connection, ranges, batch, through=through, incremental=incremental)
 

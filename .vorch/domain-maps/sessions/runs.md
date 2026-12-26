@@ -1,6 +1,6 @@
 # Session Runs, Tool calls and completion activity
 
-Task-gated detail for `sessions.md`: how Runs, Tool calls and their result payloads, Stream drafts, change statistics and completion activity are stored, admitted, settled and recovered. Source: `core/sessions/_store_runs.py`, `_store_codec.py`, `_store_tool_invocations.py`, `_store_change_stats.py`, `_store_queries.py`, `session.py`, `sessions.py`. Tests: `tests/core/sessions/test_sessions_runs.py`, `test_tool_result_payloads.py`, `test_tool_invocations.py`.
+Task-gated detail for `sessions.md`: how Runs, Tool calls and their result payloads, Stream drafts, change statistics and completion activity are stored, admitted, settled and recovered. Source: `core/sessions/_store_runs.py`, `_store_codec.py`, `_store_decode.py`, `_store_run_history.py`, `_store_tool_invocations.py`, `_store_change_stats.py`, `_store_queries.py`, `session.py`, `sessions.py`. Tests: `tests/core/sessions/test_sessions_runs.py`, `test_tool_result_payloads.py`, `test_tool_invocations.py`.
 
 An ordinary Sub-Agent Run records a pending handoff for its live Parent generation in the settlement transaction if it owes an answer or an unfinished outcome. A Parent completion Note acknowledges that Run in the transaction that appends the actual content. Server recovery delivers outstanding results without replaying past Runs. See `subagents/forwarding.md`.
 

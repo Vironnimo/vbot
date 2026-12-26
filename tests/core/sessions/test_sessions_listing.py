@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-import core.sessions._store_codec as session_store_module
 from core.chat import ChatMessage
 from core.chat.messages import MessageSender
 from core.prompts.pinned_context import PINNED_MEMORY_FILES_SLOT, PINNED_SKILL_CATALOG_SLOT
@@ -23,6 +22,7 @@ from core.sessions import (
     SessionListFilters,
     SessionListPage,
     SessionProjectGrouping,
+    _store_decode,
 )
 from core.sessions.errors import SessionNotFoundError
 from core.utils.timestamps import canonical_timestamp
@@ -120,7 +120,7 @@ async def test_reflection_runs_restore_only_own_review_summaries(
     moved = SessionAddress("moved-project", "new-agent", source.id)
     await manager.move(source.address, moved)
     source = manager.get(moved)
-    monkeypatch.setattr(session_store_module, "select_batch", forbid_history)
+    monkeypatch.setattr(_store_decode, "select_batch", forbid_history)
     assert source.reflection_runs() == [
         {
             "session_id": fork.id,
