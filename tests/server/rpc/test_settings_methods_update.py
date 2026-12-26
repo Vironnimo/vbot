@@ -15,10 +15,12 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from starlette.responses import JSONResponse
 
+from core import json_documents
 from core.extensions.extensions import ExtensionDeclarations, ExtensionRecord
 from core.extensions.settings_schema import parse_settings_fields
 from core.model_tasks import TASK_TEXT_TO_SPEECH, TaskModelService
@@ -844,7 +846,10 @@ def _tts_binding(**options: str) -> JsonObject:
         pytest.param(
             "settings.update",
             {"debug": {"enabled": False, "trace_limit": 80}},
-            {"debug": {"enabled": True, "trace_limit": 50}},
+            {
+                "debug": {"enabled": True, "trace_limit": 50},
+                "defaults": {"agent": {"permission_rules": {"write": "scratch"}}},
+            },
             {"debug": {"enabled": False, "trace_limit": 50}},
             {"debug": {"enabled": False, "trace_limit": 80}},
             "debug.trace_limit",
@@ -875,6 +880,9 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
     storage = state.runtime.storage
     storage.save_settings(stored)
     original = storage.settings_path.read_bytes()
+    if "defaults" in update:
+        state.runtime.agents.create("legacy")
+        legacy = state.runtime.chat_sessions.create("legacy").address
 
     with caplog.at_level(logging.DEBUG, logger="vbot"):
         error = await rpc_error(state, method, **update, base=stale_base)
@@ -883,6 +891,9 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
     assert stale_path in error["message"]
     assert storage.settings_path.read_bytes() == original
     assert resource_changes(state) == []
+    if "defaults" in update:
+        # A conflict in another section must not capture inherited access.
+        assert state.runtime.agent_resolver.session_overrides(legacy).is_empty
     # An expected refusal the writer resolves by reading again: logged once, quietly.
     refusals = [record for record in caplog.records if "refused" in record.getMessage()]
     assert [record.levelno for record in refusals] == [logging.DEBUG]
@@ -890,9 +901,49 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
 
     await rpc_result(state, method, **update, base=fresh_base)
 
+    if "defaults" in update:
+        assert not state.runtime.agent_resolver.session_overrides(legacy).is_empty
     section = next(iter(update))
     saved = storage.load_settings()[section]
     assert {key: saved[key] for key in update[section]} == update[section]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "fields", "fail_encoding"),
+    [
+        pytest.param("settings.update", '"future":1,"future":2', False, id="duplicate-key"),
+        pytest.param("settings.patch", '"future":1e1000', False, id="overflow"),
+        pytest.param("settings.update", '"future":[]', True, id="encoder-recursion"),
+    ],
+)
+async def test_unwritable_settings_leave_inherited_session_access_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, fields: str, fail_encoding: bool
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    runtime = state.runtime
+    runtime.agents.create("legacy")
+    legacy = runtime.chat_sessions.create("legacy").address
+    original = ('{"format_version":1,' + fields + "}").encode()
+    runtime.storage.settings_path.write_bytes(original)
+    if fail_encoding:
+        # The encoder can reject deep unknown data that the decoder still accepts.
+        monkeypatch.setattr(
+            json_documents, "render_json_document", Mock(side_effect=RecursionError)
+        )
+    rules = {"write": "scratch"}
+    params = (
+        {"defaults": {"agent": {"permission_rules": rules}}}
+        if method == "settings.update"
+        else _patch(_set("defaults.agent.permission_rules", rules))
+    )
+
+    error = await rpc_error(state, method, **params)
+
+    assert error["code"] == "domain_error"
+    assert runtime.storage.settings_path.read_bytes() == original
+    assert runtime.agent_resolver.session_overrides(legacy).is_empty
+    assert resource_changes(state) == []
 
 
 @pytest.mark.asyncio
@@ -1071,18 +1122,21 @@ async def test_settings_update_applies_its_commit_when_the_file_cannot_be_read(
 ) -> None:
     state = _stored_state(tmp_path)
     storage = state.runtime.storage
-    save = storage.save_settings
+    publish = json_documents.atomic_write_text
+    denied = Mock(return_value=None)
     timezones: list[str] = []
 
-    def deny_reads_after_commit(settings: JsonObject) -> None:
-        save(settings)
-        monkeypatch.setattr(storage, "_load_usable_settings", lambda: None)
+    def deny_reads_after_commit(path: Path, text: str, **options: Any) -> None:
+        publish(path, text, **options)
+        if path == storage.settings_path:
+            monkeypatch.setattr(storage, "_load_usable_settings", denied)
 
-    monkeypatch.setattr(storage, "save_settings", deny_reads_after_commit)
+    monkeypatch.setattr(json_documents, "atomic_write_text", deny_reads_after_commit)
     monkeypatch.setattr(
         state.runtime, "reload_timezone", lambda settings: timezones.append(settings["timezone"])
     )
     result = await rpc_result(state, "settings.update", server={"timezone": "Asia/Tokyo"})
+    assert denied.called
     assert result["general"]["timezone"] == "Asia/Tokyo"
     assert timezones == ["Asia/Tokyo"]
 

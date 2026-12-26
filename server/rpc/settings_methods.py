@@ -7,6 +7,7 @@ import time
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from copy import deepcopy
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from core.debug.store import DebugTraceStore
@@ -32,7 +33,6 @@ from core.settings import (
 from core.settings.agent_defaults import effective_agent_defaults
 from core.settings.normalizers import normalize_model_task_settings
 from core.settings.settings import available_timezone_names
-from core.settings.updates import apply_settings_update
 from core.tools.web_fetch import find_local_browser
 from core.utils.errors import StorageError
 from core.utils.logging import get_logger
@@ -162,7 +162,6 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
         validated_defaults.update(
             _validate_public_settings_candidate(state.runtime, previous, candidate, operations)
         )
-        _preserve_shared_access(state.runtime, previous, candidate)
 
     def project_changes() -> list[JsonObject]:
         effective = build_effective_settings(saved)
@@ -183,8 +182,15 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
         ]
 
     try:
+        edits_access = any(
+            operation.resolved.path.values == ("defaults", "agent", "permission_rules")
+            for operation in operations
+        )
         previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
-            storage.patch_settings, operations, validate_candidate=validate_candidate
+            storage.patch_settings,
+            operations,
+            validate_candidate=validate_candidate,
+            before_write=partial(_preserve_shared_access, state.runtime) if edits_access else None,
         )
         operational = [path for path in changed_paths if not path.startswith("appearance.")]
         if operational:
@@ -270,13 +276,13 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
         newly_disabled = new_disabled - old_disabled
 
     try:
-        if "defaults" in settings_update:
-            candidate = deepcopy(previous_settings)
-            apply_settings_update(candidate, {"defaults": settings_update["defaults"]})
-            await SETTINGS_RPC_WORKERS.run(
-                _preserve_shared_access, state.runtime, previous_settings, candidate
-            )
-        await SETTINGS_RPC_WORKERS.run(storage.update_settings_sections, settings_update, base=base)
+        edits_access = "permission_rules" in settings_update.get("defaults", {}).get("agent", {})
+        await SETTINGS_RPC_WORKERS.run(
+            storage.update_settings_sections,
+            settings_update,
+            base=base,
+            before_write=partial(_preserve_shared_access, state.runtime) if edits_access else None,
+        )
         saved_settings = await SETTINGS_RPC_WORKERS.run(storage.load_settings)
         changed_paths = await SETTINGS_RPC_WORKERS.run(
             _changed_section_paths, previous_settings, saved_settings, settings_update.keys()

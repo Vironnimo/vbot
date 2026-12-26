@@ -18,7 +18,7 @@ import pytest
 
 from core.settings import validate_settings_file
 from core.settings.paths import SettingsPathError, parse_patch_operations
-from core.storage import StorageError, StorageManager
+from core.storage import SettingsConflictError, StorageError, StorageManager
 from core.storage import storage as storage_module
 from core.utils import atomic
 from tests.core.database.database_test_support import frozen_members
@@ -82,6 +82,26 @@ def test_settings_reads_continue_while_a_write_waits_for_a_snapshot(
     assert storage.load_settings() == {"keep_awake": True}
     assert gate.capture is not None
     assert (gate.capture.attempts, gate.capture.waited_changes) == (1, 1)
+
+
+def test_settings_recheck_a_preview_after_unlocked_session_resolution(tmp_path: Path) -> None:
+    storage = StorageManager(tmp_path)
+    storage.save_settings({"debug": {"trace_limit": 80}})
+
+    def resolve(previous: dict[str, Any], candidate: dict[str, Any]) -> None:
+        assert previous["debug"]["trace_limit"] == 80
+        assert candidate["debug"]["trace_limit"] == 50
+        assert workers.submit(storage.load_settings).result(timeout=2) == previous
+        storage.save_settings({"debug": {"trace_limit": 90}})
+
+    with ThreadPoolExecutor(max_workers=1) as workers, pytest.raises(SettingsConflictError):
+        storage.update_settings_sections(
+            {"debug": {"trace_limit": 50}},
+            base={"debug": {"trace_limit": 80}},
+            before_write=resolve,
+        )
+
+    assert storage.load_settings() == {"debug": {"trace_limit": 90}}
 
 
 def test_managers_for_one_settings_path_serialize_read_modify_write(tmp_path: Path) -> None:

@@ -3,25 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from collections.abc import Mapping
-from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
-from core.database._files import fsync_dir, fsync_file
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
     IncidentConflictError,
 )
-from core.database.marker import (
-    acquire_operation_lock,
-)
-from core.database.spec import (
-    validate_database_name,
-)
+from core.database.marker import acquire_operation_lock
+from core.database.spec import validate_database_name
+from core.utils.atomic import atomic_write_text, read_replaced_text
 from core.utils.timestamps import is_canonical_timestamp, utc_now_timestamp
 
 INCIDENT_ROOT_NAME = "incidents"
@@ -50,20 +44,10 @@ def incident_path(data_dir: Path, name: str) -> Path:
 
 
 def _write_json_durably(path: Path, payload: Mapping[str, Any], *, what: str) -> None:
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
-        )
-        fsync_file(temporary)
-        os.replace(temporary, path)
-        fsync_dir(path.parent)
+        atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
     except OSError as exc:
         raise DatabaseUnavailableError(f"{what} could not be durably published: {path}") from exc
-    finally:
-        with suppress(OSError):
-            temporary.unlink()
 
 
 def write_incident(
@@ -149,7 +133,7 @@ def read_incident(data_dir: Path, name: str) -> dict[str, Any] | None:
     """The recovery incident of one database, or ``None``; malformed is corrupt."""
     path = incident_path(data_dir, name)
     try:
-        serialized = path.read_text(encoding="utf-8")
+        serialized = read_replaced_text(path)
     except FileNotFoundError:
         return None
     except UnicodeError as exc:

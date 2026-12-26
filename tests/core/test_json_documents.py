@@ -20,6 +20,7 @@ from core.json_documents import (
     SNAPSHOT_DOCUMENTS,
     JsonDocumentFormat,
     JsonDocumentWriteError,
+    documents_written,
     is_snapshot_document_path,
     json_document,
     json_list,
@@ -263,9 +264,15 @@ def test_write_json_document_round_trips_unknown_fields(tmp_path: Path) -> None:
     loaded = strip_unknown_fields(_read(path), SHAPE)
     loaded["title"] = "new"
 
+    original = path.read_bytes()
+    changes = documents_written()
+    preview = write_json_document(path, loaded, FORMAT, operation="preview")
+    assert path.read_bytes() == original
+    assert documents_written() == changes
+
     committed = write_json_document(path, loaded, FORMAT)
 
-    assert committed == path.read_text(encoding="utf-8")
+    assert preview == committed == path.read_text(encoding="utf-8")
     assert "ünï" in committed
     assert _read(path) == {
         "format_version": 1,

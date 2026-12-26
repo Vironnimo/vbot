@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from core import json_documents
 from core.settings.paths import build_effective_settings, parse_patch_operations, setting_details
 from core.storage import SettingsConflictError, StorageError, StorageManager
 
@@ -775,14 +776,15 @@ def test_multiple_sections_update_in_one_write(
 ) -> None:
     storage = StorageManager(tmp_path)
     storage.save_settings({"server_port": 8500})
-    saves: list[dict[str, Any]] = []
-    save_settings = storage.save_settings
+    saves: list[str] = []
+    publish = json_documents.atomic_write_text
 
-    def count_save(settings: dict[str, Any]) -> None:
-        saves.append(settings)
-        save_settings(settings)
+    def count_save(path: Path, text: str, **options: Any) -> None:
+        publish(path, text, **options)
+        if path == storage.settings_path:
+            saves.append(text)
 
-    monkeypatch.setattr(storage, "save_settings", count_save)
+    monkeypatch.setattr(json_documents, "atomic_write_text", count_save)
 
     updated = storage.update_settings_sections(
         {
@@ -797,7 +799,7 @@ def test_multiple_sections_update_in_one_write(
         }
     )
 
-    assert len(saves) == 1
+    assert saves == [storage.settings_path.read_text(encoding="utf-8")]
     assert set(updated) == {"appearance", "subagents", "recall", "debug"}
     assert storage.load_settings() == {
         "appearance": APPEARANCE_DEFAULTS,

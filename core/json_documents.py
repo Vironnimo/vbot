@@ -32,7 +32,7 @@ import os
 import stat
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
@@ -494,6 +494,7 @@ def write_json_document(
     replace_existing: bool = True,
     mode: int | None = None,
     owner_only: bool = False,
+    operation: Literal["write", "preview"] = "write",
 ) -> str:
     """Atomically write one document and return its serialized contents.
 
@@ -503,13 +504,17 @@ def write_json_document(
     an explicit user reset. ``replace_existing=False`` skips reading and merging and
     publishes exclusively, raising ``FileExistsError`` if another entry owns the name.
     ``owner_only=True`` restricts the file to the current OS user
-    (``core.utils.atomic``). The write is one :func:`document_change`. Raises
+    (``core.utils.atomic``). The write is one :func:`document_change`.
+    ``operation="preview"`` runs the same guard, merge and encoding without
+    entering the change gate or publishing. A write always prepares afresh. Raises
     :class:`JsonDocumentWriteError` when the file on disk failed to load,
     ``TypeError``/``ValueError`` for an unserializable body, and ``OSError`` for
     write failures.
     """
 
-    with document_change(path):
+    if operation not in ("write", "preview"):
+        raise ValueError(f"Unknown document operation: {operation}")
+    with document_change(path) if operation == "write" else nullcontext():
         payload = {key: value for key, value in body.items() if key != FORMAT_VERSION_FIELD}
         if replace_existing and not reset:
             previous = check_json_document_writable(path, fmt)
@@ -529,6 +534,8 @@ def write_json_document(
                 f"Cannot write {fmt.name} {path}: {diagnostic.message}",
                 diagnostics=(diagnostic,),
             ) from exc
+        if operation == "preview":
+            return text
         path.parent.mkdir(parents=True, exist_ok=True)
         if replace_existing:
             atomic_write_text(path, text, data_dir=data_dir, mode=mode, owner_only=owner_only)
