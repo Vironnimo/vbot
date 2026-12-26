@@ -337,7 +337,7 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     if date_zones and action in {"create", "update"}:
         zone_name = _read_zone([zone_name, *date_zones], problems)
     _read_extras(normalized, action)
-    attendees = _take_attendees(normalized, changing=action in {"create", "update"})
+    attendees = _take_attendees(normalized, action)
     if attendees:
         normalized[ATTENDEES_FIELD] = attendees
     if zone_name is not None:
@@ -716,35 +716,38 @@ def _read_extras(arguments: dict[str, Any], action: str | None) -> None:
                 )
 
 
-def _take_attendees(arguments: dict[str, Any], *, changing: bool) -> list[str]:
-    """Take attendee fields out of the call; return the names they give."""
+def _take_attendees(arguments: dict[str, Any], action: str | None) -> list[str]:
+    """Keep names for the event refusal and never answer a group query from one calendar."""
     names: list[str] = []
     for key in [key for key in arguments if spelling(key) in _ATTENDEE_KEYS]:
         item = arguments.pop(key)
-        if changing:
-            names.extend(_attendee_names(item))
-    return names
-
-
-def _attendee_names(item: Any) -> list[str]:
-    """Names from a list, one entry or a JSON text of either; an entry may be a Google object."""
-    if isinstance(item, str) and item.strip().startswith(("[", "{")):
-        with suppress(ValueError):
-            item = json.loads(item)
-    names: list[str] = []
-    for entry in item if isinstance(item, list) else [item]:
-        if entry is None or (isinstance(entry, str) and not entry.strip()):
+        if action not in {"create", "update", "find_free_time"}:
             continue
-        if isinstance(entry, dict):
-            entry = entry.get("displayName") or entry.get("name") or entry.get("email")
-        if isinstance(entry, str) and entry.strip():
-            names.append(entry.strip())
-        else:
-            raise ToolContractError(
-                REFUSAL_PREFIX + "the calendar cannot invite attendees. To record attendees "
-                "in the description, provide a name or email address for each person."
-            )
+        if isinstance(item, str) and item.strip().startswith(("[", "{")):
+            with suppress(ValueError):
+                item = json.loads(item)
+        for entry in item if isinstance(item, list) else [item]:
+            if entry is None or (isinstance(entry, str) and not entry.strip()):
+                continue
+            if action == "find_free_time":
+                raise ToolContractError(
+                    REFUSAL_PREFIX + "find_free_time cannot check other people's calendars. "
+                    "To check only the user's availability, omit all attendees."
+                )
+            names.append(_attendee_name(entry))
     return names
+
+
+def _attendee_name(entry: Any) -> str:
+    """An attendee can be a name, an email address or a Google attendee object."""
+    if isinstance(entry, dict):
+        entry = entry.get("displayName") or entry.get("name") or entry.get("email")
+    if isinstance(entry, str) and entry.strip():
+        return entry.strip()
+    raise ToolContractError(
+        REFUSAL_PREFIX + "the calendar cannot invite attendees. To record attendees "
+        "in the description, provide a name or email address for each person."
+    )
 
 
 def _omit_placeholders(arguments: dict[str, Any]) -> None:
