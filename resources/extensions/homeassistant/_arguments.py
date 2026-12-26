@@ -130,7 +130,12 @@ def _qualified(tool: str, arguments: dict[str, Any], call: dict[str, Any]) -> No
             f"{tool} was not run: domain and service name different services. "
             f"Send one of {options}."
         )
-    arguments["domain"], arguments["service"] = domains.pop(), services.pop()
+    # A qualified name can fill a missing field, but it must not overwrite
+    # an explicit malformed value before the Tool contract checks its type.
+    if domain is None or isinstance(domain, str):
+        arguments["domain"] = domains.pop()
+    if service is None or isinstance(service, str):
+        arguments["service"] = services.pop()
 
 
 def _lift_target(arguments: dict[str, Any]) -> None:

@@ -111,6 +111,9 @@ def test_provider_schemas_are_open_and_leave_identifier_grammar_to_the_tools() -
     ("tool_name", "arguments"),
     [
         (HA_LIST_SERVICES_NAME, {"domain": ["light", "switch"]}),
+        (HA_LIST_SERVICES_NAME, {"domain": "light.turn_on", "service": ["turn_off"]}),
+        (HA_CALL_SERVICE_NAME, {"domain": ["switch"], "service": "light.turn_on"}),
+        (HA_CALL_SERVICE_NAME, {"domain": "light.turn_on", "service": ["turn_off"]}),
         (HA_GET_STATE_NAME, {"entity_id": {"id": "light.kitchen"}}),
         (
             HA_CALL_SERVICE_NAME,
