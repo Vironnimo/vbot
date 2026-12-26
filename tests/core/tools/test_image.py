@@ -69,14 +69,22 @@ def _definition(registry: ToolRegistry) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["directory", "write"])
 async def test_slow_output_permission_path_keeps_another_generation_runnable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
-    from core.tools._media_permissions import check_generated_output
+    slow = tmp_path / "slow" if stage == "directory" else tmp_path / "slow.png"
 
-    context = make_context(tmp_path, GENERATE_IMAGE_TOOL_NAME)
-    slow = tmp_path / "slow.png"
-    ready = tmp_path / "ready.png"
+    async def request(name: str) -> None:
+        folder = tmp_path / name if stage == "directory" else tmp_path
+        result = await generate(
+            tmp_path,
+            {"prompt": "a red fox", "output_dir": str(folder)},
+            ImageService(image_path=folder / f"{name}.png"),
+            session_id=name,
+        )
+        assert result["ok"]
+
     resolve = Path.resolve
     entered = asyncio.Event()
     release = threading.Event()
@@ -89,10 +97,10 @@ async def test_slow_output_permission_path_keeps_another_generation_runnable(
         return resolve(path, strict=strict)
 
     monkeypatch.setattr(Path, "resolve", gated)
-    blocked = asyncio.create_task(check_generated_output(context, tmp_path, slow))
+    blocked = asyncio.create_task(request("slow"))
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        await asyncio.wait_for(check_generated_output(context, tmp_path, ready), 2)
+        await asyncio.wait_for(request("ready"), 2)
         assert not blocked.done()
     finally:
         release.set()
@@ -148,7 +156,9 @@ async def test_generated_images_are_returned_as_local_file_facts(
     registry = image_registry(service)
     context = make_context(tmp_path, GENERATE_IMAGE_TOOL_NAME)
 
-    result = await dispatch_as_executor(registry, context, {"prompt": "a red fox"})
+    result = await dispatch_as_executor(
+        registry, context, {"prompt": "a red fox", "output_dir": "."}
+    )
 
     # Model-facing data carries the path and useful file facts, without transport identity,
     # plus the prompt the provider actually rendered when it rewrote the request.

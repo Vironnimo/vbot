@@ -103,6 +103,8 @@ class ImageService:
             "source_paths": source_paths,
         }
         file_path = self.image_path or output_dir / "image.png"
+        if before_output_write is not None:
+            await before_output_write(file_path)
         return ImageArtifactBatch(
             (
                 ImageArtifact(

@@ -3,7 +3,10 @@ cannot use, what failed analyses say, and what the row keeps."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,42 @@ def photos(tmp_path: Path) -> Path:
     write_image(tmp_path / "photos" / "garden.jpg")
     (tmp_path / "notes.txt").write_text("text", encoding="utf-8")
     return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_slow_image_check_allows_another_session_to_analyze(
+    photos: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow = (photos / "photos" / "cat.png").resolve()
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    stat = os.stat
+
+    def gated(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if path == slow:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+        return stat(path, *args, **kwargs)
+
+    async def request(name: str) -> None:
+        result = await analyze(
+            photos,
+            {"prompt": "Describe it.", "images": [f"photos/{name}"]},
+            ImageService(),
+            session_id=name,
+        )
+        assert result["ok"]
+
+    monkeypatch.setattr(os, "stat", gated)
+    blocked = asyncio.create_task(request("cat.png"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(request("garden.jpg"), 2)
+        assert not blocked.done()
+    finally:
+        release.set()
+        await blocked
 
 
 @pytest.mark.asyncio

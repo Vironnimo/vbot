@@ -24,7 +24,6 @@ from core.model_tasks import (
 from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
 from core.model_tasks.image import DEFAULT_IMAGE_ANALYSIS_MAX_IMAGES
 from core.model_tasks.image_profile import ImageProfile, unsupported_reference_message
-from core.permissions import PermissionDenied
 from core.tools._image_downloads import image_address
 from core.tools._image_inputs import (
     UnusableImageError,
@@ -43,8 +42,8 @@ from core.tools._media_failures import (
     refusal_message,
     unavailable_message,
 )
-from core.tools._media_permissions import check_generated_output
-from core.tools._permission_preflight import authorize_accesses, authorize_paths
+from core.tools._media_permissions import preflight_generation, prepare_media_output
+from core.tools._permission_preflight import authorize_accesses
 from core.tools.arguments import optional_string
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import (
@@ -438,33 +437,26 @@ def make_generate_image_handler(image_service: Any):
 
         try:
             call_options = _collect_call_options(arguments)
-            output_dir = _generate_image_output_dir(context, arguments)
+            output = await prepare_media_output(
+                context, arguments, default_name=_GENERATE_IMAGE_DIRECTORY_NAME
+            )
         except ValueError as exc:
             return _invalid(str(exc))
         source_paths: tuple[Path, ...] = ()
         if "source_images" in arguments:
             try:
                 source_paths = tuple(
-                    resolve_local_images(context, arguments["source_images"], "source_images")
+                    await resolve_local_images(context, arguments["source_images"], "source_images")
                 )
             except UnusableImageError as problem:
                 return _unusable(problem)
-
-        explicit_dir = optional_string(arguments.get("output_dir"), field_name="output_dir")
-        root = explicit_dir or (
-            (context.workspace if context.project_id is None else context.effective_cwd)
-            / _GENERATE_IMAGE_DIRECTORY_NAME
-        )
-
-        async def before_output_write(path: Path) -> None:
-            await check_generated_output(context, root, path)
 
         await context.revalidate_permissions()
         try:
             batch = await image_service.generate_artifacts(
                 prompt,
-                output_dir=output_dir,
-                before_output_write=before_output_write,
+                output_dir=output.directory,
+                before_output_write=output.before_write,
                 call_options=call_options,
                 source_paths=source_paths,
                 usage_context=TaskUsageContext(
@@ -483,7 +475,7 @@ def make_generate_image_handler(image_service: Any):
         except (OutputDirectoryError, OutputWriteError) as exc:
             return tool_failure(
                 exc.code,
-                output_failure_message(exc, product="images", explicit_dir=bool(explicit_dir)),
+                output_failure_message(exc, product="images", explicit_dir=output.explicit),
                 retryable=False,
             )
 
@@ -523,49 +515,6 @@ def make_generate_image_handler(image_service: Any):
     return handler
 
 
-def _generate_image_output_dir(context: ToolContext, arguments: JsonObject) -> Path:
-    """Resolve an explicit destination or choose the caller-owned default directory."""
-    context.require_local_filesystem()
-
-    output_dir = optional_string(arguments.get("output_dir"), field_name="output_dir")
-    if output_dir:
-        return context.resolve_path(output_dir, access="write")
-
-    # The default is checked like an explicit folder: a Session whose rules
-    # do not let it write there names one they do, such as its Scratch Area.
-    base = context.workspace if context.project_id is None else context.effective_cwd
-    default = base / _GENERATE_IMAGE_DIRECTORY_NAME
-    refusal = context.permission_access.check_path(default, "write")
-    if refusal is not None:
-        raise PermissionDenied(refusal)
-    return default
-
-
-async def _preflight_generate_image(context: ToolContext, arguments: JsonObject) -> None:
-    prompt = arguments.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
-        return
-    output: str | Path | None = optional_string(
-        arguments.get("output_dir"), field_name="output_dir"
-    )
-    if not output:
-        base = context.workspace if context.project_id is None else context.effective_cwd
-        output = base / _GENERATE_IMAGE_DIRECTORY_NAME
-    try:
-        paths = (
-            preflight_image_paths(arguments["source_images"], "source_images")
-            if "source_images" in arguments
-            else []
-        )
-    except UnusableImageError:
-        return
-    await authorize_paths(
-        context,
-        [(output, "write", {}), *((path, "read", {}) for path in paths)],
-        arguments=arguments,
-    )
-
-
 def register_generate_image_tool(registry: ToolRegistry, image_service: Any) -> None:
     """Register the image generation tool with a vBot tool registry."""
 
@@ -575,7 +524,7 @@ def register_generate_image_tool(registry: ToolRegistry, image_service: Any) -> 
             and not image_service.generation_profile().accepts_source_images
         ):
             return
-        await _preflight_generate_image(context, arguments)
+        await preflight_generation(context, arguments, default_name=_GENERATE_IMAGE_DIRECTORY_NAME)
 
     registry.register(
         GENERATE_IMAGE_TOOL_NAME,
