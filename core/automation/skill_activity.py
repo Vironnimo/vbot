@@ -114,7 +114,8 @@ def recent_skill_activity(
     by_run: dict[str, str] = {}
     by_archive: dict[tuple[str, int], str] = {}
     with agents.lifecycle_guard(), authoring.exclusive():
-        incarnations = {agent.id: agent.incarnation for agent in agents.list()}
+        roster = agents.list_with_order()
+        incarnations = {agent.id: agent.incarnation for agent in roster.agents}
         running: dict[str, str] = {}
         for owner in incarnations:
             records, running_since = librarian.recorded_passes(owner)
@@ -162,8 +163,8 @@ def recent_skill_activity(
         pass_states[key] = {
             "agent_id": owner,
             "started_at": record.started_at,
-            "undone": not remaining,
-            "can_undo": owner not in running and _can_undo(remaining),
+            "undone": roster.complete and not remaining,
+            "can_undo": roster.complete and owner not in running and _can_undo(remaining),
         }
 
     result = []
@@ -188,8 +189,9 @@ def recent_skill_activity(
             remaining = [item for item in changes if not item.undone]
             group.update(
                 kind="reflection",
-                undone=not remaining,
-                can_undo=not active
+                undone=roster.complete and not remaining,
+                can_undo=roster.complete
+                and not active
                 and bool(incarnations.get(group["agent_id"]))
                 and _can_undo(remaining),
                 expected=reflection_skill_version(

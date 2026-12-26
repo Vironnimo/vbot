@@ -441,7 +441,7 @@ class AgentStore:
 
     def list_with_builtins(self) -> builtins.list[Agent]:
         """Return the roster followed by the built-in Agents that are available."""
-        return self._roster.list_with_builtins()
+        return list(self.list_with_order(include_builtins=True).agents)
 
     def workspace_paths(self) -> builtins.list[str]:
         """The configured roots, including built-ins, without seeding or Session repairs."""
@@ -593,16 +593,17 @@ class AgentStore:
         """
         return self._builtins.ensure_builtin_agents()
 
-    def list_with_order(self) -> AgentListResult:
+    def list_with_order(self, *, include_builtins: bool = False) -> AgentListResult:
         """Return the canonical roster plus its conflict-detection revision.
 
+        Built-ins can be included for cross-owner checks without joining the saved order.
         A missing order document preserves the historical id order and is
         materialized on the first non-empty read. Stale ids are discarded and
         newly discovered valid Agents append at the end. A malformed order file
         never hides Agents: the roster falls back to id order and the invalid
         file remains available for ``doctor config`` diagnostics.
         """
-        return self._roster.list_with_order()
+        return self._roster.list_with_order(include_builtins=include_builtins)
 
     def personal_roster(self) -> AgentListResult:
         """The user's identities in their chosen order, excluding identities owned by others."""

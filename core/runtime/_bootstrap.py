@@ -788,7 +788,9 @@ def _bootstrap_graph(runtime: Runtime, *, defer_background: bool) -> Iterator[Ca
             project_guard=runtime._projects.configuration_guard,
             skill_homes=lambda: {
                 agent.id: runtime.agent_skills_dir(agent.id)
-                for agent in runtime.agents.list_with_builtins()
+                for agent in runtime.agents.list_with_order(include_builtins=True)
+                .require_complete()
+                .agents
             },
             agent_guard=runtime._agents.lifecycle_guard,
             subject_created_at=lambda agent_id: runtime.agents.get(agent_id).created_at,

@@ -51,14 +51,9 @@ class AgentRoster:
         """Enumerate personal and Extension-owned identities, excluding built-ins."""
         return list(self.list_with_order().agents)
 
-    def list_with_builtins(self) -> builtins.list[Agent]:
-        """Return the roster followed by the built-in Agents that are available."""
-        listing = self._owner._repairing_read(
-            lambda: self._list_with_order(personal_only=False, include_builtins=True)
-        )
-        return list(listing.agents)
-
-    def list_with_order(self, *, personal_only: bool = False) -> AgentListResult:
+    def list_with_order(
+        self, *, personal_only: bool = False, include_builtins: bool = False
+    ) -> AgentListResult:
         """Return the canonical roster plus its conflict-detection revision.
 
         A missing order document preserves the historical id order and is
@@ -67,7 +62,9 @@ class AgentRoster:
         never hides Agents: the roster falls back to id order and the invalid
         file remains available for ``doctor config`` diagnostics.
         """
-        return self._owner._repairing_read(lambda: self._list_with_order(personal_only))
+        return self._owner._repairing_read(
+            lambda: self._list_with_order(personal_only, include_builtins=include_builtins)
+        )
 
     def _list_with_order(
         self,
@@ -132,6 +129,7 @@ class AgentRoster:
                     raw_agent = self._owner._repair_current_session(raw_agent)
                 if raw_agent.builtin is not None:
                     builtin_agents[raw_agent.id] = _apply_defaults(raw_agent, defaults)
+                    persisted[raw_agent.id] = raw_agent
                     continue
                 collection = agents if raw_agent.extension_owner is None else extension_agents
                 collection.append(_apply_defaults(raw_agent, defaults))

@@ -9,7 +9,7 @@ import logging
 import re
 import shutil
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +24,7 @@ from core.archive import ArchiveNotRestorableError
 from core.permissions import PermissionBoundary
 from core.runs import RunKind
 from core.runtime.runtime import Runtime
+from core.skills import SkillWriter
 from core.skills.policy import SkillPackageRef
 from core.skills.skill_validator import ValidationResult
 from core.skills.skills import (
@@ -36,7 +37,7 @@ from core.statistics.skills import SkillActivationUse
 from core.tools import ToolContext
 from core.utils.config import Config
 from server.events import ServerEventBus
-from server.rpc import agent_methods, skill_methods
+from server.rpc import agent_methods, learning_methods, skill_methods
 from server.rpc.errors import RpcError
 from tests.core.runtime.runtime_test_support import (
     call_rpc,
@@ -474,6 +475,56 @@ def test_background_protection_resolves_each_home_once_and_keeps_owner_precedenc
         "shared-one": "unknown",
         "duplicate": "unknown",
     }
+
+
+@pytest.mark.asyncio
+async def test_incomplete_roster_blocks_group_undo_but_allows_a_single_skill_revert(
+    runtime: Runtime, deny_access: Callable[[Path], None]
+) -> None:
+    runtime.agents.create("other")
+    state = SimpleNamespace(
+        runtime=runtime, agent_delete_lock=asyncio.Lock(), event_bus=ServerEventBus()
+    )
+    writer = SkillWriter(
+        actor="reflection",
+        run_id="review",
+        subject_created_at=runtime.agents.get("main").incarnation,
+    )
+    own, shared = (runtime.agent_skills_dir(owner) for owner in ("main", "other"))
+    for root in (own, shared):
+        runtime.skill_authoring.create(
+            root,
+            "demo",
+            "---\nname: demo\ndescription: Test skill.\n---\n\n# Demo\n",
+            writer=writer,
+        )
+    deny_access(shared.parent / "agent.json")
+
+    handlers = skill_methods.method_handlers()
+    [group] = (await call_rpc(handlers, "skill.activity", state, {}))["groups"]
+    assert not group["can_undo"] and not group["undone"]
+    [change] = group["changes"]
+    assert change["action"] == "revert"
+    for method in ("learning.undo", "learning.undo_skills"):
+        params = {"agent_id": "main", "run_id": "review"}
+        if method == "learning.undo_skills":
+            params["expected"] = group["expected"]
+        with pytest.raises(RpcError) as error:
+            await call_rpc(learning_methods.method_handlers(), method, state, params)
+        assert error.value.code == "domain_error"
+        assert all((root / "demo").is_dir() for root in (own, shared))
+
+    await call_rpc(
+        handlers,
+        "skill.revert",
+        state,
+        {
+            "scope": change["scope"],
+            "revisions": [change["id"]],
+            "expected_incarnation": change["expected_incarnation"],
+        },
+    )
+    assert not (own / "demo").exists() and (shared / "demo").is_dir()
 
 
 @pytest.mark.asyncio

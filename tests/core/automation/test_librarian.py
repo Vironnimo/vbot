@@ -124,9 +124,9 @@ class _Harness:
                     for agent_id, agent in self.agents.items()
                     if getattr(agent, "builtin", None) is None
                 ],
-                list_with_builtins=lambda: [
-                    SimpleNamespace(id=agent_id) for agent_id in self.agents
-                ],
+                list_with_order=lambda *, include_builtins: SimpleNamespace(
+                    complete=True, agents=[SimpleNamespace(id=agent_id) for agent_id in self.agents]
+                ),
                 exists=lambda agent_id: agent_id in self.agents,
                 find=self.agents.get,
                 lifecycle_guard=nullcontext,

@@ -1203,10 +1203,12 @@ class LibrarianService:
             return {}, False
         with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
             owners = set(agent_ids)
-            if shared:
-                owners.update(agent.id for agent in self._runtime.agents.list_with_builtins())
-            history: dict[str, list[SkillRevision]] = {}
             incomplete = False
+            if shared:
+                roster = self._runtime.agents.list_with_order(include_builtins=True)
+                owners.update(agent.id for agent in roster.agents)
+                incomplete = not roster.complete
+            history: dict[str, list[SkillRevision]] = {}
             for owner in sorted(owners):
                 try:
                     history[owner], skipped = self._authoring.recorded_history(
