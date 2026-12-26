@@ -168,8 +168,10 @@ describe('createModelCatalogLoader', () => {
 describe('buildModelSelectOptions', () => {
   it('keeps one unpinned option per connection without account data', () => {
     const catalog = {
-      models: [catalogModel('openai/gpt-5.2', 'openai')],
-      connections: [usableConnection('openai:api-key', 'openai', 'API Key')],
+      models: [catalogModel('constructor/chat', 'constructor')],
+      connections: [
+        usableConnection('constructor:default', 'constructor', 'API Key'),
+      ],
       emptyLabel: 'None',
     };
     const options = buildModelSelectOptions(catalog);
@@ -177,20 +179,20 @@ describe('buildModelSelectOptions', () => {
       valuesAndLabels(
         buildModelSelectOptions({
           ...catalog,
-          selectedModelValue: 'openai/gpt-5.2',
+          selectedModelValue: 'constructor/chat',
         }),
       ),
     ).toEqual([
-      ['openai/gpt-5.2', 'openai/gpt-5.2'],
-      ['openai/gpt-5.2::api-key', 'openai/gpt-5.2 (API Key)'],
+      ['constructor/chat', 'constructor/chat'],
+      ['constructor/chat::default', 'constructor/chat (API Key)'],
     ]);
 
     expect(options).toEqual([
       { value: '', label: 'None', isUnavailable: false },
       {
-        value: 'openai/gpt-5.2::api-key',
-        label: 'openai/gpt-5.2',
-        labelLead: 'openai/',
+        value: 'constructor/chat::default',
+        label: 'constructor/chat',
+        labelLead: 'constructor/',
         isUnavailable: false,
         suitable: true,
         suitabilityReasons: [],
@@ -254,10 +256,10 @@ describe('buildModelSelectOptions', () => {
     const route = `${id}::api-key`;
     const workPin = `${route}:work`;
     const defaultPin = `${route}:default`;
-    const singleAccount = (accountId) =>
+    const singleAccount = (accountId, selected = `${route}:${accountId}`) =>
       buildModelSelectOptions({
         models: [catalogModel(id, 'opencode-zen')],
-        selectedModelValue: `${route}:${accountId}`,
+        selectedModelValue: selected,
         connections: [
           usableConnection('opencode-zen:api-key', 'opencode-zen', 'API Key', [
             account(accountId),
@@ -266,6 +268,15 @@ describe('buildModelSelectOptions', () => {
       });
     expect(valuesAndLabels(singleAccount('work'))).toEqual([[workPin, id]]);
     expect(valuesAndLabels(singleAccount('default'))).toEqual([[route, id]]);
+    const missingDefault = singleAccount('work', defaultPin);
+    expect(missingDefault[1]).toMatchObject({
+      value: defaultPin,
+      isUnavailable: true,
+    });
+    expect(selectModelValue(defaultPin, missingDefault)).toBe(defaultPin);
+    expect(selectModelValue(defaultPin, singleAccount('work', ''))).toBe(
+      defaultPin,
+    );
 
     const optionsFor = (accounts, selectedModelValue = '') =>
       buildModelSelectOptions({
