@@ -7,20 +7,17 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import chain
 
 from core.tools import _programmatic_results as bridge
+from core.tools._read_listing import ListingEntry, _entry_name, _listing_order, _with_size
 from core.tools._read_text import (
     _INVALID_UTF8,
     _TEXT_STREAM_CHUNK_CHARACTERS,
-    ListingEntry,
     ReadPosition,
-    _entry_name,
-    _listing_order,
     _LogDecoding,
     _needs_bom_strip,
     _open_text,
     _past_line_end,
     _split_stream_fragments,
     _start_line,
-    _with_size,
     count_lines,
     read_position,
 )

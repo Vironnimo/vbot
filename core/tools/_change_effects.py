@@ -18,7 +18,7 @@ from core.tools._ssh_files import FileTarget, SshFile, SshFiles
 from core.tools._swarm_references import wiki_page_call
 from core.tools._tool_context import uses_builtin_file_display
 from core.tools.change_tracker import ChangeTracker
-from core.tools.file_state import FileReadState, os_error_reason
+from core.tools.file_state import FileReadState, _call_cwd, os_error_reason
 from core.tools.tools import JsonObject, ToolContext
 from core.utils.file_status import is_file_strict
 from core.utils.paths import display_path
@@ -409,10 +409,3 @@ def cancelled_paths(batch: ChangeBatch) -> list[str]:
     if not cancelled and effects and all(before == after for _, before, after in effects):
         return [batch.shown(effects[0][0])]
     return cancelled
-
-
-def _call_cwd(context: ToolContext) -> Path:
-    try:
-        return context.effective_cwd.resolve()
-    except OSError, RuntimeError:
-        return context.effective_cwd

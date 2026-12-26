@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import codecs
 import hashlib
 import io
@@ -10,13 +9,12 @@ import json
 import os
 import stat
 from collections import OrderedDict
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from core.attachments import AttachmentError, AttachmentTooLargeError, sniff_media_type
 from core.computers.ssh import SshError
-from core.model_tasks import SpeechError
 from core.storage.layout import DataDirectoryLayout
 from core.tools import _programmatic_results as bridge
 from core.tools import _read_programmatic as program
@@ -28,21 +26,29 @@ from core.tools._read_arguments import (
     message_id_refusal,
     normalize_read_arguments,
 )
-from core.tools._read_pattern import render_matching_path, render_matching_text
+from core.tools._read_directory import _list_directory, _list_ssh_directory
+from core.tools._read_listing import _size_text
+from core.tools._read_media import (
+    _attachment_input_limit,
+    _FileInputTooLargeError,
+    _media_size_problem,
+    _PreparedAudio,
+    _read_audio,
+    _read_extracted_document,
+    _read_file_bytes_with_limit,
+    _read_visual_media,
+    _transcription_page,
+)
+from core.tools._read_observations import _checked, _RemoteObservation
+from core.tools._read_pattern import render_matching_path
 from core.tools._read_text import (
     DEFAULT_LINE_LIMIT,
     MAX_FILE_BYTES,
-    _size_text,
-    read_position,
-    render_directory_listing,
     render_text_file,
-    render_text_page,
     render_text_path,
 )
-from core.tools._refused_notes import listing_note
 from core.tools._ssh_files import (
     MAX_EDIT_BYTES,
-    FileStamp,
     FileTarget,
     SshFile,
     SshFiles,
@@ -51,22 +57,17 @@ from core.tools._ssh_files import (
 )
 from core.tools._swarm_references import wiki_page_call
 from core.tools._tool_display import _builtin_display
-from core.tools._tool_results import with_call_note
 from core.tools._tool_workers import run_tool_worker_guarded
-from core.tools.arguments import optional_int
 from core.tools.contracts import ToolContractError
 from core.tools.edit import offered_edit_tool
-from core.tools.file_state import FileReadState, os_error_reason
+from core.tools.file_state import FileReadState, _call_cwd, os_error_reason
 from core.tools.model_names import BASH_TOOL_NAME, READ_TOOL_NAME
 from core.tools.read_extract import (
-    ExtractionError,
     ExtractionLimitExceededError,
     detect_extractable_document,
-    document_label,
     ensure_document_input_size,
     extract_document_text,
     identifies_document,
-    unreadable_document_problem,
 )
 from core.tools.tools import (
     JsonObject,
@@ -86,36 +87,6 @@ from core.utils.paths import display_path
 # heuristic): text — even non-UTF-8 text shown with replacement chars — has none.
 _BINARY_DETECTION_BYTES = 8192
 _FILE_PROBE_BYTES = 64 * 1024
-
-
-@dataclass
-class _RemoteObservation:
-    # Publish remote bytes, worked paths and read authority together after the
-    # post-read permission check. A refused result must not carry media bytes.
-    resolved: SshFile | None = None
-    stamp: bytes | None = None
-    media: list[JsonObject] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class _PreparedAudio:
-    resolved: FileTarget
-    label: str
-    digest: bytes
-    raw: bytes
-    media_type: str
-    # Read stamp captured before the bytes; recorded after a successful transcription.
-    stamp: FileStamp | None = None
-
-
-def _checked(context: ToolContext, result: JsonObject) -> JsonObject:
-    """Do not record read authority for text that Python cannot receive."""
-    if context.programmatic and result.get("ok"):
-        note = context.ignored_fields_note
-        if not bridge.fits_response(with_call_note(result, note) if note else result):
-            return bridge.result_too_large()
-    return result
-
 
 READ_TOOL_DESCRIPTION = (
     "Read a text file, list a directory, view an image or video, transcribe audio, "
@@ -155,66 +126,6 @@ READ_TOOL_PARAMETERS: JsonObject = {
     },
     "required": ["path"],
 }
-
-
-class _FileInputTooLargeError(Exception):
-    """Raised when a bounded full-file consumer reaches its input ceiling."""
-
-    def __init__(self, max_bytes: int) -> None:
-        self.max_bytes = max_bytes
-        super().__init__(f"file exceeds input limit {max_bytes}")
-
-
-def _path_label(path: Path, cwd: Path) -> str:
-    """Show a path relative to the working directory, absolute outside it."""
-    return display_path(path, cwd=cwd)
-
-
-def _call_cwd(context: ToolContext) -> Path:
-    """Return the working directory in the resolved form that tool paths use."""
-    try:
-        return context.effective_cwd.resolve()
-    except OSError, RuntimeError:
-        return context.effective_cwd
-
-
-def _read_file_bytes_with_limit(resolved: FileTarget, max_bytes: int) -> bytes:
-    """Read at most one byte beyond a full-file consumer's input ceiling."""
-    with resolved.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise _FileInputTooLargeError(max_bytes)
-        return raw
-
-
-def _attachment_input_limit(attachment_store: Any, file_size: int) -> int:
-    """Run the AttachmentStore preflight and return a bounded read ceiling."""
-    ensure_within_limit = getattr(attachment_store, "ensure_within_limit", None)
-    if callable(ensure_within_limit):
-        ensure_within_limit(file_size)
-    configured_limit = getattr(attachment_store, "max_size_bytes", None)
-    if (
-        isinstance(configured_limit, int)
-        and not isinstance(configured_limit, bool)
-        and configured_limit > 0
-    ):
-        return configured_limit
-    return max(file_size, 1)
-
-
-def _media_size_problem(
-    label: str, kind: str, size: int, limit: int, *, at_least: bool = False
-) -> str:
-    measured = f"{'at least ' if at_least else ''}{_size_text(size)}"
-    alternative = {
-        "image": "a resized or compressed image",
-        "audio": "a shorter or compressed recording",
-        "video": "a shorter or compressed video",
-    }[kind]
-    return (
-        f"Could not read {label}: the {kind} ({measured}) exceeds the {_size_text(limit)} limit. "
-        f"Read {alternative} within that limit."
-    )
 
 
 def make_read_handler(
@@ -345,7 +256,7 @@ def make_read_handler(
         except RuntimeError as error:
             return tool_failure("invalid_path", str(error))
         cwd = _call_cwd(context)
-        label = _path_label(resolved, cwd)
+        label = display_path(resolved, cwd=cwd)
 
         try:
             status = stat_or_none(resolved)
@@ -379,7 +290,9 @@ def make_read_handler(
                     else "Omit pattern to list the directory, then read a file from the list."
                 )
                 return tool_failure("invalid_arguments", f"{label} is a directory. {advice}")
-            return _checked(context, _list_directory(resolved, arguments, label, context))
+            return _checked(
+                context, _list_directory(resolved, arguments, label, context, os.scandir)
+            )
         if not stat.S_ISREG(status.st_mode):
             return tool_failure("not_a_file", f"{label} is neither a file nor a directory.")
 
@@ -575,6 +488,7 @@ def make_read_handler(
                 kind,
                 arguments,
                 label,
+                extract=extract_document_text,
                 identified=identifies_document(media_type) or _looks_binary(probe),
                 programmatic=context.programmatic,
             )
@@ -672,11 +586,8 @@ def make_read_handler(
                 file_state.record_tool_read(context, prepared.resolved, prepared.stamp)
         else:
             result = prepared
-        if observation is not None and observation.resolved is not None:
-            context.record_worked_paths(observation.resolved)
-            context.result_media.extend(observation.media)
-            if result.get("ok") and observation.stamp is not None:
-                file_state.record_tool_read(context, observation.resolved, observation.stamp)
+        if observation is not None:
+            observation.publish(context, result, file_state)
         return result
 
     return read_handler
@@ -685,150 +596,6 @@ def make_read_handler(
 def _is_missing(prepared: JsonObject | _PreparedAudio) -> bool:
     error = None if isinstance(prepared, _PreparedAudio) else prepared.get("error")
     return error is not None and error["code"] == "file_not_found"
-
-
-def _read_extracted_document(
-    raw: bytes,
-    kind: str,
-    arguments: JsonObject,
-    label: str,
-    *,
-    identified: bool,
-    programmatic: bool,
-) -> JsonObject | None:
-    """Return rendered text for a PDF/Office/notebook file, or ``None`` to fall through.
-
-    A document whose text cannot be extracted fails when its bytes are that
-    document or binary (*identified*): a damaged PDF has no other readable form.
-    Text that only carries a document's extension, such as invalid notebook JSON,
-    returns ``None`` and reads as text. The rendered text is numbered-gutter-free
-    (it is a rendering, not editable source) but still passes through the shared
-    line/byte truncation. An empty extraction (e.g. a scanned PDF with no text
-    layer) becomes an explicit note.
-    """
-    try:
-        document = extract_document_text(raw, kind)
-    except ExtractionLimitExceededError as error:
-        return tool_failure(
-            "document_too_large",
-            f"Could not extract {label} ({_size_text(len(raw))} on disk): {error}. "
-            "Split the document or provide a smaller copy.",
-        )
-    except ExtractionError as error:
-        if not identified:
-            return None
-        recovery = (
-            "Ask the user for an intact workbook."
-            if kind == "xlsx"
-            else "Report the file to the user instead of retrying."
-        )
-        return tool_failure(
-            "document_unreadable",
-            f"The text of {label} cannot be extracted. "
-            f"{unreadable_document_problem(kind, error, len(raw))} {recovery}",
-        )
-
-    def success(data: JsonObject) -> JsonObject:
-        result = tool_success(data)
-        return with_call_note(result, document.warning) if document.warning else result
-
-    header = f"[Extracted text from {label} ({document_label(kind)})]:"
-    try:
-        if arguments.get("pattern") is not None:
-            page = render_matching_text(
-                document.text,
-                arguments,
-                f"the readable part of {label}" if document.warning else label,
-                prefix=f"{header}\n",
-                programmatic=programmatic,
-            )
-            if document.warning:
-                page = replace(page, search_incomplete=True)
-            return success(page.data())
-        if programmatic:
-            return success(program.read_text(document.text, arguments))
-        position = read_position(arguments)
-        limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
-    except ValueError as error:
-        return tool_failure("invalid_arguments", str(error))
-
-    page = render_text_page(
-        document.text,
-        position.line,
-        limit,
-        number=False,
-        start_character=position.character,
-        max_bytes=MAX_FILE_BYTES - len((header + "\n").encode("utf-8")),
-    )
-    if not page.content.strip():
-        page = replace(page, content="(no extractable text)")
-    return success(page.prefixed(f"{header}\n").data())
-
-
-def _read_visual_media(
-    context: ToolContext,
-    resolved: FileTarget,
-    raw: bytes,
-    media_type: str,
-    media: list[JsonObject],
-    label: str,
-) -> JsonObject:
-    """Pass the original image or video to Chat for storage and delivery."""
-    if isinstance(resolved, Path):
-        context.add_display_media(resolved, media_type)
-    media.append(
-        {
-            "path": f"ssh://{resolved.files.directory.host}{resolved}"
-            if isinstance(resolved, SshFile)
-            else str(resolved),
-            "filename": resolved.name,
-            "media_type": media_type,
-            "base64": base64.b64encode(raw).decode("ascii"),
-        }
-    )
-    return tool_success(
-        {"content": f"Loaded {media_type.partition('/')[0]} {label} ({media_type})."}
-    )
-
-
-async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> str | JsonObject:
-    try:
-        result = await speech_service.transcribe(
-            audio.raw, filename=audio.resolved.name, media_type=audio.media_type
-        )
-    except SpeechError as error:
-        return tool_failure(
-            "transcription_failed",
-            f"Could not transcribe {audio.label} ({_size_text(len(audio.raw))}): "
-            f"{str(error).rstrip('.')}. "
-            "Ask the user to check speech-to-text availability or provide a transcript.",
-        )
-    return result.text or ""
-
-
-def _transcription_page(
-    audio: _PreparedAudio, text: str, arguments: JsonObject, context: ToolContext
-) -> JsonObject:
-    if context.programmatic:
-        try:
-            return _checked(context, tool_success(program.read_text(text, arguments)))
-        except program.ReadTooLargeError:
-            return bridge.result_too_large()
-    if not text.strip():
-        return tool_success(
-            {"content": f"[No speech recognized in {audio.label} ({_size_text(len(audio.raw))}).]"}
-        )
-    position = read_position(arguments)
-    header = f"[Transcription of {audio.label} ({audio.media_type})]:\n"
-    page = render_text_page(
-        text,
-        position.line,
-        arguments.get("limit"),
-        number=False,
-        start_character=position.character,
-        max_bytes=MAX_FILE_BYTES - len(header.encode("utf-8")),
-    )
-    return tool_success(page.prefixed(header).data())
 
 
 def _is_command_log(context: ToolContext, resolved: Path) -> bool:
@@ -861,104 +628,6 @@ def _read_binary_notice(context: ToolContext, label: str) -> JsonObject:
         shell = context.model_tool_name(BASH_TOOL_NAME)
         notice += f" A {shell} command for this file type can inspect it."
     return tool_success({"content": f"[{notice}]"})
-
-
-@dataclass(frozen=True)
-class _RemoteEntry:
-    name: str
-    mode: int
-    st_size: int | None
-
-    def is_dir(self) -> bool:
-        return stat.S_ISDIR(self.mode)
-
-    def stat(self) -> _RemoteEntry:
-        return self
-
-
-def _list_ssh_directory(
-    resolved: SshFile, arguments: JsonObject, label: str, context: ToolContext
-) -> JsonObject:
-    entries = []
-    for name, attributes in resolved.files.client.listdir_attr(str(resolved)):
-        if stat.S_ISLNK(attributes.mode):
-            try:
-                attributes = (resolved / name).info()
-            except SshError:
-                raise
-            except OSError:
-                # SFTP v3 can report a target error without a specific errno.
-                entries.append(_RemoteEntry(name, attributes.mode, None))
-                continue
-        entries.append(_RemoteEntry(name, attributes.mode, attributes.size))
-    try:
-        if context.programmatic:
-            return tool_success(program.directory_data(entries, arguments, label))
-        return tool_success(render_directory_listing(entries, arguments, label).data())
-    except ValueError as error:
-        return tool_failure("invalid_arguments", str(error))
-
-
-def _list_directory(
-    resolved: Path, arguments: JsonObject, label: str, context: ToolContext
-) -> JsonObject:
-    """List a directory's entries; reading a directory never counts as reading a file.
-
-    Entries the permission rules refuse to read are left out and named in a note.
-    """
-    try:
-        with os.scandir(resolved) as scan:
-            if context.programmatic and "limit" not in arguments and "offset" not in arguments:
-                # Every direct name must appear either in content or among the
-                # denied entries. Stop before retaining an oversized listing.
-                entries = []
-                available = bridge.MAX_RESPONSE_BYTES
-                for entry in scan:
-                    available -= len(entry.name.encode("utf-8")) + 1
-                    if available < 0:
-                        return bridge.result_too_large()
-                    entries.append(entry)
-            else:
-                entries = list(scan)
-    except OSError as error:
-        return tool_failure(
-            "file_read_error",
-            f"Could not list {label}: {os_error_reason(error)}. "
-            "Check directory access before retrying.",
-        )
-    readable = context.permissions.readable_entries(resolved, entries)
-    root = context.path_target(arguments["path"], access="read")
-    known = {entry.path for entry in readable}
-    readable.extend(
-        entry
-        for entry in entries
-        if entry.path not in known
-        and context.permission_access.listing_read_allowed(root / entry.name, root)
-    )
-    kept = {entry.path for entry in readable}
-    # Folders first: when the note counts the rest, it still names what holds the most.
-    hidden = sorted(
-        (_entry_label(entry) for entry in entries if entry.path not in kept),
-        key=lambda name: (not name.endswith("/"), name.casefold()),
-    )
-    try:
-        if context.programmatic:
-            return tool_success(program.directory_data(readable, arguments, label, hidden))
-        page = render_directory_listing(
-            readable, arguments, label, note=listing_note(hidden) if hidden else ""
-        )
-    except ValueError as error:
-        return tool_failure("invalid_arguments", str(error))
-    return tool_success(page.data())
-
-
-def _entry_label(entry: os.DirEntry[str]) -> str:
-    """The entry's name as the listing shows it: a directory ends with ``/``."""
-    try:
-        directory = entry.is_dir()
-    except OSError:
-        directory = False
-    return f"{entry.name}/" if directory else entry.name
 
 
 def _normalized_for_display(arguments: Any) -> JsonObject:
