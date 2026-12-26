@@ -70,6 +70,58 @@ function sideTooltip(content) {
   return '';
 }
 
+export const clippedLabelHint = (option, placement) => ({
+  text: [option.label, option.secondaryLabel].filter(Boolean).join('\n'),
+  placement,
+  whenTruncated: true,
+});
+
+// Preserve consecutive runs and the original indices used for option ids.
+export function groupOptions(items) {
+  const sections = [];
+  items.forEach((option, index) => {
+    const last = sections.at(-1);
+    if (last && last.label === option.group) {
+      last.items.push({ option, index });
+    } else {
+      sections.push({ label: option.group, items: [{ option, index }] });
+    }
+  });
+  return sections;
+}
+
+const MOVEMENT_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End']);
+
+export function openDropdownFromKey(event, open) {
+  if (!MOVEMENT_KEYS.has(event.key)) {
+    return;
+  }
+  event.preventDefault();
+  const focus =
+    event.key === 'ArrowDown'
+      ? 'selected'
+      : event.key === 'Home'
+        ? 'first'
+        : 'last';
+  open({ focus });
+}
+
+// With no active match after a refresh, resume at the first or last row.
+export function nextDropdownIndex(key, current, count) {
+  if (!MOVEMENT_KEYS.has(key)) return null;
+  if (!count) return -1;
+  switch (key) {
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    case 'ArrowDown':
+      return (current + 1) % count;
+    default:
+      return current < 0 ? count - 1 : (current - 1 + count) % count;
+  }
+}
+
 /**
  * Svelte action: relocate `node` to a portal target (defaults to document.body)
  * so it stacks at the document root instead of inside its DOM ancestors.

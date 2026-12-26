@@ -2,7 +2,11 @@
   import { tick } from 'svelte';
 
   import {
+    clippedLabelHint,
     computePanelPosition,
+    groupOptions,
+    nextDropdownIndex,
+    openDropdownFromKey,
     optionDecorations,
     portal,
   } from '$lib/dropdownPanel.js';
@@ -53,6 +57,7 @@
     keydown: handleDocumentKeyDown,
     reset: resetList,
     onOpenChange: (open) => onOpenChange(open),
+    onValueChange: (value, option) => onValueChange(value, option),
   });
   let listStyle = $state('');
   let listPlacement = $state('bottom');
@@ -76,11 +81,6 @@
     triggerTooltip ||
       (hasSelection ? clippedLabelHint(selectedOption, 'top') : ''),
   );
-  const clippedLabelHint = (option, placement) => ({
-    text: [option.label, option.secondaryLabel].filter(Boolean).join('\n'),
-    placement,
-    whenTruncated: true,
-  });
   let listboxId = $derived(id ? `${id}-listbox` : `${componentId}-listbox`);
   let activeIndex = $derived(
     normalizedOptions.findIndex(
@@ -111,19 +111,6 @@
         ...optionDecorations(option),
       };
     });
-  }
-
-  function groupOptions(items) {
-    const sections = [];
-    items.forEach((option, index) => {
-      const last = sections.at(-1);
-      if (last && last.label === option.group) {
-        last.items.push({ option, index });
-      } else {
-        sections.push({ label: option.group, items: [{ option, index }] });
-      }
-    });
-    return sections;
   }
 
   // Also opens the list from a related control elsewhere (via bind:this).
@@ -211,20 +198,6 @@
     activeOptionValue = (selectedEnabled ?? availableOptions[0]).value;
   }
 
-  function handleTriggerKeyDown(event) {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      return;
-    }
-    event.preventDefault();
-    const focus =
-      event.key === 'ArrowDown'
-        ? 'selected'
-        : event.key === 'Home'
-          ? 'first'
-          : 'last';
-    open({ focus });
-  }
-
   function isTypeaheadKey(event) {
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return false;
@@ -309,44 +282,20 @@
       const activeOption = availableOptions[currentIndex];
       if (activeOption) {
         event.preventDefault();
-        selectOption(activeOption);
+        panel.selectOption(activeOption);
         triggerElement?.focus();
       }
       return;
     }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      return;
-    }
-    if (availableOptions.length === 0) {
-      return;
-    }
+    const nextIndex = nextDropdownIndex(
+      event.key,
+      currentIndex,
+      availableOptions.length,
+    );
+    if (nextIndex === null || nextIndex < 0) return;
     event.preventDefault();
     typeaheadQuery = '';
-    let nextIndex;
-    if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (
-      event.key === 'End' ||
-      (event.key === 'ArrowUp' && currentIndex < 0)
-    ) {
-      nextIndex = availableOptions.length - 1;
-    } else if (event.key === 'ArrowDown') {
-      nextIndex =
-        (currentIndex + 1 + availableOptions.length) % availableOptions.length;
-    } else {
-      nextIndex =
-        (currentIndex - 1 + availableOptions.length) % availableOptions.length;
-    }
     setActiveOption(availableOptions[nextIndex]);
-  }
-
-  function selectOption(option) {
-    if (option.disabled) {
-      return;
-    }
-
-    onValueChange(option.value, option);
-    panel.close();
   }
 </script>
 
@@ -363,7 +312,7 @@
     aria-label={option.ariaLabel || undefined}
     aria-selected={option.value === value}
     use:tooltip={option.tooltip || clippedLabelHint(option, 'right')}
-    onclick={() => selectOption(option)}
+    onclick={() => panel.selectOption(option)}
   >
     {#if option.statusDot}
       <span
@@ -414,7 +363,7 @@
     aria-controls={panel.isOpen ? listboxId : undefined}
     use:tooltip={triggerHint}
     onclick={toggleOpen}
-    onkeydown={handleTriggerKeyDown}
+    onkeydown={(event) => openDropdownFromKey(event, open)}
   >
     {#if selectedOption?.statusDot}
       <span
