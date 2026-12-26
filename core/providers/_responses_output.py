@@ -238,6 +238,17 @@ def _extract_responses_usage(
     return normalized or None
 
 
+def responses_incomplete_outcome(response: Mapping[str, Any]) -> TerminalOutcome:
+    """Classify the structured reason shared by Chat and the Codex image carrier."""
+    details = response.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, Mapping) else None
+    if reason == "max_output_tokens":
+        return TERMINAL_OUTCOME_OUTPUT_TRUNCATED
+    if reason in ("content_filter", "content_policy_violation"):
+        return TERMINAL_OUTCOME_CONTENT_FILTERED
+    return TERMINAL_OUTCOME_UNKNOWN
+
+
 def responses_terminal_outcome(
     response: Mapping[str, Any],
     *,
@@ -248,17 +259,7 @@ def responses_terminal_outcome(
     if status == "failed":
         return TERMINAL_OUTCOME_ERROR
     if status == "incomplete":
-        incomplete_details = response.get("incomplete_details")
-        reason = (
-            incomplete_details.get("reason") if isinstance(incomplete_details, Mapping) else None
-        )
-        if not isinstance(reason, str):
-            return TERMINAL_OUTCOME_UNKNOWN
-        if reason == "max_output_tokens":
-            return TERMINAL_OUTCOME_OUTPUT_TRUNCATED
-        if reason in {"content_filter", "content_policy_violation"}:
-            return TERMINAL_OUTCOME_CONTENT_FILTERED
-        return TERMINAL_OUTCOME_UNKNOWN
+        return responses_incomplete_outcome(response)
     if status != "completed":
         return TERMINAL_OUTCOME_UNKNOWN
 

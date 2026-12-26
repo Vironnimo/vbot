@@ -16,6 +16,8 @@ The accepted tool fields are `output_format`, `output_compression`, `moderation`
 
 ## Response shape
 
+The buffered parser consumes one optional leading UTF-8 BOM. It shares the Responses interpretation of `incomplete_details.reason` with Chat. Both `content_filter` and `content_policy_violation` indicate a refusal, including when completed images survive.
+
 The SSE parser ignores progressive `response.image_generation_call.partial_image` frames. It combines `response.output_item.done.item` and the terminal response's `output` by item type and id, using an unambiguous output position for items without an id. A terminal item can update the status without repeating the Base64 `result` or metadata such as `output_format`, `quality`, `size`, `background` and `revised_prompt`. Only `image_generation_call` items with completed or omitted status can yield an image. Usage comes from `tool_usage.image_gen` plus carrier `usage` on completed, failed and incomplete responses. Carrier status and usable images are independent (`model_tasks/image.md`). The image task client buffers the stream and uses a 300-second timeout for this path.
 
 ## Re-verification playbook

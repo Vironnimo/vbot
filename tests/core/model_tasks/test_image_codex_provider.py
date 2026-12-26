@@ -47,13 +47,15 @@ def _base64url_json(payload: dict) -> str:
 
 
 def _sse_event(payload: dict) -> str:
-    return f"data: {json.dumps(payload)}\n\n"
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def _openai_codex_image_sse(
     image_bytes: bytes = b"codex-image",
     *,
     output_format: str = "png",
+    terminal: str = "completed",
+    reason: str | None = None,
 ) -> str:
     result = base64.b64encode(image_bytes).decode("ascii")
     return (
@@ -81,8 +83,10 @@ def _openai_codex_image_sse(
         )
         + _sse_event(
             {
-                "type": "response.completed",
+                "type": f"response.{terminal}",
                 "response": {
+                    "status": terminal,
+                    "incomplete_details": {"reason": reason} if reason else None,
                     "tool_usage": {
                         "image_gen": {
                             "input_tokens": 12,
@@ -136,31 +140,41 @@ def _openai_subscription_image_client(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("valid_image", "terminal"),
-    [(True, "completed"), (False, "completed"), (True, "failed"), (True, "incomplete")],
+    ("valid_image", "terminal", "reason", "issue"),
+    [
+        (True, "completed", None, None),
+        (False, "completed", None, None),
+        (True, "failed", None, "failed"),
+        (True, "incomplete", "unknown", "incomplete"),
+        (True, "incomplete", "content_filter", "refused"),
+        (True, "incomplete", "content_policy_violation", "refused"),
+    ],
 )
 @respx.mock
 async def test_subscription_image_records_independent_carrier_even_for_unusable_image(
     recorder: UsageRecorder,
     valid_image: bool,
     terminal: str,
+    reason: str | None,
+    issue: str | None,
 ) -> None:
     target = parse_task_model_target_id("openai/chatgpt-images::subscription")
     client = _openai_subscription_image_client(
         "chatgpt-images",
         usage_observer=TaskUsage(recorder, "image_generation", target),
     )
-    body = _openai_codex_image_sse().replace("response.completed", f"response.{terminal}")
+    body = _openai_codex_image_sse(terminal=terminal, reason=reason)
     if not valid_image:
         body = body.replace(base64.b64encode(b"codex-image").decode("ascii"), "invalid-base64")
-    respx.post(OPENAI_CODEX_RESPONSES_URL).respond(200, content=body.encode())
+    route = respx.post(OPENAI_CODEX_RESPONSES_URL).respond(200, content=body.encode())
     if valid_image:
         result = await client.generate("image", options={})
         assert result.images[0].data == b"codex-image"
-        assert result.carrier_issue == (None if terminal == "completed" else terminal)
+        assert result.carrier_issue == issue
     else:
         with pytest.raises(ProviderError):
             await client.generate("image", options={})
+    assert route.call_count == 1
     _, records = read_ledger(recorder)
     by_model = {record.model: record for record in records}
     assert len(records) == 2
@@ -170,6 +184,8 @@ async def test_subscription_image_records_independent_carrier_even_for_unusable_
     assert image_usage.status == ("completed" if valid_image else "failed")
     assert (carrier_usage.usage["input_tokens"], carrier_usage.usage["output_tokens"]) == (3, 1)
     assert carrier_usage.status == ("completed" if terminal == "completed" else "failed")
+    if issue == "refused":
+        assert carrier_usage.failure_class == "refused"
     assert all(record.kind == "image_generation" for record in records)
 
 
@@ -183,7 +199,7 @@ _RED = {
     "status": "completed",
     "result": base64.b64encode(b"red").decode(),
     "output_format": "png",
-    "revised_prompt": "red horse",
+    "revised_prompt": "red \ufeffhorse",
 }
 _BLUE = {
     "id": "blue",
@@ -197,6 +213,7 @@ _BLUE = {
 
 @pytest.mark.asyncio
 @respx.mock
+@pytest.mark.parametrize("bom", [False, True], ids=["lf", "bom-crlf"])
 @pytest.mark.parametrize(
     ("streamed", "output", "failed_index"),
     [
@@ -228,13 +245,18 @@ _BLUE = {
     ],
 )
 async def test_subscription_image_preserves_each_returned_entry(
-    streamed: list[dict[str, Any]], output: list[dict[str, Any]], failed_index: int | None
+    streamed: list[dict[str, Any]],
+    output: list[dict[str, Any]],
+    failed_index: int | None,
+    bom: bool,
 ) -> None:
     body = "".join(
         _sse_event({"type": "response.output_item.done", "item": item}) for item in streamed
     )
     if output:
         body += _sse_event({"type": "response.completed", "response": {"output": output}})
+    if bom:
+        body = "\ufeff" + body.replace("\n", "\r\n")
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).mock(
         return_value=httpx.Response(
             200,
@@ -462,6 +484,19 @@ _SAFETY = "The image_generation tool reported: Your request was rejected by the 
             ),
             "Blocked.",
             id="explicit-refusal",
+        ),
+        pytest.param(
+            _sse_event(
+                {
+                    "type": "response.incomplete",
+                    "response": {
+                        "status": "incomplete",
+                        "incomplete_details": {"reason": "content_policy_violation"},
+                    },
+                }
+            ),
+            None,
+            id="filtered-without-output",
         ),
         pytest.param(
             _sse_event(
