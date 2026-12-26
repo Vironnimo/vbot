@@ -14,11 +14,14 @@ import {
   prepareSpeechTranscription,
   pressKey,
   pushHistory,
+  selectFilesFromPicker,
   settle,
   setupChatComposerSuite,
   submitComposer,
   transcribeSpeech,
   typeInComposer,
+  uploadAttachment,
+  uploaded,
 } from './ChatComposer.support.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 
@@ -203,6 +206,44 @@ describe('ChatComposer speech input', () => {
       expect(recorder.stop).toHaveBeenCalledOnce();
     },
   );
+
+  it('respects Retry-After for files and recordings across reconnect and draft restoration', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const refusal = Object.assign(new Error('offline'), {
+        code: 'http_error',
+        status: 503,
+        retryAt: Date.now() + 120000,
+      });
+      createAudioRecorder.mockResolvedValue(recorderFixture());
+      uploadAttachment
+        .mockRejectedValueOnce(refusal)
+        .mockResolvedValue(uploaded('file', 'a.txt', 'text/plain'));
+      transcribeSpeech
+        .mockRejectedValueOnce(refusal)
+        .mockResolvedValue({ text: 'recovered' });
+      composer.mount({ draftKey: 'a::s' });
+      await selectFilesFromPicker(new File(['a'], 'a.txt'));
+      await record();
+      await vi.advanceTimersByTimeAsync(5000);
+      await composer.unmount();
+      composer.mount({ draftKey: 'a::s' });
+      notifyServerReady();
+      await vi.advanceTimersByTimeAsync(114999);
+      expect(uploadAttachment).toHaveBeenCalledOnce();
+      expect(transcribeSpeech).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      for (const send of [uploadAttachment, transcribeSpeech]) {
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[0][1].transfer).toBe(
+          send.mock.calls[1][1].transfer,
+        );
+      }
+      expect(composerInput().value).toBe('recovered');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['resume', 'discard', 'return to draft', 'Agent rename'])(
     'retains the recorded take after a disconnect until %s',

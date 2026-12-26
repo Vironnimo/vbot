@@ -26,6 +26,22 @@ import {
   dateTimePrefs,
 } from '$lib/dateTimePrefs.svelte.js';
 
+function transferErrorMessage(error) {
+  if (error.status === 413) return t('chat.attachment.tooLarge');
+  if (error.status === 415) return t('chat.attachment.unsupportedFormat');
+  return error.message ?? '';
+}
+
+// Reconnect, draft restoration and the Retry button can all precede the
+// timer. Keep the server's deadline on the retained file or recording.
+function deferRetry(item, retry, minimum = 0) {
+  const delay = Math.max(minimum, (item.retryAt ?? 0) - Date.now());
+  if (!delay) return false;
+  clearTimeout(item.timer);
+  item.timer = setTimeout(retry, Math.min(delay, 2 ** 31 - 1));
+  return true;
+}
+
 export function createComposerMedia(context) {
   const ownerGeneration = currentMediaGeneration();
   const EPHEMERAL_ATTACHMENT_SCOPE = '__composer__';
@@ -360,9 +376,20 @@ export function createComposerMedia(context) {
     await Promise.all(uploadTasks);
   };
 
+  function planRetry(item, error, retry) {
+    item.renew = !interruptedTransfer(error);
+    item.retryAt = item.renew ? 0 : error.retryAt;
+    if (!destroyed && !item.renew && !item.retried) {
+      item.retried = true;
+      deferRetry(item, retry, 1000);
+    }
+  }
+
   async function uploadFile(localId, manual = false, running = null) {
     const upload = uploads.get(localId);
     if (!upload || upload.request) return;
+    const retry = () => void uploadFile(localId);
+    if (deferRetry(upload, retry)) return;
     if (manual && upload.renew) {
       upload.transfer.cancel();
       upload.transfer = createMediaTransfer('attachment');
@@ -402,16 +429,12 @@ export function createComposerMedia(context) {
       });
     } catch (error) {
       if (!uploads.has(localId)) return;
-      upload.retryAvailable = interruptedTransfer(error);
-      upload.renew = !upload.retryAvailable;
-      upload.error = error.message || t('chat.attachment.uploadFailed');
+      planRetry(upload, error, retry);
+      upload.retryAvailable = !upload.renew;
+      upload.error =
+        transferErrorMessage(error) || t('chat.attachment.uploadFailed');
       if (!destroyed) {
         update({ uploading: false, retryAvailable: true, error: upload.error });
-        if (upload.retryAvailable && !upload.retried) {
-          upload.retried = true;
-          upload.timer = setTimeout(() => void uploadFile(localId), 1000);
-        }
-        return;
       }
     } finally {
       upload.request = null;
@@ -581,6 +604,8 @@ export function createComposerMedia(context) {
   async function transcribeRecording(manual = false) {
     const recording = pendingRecording;
     if (!recording || transcriptionAbort) return;
+    const retry = () => void transcribeRecording();
+    if (deferRetry(recording, retry)) return;
     if (manual && recording.renew) {
       recording.transfer.cancel();
       recording.transfer = createMediaTransfer('transcription');
@@ -612,17 +637,13 @@ export function createComposerMedia(context) {
         retryRecording = true;
         recordingOutcomeUnknown = error?.status === 410;
         recording.unknown = recordingOutcomeUnknown;
-        recording.renew = !interruptedTransfer(error);
-        if (!recording.renew && !recording.retried) {
-          recording.retried = true;
-          recording.timer = setTimeout(() => void transcribeRecording(), 1000);
-        }
+        planRetry(recording, error, retry);
       } else {
         recording.transfer.cancel();
         pendingRecording = null;
       }
       showTranscriptionError(
-        `${t('chat.voice.transcriptionFailed')} ${error.message ?? ''}`.trim(),
+        `${t('chat.voice.transcriptionFailed')} ${transferErrorMessage(error)}`.trim(),
       );
     } finally {
       if (requestGeneration === recorderRequestGeneration) {

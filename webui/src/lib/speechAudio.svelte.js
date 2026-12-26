@@ -219,6 +219,9 @@ export function createSpeechAudio({
         return;
       }
       if ((!playback && !artifact) || artifact?.autoplay === false) return;
+      // A live player still needs its final file, but replay must not
+      // recreate an idle player that prune() already released.
+      if (seen.has(key) && !entries.has(key)) return;
       const entry = entryFor(key);
       entry.runId = runId;
       entry.agentId = formatAgentAddress(payload.agent_id, payload.project_id);
