@@ -38,7 +38,7 @@ from core.chat.messages import (
     ReplySurface,
 )
 from core.projects.projects import SshProjectAccessError
-from core.runs import USER_MESSAGE_EVENT, QueuedRunItem, Run, RunKind
+from core.runs import USER_MESSAGE_EVENT, QueuedRunItem, Run, RunKind, RunStatus
 from core.sessions import SessionAddress
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
@@ -82,7 +82,13 @@ class QueuedChatInput:
         item.executor = replace(self, request=replace(self.request, preparing=task))
 
         def settled(future: asyncio.Future[Run]) -> None:
-            if future.cancelled() or future.exception() is not None:
+            # The Run may already have finished before this callback gets a turn.
+            # Terminal Runs no longer accept completion observers.
+            if (
+                future.cancelled()
+                or future.exception() is not None
+                or future.result().status != RunStatus.RUNNING
+            ):
                 task.cancel()
             elif not task.done():
                 # A successor took the item but can still fail before executor entry.
