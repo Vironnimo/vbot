@@ -385,6 +385,77 @@ describe('SessionListDrawer row actions', () => {
   );
 
   it.each([
+    [
+      'absolute trigger',
+      t('compaction.trigger.tokens'),
+      ['0', '', '1.5'],
+      '20000',
+      { trigger: { type: 'input_tokens', tokens: 20000 } },
+    ],
+    [
+      'context ratio',
+      t('compaction.trigger.threshold'),
+      ['0', '1.2', ''],
+      '0,6',
+      { trigger: { type: 'context_ratio', threshold: 0.6 } },
+    ],
+    [
+      'tail tokens',
+      t('compaction.strategy.tailTokens'),
+      ['-1', '0.5', ''],
+      '3000',
+      {
+        strategy: {
+          type: 'summary_tail',
+          tail_tokens: 3000,
+          summary_model: null,
+        },
+      },
+    ],
+  ])(
+    'keeps invalid %s pending until corrected',
+    async (_field, label, invalidValues, valid, expected) => {
+      const policy = {
+        enabled: true,
+        trigger: { type: 'context_ratio', threshold: 0.8 },
+        strategy: {
+          type: 'summary_tail',
+          tail_tokens: 15000,
+          summary_model: null,
+        },
+        ...expected,
+      };
+      api.listSessions.mockResolvedValue({
+        sessions: [
+          session('session-1', { compaction_policy_override: policy }),
+        ],
+      });
+      drawer.mount();
+      await waitForCondition(() => rowCount() === 1);
+      chooseRowAction(t('sessions.compactionPolicy'));
+      const input = document.querySelector(`input[aria-label="${label}"]`);
+      function enter(text) {
+        input.value = text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+        buttonByText(t('common.save')).click();
+      }
+      for (const invalid of invalidValues) {
+        enter(invalid);
+        expect(input.value).toBe(invalid);
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        expect(api.setSessionCompactionPolicy).not.toHaveBeenCalled();
+      }
+      enter(valid);
+      expect(api.setSessionCompactionPolicy).toHaveBeenCalledWith(
+        'alpha',
+        'session-1',
+        policy,
+      );
+    },
+  );
+
+  it.each([
     ['inherit', null],
     ['clear', ''],
     ['set', '15000'],

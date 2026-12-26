@@ -16,7 +16,7 @@ import {
 import { scheduleAutosave } from '../autosave.js';
 import { parseSamplingValue } from '../agentForm.js';
 import {
-  invalidCompactionCap,
+  compactionPolicyErrors,
   normalizeCompactionPolicy,
 } from '../compactionPolicy.js';
 import { t } from '../i18n.js';
@@ -855,7 +855,7 @@ export function createProjectsController({
     if (field === 'compaction_policy') {
       return (
         draft.compaction_policy !== null &&
-        !invalidCompactionCap(draft.compaction_policy)
+        !compactionPolicyErrors(draft.compaction_policy)
       );
     }
     if (field === 'tool_access') {

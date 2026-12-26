@@ -9,7 +9,7 @@ import {
 import { t } from '$lib/i18n.js';
 import { isImeComposing } from '$lib/keyboard.js';
 import {
-  invalidCompactionCap,
+  compactionPolicyErrors,
   normalizeCompactionPolicy,
 } from '$lib/compactionPolicy.js';
 import { sessionDisplayName } from '$lib/sessionListView.js';
@@ -165,7 +165,7 @@ export function createSessionActions(context) {
     const targetAgentId =
       policySession?.agent_address || asText(context.agentId);
     if (!targetAgentId || !policySession || policySaving) return;
-    if (policyUsesOverride && invalidCompactionCap(policyDraft)) return;
+    if (policyUsesOverride && compactionPolicyErrors(policyDraft)) return;
     policySaving = true;
     policyError = null;
     try {
