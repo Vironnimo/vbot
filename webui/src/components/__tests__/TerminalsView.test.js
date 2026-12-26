@@ -128,10 +128,18 @@ describe('TerminalsView views and starting', () => {
     const host = document.createElement('div');
     renderer.mountTile(oldHost, 'term-1').destroy();
     renderer.mountTile(host, 'term-1');
+    renderer.onSnapshot('term-1', 'outdated', terminal());
+    expect(renderer.onOutput('term-1', 'x'.repeat(1_048_577))).toBe(false);
+    renderer.onSnapshot('term-1', 'ready', terminal());
+    renderer.onOutput('term-1', 'first');
+    for (let i = 0; i < 256; i++) renderer.onOutput('term-1', '.');
     await vi.dynamicImportSettled();
     expect(terminalInstances).toHaveLength(1);
     expect(oldHost.children).toHaveLength(0);
     expect(host.querySelectorAll('.xterm')).toHaveLength(1);
+    expect(
+      terminalInstances[0].write.mock.calls.map(([text]) => text).join(''),
+    ).toBe('\x1bcreadyfirst' + '.'.repeat(256));
     renderer.destroy();
     expect(terminalInstances[0].dispose).toHaveBeenCalledOnce();
   });
@@ -450,6 +458,7 @@ describe('TerminalsView views and starting', () => {
         (tile) => tile.dataset.terminalId,
       ),
     ).toEqual(['term-2']);
+    expect(tileClasses()[0].focused).toBe(true);
     expect(moveTerminalMock).toHaveBeenCalledWith('term-1', 'work');
 
     pill('Work').click();

@@ -146,7 +146,9 @@ export function createTerminalConnection({
     lastSequence = sequence;
     if (event.type === 'terminal_output' && typeof event.data === 'string') {
       const sanitized = sanitizer.next(event.data);
-      if (sanitized) onOutput(sanitized);
+      // A viewer whose startup buffer filled needs the same fresh snapshot
+      // as a viewer that missed an event on the wire.
+      if (sanitized && onOutput(sanitized) === false) reconnectForGap();
     } else if (
       event.type === 'terminal_snapshot' &&
       typeof event.ansi === 'string'

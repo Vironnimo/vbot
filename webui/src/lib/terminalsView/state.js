@@ -278,6 +278,26 @@ export function reconcileTerminalLaunchHistory(state, result) {
   return state.launchHistory;
 }
 
+export function groupWithTerminalCounts(group, terminals) {
+  const members = terminals.filter((item) => item.group_id === group.group_id);
+  return {
+    ...group,
+    terminal_count: members.length,
+    live_count: members.filter((item) => !terminalIsFinished(item)).length,
+    working_count: members.filter((item) => item.state === 'working').length,
+  };
+}
+
+function refreshGroupCounts(state, groupId) {
+  const index = state.groups.findIndex((group) => group.group_id === groupId);
+  if (index >= 0) {
+    state.groups[index] = groupWithTerminalCounts(
+      state.groups[index],
+      state.terminals,
+    );
+  }
+}
+
 export function mergeTerminalSummary(state, terminal) {
   if (!terminal || typeof terminal.terminal_id !== 'string') {
     return null;
@@ -288,6 +308,7 @@ export function mergeTerminalSummary(state, terminal) {
   if (index < 0) {
     // The server places a new terminal last in its view.
     state.terminals = [...state.terminals, terminal];
+    refreshGroupCounts(state, terminal.group_id);
     return terminal;
   }
   const shownLive = new Set(
@@ -295,7 +316,15 @@ export function mergeTerminalSummary(state, terminal) {
       .filter((item) => !terminalIsFinished(item))
       .map((item) => item.terminal_id),
   );
-  state.terminals[index] = { ...state.terminals[index], ...terminal };
+  const previous = state.terminals[index];
+  const updated = { ...previous, ...terminal };
+  state.terminals[index] = updated;
+  if (updated.group_id !== previous.group_id) {
+    refreshGroupCounts(state, previous.group_id);
+    refreshGroupCounts(state, updated.group_id);
+  } else if (updated.state !== previous.state) {
+    refreshGroupCounts(state, updated.group_id);
+  }
   keepLingering(state, shownLive);
   return terminal;
 }
