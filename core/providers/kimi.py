@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any, Literal, override
 
 from core.models.models import Capabilities, Model, ReasoningCapabilities
+from core.providers._openai_policy import prompt_cache_key
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 
 KIMI_CODING_MODE = "coding_plan"
@@ -33,8 +34,9 @@ class KimiAdapter(OpenAICompatibleAdapter):
         """Give Coding Plan requests the stable cache key required for good quota use."""
 
         del project_id, session_generation_id, request_kind
-        conversation_id = f"{agent_id}:{session_id}"
-        return {"prompt_cache_key": prompt_cache_affinity_id or conversation_id}
+        return {
+            "prompt_cache_key": prompt_cache_key(agent_id, session_id, prompt_cache_affinity_id)
+        }
 
     @override
     def _format_user_content_part(self, part: Any) -> dict[str, Any]:

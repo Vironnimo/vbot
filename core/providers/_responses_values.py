@@ -61,6 +61,10 @@ class ResponsesRequestPolicy(Protocol):
     def supports_request_parameter(self, parameter_name: str) -> bool: ...
 
 
+def _is_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _response_output_from_meta(reasoning_meta: Any) -> list[Mapping[str, Any]]:
     if not isinstance(reasoning_meta, Mapping):
         return []

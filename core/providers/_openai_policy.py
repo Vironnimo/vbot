@@ -1,4 +1,4 @@
-"""OpenAI Platform catalog admission and Codex catalog normalization."""
+"""OpenAI catalog policy, Codex routing headers and prompt-cache keys."""
 
 from __future__ import annotations
 
@@ -12,11 +12,76 @@ from core.models.models import (
     text_embedding_capabilities,
 )
 from core.providers._openai_constants import (
+    _CODEX_STABLE_VERSION_PATTERN,
+    _OPENAI_CACHE_SCOPE_MAX_LENGTH,
+    CODEX_CACHE_SCOPE_HEADERS,
+    CODEX_EXTRA_HEADERS,
+    CODEX_RESPONSES_MODE,
+    CODEX_WEBSOCKET_BETA,
     DISCOVERY_JSON_PARAMETER_NAMES,
     DISCOVERY_REASONING_PARAMETER_NAMES,
     DISCOVERY_TOOL_PARAMETER_NAMES,
 )
+from core.providers.errors import ProviderAuthError
 from core.providers.openai_compatible import OpenAICompatibleAdapter
+from core.providers.openai_subscription_auth import extract_chatgpt_account_id
+from core.providers.providers import ConnectionConfig
+
+
+def prompt_cache_key(agent_id: str, session_id: str, affinity_id: str | None) -> str:
+    """Prefer a shared prefix, falling back to the original Agent/Session cache key."""
+    return affinity_id or f"{agent_id}:{session_id}"
+
+
+def _clamp_cache_scope(cache_scope_id: str) -> str:
+    return cache_scope_id[:_OPENAI_CACHE_SCOPE_MAX_LENGTH]
+
+
+def codex_headers(
+    token: str, headers: Mapping[str, str], cache_scope_id: str | None = None
+) -> dict[str, str]:
+    """Route catalog and inference requests to the Account on the current token."""
+    account_id = extract_chatgpt_account_id(token)
+    if account_id is None:
+        raise ProviderAuthError(
+            "OpenAI Subscription OAuth token is missing a ChatGPT account id; please reconnect"
+        )
+    routed = {**headers, "chatgpt-account-id": account_id, **CODEX_EXTRA_HEADERS}
+    if cache_scope_id:
+        wire_cache_scope = _clamp_cache_scope(cache_scope_id)
+        for header_name in CODEX_CACHE_SCOPE_HEADERS:
+            routed[header_name] = wire_cache_scope
+    return routed
+
+
+def codex_websocket_headers(headers: Mapping[str, str], wire_cache_scope: str) -> dict[str, str]:
+    """Use the upgrade's beta value and cache-scope spelling instead of SSE's."""
+    result = {
+        name: value
+        for name, value in headers.items()
+        if name.lower() not in {"accept", "content-type", "openai-beta", "session_id"}
+    }
+    result["OpenAI-Beta"] = CODEX_WEBSOCKET_BETA
+    result["session-id"] = wire_cache_scope
+    result["x-client-request-id"] = wire_cache_scope
+    return result
+
+
+def _is_codex_connection(connection: ConnectionConfig | None) -> bool:
+    """Return whether discovery targets the ChatGPT subscription Codex catalog."""
+
+    return getattr(connection, "mode", None) == CODEX_RESPONSES_MODE
+
+
+def codex_client_version(payload: Any) -> str:
+    """Validate the version used to gate the subscription catalog."""
+    if not isinstance(payload, Mapping) or payload.get("name") != "@openai/codex":
+        raise ValueError("Codex package metadata has an unexpected shape")
+    version = payload.get("version")
+    if not isinstance(version, str) or not _CODEX_STABLE_VERSION_PATTERN.fullmatch(version):
+        raise ValueError("Codex package metadata has no stable semantic version")
+    return version
+
 
 _PLATFORM_EMBEDDING_PREFIX = "text-embedding-"
 

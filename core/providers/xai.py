@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any, ClassVar, Literal, override
 
 from core.models.pricing import nonnegative_amount
+from core.providers._openai_policy import prompt_cache_key
 from core.providers.openai import OpenAIAdapter
 from core.providers.providers import ConnectionConfig
 from core.providers.wire_profile import Protocol
@@ -67,5 +68,6 @@ class XAIAdapter(OpenAIAdapter):
         """Route cache-compatible Session prefixes to the same xAI cache shard."""
 
         del project_id, session_generation_id, request_kind
-        conversation_id = f"{agent_id}:{session_id}"
-        return {"prompt_cache_key": prompt_cache_affinity_id or conversation_id}
+        return {
+            "prompt_cache_key": prompt_cache_key(agent_id, session_id, prompt_cache_affinity_id)
+        }

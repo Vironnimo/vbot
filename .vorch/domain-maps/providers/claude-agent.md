@@ -66,7 +66,7 @@ vBot owns durable history. A matching live process takes precedence, then a [nat
 
 ### Canonical reconstruction
 
-`_claude_agent_wire.restore` and `NativeSession` convert canonical turns to a temporary transcript.
+`_claude_agent_transcript.restore` and `NativeSession` convert canonical turns to a temporary transcript.
 
 - Conversion: consecutive same-role messages merge, Results lead their user turn, empty text is dropped, non-object arguments become `{"input": ...}`, Tool names map to the native MCP names (retired Tools included), and invalid or duplicate Call ids become unique `toolu_vbot_<n>`. Orphan Results are dropped; Calls without Results fail before any process starts (Chat's dangling-Call repair normally prevents this). Successful Results omit `is_error` as in a live SDK continuation. Errors carry `is_error: true`.
 - Reasoning: Chat stores and replays Claude's signed `thinking` and `redacted_thinking` blocks per native API message as `reasoning_meta.content_blocks` (replay `fidelity: meta_only`). When needed, `claude_block_order` records text lengths and block kinds to reconstruct interleaved text, Reasoning and Calls. Older turns and inconsistent layouts use the original Reasoning-first conversion. Unsigned Reasoning is never restored, and none is restored while thinking is disabled.
@@ -112,4 +112,6 @@ Primary references: https://code.claude.com/docs/en/authentication, https://code
 
 ## Source
 
-`core/providers/claude_agent.py` owns the Adapter; `_claude_agent_sdk.py` the lazy SDK setup and in-process MCP Tool bridge; `_claude_agent_sessions.py` the Runtime-owned native sessions; `_claude_agent_cache.py` the temporary Claude Code project and file lifetime; `_claude_agent_checkpoint.py` the native transcript boundary; `_claude_agent_auth.py` the prompt-free `claude auth status` and version reads; `_claude_agent_wire.py` history, media and SDK event translation; `_native_agent_wire.py` canonical history and completed responses shared by streaming native Agent Providers.
+`core/providers/claude_agent.py` owns the Adapter. `_claude_agent_sessions.py` manages the Runtime's pool, `_claude_agent_process.py` a single SDK client and its files. `_claude_agent_sdk.py` sets up the SDK lazily and bridges MCP Tools. `_claude_agent_auth.py` reads login status and versions without prompting.
+
+`_claude_agent_resume.py` tracks each conversation's history and resume point. `_claude_agent_checkpoint.py` verifies the native transcript boundary and `_claude_agent_cache.py` manages the temporary Claude Code project. `_claude_agent_transcript.py` builds prompts, media and transcripts from canonical history. `_claude_agent_wire.py` translates SDK events. Streaming native Agent Providers share canonical history and completed responses in `_native_agent_wire.py`.
