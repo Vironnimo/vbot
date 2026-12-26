@@ -31,6 +31,7 @@
     latestRunActivity,
     isSubAgentSendTool,
     isSubAgentSpawnTool,
+    isSubAgentTargetTool,
     isToolPreparing,
     reasoningDurationLabel,
     runsChangeStats,
@@ -406,7 +407,7 @@
           onOpenChange={(open) => onReasoningOpenChange(child.id, open)}
         />
       {:else if child.type === 'tool_call'}
-        {#if !item.inherited && (isSubAgentSpawnTool(child) || isSubAgentSendTool(child))}
+        {#if !item.inherited && isSubAgentTargetTool(child)}
           <RunSubAgentTool
             {child}
             {subAgentStatuses}
