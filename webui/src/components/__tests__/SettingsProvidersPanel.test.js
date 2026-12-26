@@ -851,6 +851,8 @@ describe('SettingsProvidersPanel', () => {
     expect(document.body.textContent).toContain('Not checked');
     expect(document.body.textContent).not.toContain('RAW_SERVER_DIAGNOSTIC');
     expect(document.body.textContent).not.toContain('Not usable');
+    findButton('Details for claude-agent', true).click();
+    flushSync();
     const executable = document.querySelector(
       'input[aria-label="Claude Code executable"]',
     );
@@ -915,6 +917,20 @@ describe('SettingsProvidersPanel', () => {
     writes[4].reject(settingsConflict());
     await waitForCondition(() => executable.value === 'C:/other/claude.exe');
     expect(document.body.textContent).toContain(t('settings.saveConflict'));
+    const checks = () =>
+      rpcMock.mock.calls.filter(
+        ([method]) => method === 'provider.connection_status',
+      ).length;
+    const previousChecks = checks();
+    window.dispatchEvent(new Event('focus'));
+    expect(checks()).toBe(previousChecks);
+    const checkLogin = () => findButton(t('claudeCodeLogin.check'));
+    checkLogin().click();
+    await waitForCondition(
+      () => checks() === previousChecks + 1 && !checkLogin()?.disabled,
+    );
+    window.dispatchEvent(new Event('focus'));
+    expect(checks()).toBe(previousChecks + 2);
     retry();
     await waitForCondition(() => writes.length === 6);
     expect(rpcMock).toHaveBeenCalledWith('settings.update', {

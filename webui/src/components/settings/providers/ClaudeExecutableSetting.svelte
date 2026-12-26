@@ -3,7 +3,10 @@
   import { getSettings, updateSettings } from '$lib/api.js';
   import { CLAUDE_CODE_PROVIDER } from '$lib/claudeCodeLogin.js';
   import { getProviderItems } from '$lib/settingsView.js';
-  import { createSettingsDraft } from '$lib/settingsSave.js';
+  import {
+    createSettingsDraft,
+    isSettingsConflict,
+  } from '$lib/settingsSave.js';
   import {
     createDebouncedAutosave,
     useAutosaveContext,
@@ -14,7 +17,7 @@
   import PathField from '../../ui/PathField.svelte';
   import SaveStatus from '../../ui/SaveStatus.svelte';
 
-  let { provider, setup = false, onEdit = null } = $props();
+  let { provider, setup = false, onEdit = null, onConflict = null } = $props();
   const controlId = $props.id();
   const automatic = !untrack(() => setup);
   const pathOf = (item) => item.executable_path ?? '';
@@ -42,7 +45,15 @@
     toPayload: (executable_path) => ({
       providers: { claude_agent: { executable_path } },
     }),
-    submit: async (params) => claudeProvider(await updateSettings(params)),
+    submit: async (params) => {
+      try {
+        return claudeProvider(await updateSettings(params));
+      } catch (failure) {
+        // Suspend an open Connection's checks even while the fresh path loads.
+        if (isSettingsConflict(failure)) onConflict?.();
+        throw failure;
+      }
+    },
     reload: async () => {
       reloaded = true;
       return claudeProvider(await getSettings());
@@ -84,7 +95,10 @@
     if (current === observedPath) return;
     observedPath = current;
     untrack(() => {
-      if (draft.adopt(provider)) error = t('settings.saveConflict');
+      if (draft.adopt(provider)) {
+        onConflict?.();
+        error = t('settings.saveConflict');
+      }
       baseline = current;
     });
   });

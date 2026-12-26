@@ -39,6 +39,8 @@
     removeApiKey,
     openAddAccountModal,
   } = $props();
+  let claudePathConflict = $state(false);
+
   // A connection shows a visible line only for a consequence that is not
   // obvious from its label and actions; longer explanations go into its "?".
   function connectionNote(connection) {
@@ -120,9 +122,16 @@
 
       {#if isExternalConnection(connection) && provider.id === 'claude-agent'}
         {#if isConnectionEnabled(connection)}
-          <ClaudeCodeLogin auth={connection.external_auth} active={expanded} />
+          <ClaudeCodeLogin
+            auth={connection.external_auth}
+            active={expanded && !claudePathConflict}
+            onManualAction={() => (claudePathConflict = false)}
+          />
         {/if}
-        <ClaudeExecutableSetting {provider} />
+        <ClaudeExecutableSetting
+          {provider}
+          onConflict={() => (claudePathConflict = true)}
+        />
         {#if connection.setup_url}
           <a href={connection.setup_url} target="_blank" rel="noreferrer"
             >{t('settings.providers.external.installGuide')}</a
