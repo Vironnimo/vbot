@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -22,6 +22,7 @@ from core.projects.resolver import AgentResolver, ModelConfigurationChecker
 from core.projects.store import ProjectStore
 from core.prompts import LayoutEntry, load_bundled_default_layout
 from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR
+from core.runtime._new_tools import attach_known_tools
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
@@ -31,6 +32,8 @@ from core.tools.known_tools import KnownTools
 from core.tools.tool_loading import DEFAULT_ALWAYS_LOADED_TOOLS
 from server.access import bound_principal
 from server.access._principal import HOST
+from server.events import RESOURCE_KIND_NEW_TOOLS
+from server.rpc.event_bridge import publish_resource_changed
 from tests.core.tools.tools_test_support import register_read_file
 from tests.server.rpc_test_support import (
     JsonObject,
@@ -996,25 +999,24 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
     )
     runtime = state.runtime
     runtime.tools = ToolRegistry()
-    agents = runtime.agents
+    agents: AgentStore = runtime.agents
     agents.ensure_builtin_agents()
     agents.create("alpha", "Alpha", tool_access={"mode": "all"})
     agents.create("beta", "Beta", tool_access={"mode": "selected", "allowed": ["read"]})
-    data_dir = tmp_path / "known"
-    data_dir.mkdir()
+    runtime._storage = runtime.storage
+    runtime._agents = agents
+    runtime._projects = None
+    runtime._tools = runtime.tools
+    runtime._new_tools_publisher = lambda: publish_resource_changed(state, RESOURCE_KIND_NEW_TOOLS)
     # An earlier run knew the Tools before; read_file arrives later.
-    first = KnownTools(data_dir, migrate=lambda names: None)
+    first = KnownTools(runtime.storage.data_dir, migrate=lambda names: None)
     first.observe([SimpleNamespace(name="read")])
     await first.aflush()
-    changed = Mock()
-    known = KnownTools(data_dir, migrate=lambda names: None, changed=changed)
+    known = attach_known_tools(runtime, fresh_instance=False)
     runtime._known_tools = known
-    runtime.tools.add_change_listener(
-        lambda: known.observe(runtime.tools.list_tools(include_internal=True))
-    )
     original = register_read_file(runtime.tools)
-    changed.assert_called_once_with()
-    changed.reset_mock()
+    assert resource_changes(state) == [{"kind": "new_tools"}]
+    events.clear()
 
     offer = await rpc_result(state, "agent.new_tools")
     assert [tool["name"] for tool in offer["tools"]] == ["read_file"]
@@ -1025,9 +1027,19 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
 
     # A live replacement can withdraw a pending choice without removing its name.
     internal = replace(original, extension="sample", internal=True)
-    runtime.tools.replace_owned_tools([original], [internal])
-    changed.assert_called_once_with()
-    changed.reset_mock()
+    list_agents = agents.list
+
+    def withdraw_during_read() -> list[Any]:
+        roster = list_agents()
+        if runtime.tools.get("read_file") is original:
+            runtime.tools.replace_owned_tools([original], [internal])
+        return roster
+
+    with monkeypatch.context() as during_read:
+        during_read.setattr(agents, "list", withdraw_during_read)
+        assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
+    assert resource_changes(state) == [{"kind": "new_tools"}]
+    events.clear()
     assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
     hidden = replace(original, extension="sample", catalog_visible=False)
     runtime.tools.replace_owned_tools([internal], [hidden])
@@ -1037,11 +1049,32 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
             assert await rpc_result(
                 state, "agent.apply_new_tools", tools=["read_file"], **choice
             ) == {"updated": []}
-    changed.assert_not_called()
     assert resource_changes(state) == []
     runtime.tools.replace_owned_tools([hidden], [original])
-    changed.assert_called_once_with()
+    assert resource_changes(state) == [{"kind": "new_tools"}]
+    events.clear()
     assert await rpc_result(state, "agent.new_tools") == offer
+
+    # Losing visibility during roster I/O invalidates this decision even when
+    # the very same registration returns before the next Agent is loaded.
+    def withdraw_and_restore() -> list[Any]:
+        roster = withdraw_during_read()
+        runtime.tools.replace_owned_tools([internal], [original])
+        return roster
+
+    with bound_principal(HOST), monkeypatch.context() as during_apply:
+        for change in (withdraw_during_read, withdraw_and_restore):
+            during_apply.setattr(agents, "list", change)
+            assert await rpc_result(
+                state, "agent.apply_new_tools", tools=["read_file"], agent_ids=["beta"]
+            ) == {"updated": []}
+            if runtime.tools.get("read_file") is internal:
+                runtime.tools.replace_owned_tools([internal], [original])
+            during_apply.setattr(agents, "list", list_agents)
+            assert await rpc_result(state, "agent.new_tools") == offer
+    assert agents.get("alpha").tool_access.to_dict() == {"mode": "all"}
+    assert agents.get("beta").tool_access.allowed == ("read",)
+    events.clear()
 
     denied = await rpc_error(state, "agent.apply_new_tools", tools=["read_file"])
     assert denied["code"] == "access_denied"
@@ -1068,11 +1101,13 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
             lambda *_: {},
         )
     agents.update("beta", tool_access={"mode": "selected", "allowed": ["one"]})
+    events.clear()
     with bound_principal(HOST):
         result = await rpc_result(
             state, "agent.apply_new_tools", tools=["one", "two"], acknowledge_only=True
         )
     assert result == {"updated": []}
+    assert resource_changes(state) == [{"kind": "new_tools"}]
     assert agents.get("beta").tool_access.to_dict() == {"mode": "selected", "allowed": ["one"]}
     assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
 

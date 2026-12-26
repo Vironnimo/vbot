@@ -179,6 +179,10 @@ def new_tools_offer(runtime: Runtime) -> tuple[list[Tool], list[dict[str, Any]]]
     known = runtime._known_tools
     if known is None:
         return [], []
+    if not _pending_tools(runtime, known):
+        return [], []
+    offered = offered_agents(runtime.agents)
+    # The roster read can overlap an Extension replacing or withdrawing Tools.
     pending = _pending_tools(runtime, known)
     if not pending:
         return [], []
@@ -189,7 +193,7 @@ def new_tools_offer(runtime: Runtime) -> tuple[list[Tool], list[dict[str, Any]]]
             "mode": agent.tool_access.mode,
             "enabled": all(tool_access_has(agent.tool_access, name) for name in pending),
         }
-        for agent in offered_agents(runtime.agents)
+        for agent in offered
     ]
     return list(pending.values()), agents
 
@@ -211,27 +215,29 @@ def apply_new_tools(
     chosen = [name for name in dict.fromkeys(names) if name in pending]
     if not chosen:
         return [], False
-    if agent_ids is None:
-        return [], known.acknowledge(chosen)
-    offered = [agent.id for agent in offered_agents(runtime.agents)]
-    enabled = set(agent_ids)
     updated: list[str] = []
-    for on, ids in (
-        (True, [agent_id for agent_id in offered if agent_id in enabled]),
-        (False, [agent_id for agent_id in offered if agent_id not in enabled]),
-    ):
-        if ids:
-            choose: Callable[[ToolAccess], ToolAccess] = partial(
-                _with_choices, names=tuple(chosen), enabled=on
-            )
-            updated.extend(runtime.agents.adjust_tool_access(choose, agent_ids=ids))
-    changed = known.acknowledge(chosen)
+
+    def apply(current: Callable[[], tuple[str, ...]]) -> None:
+        assert agent_ids is not None
+        offered = [agent.id for agent in offered_agents(runtime.agents)]
+        enabled = set(agent_ids)
+
+        def choose(access: ToolAccess, *, on: bool) -> ToolAccess:
+            # The Agent store calls this after loading each policy, right before writing.
+            for name in current():
+                access = with_tool_choice(access, name, on)
+            return access
+
+        for on, ids in (
+            (True, [agent_id for agent_id in offered if agent_id in enabled]),
+            (False, [agent_id for agent_id in offered if agent_id not in enabled]),
+        ):
+            if ids:
+                updated.extend(
+                    runtime.agents.adjust_tool_access(partial(choose, on=on), agent_ids=ids)
+                )
+
+    changed = known.apply_selection(chosen, apply if agent_ids is not None else None)
     if updated:
         _LOGGER.info("New Tools applied (tools=%s agents=%s)", ",".join(chosen), ",".join(updated))
     return sorted(updated), changed
-
-
-def _with_choices(access: ToolAccess, *, names: tuple[str, ...], enabled: bool) -> ToolAccess:
-    for name in names:
-        access = with_tool_choice(access, name, enabled)
-    return access
