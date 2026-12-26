@@ -12,10 +12,10 @@ from typing import Any
 from unittest.mock import Mock
 
 from core.automation.cron import CronService
-from core.permissions import PermissionBoundary
-from core.tools import ToolContext, ToolRegistry, tool_failure
+from core.tools import ToolRegistry
 from core.tools.cron import _normalize_cron_arguments, register_cron_tool
 from scripts.provider_probe.choices import CRON_CASES
+from scripts.provider_probe.common import dispatch_tolerance_calls
 from scripts.provider_probe.scenario_automation import _cron_scenario
 
 
@@ -89,24 +89,7 @@ async def cron_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any]
         )
         response = adapter.normalize_response(raw, model_id=args.model)
         calls = response.get("tool_calls") or []
-        results = []
-        for call in calls:
-            context = ToolContext(
-                agent_id="probe",
-                session_id="probe",
-                run_id="probe",
-                tool_call_id=call["id"],
-                tool_name=call["name"],
-                tool_call_index=0,
-                workspace=root,
-                vbot_root=root,
-                data_root=root,
-                permissions=PermissionBoundary.UNRESTRICTED,
-            )
-            try:
-                results.append(await registry.dispatch(context, call["arguments"], ["cron"]))
-            except ValueError as error:
-                results.append(tool_failure("invalid_arguments", str(error)))
+        results = await dispatch_tolerance_calls(registry, root, calls, allowed_tool="cron")
         stored = [job.to_dict() for job in CronService(Mock(), root, tz="UTC").list_jobs()]
         checks = {
             "one_call": len(calls) == len(results) == 1,

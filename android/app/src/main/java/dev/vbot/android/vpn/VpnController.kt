@@ -19,7 +19,6 @@ import android.os.SystemClock
 class VpnController(context: Context, private val prefs: SharedPreferences) {
     private val app = context.applicationContext
 
-    val hasPreferred: Boolean get() = settings().preferred != null
     val automaticInBackground: Boolean get() = settings().allowBackground
 
     internal fun settings(): VpnProfiles = VpnProfiles(

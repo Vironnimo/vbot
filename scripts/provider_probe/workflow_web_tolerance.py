@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-from core.permissions import PermissionBoundary
-from core.tools import ToolContext, ToolRegistry, tool_failure
+from core.tools import ToolRegistry
 from core.tools._public_http import PublicResponse
 from core.tools.web_fetch import register_web_fetch_tool
+from scripts.provider_probe.common import dispatch_tolerance_calls
 
 
 def web_tolerance_cases() -> list[dict[str, Any]]:
@@ -82,7 +82,6 @@ async def web_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any])
             200, {"content-type": "text/html"}, html, "https://example.com/fixture", html.encode()
         )
     )
-    results = []
     with (
         TemporaryDirectory(prefix="vbot-web-tolerance-") as temporary,
         # Public-target preflight runs before the mocked HTTP fetch. Keep its
@@ -94,24 +93,9 @@ async def web_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any])
         patch("core.tools._public_http._fetch_with_retry", fetch),
         patch("core.tools._public_http._make_session", return_value=AsyncMock()),
     ):
-        root = Path(temporary)
-        for call in calls:
-            context = ToolContext(
-                agent_id="probe",
-                session_id="probe",
-                run_id="probe",
-                tool_call_id=call["id"],
-                tool_name=call["name"],
-                tool_call_index=0,
-                workspace=root,
-                vbot_root=root,
-                data_root=root,
-                permissions=PermissionBoundary.UNRESTRICTED,
-            )
-            try:
-                results.append(await registry.dispatch(context, call["arguments"], ["web_fetch"]))
-            except ValueError as error:
-                results.append(tool_failure("invalid_arguments", str(error)))
+        results = await dispatch_tolerance_calls(
+            registry, Path(temporary), calls, allowed_tool="web_fetch"
+        )
     checks = {"one_call": len(calls) == len(results) == 1}
     if case.get("success", True):
         content = (results[0].get("data") or {}).get("content", "") if results else ""
