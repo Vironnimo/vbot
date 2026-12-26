@@ -11,18 +11,12 @@ from typing import NoReturn, override
 
 from cli._pagination import add_list_paging, prepare_list_paging
 from cli._parser_agent_secrets import _add_agent_secrets_parsers
-from cli._parser_agents import (
-    _add_agent_parsers,
-    _add_archive_parsers,
-    _add_chat_parser,
-    _add_project_parsers,
-    _add_session_parsers,
-    _add_tui_parser,
-)
+from cli._parser_agents import _add_agent_parsers, _add_project_parsers
 from cli._parser_approvals import _add_approval_parsers, add_permission_profile_parsers
+from cli._parser_channels import _add_channel_parsers
+from cli._parser_chat import _add_chat_parser, _add_tui_parser
 from cli._parser_common import AREA_HELP
 from cli._parser_connections import (
-    _add_channel_parsers,
     _add_model_parsers,
     _add_provider_parsers,
     _add_task_model_parsers,
@@ -59,6 +53,7 @@ from cli._parser_operations import (
     add_background_status_parsers,
 )
 from cli._parser_service import add_service_parser
+from cli._parser_sessions import _add_archive_parsers, _add_session_parsers
 from cli._parser_setup import add_setup_parser
 from cli._progress import color_enabled, status_line
 from cli._recovery import format_command, suggest_options
