@@ -154,7 +154,6 @@ def test_pin_hide_reopen_handoff_and_close_share_one_conversation(desktop: Any) 
     form.Deactivate()
     assert form.Visible
     api.quickChatPin(False)
-    form.Deactivate()
     assert not form.Visible
     desktop.show(None)
     assert api.quickChatReady()["error"] and form.Visible
@@ -207,6 +206,34 @@ def test_handoff_timeout_cancels_only_a_waiting_request(desktop: Any, state: str
     assert request.cancelled() is (state == "queued")
     assert desktop.focus.is_set() is (state == "dispatched")
     assert window.native.Visible is (state != "dispatched")
+
+
+@pytest.mark.parametrize("dispatched", [False, True])
+def test_handoff_cannot_follow_a_reopened_popup(desktop: Any, dispatched: bool) -> None:
+    desktop.show(None)
+    window = desktop.windows[0]
+    request = Future[bool]()
+    if dispatched:
+        assert request.set_running_or_notify_cancel()
+    desktop.page.request_open_session = lambda *_: request
+    result = request.result
+
+    def answer(timeout: float) -> bool:
+        if dispatched:
+            window.native.Deactivate()
+            desktop.show(b"second")
+            request.set_result(True)
+        else:
+            window.native.Close()
+            assert request.cancelled()
+            desktop.show(b"second")
+        return result(timeout=0)
+
+    with patch.object(request, "result", answer):
+        assert not window.api.quickChatOpen("alex", "ses_one")
+    assert not desktop.focus.is_set()
+    assert desktop.windows[-1].native.Visible
+    assert desktop.windows[-1].api.quickChatReady()["captures"]
 
 
 @pytest.mark.parametrize("focus", ["away", "restored", "pinned"])
@@ -446,25 +473,38 @@ def test_only_approved_snapshot_can_leave_desktop_even_across_hide_and_navigatio
         api.quickChatCapture(three)
 
 
-def test_server_change_during_window_creation_discards_the_capture(
-    desktop: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cause", ["server_change", "preview_failure", "closed"])
+def test_interrupted_window_creation_discards_the_capture(
+    desktop: Any, monkeypatch: pytest.MonkeyPatch, cause: str
 ) -> None:
     closed = threading.Event()
 
-    def switch_server(form: Any, on_remove: Callable[[str], None]) -> _Strip:
+    def interrupt(form: Any, on_remove: Callable[[str], None]) -> _Strip:
         form.Visible = False
         form.FormClosed += closed.set
-        desktop.target = QuickChatTarget("https://next.example", "alex", "ephemeral", "")
+        if cause == "preview_failure":
+            raise RuntimeError("preview unavailable")
+        if cause == "closed":
+            form.Close()
+        else:
+            desktop.target = QuickChatTarget("https://next.example", "alex", "ephemeral", "")
         return _Strip(form, on_remove)
 
-    monkeypatch.setattr(preview, "PreviewStrip", switch_server)
-    desktop.show(b"for the previous server")
+    monkeypatch.setattr(preview, "PreviewStrip", interrupt)
+    if cause == "preview_failure":
+        with pytest.raises(RuntimeError, match="preview unavailable"):
+            desktop.show(b"discarded")
+    else:
+        desktop.show(b"discarded")
     assert closed.is_set()
     assert not desktop.windows[0].native.Visible
+    with pytest.raises(BridgeError, match="quick_chat_closed"):
+        desktop.windows[0].api.quickChatReady()
 
 
-def test_close_discards_in_flight_window_capture(
-    desktop: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("new_target", [False, True])
+def test_close_discards_only_the_current_targets_in_flight_capture(
+    desktop: Any, monkeypatch: pytest.MonkeyPatch, new_target: bool
 ) -> None:
     desktop.show(b"before")
     rendering = threading.Event()
@@ -483,6 +523,9 @@ def test_close_discards_in_flight_window_capture(
 
     monkeypatch.setattr(capture, "capture_window", delayed)
     monkeypatch.setattr(_windows, "on_window_thread", run)
+    monkeypatch.setattr(QuickChatBridge, "_place", lambda *_: None)
+    if new_target:
+        desktop.target = QuickChatTarget(_ORIGIN, "sam", "new", "")
     with patch.object(threading.Thread, "start", side_effect=RuntimeError):
         desktop.controller._request(1, desktop.target)
     desktop.controller._request(1, desktop.target)
@@ -490,4 +533,9 @@ def test_close_discards_in_flight_window_capture(
     desktop.windows[0].native.Close()
     release.set()
     assert delivered.wait(1)
-    assert len(desktop.windows) == 1
+    if new_target:
+        assert len(desktop.windows) == 2
+        current = desktop.windows[1].api.quickChatReady()
+        assert current["agent"] == "sam" and len(current["captures"]) == 1
+    else:
+        assert len(desktop.windows) == 1
