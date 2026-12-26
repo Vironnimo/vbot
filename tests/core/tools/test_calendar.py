@@ -155,12 +155,23 @@ class TestCreate:
         assert f"{event.id}_20300116T0900 2030-01-16T09:00+01:00" in text
 
     def test_create_needs_title_and_start(self, tool: CalendarTool) -> None:
-        message = tool.refused({"action": "create", "location": "Home"})
+        call = {"action": "create", "location": "Home"}
+        message = tool.refused(call)
+        corrected = json.loads(message.split(" Send: ", 1)[1])
+        assert corrected.keys() == {*call, "title", "start"}
+        assert corrected["location"] == "Home"
 
-        assert message == (
-            "calendar was not run: create needs title and start. Send: "
-            '{"action":"create","title":"<title>","start":"<2030-01-10T15:00 or 2030-01-10>",'
-            '"location":"Home"}'
+        message = tool.refused({**call, "title": "Call Bob", "duration": "1.5h"})
+        corrected = json.loads(message.split(" Send: ", 1)[1])
+        assert "start" in corrected and "end" not in corrected
+        assert corrected["duration"] == 90
+        tool.refused(corrected)
+        tool.succeeded({**corrected, "start": "2030-01-10T15:00"})
+        event = tool.only_event()
+        assert (event.title, event.location, event.end) == (
+            "Call Bob",
+            "Home",
+            "2030-01-10T16:30:00",
         )
 
     @pytest.mark.parametrize(
@@ -538,7 +549,11 @@ class TestUpdate:
         _now(monkeypatch, datetime(2030, 1, 8, 12, tzinfo=UTC))
         standup = _standup(tool)
         target = f"{standup}_20300109T0900"
-        changes = {"title": "Long standup", "end": "2030-01-09T10:00"} if action == "update" else {}
+        changes = (
+            {"kind": "event", "title": "Long standup", "end": "2030-01-09T10:00"}
+            if action == "update"
+            else {}
+        )
         result, text = tool.call({"action": action, "id": target, **changes})
         assert result["ok"], text
         listing = tool.succeeded(
@@ -804,9 +819,14 @@ def test_update_replaces_only_calendar_notifications(
     call = {
         "action": "update",
         "id": event.id,
+        "kind": kind,
         "title": "New title",
         "reminder_minutes": [15, 5, 15],
     }
+    other_kind = "reminder" if kind == "event" else "event"
+    message = tool.refused({**call, "kind": other_kind})
+    assert kind in message and other_kind in message
+    assert {job.id: job for job in tool.cron.list_jobs()} == prior
     result, text = tool.call(call)
     assert result["ok"], text
     assert result["data"]["reminder_minutes"] == [5, 15]
@@ -815,6 +835,7 @@ def test_update_replaces_only_calendar_notifications(
     assert original[-15].id in jobs and len(jobs) == len(preserved) + 2
     assert all(jobs[key] == prior[key] for key in preserved)
     assert tool.only_event().title == "New title"
+    assert tool.only_event().kind == kind
     tool.succeeded(call)
     tool.succeeded({"action": "update", "id": event.id, "location": "Office"})
     assert {job.id: job for job in tool.cron.list_jobs()} == jobs

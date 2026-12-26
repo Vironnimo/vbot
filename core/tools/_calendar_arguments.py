@@ -885,8 +885,13 @@ def _read_length(
     arguments: dict[str, Any], problems: _Problems, *, zone: tzinfo | None = None
 ) -> None:
     """Turn a create or update length into the end it gives, counted from the start sent."""
-    length = arguments.pop("duration")
+    length = arguments["duration"]
     minutes = duration_minutes(length)
+    if arguments["action"] == "create" and "start" not in arguments:
+        # Keep the length for create's missing-field recovery; end cannot replace start.
+        if minutes is not None:
+            arguments["duration"] = minutes
+        return
     start = arguments.get("start")
     start = start.strip() if isinstance(start, str) else None
     if (
@@ -899,6 +904,7 @@ def _read_length(
         # The registry has no application zone or stored series at normalization time.
         arguments["duration"] = minutes
         return
+    del arguments["duration"]
     try:
         ends = None if minutes is None or start is None else _end_after(start, minutes, zone)
     except OverflowError:

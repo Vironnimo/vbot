@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     import asyncio
 
     from core.automation.cron import CronService
-    from core.calendar import CalendarEvent, CalendarService
+    from core.calendar import CalendarEvent, CalendarService, EventOccurrence
     from core.calendar.service import PrepareJobChange
 
 CALENDAR_TOOL_NAME = "calendar"
@@ -310,9 +310,17 @@ class _CalendarTool(_CalendarRead):
             if self._cron is not None:
                 await self._cron.load_projection()
                 self._read_jobs()
-            if action == "update" and "kind" in arguments:
-                raise CalendarCallRefusedError("calendar was not run: kind applies on create.")
-            if action in {"create", "update"} and "duration" in arguments:
+            if action == "update" and "kind" in arguments and "id" in arguments:
+                stored_kind = self._stored_entry(arguments["id"]).kind
+                arguments = dict(arguments)
+                requested = arguments.pop("kind")
+                if requested != stored_kind:
+                    raise CalendarCallRefusedError(
+                        f'{REFUSAL_PREFIX}update cannot change kind from "{stored_kind}" to '
+                        f'"{requested}". Omit kind to edit this entry, or use create for a '
+                        "separate entry."
+                    )
+            if action in {"create", "update"} and "duration" in arguments and "start" in arguments:
                 zone_name = arguments.get("timezone")
                 if not zone_name and action == "update" and "id" in arguments:
                     parsed = parse_occurrence_id(arguments["id"])
@@ -449,12 +457,11 @@ class _CalendarTool(_CalendarRead):
     async def _create(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         missing = [name for name in ("title", "start") if name not in arguments]
         if missing:
+            stand_ins = {name: STAND_INS[name] for name in missing}
+            if "start" in missing and arguments.get("duration", 0) % 1440:
+                stand_ins["start"] = "<date-time such as 2030-01-10T15:00>"
             raise CalendarCallRefusedError(
-                refusal(
-                    f"create needs {' and '.join(missing)}.",
-                    arguments,
-                    **{name: STAND_INS[name] for name in missing},
-                )
+                refusal(f"create needs {' and '.join(missing)}.", arguments, **stand_ins)
             )
         kind = arguments.get("kind", "event")
         minutes = reminder_offsets(kind, arguments.get("reminder_minutes", []))
@@ -480,6 +487,11 @@ class _CalendarTool(_CalendarRead):
         reader = _CalendarRead(self._calendar.projection(), self._jobs, self._now)
         return tool_success(await _CALENDAR_READS.run(reader._event_result, event))
 
+    def _stored_entry(self, item_id: str) -> CalendarEvent | EventOccurrence:
+        if parse_occurrence_id(item_id):
+            return self._calendar.get_occurrence(item_id)
+        return self._calendar.get_event(item_id)
+
     def _change_fields(self, arguments: JsonObject) -> JsonObject:
         _check_event_times(arguments)
         fields = {name: arguments[name] for name in CHANGE_FIELDS if name in arguments}
@@ -488,13 +500,7 @@ class _CalendarTool(_CalendarRead):
         endpoint = fields.get("start", fields.get("end"))
         if endpoint is None:
             # A patch without dates keeps the target's stored date or date-time.
-            item_id = arguments["id"]
-            stored = (
-                self._calendar.get_occurrence(item_id)
-                if parse_occurrence_id(item_id)
-                else self._calendar.get_event(item_id)
-            )
-            all_day = stored.all_day
+            all_day = self._stored_entry(arguments["id"]).all_day
         else:
             all_day = len(endpoint) == 10
         if all_day:
@@ -711,11 +717,7 @@ class _CalendarTool(_CalendarRead):
         if "description" in call or call["action"] == "create":
             current = call.get("description")
         else:
-            item_id = call["id"]
-            if parse_occurrence_id(item_id) is None:
-                current = self._calendar.get_event(item_id).description
-            else:
-                current = self._calendar.get_occurrence(item_id).description
+            current = self._stored_entry(call["id"]).description
         text = f"{current}\n{line}" if current else line
         return text if len(text) <= LONG_TEXT else None
 
