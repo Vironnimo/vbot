@@ -102,6 +102,10 @@ async def test_export_declarations_resolve_late_resources_and_detach_schema_and_
         await services.query(name, {"id": 42})
     assert invalid.value.code == "invalid_request"
     assert invalid.value.data["path"] == ["id"]
+    # The unknown field at the root takes precedence over the invalid child.
+    with pytest.raises(ExtensionServiceError) as multiple:
+        await services.query(name, {"id": 42, "extra": True})
+    assert multiple.value.data["path"] == ["extra"]
     with pytest.raises(ExtensionServiceError) as wrong_kind:
         await services.execute(name, arguments)
     assert wrong_kind.value.code == "service_kind_mismatch"
