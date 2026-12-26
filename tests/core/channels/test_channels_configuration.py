@@ -477,7 +477,7 @@ async def test_channel_access_mutations_do_not_change_channel_config(tmp_path: P
     original_config = config_path.read_bytes()
     service = make_service(tmp_path)
     try:
-        await service._state.snapshot_participant_role("tg-assistant", "-100", "50", "Alice")
+        await service._state.snapshot_participant_access("tg-assistant", "-100", "50", "Alice")
         await service.set_channel_self_user_id("tg-assistant", "50")
         await service.grant_channel_group_admin("tg-assistant", "-100", "51")
         await service.revoke_channel_group_admin("tg-assistant", "-100", "51")
@@ -610,7 +610,7 @@ async def test_an_invalid_config_is_skipped_by_listings_and_refused_when_read_al
             await service.get_channel("tg-missing")
         # Prompt and Tool registration read the published owner view without I/O.
         assert [config.id for config in service.list_channels()] == ["tg-valid"]
-        assert service.has_enabled_channels()
+        assert service.enabled_channel_platforms() == {"telegram"}
         with pytest.raises(ChannelError) as cached_refused:
             service._storage.cached("tg-broken")
         assert not isinstance(cached_refused.value, ChannelNotFoundError)

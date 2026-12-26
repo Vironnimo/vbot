@@ -14,6 +14,7 @@ import pytest
 import core.channels._state_schema as schema_module
 import core.channels.state as state_module
 from core.channels import ChannelConfigError, ChannelError, ChannelNotFoundError
+from core.channels._telegram_inbox import TelegramInput
 from core.channels.adapter import (
     PendingReply,
     ReplyPlanFacts,
@@ -31,6 +32,7 @@ from core.database import (
 )
 from core.runtime.databases import canonical_database_specs
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
+from tests.core.channels.channels_test_support import checkpoint_telegram_update
 
 _STATE_TABLES = (
     "channel_admins",
@@ -42,6 +44,7 @@ _STATE_TABLES = (
     "channel_received",
     "channel_pending_replies",
     "channel_polling",
+    "channel_telegram_inbox",
     "channel_telegram_outbound",
 )
 
@@ -112,13 +115,13 @@ def _row_counts(state: ChannelStateStore, channel_id: str) -> dict[str, int]:
 
 
 async def _fill(state: ChannelStateStore, channel_id: str, *, telegram: bool = True) -> None:
-    await state.snapshot_participant_role(channel_id, "-100", "50", "Alice")
+    await state.snapshot_participant_access(channel_id, "-100", "50", "Alice")
     await state.grant_group_admin(channel_id, "-100", "50")
     await state.set_member_tools(channel_id, {"mode": "selected", "allowed": ["read"]}, "-100")
     await state.record_received(channel_id, "-100:1")
     state.point_conversation(channel_id, f"ch-{channel_id}--100", "group", "ses_next")
     state.save_run_button_binding(channel_id, _binding())
-    state.save_update_offset(channel_id, _BOT, 42)
+    await checkpoint_telegram_update(state.telegram_inbox(channel_id, _BOT, "owner"), 42)
     if telegram:
         state.record_telegram_messages(
             channel_id, _BOT, "-100", "7", (18,), RouteFacts("agent", "ses", "gen")
@@ -138,7 +141,7 @@ async def test_state_writes_for_an_unregistered_channel_are_refused(
     store: ChannelStateStore,
 ) -> None:
     refused = [
-        lambda: store.snapshot_participant_role("gone", "-100", "50", "Alice"),
+        lambda: store.snapshot_participant_access("gone", "-100", "50", "Alice"),
         lambda: store.set_self_user_id("gone", "50"),
         lambda: store.grant_group_admin("gone", "-100", "50"),
         lambda: store.revoke_group_admin("gone", "-100", "50"),
@@ -153,7 +156,7 @@ async def test_state_writes_for_an_unregistered_channel_are_refused(
     with pytest.raises(ChannelNotFoundError):
         store.save_run_button_binding("gone", _binding())
     with pytest.raises(ChannelNotFoundError):
-        store.save_update_offset("gone", _BOT, 7)
+        store.telegram_inbox("gone", _BOT, "owner").receive([TelegramInput(7, None)])
     with pytest.raises(ChannelNotFoundError):
         store.owe_reply("gone", _owed("owed", "engine", channel_id="gone"))
     with pytest.raises(ChannelNotFoundError):
@@ -170,6 +173,7 @@ async def test_unregister_deletes_every_row_of_only_that_channel(
     await _fill(store, "tg")
     await _fill(store, "other")
 
+    inbox = store.telegram_inbox("tg", _BOT, "owner")
     store.unregister("tg")
 
     assert _row_counts(store, "tg") == dict.fromkeys(_STATE_TABLES, 0)
@@ -177,7 +181,7 @@ async def test_unregister_deletes_every_row_of_only_that_channel(
     assert store.role_for("tg", "-100", "50") == "member"
     assert store.role_for("other", "-100", "50") == "admin"
     with pytest.raises(ChannelNotFoundError):
-        store.save_update_offset("tg", _BOT, 43)
+        inbox.checkpoint((42,))
 
 
 @pytest.mark.asyncio
@@ -298,14 +302,18 @@ async def test_adopt_records_platforms_and_resets_state_recorded_for_another(
 async def test_group_access_is_durable_and_scoped_per_group(tmp_path: Path) -> None:
     state = _open(tmp_path)
     state.reset("tg", "telegram")
-    assert await state.snapshot_participant_role("tg", "-100", "50", "Alice") == "member"
-    assert await state.snapshot_participant_role("tg", "-100", "51", "  Bob  ") == "member"
-    assert await state.snapshot_participant_role("tg", "-200", "51", "") == "member"
+    role, _ = await state.snapshot_participant_access("tg", "-100", "50", "Alice")
+    assert role == "member"
+    role, _ = await state.snapshot_participant_access("tg", "-100", "51", "  Bob  ")
+    assert role == "member"
+    role, _ = await state.snapshot_participant_access("tg", "-200", "51", "")
+    assert role == "member"
 
     await state.set_self_user_id("tg", "50")
     await state.grant_group_admin("tg", "-100", "51")
     await state.revoke_group_admin("tg", "-100", "50")
-    assert await state.snapshot_participant_role("tg", "-200", "50", "Alice") == "admin"
+    role, _ = await state.snapshot_participant_access("tg", "-200", "50", "Alice")
+    assert role == "admin"
 
     assert state.role_for("tg", "-100", "50") == "admin"
     assert state.role_for("tg", "-100", "51") == "admin"
@@ -379,7 +387,7 @@ async def test_own_identity_must_have_been_seen(store: ChannelStateStore) -> Non
 async def test_role_checks_read_committed_access_without_storage(
     store: ChannelStateStore,
 ) -> None:
-    await store.snapshot_participant_role("tg", "-100", "50", "Alice")
+    await store.snapshot_participant_access("tg", "-100", "50", "Alice")
     await store.grant_group_admin("tg", "-100", "51")
     await store.set_self_user_id("tg", "50")
 
@@ -408,7 +416,8 @@ async def test_async_state_work_runs_on_the_channel_pool_until_closed(tmp_path: 
 
     state.database.write = spy  # type: ignore[method-assign]
     try:
-        assert await state.snapshot_participant_role("tg", "-100", "50", "Alice") == "member"
+        role, _ = await state.snapshot_participant_access("tg", "-100", "50", "Alice")
+        assert role == "member"
     finally:
         del state.database.write
     assert writers and caller not in writers
@@ -424,10 +433,10 @@ async def test_async_state_work_runs_on_the_channel_pool_until_closed(tmp_path: 
 async def test_group_access_migration_merges_groups_and_removes_old_scope(
     store: ChannelStateStore,
 ) -> None:
-    await store.snapshot_participant_role("tg", "-100", "50", "Alice")
-    await store.snapshot_participant_role("tg", "-200", "51", "Bob")
-    await store.snapshot_participant_role("tg", "-200", "50", "Old Alice")
-    await store.snapshot_participant_role("tg", "-100", "50", "Alice")
+    await store.snapshot_participant_access("tg", "-100", "50", "Alice")
+    await store.snapshot_participant_access("tg", "-200", "51", "Bob")
+    await store.snapshot_participant_access("tg", "-200", "50", "Old Alice")
+    await store.snapshot_participant_access("tg", "-100", "50", "Alice")
     await store.grant_group_admin("tg", "-100", "50")
     await store.grant_group_admin("tg", "-200", "51")
     await store.set_member_tools("tg", {"mode": "selected", "allowed": ["read"]}, "-100")
@@ -1040,27 +1049,32 @@ def test_earlier_whatsapp_route_survives_a_separate_start_until_an_account_adopt
         open_database(old_spec)
 
 
-def test_polling_watermark_is_monotonic_while_fresh(store: ChannelStateStore) -> None:
+@pytest.mark.asyncio
+async def test_polling_watermark_is_monotonic_while_fresh(store: ChannelStateStore) -> None:
     assert store.load_update_offset("tg", _BOT) == 0
 
-    store.save_update_offset("tg", _BOT, 100)
-    store.save_update_offset("tg", _BOT, 90)
-    store.save_update_offset("tg", _BOT, 100)
+    inbox = store.telegram_inbox("tg", _BOT, "owner")
+    await checkpoint_telegram_update(inbox, 100)
+    await checkpoint_telegram_update(inbox, 90)
+    inbox.checkpoint((100,))
     assert store.load_update_offset("tg", _BOT) == 100
     with pytest.raises(ChannelError, match="update id must be a non-negative integer"):
-        store.save_update_offset("tg", _BOT, -1)
+        inbox.receive([TelegramInput(-1, None)])
     with pytest.raises(ChannelError, match="bot id must be a positive integer"):
-        store.save_update_offset("tg", 0, 101)
+        store.telegram_inbox("tg", 0, "owner")
     with pytest.raises(ChannelError, match="bot id must be a positive integer"):
         store.load_update_offset("tg", True)  # type: ignore[arg-type]
 
 
-def test_polling_watermark_applies_only_to_the_bot_it_names(store: ChannelStateStore) -> None:
-    store.save_update_offset("tg", _BOT, 100)
+@pytest.mark.asyncio
+async def test_polling_watermark_applies_only_to_the_bot_it_names(store: ChannelStateStore) -> None:
+    inbox = store.telegram_inbox("tg", _BOT, "owner")
+    await checkpoint_telegram_update(inbox, 100)
 
     # Another bot's update ids form their own sequence: lower ids replace the mark.
     assert store.load_update_offset("tg", _OTHER_BOT) == 0
-    store.save_update_offset("tg", _OTHER_BOT, 5)
+    other = store.telegram_inbox("tg", _OTHER_BOT, "owner")
+    await checkpoint_telegram_update(other, 5)
     assert store.load_update_offset("tg", _OTHER_BOT) == 5
     assert store.load_update_offset("tg", _BOT) == 0
 
@@ -1071,17 +1085,19 @@ def test_polling_watermark_applies_only_to_the_bot_it_names(store: ChannelStateS
         )
     )
     assert store.load_update_offset("tg", _OTHER_BOT) == 0
-    store.save_update_offset("tg", _OTHER_BOT, 3)
+    await checkpoint_telegram_update(other, 3)
     assert store.load_update_offset("tg", _OTHER_BOT) == 3
 
 
 @pytest.mark.parametrize(("age_hours", "fresh"), [(47, True), (48, False)])
-def test_polling_watermark_expires_before_telegram_randomizes_ids(
+@pytest.mark.asyncio
+async def test_polling_watermark_expires_before_telegram_randomizes_ids(
     store: ChannelStateStore, age_hours: int, fresh: bool
 ) -> None:
     # Telegram may restart update ids after a week without updates; the stored
     # watermark stops applying once its 48-hour lifetime has passed.
-    store.save_update_offset("tg", _BOT, 100)
+    inbox = store.telegram_inbox("tg", _BOT, "owner")
+    await checkpoint_telegram_update(inbox, 100)
     written_at = format_canonical_timestamp(datetime.now(UTC) - timedelta(hours=age_hours))
     store.database.write(
         lambda connection: connection.execute(
@@ -1090,14 +1106,15 @@ def test_polling_watermark_expires_before_telegram_randomizes_ids(
     )
 
     assert store.load_update_offset("tg", _BOT) == (100 if fresh else 0)
-    store.save_update_offset("tg", _BOT, 5)
+    await checkpoint_telegram_update(inbox, 5)
     assert store.load_update_offset("tg", _BOT) == (100 if fresh else 5)
 
 
-def test_polling_watermark_survives_reopening_the_store(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_polling_watermark_survives_reopening_the_store(tmp_path: Path) -> None:
     state = _open(tmp_path)
     state.reset("tg", "telegram")
-    state.save_update_offset("tg", _BOT, 42)
+    await checkpoint_telegram_update(state.telegram_inbox("tg", _BOT, "owner"), 42)
     state.close()
 
     reopened = _open(tmp_path)

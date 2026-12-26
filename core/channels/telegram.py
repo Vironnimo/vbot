@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
-import re
-from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, override
-from weakref import WeakValueDictionary
 
 from core.attachments import AttachmentStore
 from core.channels.adapter import (
@@ -22,7 +18,6 @@ from core.channels.adapter import (
     RouteFacts,
     UpdateOffsetStore,
 )
-from core.channels.checklist import same_checklist, toggled_checklist_buttons
 from core.channels.config import (
     ChannelConfig,
     ChannelConfigError,
@@ -31,8 +26,6 @@ from core.channels.config import (
 )
 from core.channels.engine import ChannelConversationEngine
 from core.extensions import (
-    CHECKLIST_PREFIX,
-    RUN_TRIGGER_PREFIX,
     InteractionButton,
     InteractionEvent,
     InteractionResponder,
@@ -44,21 +37,20 @@ if TYPE_CHECKING:
     from ._telegram_actions import TelegramAction, TelegramReceipt
     from ._telegram_setup import TelegramSetup
 
+from ._telegram_addressing import TelegramAddressing
 from ._telegram_api import (
     _bot_request,
     _load_telegram_error,
     _load_telegram_ext,
-    _markup_to_buttons,
     _PollingHealth,
     _telegram_error_boundary,
     _telegram_write,
-    _TelegramInteractionResponder,
 )
 from ._telegram_inbound import TelegramInboundBuffer
 from ._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
+from ._telegram_interactions import TelegramInteractions
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
-    _compile_display_name_pattern,
     _extract_message_text,
     _is_integer,
     _parse_message_id,
@@ -66,11 +58,7 @@ from ._telegram_messages import (
     _parse_start_command,
     _render_poll,
     _render_structured_message,
-    _telegram_bot_display_name,
-    _telegram_message_id,
-    _user_display_name,
     split_telegram_message,
-    telegram_binding_target,
 )
 from ._telegram_polling import TelegramPoller
 from ._telegram_setup_api import (
@@ -97,8 +85,6 @@ _CHAT_MIGRATED_REPLY = (
     "This group was upgraded by Telegram and has a new chat id. "
     "I've updated my configuration; the conversation continues here."
 )
-_INTERACTION_ALREADY_HANDLED_REPLY = "This action was already handled."
-_INTERACTION_UNAVAILABLE_REPLY = "This action is no longer available."
 # Waits between attempts to initialize while the network is unavailable, about 30 s
 # in all before a start fails to the supervisor.
 _CONNECT_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
@@ -148,20 +134,10 @@ class TelegramChannelAdapter(ChannelAdapter):
         # runs it on its state I/O pool; None keeps the swap runtime-only.
         self._chat_migration_persister = chat_migration_persister
         self._migration_account_is_current = migration_account_is_current
-        # Routes a button tap to the extension registered for its callback prefix.
-        # Reads the live extension registry (bound method), so an extension
-        # reload/disable needs no channel re-wiring — the next tap uses the current
-        # registry. None means taps are always acknowledged but never dispatched.
-        self._interaction_dispatcher = interaction_dispatcher
-        self._recent_keyboards: OrderedDict[
-            tuple[str, str], tuple[tuple[InteractionButton, ...], ...]
-        ] = OrderedDict()
-        self._keyboard_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
-            WeakValueDictionary()
-        )
+        self._addressing = TelegramAddressing(config.id, self.platform, update_offset_store)
         self._update_offset_store = update_offset_store
         if update_offset_store is not None:
-            self._transport.record_reply_origin = self._record_relay_reply
+            self._transport.record_reply_origin = self._addressing.record_relay_reply
         self._capture_agent_identity = capture_agent_identity
         self._polling_task: asyncio.Task[None] | None = None
         self._buffer_failure: BaseException | None = None
@@ -181,16 +157,14 @@ class TelegramChannelAdapter(ChannelAdapter):
         self._stop_event = asyncio.Event()
         self._allowed_chat_ids = frozenset(config.allowed_chat_ids)
         self._denied_chat_log = DeniedChatLog()
-        self._bot_id: int | None = None
-        self._bot_username: str | None = None
-        self._bot_info: TelegramBotInfo | None = None
-        self._bot_address_patterns: tuple[re.Pattern[str], ...] = ()
         self._inbound = TelegramInboundBuffer(
             config.id,
             self._engine.handle_inbound_text,
             self._engine.handle_inbound_media,
             self._on_buffer_failure,
         )
+
+        self._interactions = TelegramInteractions(engine, self._inbound, interaction_dispatcher)
 
     @override
     async def start(self) -> None:
@@ -214,15 +188,15 @@ class TelegramChannelAdapter(ChannelAdapter):
         # reply-to-bot checks, /cmd@botname suffix parsing) for group gating.
         self._set_bot_identity(application.bot.bot)
         store = self._update_offset_store
-        if self._bot_id is None or store is None or self._capture_agent_identity is None:
+        if self._addressing.bot_id is None or store is None or self._capture_agent_identity is None:
             raise ChannelError(
                 "Telegram polling requires a bot identity and a durable Channel inbox"
             )
         owner = await _STATE_IO_POOL.run(self._capture_agent_identity, self._config.agent_id)
-        inbox = store.telegram_inbox(self._config.id, self._bot_id, owner)
+        inbox = store.telegram_inbox(self._config.id, self._addressing.bot_id, owner)
         await inbox.database.run_writer_async(inbox.activate)
         offset = await inbox.database.run_async(
-            store.load_update_offset, self._config.id, self._bot_id
+            store.load_update_offset, self._config.id, self._addressing.bot_id
         )
         for attempt in range(_BOOTSTRAP_RETRIES + 1):
             try:
@@ -278,7 +252,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             )
 
     def _is_sensitive_input_text(self, text: str) -> bool:
-        return self._engine.is_sensitive_input_text(self._strip_bot_command_suffix(text.lstrip()))
+        return self._engine.is_sensitive_input_text(
+            self._addressing.strip_bot_command_suffix(text.lstrip())
+        )
 
     def _inbox_payload(self, update: Any) -> TelegramInput:
         chat = getattr(update, "effective_chat", None)
@@ -300,7 +276,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             return False
 
         payload = None if sensitive(json.loads(raw)) else raw
-        conversation = self._conversation_facts(update)
+        conversation = self._addressing.conversation_facts(update)
         if conversation is None:
             return TelegramInput(update.update_id, payload)
         message = update.effective_message
@@ -324,9 +300,9 @@ class TelegramChannelAdapter(ChannelAdapter):
                     change.bot.username or "",
                 )
             elif update.message and self._setup:
-                result = setup_start(update.message, self._bot_username)
+                result = setup_start(update.message, self._addressing.username)
                 if result and self._setup.receive_start(self._config.id, self._token, *result):
-                    conversation = self._conversation_facts(update)
+                    conversation = self._addressing.conversation_facts(update)
                     if (
                         conversation is not None
                         and conversation.kind == "direct"
@@ -460,16 +436,16 @@ class TelegramChannelAdapter(ChannelAdapter):
 
     @property
     def bot_id(self) -> int | None:
-        return self._bot_id
+        return self._addressing.bot_id
 
     @property
     def bot_info(self) -> TelegramBotInfo | None:
-        return self._bot_info
+        return self._addressing.bot_info
 
     def set_management_enabled(self, enabled: bool) -> None:
         """Refresh the live identity after a confirmed change to Telegram settings."""
-        if self._bot_info is not None:
-            self._bot_info = replace(self._bot_info, can_manage_bots=enabled)
+        if self._addressing.bot_info is not None:
+            self._addressing.bot_info = replace(self._addressing.bot_info, can_manage_bots=enabled)
 
     async def perform(
         self, action: TelegramAction, *, on_confirmed: Callable[[TelegramReceipt], Awaitable[None]]
@@ -477,11 +453,11 @@ class TelegramChannelAdapter(ChannelAdapter):
         if action.action not in ("edit", "delete"):
             return await self._transport.perform(action, on_confirmed=on_confirmed)
         key = (str(action.chat_id), str(action.message_id))
-        async with self._keyboard_locks.setdefault(key, asyncio.Lock()):
+        async with self._interactions.keyboard_lock(key):
             receipt = await self._transport.perform(action, on_confirmed=on_confirmed)
             if not receipt.error:
                 # Remember even an empty keyboard so a queued tap cannot restore it.
-                self._remember_keyboard(key, action.buttons or ())
+                self._interactions.remember_keyboard(key, action.buttons or ())
             return receipt
 
     @override
@@ -507,7 +483,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         claim: TelegramInboxClaim | None,
     ) -> bool:
 
-        conversation = self._conversation_facts(update)
+        conversation = self._addressing.conversation_facts(update)
         if conversation is None:
             return False
 
@@ -519,7 +495,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message_text is None:
             return False
 
-        message_text = self._strip_bot_command_suffix(message_text)
+        message_text = self._addressing.strip_bot_command_suffix(message_text)
         message = getattr(update, "effective_message", None)
         if message is None:
             return False
@@ -554,7 +530,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             await self._engine.handle_inbound_text(conversation, message_text, inbox_claim=claim)
             return False
 
-        conversation = await self._with_reply_origin(conversation, message)
+        conversation = await self._addressing.with_reply_origin(conversation, message)
         await self._inbound._buffer_possible_forward_comment(
             conversation,
             message_text,
@@ -574,25 +550,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             conversation, _start_greeting_prompt(payload), inbox_claim=claim
         )
 
-    def _strip_bot_command_suffix(self, text: str) -> str:
-        # Telegram group clients send commands as `/cmd@botusername`. Strip the suffix
-        # only when it addresses this bot; `/cmd@otherbot` stays unchanged and is never
-        # treated as our command.
-        username = self._bot_username
-        if not username or not text.startswith("/"):
-            return text
-
-        # Match Chat's command boundary, including tabs and newlines. Keep
-        # the argument exactly as written, even if it ends in the bot's name.
-        first_token = text.split(maxsplit=1)[0]
-        command, at_sign, suffix = first_token.partition("@")
-        if not at_sign or suffix.casefold() != username.casefold():
-            return text
-        return command + text[len(first_token) :]
-
     async def _handle_inbound_media(self, update: Any, claim: TelegramInboxClaim | None) -> bool:
 
-        conversation = self._conversation_facts(update)
+        conversation = self._addressing.conversation_facts(update)
         if conversation is None:
             return False
 
@@ -604,7 +564,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message is None:
             return False
 
-        conversation = await self._with_reply_origin(conversation, message)
+        conversation = await self._addressing.with_reply_origin(conversation, message)
         comment, conversation = await self._inbound._take_forward_comment_for_media(
             conversation, message
         )
@@ -630,7 +590,7 @@ class TelegramChannelAdapter(ChannelAdapter):
     ) -> None:
         """Route a location/contact/poll message as rendered text into the engine."""
 
-        conversation = self._conversation_facts(update)
+        conversation = self._addressing.conversation_facts(update)
         if conversation is None:
             return
 
@@ -646,7 +606,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if text is None:
             return
 
-        conversation = await self._with_reply_origin(conversation, message)
+        conversation = await self._addressing.with_reply_origin(conversation, message)
         await self._inbound.flush_chat(conversation.chat_id)
         await self._engine.handle_inbound_text(
             conversation,
@@ -788,7 +748,7 @@ class TelegramChannelAdapter(ChannelAdapter):
     ) -> None:
         """Reply to allowed chats that this message type cannot be processed yet."""
 
-        conversation = self._conversation_facts(update)
+        conversation = self._addressing.conversation_facts(update)
         if conversation is None:
             return
 
@@ -831,7 +791,7 @@ class TelegramChannelAdapter(ChannelAdapter):
 
         data = getattr(callback, "data", None)
         message = getattr(callback, "message", None)
-        conversation = self._conversation_facts(update)
+        conversation = self._addressing.conversation_facts(update)
         if (
             not isinstance(data, str)
             or not data
@@ -847,152 +807,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             await self._best_effort_ack(callback)
             return
 
-        reply_markup = getattr(message, "reply_markup", None)
-        key = (conversation.chat_id, conversation.message_id)
-        prefix = data.partition(":")[0]
-        responder = _TelegramInteractionResponder(
-            self._require_bot(),
-            callback_id=str(getattr(callback, "id", "")),
-            chat_id=int(conversation.chat_id),
-            message_id=int(conversation.message_id),
-            channel_id=self._config.id,
-            reply_markup=reply_markup,
-            # Extensions can also replace a keyboard with a Run button. Run taps
-            # themselves settle the checklist on admission, before the close edit.
-            on_keyboard_edit=None
-            if prefix == RUN_TRIGGER_PREFIX
-            else lambda rows: self._remember_keyboard(key, rows),
-        )
-        inline_keyboard = getattr(reply_markup, "inline_keyboard", None)
-        text_value = getattr(message, "text", None)
-        event = InteractionEvent(
-            platform=self.platform,
-            channel_id=self._config.id,
-            chat_id=conversation.chat_id,
-            user_id=conversation.user_id,
-            message_id=conversation.message_id,
-            data=data,
-            buttons=_markup_to_buttons(inline_keyboard),
-            text=text_value if isinstance(text_value, str) else None,
-            user_display_name=conversation.user_display_name,
-            thread_id=conversation.thread_id,
-        )
-
-        if prefix in (CHECKLIST_PREFIX, RUN_TRIGGER_PREFIX):
-            # Hold through the Bot API write and its confirmation, not just the
-            # snapshot check: an older in-flight edit could undo a replacement.
-            async with self._keyboard_locks.setdefault(key, asyncio.Lock()):
-                await self._handle_reserved_tap(conversation, event, responder, claim)
-            return
-
-        try:
-            if self._interaction_dispatcher is not None:
-                async with self._engine.external_action(
-                    conversation, claim, bot_id=self._bot_id
-                ) as admitted:
-                    if admitted:
-                        await self._interaction_dispatcher(event, responder)
-        finally:
-            if not responder.answered:
-                with contextlib.suppress(ChannelError):
-                    await responder.answer()
-
-    async def _handle_reserved_tap(
-        self,
-        conversation: ConversationFacts,
-        event: InteractionEvent,
-        responder: _TelegramInteractionResponder,
-        claim: TelegramInboxClaim | None,
-    ) -> None:
-        key = (event.chat_id, event.message_id)
-        data = event.data
-        prefix = data.partition(":")[0]
-        snapshot = event.buttons
-        # A delayed tap can arrive with either the old or the new markup. Check
-        # both the layout and the tapped button before claiming a Run binding.
-        # A Run tap with no markup and no local history still uses its binding.
-        if snapshot or key in self._recent_keyboards or prefix == CHECKLIST_PREFIX:
-            recent = self._recent_keyboards.get(key, snapshot)
-            tapped = next((b for row in snapshot for b in row if b.data == data), None)
-            if not any(tapped in row for row in recent) or not same_checklist(recent, snapshot):
-                with contextlib.suppress(ChannelError):
-                    await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
-                return
-            if recent != snapshot:
-                event = replace(event, buttons=recent)
-
-        if prefix == RUN_TRIGGER_PREFIX:
-            await self._inbound.flush_chat(conversation.chat_id)
-            # A reserved-prefix tap wakes the agent instead of an extension. Bound
-            # buttons first claim their durable origin and repoint the conversation;
-            # legacy buttons keep the current Channel route. Only accepted or terminal
-            # taps close the keyboard, while busy/denied taps remain retryable.
-            try:
-                outcome = await self._engine.trigger_interaction_reply(
-                    conversation, event, inbox_claim=claim
-                )
-            except Exception as error:
-                _LOGGER.error(
-                    "Telegram Run-button handling failed (channel=%s): %s",
-                    self._config.id,
-                    error,
-                    exc_info=(type(error), error, error.__traceback__),
-                )
-                with contextlib.suppress(ChannelError):
-                    await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
-                if claim is not None:
-                    raise
-                return
-
-            answer_text = None
-            answer_alert = False
-            close_keyboard = outcome == "enqueued"
-            if outcome == "already_handled":
-                answer_text = _INTERACTION_ALREADY_HANDLED_REPLY
-                close_keyboard = True
-            elif outcome == "unavailable":
-                answer_text = _INTERACTION_UNAVAILABLE_REPLY
-                answer_alert = True
-                close_keyboard = True
-            with contextlib.suppress(ChannelError):
-                await responder.answer(answer_text, alert=answer_alert)
-            if close_keyboard:
-                # Done can be the first tap. Block an already queued item tap
-                # even when no previous edit created a cache entry.
-                if any(
-                    button.data.startswith(f"{CHECKLIST_PREFIX}:")
-                    for row in snapshot
-                    for button in row
-                ):
-                    self._remember_keyboard(key, ())
-                with contextlib.suppress(ChannelError):
-                    await responder.edit(buttons=[])
-            return
-
-        if prefix == CHECKLIST_PREFIX:
-            # Poll callbacks are serialized, but their keyboards can predate earlier taps.
-            buttons = toggled_checklist_buttons(event.buttons, data)
-            try:
-                await responder.edit(buttons=buttons)
-            except ChannelError:
-                with contextlib.suppress(ChannelError):
-                    await responder.answer(
-                        "Could not confirm the change. Check the list.", alert=True
-                    )
-                return
-            with contextlib.suppress(ChannelError):
-                await responder.answer()
-            return
-
-    def _remember_keyboard(
-        self,
-        key: tuple[str, str],
-        buttons: Sequence[Sequence[InteractionButton]],
-    ) -> None:
-        self._recent_keyboards[key] = tuple(tuple(row) for row in buttons)
-        self._recent_keyboards.move_to_end(key)
-        if len(self._recent_keyboards) > 256:
-            self._recent_keyboards.popitem(last=False)
+        await self._interactions.dispatch(self._require_bot(), callback, conversation, claim)
 
     async def _best_effort_ack(self, callback: Any) -> None:
         """Silently acknowledge a tap; a Bot API failure here is logged, never fatal."""
@@ -1028,143 +843,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             kind="group" if chat_id < 0 else "direct",
         )
 
-    # -- Update parsing -------------------------------------------------------------------
-
-    def _conversation_facts(self, update: Any) -> ConversationFacts | None:
-        message = getattr(update, "effective_message", None)
-        chat = getattr(update, "effective_chat", None)
-        user = getattr(update, "effective_user", None)
-        if message is None or chat is None or user is None:
-            return None
-
-        chat_id = getattr(chat, "id", None)
-        user_id = getattr(user, "id", None)
-        if not (_is_integer(chat_id) and _is_integer(user_id)):
-            return None
-
-        # message_thread_id is only a topic when is_topic_message is set: in non-forum
-        # supergroups Telegram also fills it for plain reply threads, and sending a
-        # message_thread_id back into a non-forum group fails with "thread not found".
-        thread_id_raw = getattr(message, "message_thread_id", None)
-        is_topic_message = bool(getattr(message, "is_topic_message", False))
-        thread_id = str(thread_id_raw) if is_topic_message and _is_integer(thread_id_raw) else None
-        _, thread_id = telegram_binding_target(str(chat_id), thread_id)
-
-        return ConversationFacts(
-            platform=self.platform,
-            channel_id=self._config.id,
-            chat_id=str(chat_id),
-            user_id=str(user_id),
-            access_scope_id=str(chat_id) if chat_id < 0 else None,
-            thread_id=thread_id,
-            # Telegram group chats are identified by negative chat ids.
-            kind="group" if chat_id < 0 else "direct",
-            user_display_name=_user_display_name(user),
-            message_id=_telegram_message_id(message),
-            mentioned_bot=self._mentions_bot(message),
-            is_reply_to_bot=self._is_reply_to_bot(message),
-            telegram_bot_id=self._bot_id,
-        )
-
-    async def _with_reply_origin(
-        self, conversation: ConversationFacts, message: Any
-    ) -> ConversationFacts:
-        state = self._update_offset_store
-        bot_id = conversation.telegram_bot_id
-        if state is None or bot_id is None or not conversation.is_reply_to_bot:
-            return conversation
-        replied_message = getattr(message, "reply_to_message", None)
-        message_id = _parse_message_id(_telegram_message_id(replied_message))
-        if not message_id:
-            return conversation
-        origin = await state.run_async(
-            state.telegram_message_origin,
-            self._config.id,
-            bot_id,
-            conversation.chat_id,
-            message_id,
-            thread_id=conversation.thread_id,
-        )
-        return replace(conversation, reply_origin=origin) if origin is not None else conversation
-
-    async def _record_relay_reply(self, message: Any, *, origin: RouteFacts, bot_id: int) -> None:
-        state = self._update_offset_store
-        if state is None:
-            return
-        chat_id = getattr(getattr(message, "chat", None), "id", None)
-        message_id = _parse_message_id(_telegram_message_id(message))
-        if not _is_integer(chat_id) or not message_id:
-            return
-        raw_thread_id = getattr(message, "message_thread_id", None)
-        thread_id = (
-            str(raw_thread_id)
-            if getattr(message, "is_topic_message", False) and _is_integer(raw_thread_id)
-            else None
-        )
-        try:
-            await state.run_async(
-                state.record_telegram_messages,
-                self._config.id,
-                bot_id,
-                str(chat_id),
-                thread_id,
-                (message_id,),
-                origin,
-            )
-        except Exception as error:
-            _LOGGER.warning(
-                "Telegram replied without recording its origin (channel=%s error=%s)",
-                self._config.id,
-                type(error).__name__,
-            )
-
     def _set_bot_identity(self, bot_user: Any) -> None:
-        bot_id = getattr(bot_user, "id", None)
-        self._bot_id = bot_id if _is_integer(bot_id) else None
-        self._transport.bot_id = self._bot_id
-
-        address_patterns: list[re.Pattern[str]] = []
-        username = getattr(bot_user, "username", None)
-        if isinstance(username, str) and username.strip():
-            self._bot_username = username.strip()
-            address_patterns.append(
-                re.compile(rf"@{re.escape(self._bot_username)}(?!\w)", re.IGNORECASE)
-            )
-        else:
-            self._bot_username = None
-
-        self._bot_info = (
-            TelegramBotInfo.from_user(bot_user)
-            if self._bot_id is not None and self._bot_username
-            else None
-        )
-
-        display_name = _telegram_bot_display_name(bot_user)
-        if display_name is not None:
-            address_patterns.append(_compile_display_name_pattern(display_name))
-        self._bot_address_patterns = tuple(address_patterns)
-
-    def _mentions_bot(self, message: Any) -> bool:
-        # Regex over text and caption instead of entity offsets: Telegram entity offsets
-        # are UTF-16 code units. Runtime-derived patterns cover both @username and the
-        # visible bot name without mutating persisted mention_patterns configuration.
-        for attribute_name in ("text", "caption"):
-            value = getattr(message, attribute_name, None)
-            if isinstance(value, str):
-                for pattern in self._bot_address_patterns:
-                    if pattern.search(value):
-                        return True
-        return False
-
-    def _is_reply_to_bot(self, message: Any) -> bool:
-        if self._bot_id is None:
-            return False
-        replied_message = getattr(message, "reply_to_message", None)
-        if replied_message is None:
-            return False
-        replied_user = getattr(replied_message, "from_user", None)
-        replied_user_id = getattr(replied_user, "id", None)
-        return _is_integer(replied_user_id) and replied_user_id == self._bot_id
+        self._addressing.set_bot_identity(bot_user)
+        self._transport.bot_id = self._addressing.bot_id
 
     def _is_chat_allowed(self, chat_id: str) -> bool:
         # D8: empty allowed_chat_ids means deny all inbound chats.

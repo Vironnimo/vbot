@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import NamedTuple
 
+from core.channels._access_state import _registered_self_user_id
+from core.channels._telegram_messages import _telegram_id
 from core.channels.adapter import TELEGRAM_UPDATE_OFFSET_TTL_SECONDS
 from core.database import Database
 from core.utils.timestamps import (
@@ -23,7 +25,7 @@ def offset_cutoff() -> str:
     )
 
 
-def write_offset(connection: sqlite3.Connection, channel: str, bot: int, update: int) -> None:
+def _write_offset(connection: sqlite3.Connection, channel: str, bot: int, update: int) -> None:
     connection.execute(
         "INSERT INTO channel_polling (channel_id, bot_id, last_update_id, updated_at) "
         "VALUES (?, ?, ?, ?) ON CONFLICT (channel_id) DO UPDATE SET "
@@ -115,8 +117,11 @@ class TelegramInbox:
 
     def receive(self, updates: list[TelegramInput]) -> None:
         """Keep original payloads and admission order across unconfirmed redeliveries."""
+        for update in updates:
+            _telegram_id(update.update_id, "Telegram update id", minimum=0)
 
         def write(connection: sqlite3.Connection) -> None:
+            _registered_self_user_id(connection, self.channel)
             params = (self.channel, self.bot)
             last = connection.execute(
                 "SELECT coalesce(max(admission_order), 0) FROM channel_telegram_inbox "
@@ -158,8 +163,9 @@ class TelegramInbox:
                 (*params, *update_ids),
             ).fetchone()[0]
             if rows != len(update_ids):
+                _registered_self_user_id(connection, self.channel)
                 raise RuntimeError("Telegram input is still awaiting durable admission")
-            write_offset(connection, *params, max(update_ids))
+            _write_offset(connection, *params, max(update_ids))
             connection.execute(
                 "UPDATE channel_telegram_inbox SET checkpointed = 1 WHERE channel_id = ? "
                 f"AND bot_id = ? AND update_id IN ({placeholders})",

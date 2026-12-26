@@ -30,6 +30,7 @@ from tests.core.channels.channels_test_support import (
     AgentStoreStub,
     BlockingAdapter,
     DelayedStopAdapter,
+    checkpoint_telegram_update,
     make_config,
     make_service,
     wait_until,
@@ -48,6 +49,7 @@ _STATE_TABLES = (
     "channel_run_buttons",
     "channel_received",
     "channel_polling",
+    "channel_telegram_inbox",
     "channel_telegram_outbound",
     "channel_email_mailboxes",
     "channel_email_messages",
@@ -71,19 +73,19 @@ class LateWriteAdapter(DelayedStopAdapter):
     @override
     async def stop(self) -> None:
         await super().stop()
-        await self._state.snapshot_participant_role(_CHANNEL, "-100", "60", "Late")
+        await self._state.snapshot_participant_access(_CHANNEL, "-100", "60", "Late")
         self._state.point_conversation(_CHANNEL, "ch-tg-assistant--100", "group", "ses_late")
 
 
 async def _fill(service: ChannelService) -> None:
     state = service._state
-    await state.snapshot_participant_role(_CHANNEL, "-100", "50", "Alice")
+    await state.snapshot_participant_access(_CHANNEL, "-100", "50", "Alice")
     await state.set_self_user_id(_CHANNEL, "50")
     await state.grant_group_admin(_CHANNEL, "-100", "51")
     await state.record_received(_CHANNEL, "-100:1")
     state.point_conversation(_CHANNEL, "ch-tg-assistant--100", "group", "ses_group")
     state.point_conversation(_CHANNEL, _MAIN, "direct", "ses_main")
-    state.save_update_offset(_CHANNEL, _BOT, 42)
+    await checkpoint_telegram_update(state.telegram_inbox(_CHANNEL, _BOT, "assistant"), 42)
     state.record_telegram_messages(
         _CHANNEL, _BOT, "-100", None, (8,), RouteFacts("assistant", "ses_source", "gen_source")
     )

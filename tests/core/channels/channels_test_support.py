@@ -19,6 +19,7 @@ from core.channels import (
     ChannelService,
     ChannelStorage,
 )
+from core.channels._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
 from core.channels.adapter import (
     FileData,
     RouteFacts,
@@ -73,6 +74,13 @@ def make_service(
         attachment_store=attachment_store,
         command_dispatcher=cast(Any, SimpleNamespace(prepare=lambda _content: None)),
     )
+
+
+async def checkpoint_telegram_update(inbox: TelegramInbox, update_id: int) -> None:
+    """Confirm a receipt-only update through the same hand-off as a poll."""
+    inbox.receive([TelegramInput(update_id, None)])
+    assert await TelegramInboxClaim(inbox, (update_id,)).settle()
+    inbox.checkpoint((update_id,))
 
 
 def make_config(
