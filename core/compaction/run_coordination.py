@@ -7,24 +7,30 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from core.chat import RequestState, checkpoint_ordinal, has_unconsumed_skill_activation
+from core.chat import RequestState, has_unconsumed_skill_activation
 from core.chat.messages import JsonObject
 from core.chat.usage import (
     ContextTarget,
     RequestContextEstimate,
     RequestContextUsage,
     aggregate_session_usage,
-    checkpoint_context_usage,
-    latest_context_window,
     latest_session_context_usage,
     projected_request_input,
 )
+from core.compaction._manual import commit_manual_compaction
+from core.compaction._run_events import (
+    abort_failed_projection,
+    emit_compaction_cancelled,
+    emit_compaction_completed,
+    emit_compaction_started,
+    report_auto_preparation_failure,
+    report_model_failure,
+)
+from core.compaction._run_request import RunCompactionRequest
 from core.compaction.compaction import (
     COMPACTION_POLICY_META_KEY,
-    COMPACTION_TRIGGER_MANUAL,
     MIN_AUTO_COMPACTION_RECLAIM_TOKENS,
     TRIGGER_INPUT_TOKENS,
-    CompactionError,
     CompactionInsufficientReclaimError,
     CompactionSettings,
     can_carry_compaction_notes,
@@ -33,11 +39,9 @@ from core.compaction.compaction import (
 )
 from core.compaction.errors import CompactionPromptChangedError
 from core.performance import record_span, session_track
-from core.providers.providers import RequestInput, context_capacity
+from core.providers.providers import context_capacity
 from core.runs import (
     COMPACTION_ABORTED_EVENT,
-    COMPACTION_COMPLETED_EVENT,
-    COMPACTION_STARTED_EVENT,
 )
 from core.sessions import SessionAddress
 from core.utils.errors import VBotError
@@ -58,51 +62,6 @@ _LOGGER = get_logger("compaction.coordination")
 # Commit attempts of one automatic checkpoint: each absorbs the notes that landed
 # while the previous attempt was projecting the post-Compaction request.
 AUTO_COMPACTION_COMMIT_ATTEMPTS = 3
-
-
-def _compaction_pressure(
-    target: ContextTarget,
-    state: RequestState,
-    default_effort: str | None,
-    request_input: RequestInput,
-    settings: CompactionSettings,
-    *,
-    context_window: int | None,
-    input_limit: int | None,
-    provider_overflow: bool = False,
-) -> tuple[str | None, int]:
-    """Apply the current route's hard limits to both automatic and manual Compaction."""
-    effort = state.effort.current if state.effort is not None else default_effort
-    reservation = target.adapter.minimum_output_tokens(target.model_id, effort)
-    window_full = context_window is not None and request_input.tokens >= context_window
-    reason = None
-    if provider_overflow:
-        reason = "provider_context_overflow"
-    elif input_limit is not None and request_input.upper_bound > input_limit:
-        reason = "input_limit"
-    elif (
-        context_window is not None
-        and reservation > 0
-        and request_input.upper_bound > context_window - reservation
-    ):
-        reason = "output_reservation"
-    elif window_full and settings.trigger == TRIGGER_INPUT_TOKENS:
-        # A fixed token trigger can exceed a newly selected Model's window.
-        reason = "context_window"
-    if not (reason or window_full) or settings.strategy != "summary_tail":
-        return reason, 0
-
-    # A fresh estimate needs room for its margin, prompt and Tool definitions.
-    # An unknown remote limit still needs a nonempty Head even if the configured
-    # Tail would cover the entire history.
-    room = context_capacity(context_window, input_limit) if context_window else input_limit
-    room = room or request_input.tokens
-    if context_window is not None:
-        room = min(room, context_window - reservation)
-    return reason, max(
-        1 if provider_overflow else MIN_AUTO_COMPACTION_RECLAIM_TOKENS,
-        request_input.tokens - room + RequestInput.estimate(room).margin,
-    )
 
 
 @dataclass(frozen=True)
@@ -254,7 +213,7 @@ class CompactionRunHost(Protocol):
 class CompactionRunCoordinator:
     """Runs manual and automatic Compaction against its host loop's seam.
 
-    Stateless besides its two injected fields: every Run-scoped fact travels
+    Stateless besides its injected host: every Run-scoped fact travels
     through the arguments, and loop-owned capabilities are reached through the
     :class:`CompactionRunHost` protocol instead of a ChatLoop import.
     """
@@ -282,7 +241,6 @@ class CompactionRunCoordinator:
         the owner Session itself keeps the Extension's Session Tools and blocks.
         """
         session = session.for_run(run.id)
-        request: Any | None = None
         announced = False
         committed = False
         # The divider appears at this emit; its visible duration ends when the
@@ -295,13 +253,7 @@ class CompactionRunCoordinator:
             context_usage = latest_session_context_usage(messages)
             if context_usage is not None:
                 run.terminal_payload_extras["context_usage"] = context_usage
-            announced = (
-                run.emit(
-                    COMPACTION_STARTED_EVENT,
-                    {"context_usage": context_usage} if context_usage is not None else {},
-                )
-                is not None
-            )
+            announced = emit_compaction_started(run, context_usage)
             settings = await self._host.run_transform(
                 self._load_compaction_settings,
                 agent,
@@ -309,137 +261,25 @@ class CompactionRunCoordinator:
                 session_id=run.session_id,
                 project_id=run.project_id,
             )
-            try:
-                request = await self._host.materialize_manual_request(
-                    run,
-                    agent,
-                    session,
-                    messages,
-                    settings,
-                    temporary_binding=temporary_binding,
-                )
-                prompt_cache_affinity_id = await self._host.run_transform(
-                    self._host.sessions.prompt_cache_affinity_id,
-                    session.address,
-                )
-                # The same rule as a Run: the Session's newest measurement plus the
-                # corrected change of the exact request being compacted.
-                target = request.active_target
-                context_window = await self._host.run_transform(
-                    self._host.resolve_context_window, agent, target
-                )
-                input_limit = target.adapter.input_token_limit(target.model_id)
-                # Size the Tail against this target. The Session display still
-                # names the Model of its last Assistant step until a new reply.
-                accounting = self._host.context_accounting(messages)
-                context_usage = await self._host.run_transform(
-                    accounting.project,
-                    request.request_state.messages,
-                    target=request.active_target,
-                    tools=request.request_state.tools,
-                    scope=prompt_cache_affinity_id,
-                    context_window=latest_context_window(messages),
-                )
-                run.terminal_payload_extras["context_usage"] = context_usage
-                context_tokens_before = int(context_usage["tokens"])
-                request_input = projected_request_input(context_usage)
-                _, required_head_tokens = _compaction_pressure(
-                    target,
-                    request.request_state,
-                    agent.thinking_effort,
-                    request_input,
-                    settings,
-                    context_window=context_window,
-                    input_limit=input_limit,
-                )
-                checkpoint = await compaction_service.compact(
-                    messages,
-                    session_address=session.address,
-                    session_generation_id=session.generation_id,
-                    run_id=run.id,
-                    owner_name=(
-                        run.execution_owner.extension if run.execution_owner is not None else None
-                    ),
-                    group_id=(
-                        run.execution_owner.group_id if run.execution_owner is not None else None
-                    ),
-                    working_project_id=run.working_project_id,
-                    prompt_cache_affinity_id=prompt_cache_affinity_id,
-                    summary_adapter=request.summary.adapter,
-                    summary_model_id=request.summary.model_id,
-                    summary_model_reference=request.summary.model_reference,
-                    on_summary_usage_limit=request.summary.on_usage_limit,
-                    summary_credentials_current=request.summary.credentials_current,
-                    storage=self._host.storage,
-                    settings=settings,
-                    instruction=instruction,
-                    request_messages=request.request_state.messages,
-                    trigger=COMPACTION_TRIGGER_MANUAL,
-                    active_adapter=target.adapter,
-                    active_model_id=target.model_id,
-                    active_tools=request.request_state.tools,
-                    active_thinking_effort=agent.thinking_effort,
-                    active_effort=request.request_state.effort,
-                    model_shell_name=request.request_state.model_shell_name,
-                    server_files=request.request_state.model_shell_name is None,
-                    estimate_factor=accounting.factor(request.active_target),
-                    active_context=request_input,
-                    required_head_tokens=required_head_tokens,
-                    active_model_reference=f"{request.active_provider_id}/{target.model_id}",
-                )
-            finally:
-                if request is not None:
-                    await self._host.close_manual_request(request)
-
-            checkpoint = await self._host.finalize_checkpoint(
-                checkpoint,
-                messages,
-                session,
-            )
-            checkpoint = checkpoint.with_compaction_duration_ms(
-                duration_ms=round((time.perf_counter() - compaction_started_perf) * 1000)
-            )
-            prompt_refresh: object | None = None
-            try:
-                prompt_refresh = await self._host.prepare_manual_prompt_refresh(run, agent, request)
-            except CompactionPromptChangedError:
-                raise
-            except Exception:
-                _LOGGER.warning(
-                    "Prompt context refresh failed after manual Compaction (agent=%s session=%s)",
-                    run.agent_id,
-                    run.session_id,
-                    exc_info=True,
-                )
-            checkpoint, projected_state = await self._host.project_post_compaction_request(
-                agent=agent,
-                session=session,
-                session_messages=messages,
-                checkpoint=checkpoint,
-                context_tokens_before=context_tokens_before,
-                request_inputs=request.request_inputs,
-                prompt_refresh=prompt_refresh,
-                active_target=request.active_target,
-                accounting=accounting,
-            )
-            # A Stop during the commit still reports a stored checkpoint as completed.
-            run.raise_if_cancelled()
-            committed = await self._host.commit_checkpoint(
+            checkpoint, context_tokens_before = await commit_manual_compaction(
+                self._host,
                 run,
+                agent,
                 session,
-                checkpoint,
-                since=snapshot_cursor,
-                prompt_refresh=prompt_refresh,
-                request_state=projected_state,
+                compaction_service,
+                messages=messages,
+                snapshot_cursor=snapshot_cursor,
+                settings=settings,
+                compaction_started_perf=compaction_started_perf,
+                instruction=instruction,
+                temporary_binding=temporary_binding,
             )
-            if not committed:
-                run.raise_if_cancelled()
-                raise CompactionError("Session context changed during Compaction. Please retry.")
+            committed = True
             messages.append(checkpoint)
             own_messages.append(checkpoint)
-            self._emit_compaction_completed(run, messages, checkpoint)
-            _log_compaction_completed(
+            emit_compaction_completed(
                 run,
+                messages,
                 checkpoint,
                 trigger="manual",
                 reason="command",
@@ -450,7 +290,7 @@ class CompactionRunCoordinator:
             return checkpoint
         except asyncio.CancelledError:
             if announced and not committed:
-                self._emit_compaction_cancelled(run)
+                emit_compaction_cancelled(run)
             raise
         except Exception:
             if not committed:
@@ -571,12 +411,17 @@ class CompactionRunCoordinator:
                 settings=settings,
             )
             request_input = projected_request_input(effective_context_usage)
-            limit_reason, required_head_tokens = _compaction_pressure(
-                target,
-                current_state,
-                agent.thinking_effort,
-                request_input,
-                settings,
+            active = RunCompactionRequest(
+                target=target,
+                state=current_state,
+                default_effort=agent.thinking_effort,
+                request_input=request_input,
+                settings=settings,
+                messages=current_request_messages,
+                accounting=accounting,
+                prompt_cache_affinity_id=context.prompt_cache_affinity_id,
+            )
+            limit_reason, required_head_tokens = active.pressure(
                 context_window=context_window,
                 input_limit=input_limit,
                 provider_overflow=provider_overflow,
@@ -595,7 +440,7 @@ class CompactionRunCoordinator:
             async with self._host.sessions.write_lock(session.address):
                 appended = await context.session_snapshot.refresh(session)
         except Exception as exc:
-            self._report_auto_preparation_failure(run, exc)
+            report_auto_preparation_failure(run, exc)
             return current_state
 
         async def after_stale_request() -> RequestState:
@@ -626,7 +471,7 @@ class CompactionRunCoordinator:
                 self._host.compaction_service.has_new_compactable_context,
                 session_messages,
                 settings,
-                request_messages=continuation_request_messages or messages,
+                request_messages=current_request_messages,
                 server_files=current_state.model_shell_name is None,
                 active_adapter=target.adapter,
                 active_model_id=target.model_id,
@@ -639,7 +484,7 @@ class CompactionRunCoordinator:
                     run.emit(COMPACTION_ABORTED_EVENT, {"reason": "no_compactable_context"})
                 return current_state
         except Exception as exc:
-            self._report_auto_preparation_failure(run, exc)
+            report_auto_preparation_failure(run, exc)
             return current_state
 
         token_limit = (
@@ -677,52 +522,22 @@ class CompactionRunCoordinator:
                     target, settings, excluded_accounts=excluded_accounts
                 )
             except Exception as exc:
-                self._report_auto_preparation_failure(run, exc)
+                report_auto_preparation_failure(run, exc)
                 return current_state
-            announced = (
-                run.emit(
-                    COMPACTION_STARTED_EVENT,
-                    {
-                        "context_tokens_before": input_tokens,
-                        "context_usage": effective_context_usage,
-                    },
-                )
-                is not None
+            announced = emit_compaction_started(
+                run, effective_context_usage, input_tokens=input_tokens
             )
             try:
-                checkpoint = await self._host.compaction_service.compact(
+                checkpoint = await active.compact(
+                    self._host.compaction_service,
+                    run,
+                    session,
                     session_messages,
-                    session_address=session.address,
-                    session_generation_id=session.generation_id,
-                    run_id=run.id,
-                    owner_name=(
-                        run.execution_owner.extension if run.execution_owner is not None else None
-                    ),
-                    group_id=(
-                        run.execution_owner.group_id if run.execution_owner is not None else None
-                    ),
-                    working_project_id=run.working_project_id,
-                    prompt_cache_affinity_id=context.prompt_cache_affinity_id,
-                    summary_adapter=summary.adapter,
-                    summary_model_id=summary.model_id,
-                    summary_model_reference=summary.model_reference,
-                    on_summary_usage_limit=summary.on_usage_limit,
-                    summary_credentials_current=summary.credentials_current,
-                    active_model_reference=f"{target.provider_id}/{target.model_id}",
                     storage=self._host.storage,
-                    settings=settings,
-                    request_messages=continuation_request_messages or messages,
-                    active_adapter=target.adapter,
-                    active_model_id=target.model_id,
-                    active_tools=tools,
-                    active_thinking_effort=agent.thinking_effort,
-                    active_effort=current_state.effort,
-                    model_shell_name=current_state.model_shell_name,
-                    server_files=current_state.model_shell_name is None,
+                    summary=summary,
+                    active_provider_id=target.provider_id,
                     minimum_reclaim_tokens=minimum_reclaim,
                     required_head_tokens=required_head_tokens,
-                    estimate_factor=accounting.factor(target),
-                    active_context=request_input,
                 )
             except CompactionInsufficientReclaimError as exc:
                 run.emit(
@@ -739,30 +554,7 @@ class CompactionRunCoordinator:
                 )
                 return current_state
             except Exception as exc:
-                run.emit(
-                    COMPACTION_ABORTED_EVENT,
-                    {"reason": "failed"},
-                )
-                cause = _expected_failure_cause(exc)
-                if cause is None:
-                    _LOGGER.error(
-                        "Compaction failed unexpectedly; continuing without compaction "
-                        "(run=%s session=%s trigger=%s)",
-                        run.id,
-                        run.session_id,
-                        trigger,
-                        exc_info=True,
-                    )
-                else:
-                    _LOGGER.warning(
-                        "Compaction failed; continuing without compaction "
-                        "(run=%s session=%s trigger=%s model=%s cause=%s)",
-                        run.id,
-                        run.session_id,
-                        trigger,
-                        cast(CompactionError, exc).model,
-                        cause,
-                    )
+                report_model_failure(run, exc, trigger)
                 return current_state
 
             try:
@@ -843,7 +635,7 @@ class CompactionRunCoordinator:
                         live_request_messages=messages if continue_same_run else None,
                     )
                 except Exception:
-                    self._abort_failed_projection(run)
+                    abort_failed_projection(run)
                     return current_state
                 run.raise_if_cancelled()
                 if await self._host.commit_automatic_checkpoint(
@@ -869,11 +661,9 @@ class CompactionRunCoordinator:
                 )
                 return await after_stale_request()
             accounting.reset()
-            self._emit_compaction_completed(
-                run, context.session_snapshot.active_messages, committed_checkpoint
-            )
-            _log_compaction_completed(
+            emit_compaction_completed(
                 run,
+                context.session_snapshot.active_messages,
                 committed_checkpoint,
                 trigger=trigger,
                 reason=reason,
@@ -883,7 +673,7 @@ class CompactionRunCoordinator:
             return rebuilt_state
         except asyncio.CancelledError:
             if announced and committed_checkpoint is None:
-                self._emit_compaction_cancelled(run)
+                emit_compaction_cancelled(run)
             raise
         except Exception:
             if announced and committed_checkpoint is None:
@@ -926,65 +716,6 @@ class CompactionRunCoordinator:
             )
             return current_state
         return soft_state if soft_state is not None else current_state
-
-    @staticmethod
-    def _report_auto_preparation_failure(run: Run, error: Exception) -> None:
-        if run.compaction_state == "pending":
-            run.emit(COMPACTION_ABORTED_EVENT, {"reason": "failed"})
-        if isinstance(error, VBotError):
-            _LOGGER.warning(
-                "Compaction preparation failed (run=%s session=%s cause=%s)",
-                run.id,
-                run.session_id,
-                type(error).__name__,
-            )
-        else:
-            _LOGGER.error(
-                "Compaction preparation failed unexpectedly (run=%s session=%s)",
-                run.id,
-                run.session_id,
-                exc_info=error,
-            )
-
-    @staticmethod
-    def _emit_compaction_cancelled(run: Run) -> None:
-        # Settle the already published start without introducing any late output.
-        run.emit(COMPACTION_ABORTED_EVENT, {"reason": "cancelled"}, allow_after_cancel=True)
-
-    @staticmethod
-    def _abort_failed_projection(run: Run) -> None:
-        run.emit(COMPACTION_ABORTED_EVENT, {"reason": "failed"})
-        _LOGGER.warning(
-            "Post-compaction request projection failed; continuing without Compaction",
-            exc_info=True,
-        )
-
-    @staticmethod
-    def _emit_compaction_completed(
-        run: Run,
-        session_messages: list[ChatMessage],
-        checkpoint: ChatMessage,
-    ) -> None:
-        """Publish the one completed-checkpoint payload used by every trigger."""
-        checkpoint_usage = checkpoint.usage or {}
-        context_usage = checkpoint_context_usage(
-            checkpoint, latest_context_window(session_messages)
-        )
-        if context_usage is not None:
-            run.terminal_payload_extras["context_usage"] = context_usage
-        payload: JsonObject = {
-            "message": checkpoint.to_dict(),
-            "checkpoint": checkpoint_ordinal(session_messages, checkpoint.id),
-            "checkpoint_id": checkpoint.id,
-            "context_tokens_before": checkpoint_usage.get("context_tokens_before"),
-            "context_tokens_after": checkpoint_usage.get("context_tokens_after"),
-        }
-        if context_usage is not None:
-            payload["context_usage"] = context_usage
-        payload["duration_ms"] = checkpoint_usage["compaction_duration_ms"]
-        # The checkpoint is already stored: a Stop that arrived during its commit
-        # must not hide it.
-        run.emit(COMPACTION_COMPLETED_EVENT, payload, allow_after_cancel=True)
 
     async def _run_compaction_settings(self, context: Any) -> CompactionSettings:
         """The Run's settings for this decision; resolved again only after a change.
@@ -1044,51 +775,3 @@ class CompactionRunCoordinator:
             tail_tokens=int(strategy.get("tail_tokens", 15_000)),
             summary_model=strategy.get("summary_model"),
         )
-
-
-def _log_compaction_completed(
-    run: Run,
-    checkpoint: ChatMessage,
-    *,
-    trigger: str,
-    reason: str,
-    input_tokens: int,
-    carried_notes: int | None = None,
-) -> None:
-    """Write the one INFO line of a committed Compaction.
-
-    ``trigger`` is ``auto`` for a configured threshold and ``manual`` for a
-    user request; ``reason`` names the threshold or the request path.
-    """
-    usage = checkpoint.usage or {}
-    notes = "" if carried_notes is None else f" carried_notes={carried_notes}"
-    _LOGGER.info(
-        "Compaction completed (run=%s agent=%s session=%s trigger=%s reason=%s "
-        "input_tokens=%d tokens_after=%s%s duration_ms=%s)",
-        run.id,
-        run.agent_id,
-        run.session_id,
-        trigger,
-        reason,
-        input_tokens,
-        usage.get("context_tokens_after"),
-        notes,
-        usage.get("compaction_duration_ms"),
-    )
-
-
-def _expected_failure_cause(error: Exception) -> str | None:
-    """Describe an expected Compaction failure; ``None`` marks an unexpected one.
-
-    A failure is expected when Compaction raised it itself, for example for a
-    rejected summary, or wrapped a vBot error such as a Provider or network
-    failure. Any other exception is a defect whose traceback belongs in the log.
-    """
-    if not isinstance(error, CompactionError):
-        return None
-    cause = error.__cause__
-    if cause is None:
-        return str(error)
-    if isinstance(cause, VBotError):
-        return f"{type(cause).__name__}: {cause}"
-    return None

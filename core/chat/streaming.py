@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import re
-import sys
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import Enum
-from io import StringIO
 from typing import Any, Literal
 
 from core.chat._output_speed import (
@@ -21,8 +16,54 @@ from core.chat._output_speed import (
     OutputTimer,
     reported_speed,
 )
+from core.chat._stream_deltas import (
+    STREAM_EVENT_EMIT_INTERVAL_SECONDS as STREAM_EVENT_EMIT_INTERVAL_SECONDS,
+)
+from core.chat._stream_deltas import (
+    StreamingDeltaBatcher as StreamingDeltaBatcher,
+)
+from core.chat._stream_deltas import (
+    StreamingVisibleDelta as StreamingVisibleDelta,
+)
+from core.chat._stream_deltas import (
+    _optional_delta_string,
+    _optional_tool_call_provider_id,
+    _require_delta_string,
+    _require_delta_type,
+    _stream_delta,
+    _tool_call_stream_slot,
+    _ToolCallFragments,
+)
+from core.chat._stream_recovery import (
+    StreamBrokenAfterToolCallsError as StreamBrokenAfterToolCallsError,
+)
+from core.chat._stream_recovery import (
+    StreamingChunkTimeoutError as StreamingChunkTimeoutError,
+)
+from core.chat._stream_recovery import (
+    StreamingDeltaError as StreamingDeltaError,
+)
+from core.chat._stream_recovery import (
+    StreamingError as StreamingError,
+)
+from core.chat._stream_recovery import (
+    StreamingProgressTimeoutError as StreamingProgressTimeoutError,
+)
+from core.chat._stream_recovery import (
+    StreamingRepetitionError as StreamingRepetitionError,
+)
+from core.chat._stream_recovery import (
+    StreamRecoveryAction as StreamRecoveryAction,
+)
+from core.chat._stream_recovery import (
+    decide_stream_recovery as decide_stream_recovery,
+)
+from core.chat._stream_recovery import (
+    model_fallback_scope as model_fallback_scope,
+)
 from core.chat._stream_repetition import StreamRepetitionGuard, before_repetition
-from core.chat._tool_argument_preview import ToolArgumentPreview
+from core.chat._stream_timeout import _close_model_stream as _close_model_stream
+from core.chat._stream_timeout import _StreamReadTimer
 from core.chat.messages import USAGE_OUTPUT_TOKENS_ESTIMATED_FIELD
 from core.providers.adapter import (
     TERMINAL_OUTCOME_TOOL_CALLS,
@@ -30,18 +71,12 @@ from core.providers.adapter import (
     TOOL_CALL_REJECTION_FIELD,
     ProviderAdapter,
     TerminalOutcome,
-    normalize_tool_call_candidates,
     terminal_outcome_from_response,
 )
 from core.providers.errors import (
     NetworkError,
-    ProviderAuthError,
-    ProviderPartialResponseError,
-    ProviderRateLimitError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
-    ProviderTimeoutError,
-    ProviderUsageLimitError,
 )
 from core.providers.reasoning import (
     hidden_reasoning_meta_count,
@@ -52,11 +87,10 @@ from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     REASONING_DELTA_EVENT,
     TOOL_CALL_DELTA_EVENT,
-    RunInterruptedError,
 )
 from core.tools import registry_tool_name
 from core.usage import normalize_request_usage
-from core.utils.errors import ProviderError, VBotError
+from core.utils.errors import ProviderError
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 
@@ -66,264 +100,10 @@ _LOGGER = get_logger("chat")
 
 STREAM_CHUNK_TIMEOUT_SECONDS = 180.0
 STREAM_PROGRESS_TIMEOUT_SECONDS = 900.0
-STREAM_EVENT_EMIT_INTERVAL_SECONDS = 0.04
 # A broken Model can stream almost empty opaque Reasoning items without end:
 # 5,594 in one response were observed on 2026-12-23, while 16,135 other stored
 # responses carried at most 17. This many already reserve about 131k tokens.
 MAX_REASONING_ITEMS = 256
-
-
-class StreamingError(VBotError):
-    """Base error for provider-agnostic streaming helpers."""
-
-
-class StreamingDeltaError(StreamingError):
-    """Raised when an adapter yields an invalid normalized streaming delta."""
-
-    failure_class = "provider"
-
-
-class StreamingRepetitionError(StreamingDeltaError):
-    """Generation looped in one channel; the looping output was removed."""
-
-    def __init__(self, channel: Literal["content", "reasoning"]) -> None:
-        super().__init__(
-            "The Model response was stopped after excessive repetition; "
-            "the repeated output was omitted."
-        )
-        self.channel = channel
-
-
-class StreamingChunkTimeoutError(StreamingError):
-    """Raised when a provider stream stalls between chunks."""
-
-    failure_class = "timeout"
-
-
-class StreamingProgressTimeoutError(StreamingError):
-    """Raised when heartbeats continue but the Model produces no delta."""
-
-    failure_class = "timeout"
-
-
-class StreamBrokenAfterToolCallsError(StreamingError):
-    """A stream broke after some of its Tool Calls were handed out to run.
-
-    ``response`` holds the output that arrived, with exactly the handed-out
-    Tool Calls; a replay would run them twice, so the caller continues from it.
-    """
-
-    def __init__(self, cause: Exception, response: JsonObject) -> None:
-        super().__init__(str(cause))
-        self.cause = cause
-        self.response = response
-
-
-class StreamRecoveryAction(Enum):
-    """What the chat loop should do when a streaming attempt breaks.
-
-    The single, provider-agnostic vocabulary for stream-break recovery: deciding
-    which action applies is :func:`decide_stream_recovery` (here); executing it —
-    restarting, falling back to non-streaming, finalizing the partial answer,
-    interrupting after bounded recovery, or re-raising — stays in the chat loop.
-    """
-
-    ACCEPT_COMPLETE = "accept_complete"
-    RESTART = "restart"
-    FALLBACK = "fallback"
-    PRESERVE_PARTIAL = "preserve_partial"
-    INTERRUPT = "interrupt"
-    FAIL = "fail"
-
-
-def decide_stream_recovery(
-    error: Exception,
-    *,
-    can_restart: bool,
-    has_partial_content: bool,
-    finish_received: bool = False,
-    fallback_follows: bool = False,
-    tools_started: bool = False,
-) -> StreamRecoveryAction:
-    """Decide how to recover from a broken streaming attempt.
-
-    Provider-agnostic: it reads only normalized vBot errors plus the attempt's
-    state, so the same matrix holds for every adapter. Answer text blocks replay
-    because a second attempt could duplicate user-visible output. Readable
-    Reasoning and an in-flight Tool Call do not: neither has a Tool side effect,
-    and both can be discarded before the attempt is retried.
-
-    A normalized finish delta is the provider's logical completion boundary. A
-    later transport error therefore cannot turn the completed response back into
-    a partial one; the accumulated response is accepted as complete. Other
-    Provider failures still follow their normal recovery policy after a finish.
-    Before answer text a drop can otherwise be replayed cleanly: a
-    streaming-unsupported error falls back to a non-streaming request, a
-    restartable transient (transport/timeout drop or chunk stall) replays the
-    whole stream while restarts remain and interrupts when that budget is
-    exhausted; anything else fails. Once answer text has escaped, the stream is
-    never replayed and accumulated content is preserved as an interrupted
-    Assistant boundary. Transient failures permit same-Run continuation; fatal
-    failures are raised after preserving that boundary. Started Tool Calls
-    (``tools_started``) block replay the same way: a second attempt would run
-    them again.
-
-    A rate-limit failure fails immediately when another route of the Model
-    fallback chain can take over (``fallback_follows``) instead of burning
-    same-model restarts: quota pressure rarely clears within seconds. On the
-    last route the Chat budget and Retry-After backoff apply.
-    """
-    if finish_received and isinstance(
-        error,
-        NetworkError
-        | ProviderTimeoutError
-        | StreamingChunkTimeoutError
-        | StreamingProgressTimeoutError,
-    ):
-        return StreamRecoveryAction.ACCEPT_COMPLETE
-    if not has_partial_content and not tools_started:
-        if _is_streaming_fallback_error(error):
-            return StreamRecoveryAction.FALLBACK
-        if _is_stream_restartable_error(error):
-            if fallback_follows and _is_rate_limit_error(error):
-                # A retryable Provider failure still belongs to the Run-local
-                # Model fallback policy; rate limits skip straight to it.
-                return StreamRecoveryAction.FAIL
-            if can_restart:
-                return StreamRecoveryAction.RESTART
-            # A retryable Provider failure still belongs to the Run-local Model
-            # fallback policy once same-Model recovery is exhausted. Transport
-            # and timeout failures become interruptions, which can also advance
-            # the configured chain before ending the Run.
-            if _is_model_fallback_trigger(error):
-                return StreamRecoveryAction.FAIL
-            return StreamRecoveryAction.INTERRUPT
-        return StreamRecoveryAction.FAIL
-    if _is_stream_restartable_error(error) or _is_streaming_fallback_error(error):
-        return StreamRecoveryAction.PRESERVE_PARTIAL
-    return StreamRecoveryAction.FAIL
-
-
-def _is_streaming_fallback_error(error: Exception) -> bool:
-    """Whether a streaming failure should fall back to a non-streaming request.
-
-    Only ``ProviderStreamingUnsupportedError`` qualifies (a provider/model that
-    cannot serve this request as a stream at all); the chat loop applies it only
-    before any visible delta has been emitted.
-    """
-    return isinstance(error, ProviderStreamingUnsupportedError)
-
-
-def _is_stream_restartable_error(error: Exception) -> bool:
-    """Whether a streaming failure may be replayed as a fresh stream.
-
-    True for retryable transport/timeout failures (``NetworkError``,
-    ``ProviderTimeoutError``, retryable ``ProviderError``) and for a mid-stream
-    chunk stall (``StreamingChunkTimeoutError``) — the provider went silent after
-    the connect succeeded, which is exactly the transient "not yet visible" case
-    the restart was built for (it carries no ``retryable`` attribute, so it is
-    matched by type). The chat loop restarts from scratch only before answer
-    text has been emitted, so the replay cannot duplicate an answer the user
-    already saw — this is the streaming analogue of the
-    streaming-to-non-streaming fallback.
-    """
-    if isinstance(error, (StreamingChunkTimeoutError, StreamingProgressTimeoutError)):
-        return True
-    return bool(getattr(error, "retryable", False))
-
-
-def _is_model_fallback_trigger(error: Exception) -> bool:
-    """Whether a propagated error should switch the agent to its fallback model.
-
-    Retryable Provider errors propagate directly. Exhausted transport failures
-    instead become RunInterruptedError, preserving their terminal cause when no
-    configured fallback is available.
-    """
-    return isinstance(error, ProviderError) and error.retryable
-
-
-def _is_rate_limit_error(error: Exception) -> bool:
-    """Whether the failure is a provider rate limit (HTTP 429 family)."""
-    return isinstance(error, ProviderRateLimitError)
-
-
-# Message markers of a fatal error that is clearly model-scoped: the requested
-# model is unknown, deactivated, or not served by this account. Deliberately
-# narrow: billing and permission refusals are account-scoped, and
-# content-policy and context-overflow fatals must never match, because
-# switching models cannot fix them.
-_MODEL_SCOPED_FATAL_MARKERS = (
-    "model not found",
-    "model_not_found",
-    "unknown model",
-    "no such model",
-    "invalid model",
-    "not a valid model",
-)
-_MISSING_MODEL = re.compile(r"""\bmodel(?:\s+[`"']?[\w./:@-]+[`"']?)?\s+does not exist\b""")
-
-
-# Message markers of a fatal error scoped to the account behind a Connection:
-# billing, quota and permission refusals. Another Connection can still serve.
-_ACCOUNT_SCOPED_FATAL_MARKERS = (
-    "payment_required",
-    "payment required",
-    "billing",
-    "insufficient_quota",
-    "insufficient quota",
-    "insufficient credit",
-    "insufficient balance",
-    "credit_balance",
-    "credit balance",
-    "spend_limit",
-    "spend limit",
-    "usage_not_included",
-    "permission_denied",
-    "permission_error",
-    "permission denied",
-)
-
-
-def model_fallback_scope(
-    error: ProviderError | RunInterruptedError,
-) -> Literal["route", "connection"] | None:
-    """Which later routes of the Model fallback chain may take over after ``error``.
-
-    ``"route"``: any later route. That holds for retryable ``ProviderError``
-    failures (transient and provider-specific), exhausted
-    provider/network/timeout interruptions, and fatal errors that are clearly
-    model-scoped (404 or unknown-model wording): the binding itself is dead.
-    Raw ``NetworkError`` must first exhaust same-Model recovery; a later route
-    may use a different host, so its normalized interruption can advance.
-
-    ``"connection"``: only routes on another Connection or account. That holds
-    for auth failures, a reached usage limit, and billing, quota and permission
-    refusals, which belong to the account behind the failed route's Connection.
-
-    ``None``: no route. Streaming-unsupported and every other fatal class
-    (context/token limits, content policy) would either fail again or silently
-    change the outcome's meaning on another Model.
-    """
-    if isinstance(error, RunInterruptedError):
-        return "route" if error.cause in {"provider", "network", "timeout"} else None
-    if isinstance(error, ProviderStreamingUnsupportedError | ProviderPartialResponseError):
-        return None
-    if isinstance(error, ProviderAuthError | ProviderUsageLimitError):
-        return "connection"
-    if error.fallback_scope is not None:
-        return error.fallback_scope
-    if error.retryable or getattr(error, "status_code", None) == 404:
-        return "route"
-    message = str(error).lower()
-    if getattr(error, "status_code", None) == 402 or any(
-        marker in message for marker in _ACCOUNT_SCOPED_FATAL_MARKERS
-    ):
-        return "connection"
-    if any(marker in message for marker in _MODEL_SCOPED_FATAL_MARKERS) or _MISSING_MODEL.search(
-        message
-    ):
-        return "route"
-    return None
 
 
 def stream_stall_timeout(adapter: Any) -> float | None:
@@ -339,132 +119,6 @@ def stream_stall_timeout(adapter: Any) -> float | None:
     if getattr(adapter, "local_endpoint", False) is True:
         return None
     return STREAM_CHUNK_TIMEOUT_SECONDS
-
-
-@dataclass(frozen=True)
-class StreamingVisibleDelta:
-    """A public Run/SSE delta event ready for ChatLoop emission."""
-
-    event_type: str
-    payload: JsonObject
-
-
-class StreamingDeltaBatcher:
-    """Bound the Run-event rate while preserving visible delta order.
-
-    Provider streams may yield hundreds of tiny fragments per second. Keeping
-    every fragment as its own replayable Run event needlessly pressures the
-    browser transport and its sequence reducer. The first fragment remains
-    immediate; later adjacent fragments are merged and released at the bounded
-    cadence or at the next stable stream boundary.
-    """
-
-    def __init__(self, interval_seconds: float = STREAM_EVENT_EMIT_INTERVAL_SECONDS) -> None:
-        if interval_seconds <= 0:
-            raise ValueError("stream event emit interval must be positive")
-        self._interval_seconds = interval_seconds
-        self._next_emit_at = 0.0
-        self._pending: list[StreamingVisibleDelta] = []
-
-    def add(
-        self,
-        delta: StreamingVisibleDelta,
-        *,
-        now: float | None = None,
-    ) -> list[StreamingVisibleDelta]:
-        """Accept one delta and return a batch when the cadence is due."""
-        current_time = time.monotonic() if now is None else now
-        if self._next_emit_at == 0.0:
-            self._next_emit_at = current_time + self._interval_seconds
-            return [delta]
-
-        self._append_pending(delta)
-        if current_time < self._next_emit_at:
-            return []
-
-        self._next_emit_at = current_time + self._interval_seconds
-        return self.flush()
-
-    @property
-    def has_pending(self) -> bool:
-        return bool(self._pending)
-
-    def seconds_until_flush(self, *, now: float | None = None) -> float | None:
-        if not self._pending:
-            return None
-        current_time = time.monotonic() if now is None else now
-        return max(0.0, self._next_emit_at - current_time)
-
-    def flush(self, *, now: float | None = None) -> list[StreamingVisibleDelta]:
-        """Return and clear every pending delta in its original order."""
-        pending = self._pending
-        self._pending = []
-        if pending and now is not None:
-            self._next_emit_at = now + self._interval_seconds
-        return pending
-
-    def _append_pending(self, delta: StreamingVisibleDelta) -> None:
-        if self._pending:
-            merged = _merge_adjacent_visible_deltas(self._pending[-1], delta)
-            if merged is not None:
-                self._pending[-1] = merged
-                return
-        self._pending.append(delta)
-
-
-def _merge_adjacent_visible_deltas(
-    existing: StreamingVisibleDelta,
-    incoming: StreamingVisibleDelta,
-) -> StreamingVisibleDelta | None:
-    if existing.event_type != incoming.event_type:
-        return None
-
-    if existing.event_type == ASSISTANT_OUTPUT_DELTA_EVENT:
-        return _merge_text_visible_delta(existing, incoming, "content_delta")
-    if existing.event_type == REASONING_DELTA_EVENT:
-        if existing.payload.get("summary_index") != incoming.payload.get("summary_index"):
-            return None
-        merged = _merge_text_visible_delta(existing, incoming, "reasoning_delta")
-        if "duration_ms" in incoming.payload:
-            merged.payload["duration_ms"] = incoming.payload["duration_ms"]
-        if "summary_index" in existing.payload:
-            merged.payload["summary_index"] = existing.payload["summary_index"]
-            merged.payload["summary_text"] = (
-                existing.payload["summary_text"] + incoming.payload["summary_text"]
-            )
-        return merged
-    if existing.event_type != TOOL_CALL_DELTA_EVENT:
-        return None
-
-    existing_id = existing.payload.get("tool_call_id")
-    if (
-        not isinstance(existing_id, str)
-        or incoming.payload.get("tool_call_id") != existing_id
-        or "previous_tool_call_id" in incoming.payload
-    ):
-        return None
-    payload = dict(existing.payload)
-    for key in ("name_delta", "arguments_delta"):
-        combined = f"{existing.payload.get(key, '')}{incoming.payload.get(key, '')}"
-        if combined:
-            payload[key] = combined
-    if "preview_arguments" in incoming.payload:
-        payload["preview_arguments"] = incoming.payload["preview_arguments"]
-    return StreamingVisibleDelta(event_type=existing.event_type, payload=payload)
-
-
-def _merge_text_visible_delta(
-    existing: StreamingVisibleDelta,
-    incoming: StreamingVisibleDelta,
-    payload_key: str,
-) -> StreamingVisibleDelta:
-    return StreamingVisibleDelta(
-        event_type=existing.event_type,
-        payload={
-            payload_key: f"{existing.payload.get(payload_key, '')}"
-            f"{incoming.payload.get(payload_key, '')}",
-        },
-    )
 
 
 @dataclass(frozen=True)
@@ -495,58 +149,6 @@ class StreamingAssistantFields:
         if self.usage is not None:
             result["usage"] = self.usage
         return result
-
-
-@dataclass
-class _ToolCallFragments:
-    stream_slot: str
-    synthetic_id_suffix: str
-    provider_id: str | None = None
-    name_text: str = ""
-    arguments: StringIO = field(default_factory=StringIO)
-    rejection: object = None
-    preview: ToolArgumentPreview = field(default_factory=ToolArgumentPreview)
-
-    @property
-    def tool_call_id(self) -> str:
-        """Return the Provider id, or a finalization-safe deterministic fallback."""
-        return self.provider_id or f"tool_call_{self.synthetic_id_suffix}"
-
-    def accept_provider_id(self, provider_id: str | None) -> None:
-        """Adopt a real id whenever its stable stream slot supplies one."""
-        if provider_id is not None:
-            self.provider_id = provider_id
-
-    def append(self, *, name_delta: str, arguments_delta: str) -> None:
-        """Append true deltas verbatim.
-
-        Adapters own wire snapshots and emit only unseen suffixes. Repeated or
-        prefix-overlapping bytes are therefore meaningful content, including
-        a second identical top-level argument value that finalization expands
-        into a sibling Call.
-        """
-        self.name_text += name_delta
-        self.arguments.write(arguments_delta)
-
-    def arguments_closed(self) -> bool:
-        """Whether the call has a name and its arguments form one complete JSON value."""
-        text = self.arguments.getvalue().strip()
-        if not self.name_text or not text:
-            return False
-        try:
-            json.loads(text)
-        except ValueError:
-            return False
-        return True
-
-    def to_tool_calls(self) -> list[JsonObject]:
-        return normalize_tool_call_candidates(
-            tool_call_id=self.provider_id,
-            name=self.name_text,
-            arguments=self.arguments.getvalue(),
-            fallback_id=f"tool_call_{self.synthetic_id_suffix}",
-            rejection=self.rejection,
-        )
 
 
 class StreamingAccumulator:
@@ -735,17 +337,7 @@ class StreamingAccumulator:
         for slot, fragments in self._tool_calls.items():
             taken = self._taken_tool_calls.get(slot)
             tool_calls.extend(taken if taken is not None else fragments.to_tool_calls())
-        content, reasoning = self._finalize_text()
-        return StreamingAssistantFields(
-            content=content,
-            reasoning=reasoning,
-            reasoning_meta=self._reasoning_snapshot(),
-            tool_calls=tool_calls or None,
-            finish_reason=self._finish_reason,
-            usage=dict(self._usage) if self._usage is not None else None,
-            reasoning_timing=self.reasoning_timing,
-            reasoning_summary=["".join(section) for section in self._reasoning_summary] or None,
-        )
+        return self._assistant_fields(tool_calls, self._finish_reason)
 
     def finalize_partial_fields(self) -> StreamingAssistantFields:
         """Build assistant fields from a stream that broke before it finished.
@@ -756,13 +348,18 @@ class StreamingAccumulator:
         Assistant turn the next request can continue.
         """
         taken = [call for calls in self._taken_tool_calls.values() for call in calls]
+        return self._assistant_fields(taken, None)
+
+    def _assistant_fields(
+        self, tool_calls: list[JsonObject], finish_reason: TerminalOutcome | None
+    ) -> StreamingAssistantFields:
         content, reasoning = self._finalize_text()
         return StreamingAssistantFields(
             content=content,
             reasoning=reasoning,
             reasoning_meta=self._reasoning_snapshot(),
-            tool_calls=taken or None,
-            finish_reason=None,
+            tool_calls=tool_calls or None,
+            finish_reason=finish_reason,
             usage=dict(self._usage) if self._usage is not None else None,
             reasoning_timing=self.reasoning_timing,
             reasoning_summary=["".join(section) for section in self._reasoning_summary] or None,
@@ -904,10 +501,7 @@ class StreamingAccumulator:
         had_fragments = stream_slot in self._tool_calls
         fragments = self._tool_calls.setdefault(
             stream_slot,
-            _ToolCallFragments(
-                stream_slot=stream_slot,
-                synthetic_id_suffix=synthetic_id_suffix,
-            ),
+            _ToolCallFragments(synthetic_id_suffix=synthetic_id_suffix),
         )
         previous_id = fragments.tool_call_id
         fragments.accept_provider_id(provider_id)
@@ -1295,45 +889,6 @@ def _report_usage(on_usage: Callable[[JsonObject], None], usage: JsonObject) -> 
         _LOGGER.warning("Usage observer failed during a Model stream", exc_info=True)
 
 
-class _StreamReadTimer:
-    """One timer for a stream; only the task currently inside anext can time out."""
-
-    def __init__(self) -> None:
-        self.loop = asyncio.get_running_loop()
-        self.handle: asyncio.TimerHandle | None = None
-        self.scope: asyncio.Timeout | None = None
-        self.when = 0.0
-
-    async def read(self, iterator: AsyncIterator[JsonObject], delay: float) -> JsonObject:
-        if delay <= 0:
-            raise TimeoutError
-        self.when = self.loop.time() + delay
-        if self.handle is None or self.when < self.handle.when():
-            if self.handle is not None:
-                self.handle.cancel()
-            self.handle = self.loop.call_at(self.when, self._check)
-        self.scope = asyncio.Timeout(None)
-        try:
-            async with self.scope:
-                return await anext(iterator)
-        finally:
-            self.scope = None
-
-    def _check(self) -> None:
-        self.handle = None
-        if self.scope is None:
-            return
-        if self.when > self.loop.time():
-            self.handle = self.loop.call_at(self.when, self._check)
-        else:
-            self.scope.reschedule(self.loop.time())
-
-    def close(self) -> None:
-        if self.handle is not None:
-            self.handle.cancel()
-        self.scope = None
-
-
 async def iter_with_chunk_timeout(
     source: AsyncIterator[JsonObject],
     *,
@@ -1360,56 +915,13 @@ async def iter_with_chunk_timeout(
             await asyncio.sleep(0)
         return
     iterator = source.__aiter__()
-    progress_remaining = progress_timeout_seconds
-    provider_backoff_until = 0.0
-    timer = _StreamReadTimer()
+    timer = _StreamReadTimer(timeout_seconds, progress_timeout_seconds, deadline, time.monotonic)
     try:
         while True:
-            started = time.monotonic()
-            deadline_remaining = None if deadline is None else max(0.0, deadline - started)
-            backoff = max(0.0, provider_backoff_until - started)
-            transport_wait = None if timeout_seconds is None else timeout_seconds + backoff
-            progress_wait = None if progress_remaining is None else progress_remaining + backoff
-            wait_timeout = _minimum_timeout(transport_wait, progress_wait, deadline_remaining)
             try:
-                assert wait_timeout is not None
-                chunk = await timer.read(iterator, wait_timeout)
+                chunk = await timer.next_chunk(iterator)
             except StopAsyncIteration:
                 return
-            except TimeoutError as exc:
-                try:
-                    await _close_model_stream(iterator)
-                except asyncio.CancelledError:
-                    task = asyncio.current_task()
-                    if task is not None and task.cancelling():
-                        raise
-                # Attribute the failure to the bound that sized this read.
-                if deadline_remaining is not None and wait_timeout == deadline_remaining:
-                    raise StreamingProgressTimeoutError(
-                        "Model recovery time budget exhausted"
-                    ) from exc
-                if progress_wait is not None and wait_timeout == progress_wait:
-                    raise StreamingProgressTimeoutError(
-                        "provider connection stayed alive but produced no Model delta for "
-                        f"{progress_timeout_seconds:g} seconds"
-                    ) from exc
-                active_stall_seconds = (
-                    timeout_seconds if timeout_seconds is not None else wait_timeout
-                )
-                raise StreamingChunkTimeoutError(
-                    f"provider stream stalled for {active_stall_seconds or 0.0:g} seconds"
-                ) from exc
-            chunk = _stream_delta(chunk)
-            if chunk["type"] == "provider_retry":
-                provider_backoff_until = time.monotonic() + chunk.get("delay_seconds", 0)
-                progress_remaining = progress_timeout_seconds
-            elif chunk["type"] in ("heartbeat", "usage_limit_warning"):
-                if progress_remaining is not None:
-                    active_wait = time.monotonic() - max(started, provider_backoff_until)
-                    progress_remaining = max(0.0, progress_remaining - max(0.0, active_wait))
-            else:
-                provider_backoff_until = 0.0
-                progress_remaining = progress_timeout_seconds
             yield chunk
             if timeout_seconds is None and progress_timeout_seconds is None:
                 # A recovery deadline adds a timer but a buffered local
@@ -1422,83 +934,7 @@ async def iter_with_chunk_timeout(
         timer.close()
 
 
-def _minimum_timeout(*timeouts: float | None) -> float | None:
-    values = [value for value in timeouts if value is not None]
-    return min(values) if values else None
-
-
-def _stream_delta(delta: JsonObject) -> JsonObject:
-    """Check the event before the read timer or a consumer inspects its fields."""
-    if _require_delta_type(delta) == "provider_retry":
-        delay = delta.get("delay_seconds", 0)
-        if type(delay) not in (int, float) or not 0 <= delay <= sys.float_info.max:
-            # This hint is optional. Keep the retry event without letting
-            # an unusable delay break the stream or disable the stall timer.
-            delta = dict(delta)
-            del delta["delay_seconds"]
-    return delta
-
-
-def _require_delta_type(delta: JsonObject) -> str:
-    return _require_delta_string(delta if isinstance(delta, dict) else {}, "type")
-
-
-def _require_delta_string(delta: JsonObject, key: str) -> str:
-    value = delta.get(key)
-    if not isinstance(value, str) or not value:
-        raise StreamingDeltaError(f"streaming delta {key} must be a non-empty string")
-    return value
-
-
-def _optional_delta_string(delta: JsonObject, key: str) -> str:
-    value = delta.get(key)
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise StreamingDeltaError(f"streaming delta {key} must be a string")
-    return value
-
-
-def _tool_call_stream_slot(delta: JsonObject) -> tuple[str, str]:
-    slot = delta.get("slot")
-    if isinstance(slot, int) and not isinstance(slot, bool):
-        return f"index:{slot}", str(slot)
-    if isinstance(slot, str) and slot:
-        return f"slot:{slot}", slot
-
-    provider_id = _require_delta_string(delta, "id")
-    return f"id:{provider_id}", provider_id
-
-
-def _optional_tool_call_provider_id(delta: JsonObject) -> str | None:
-    provider_id = delta.get("id")
-    if provider_id is None:
-        return None
-    if not isinstance(provider_id, str) or not provider_id:
-        raise StreamingDeltaError("streaming delta id must be a non-empty string")
-    return provider_id
-
-
 def _joined_or_none(parts: list[str]) -> str | None:
     if not parts:
         return None
     return "".join(parts)
-
-
-async def _close_async_iterator(iterator: AsyncIterator[JsonObject]) -> None:
-    close = getattr(iterator, "aclose", None)
-    if close is None:
-        return
-    result = close()
-    if result is not None:
-        await result
-
-
-async def _close_model_stream(iterator: AsyncIterator[JsonObject]) -> None:
-    """Close an abandoned stream without replacing its output or primary failure."""
-    try:
-        await _close_async_iterator(iterator)
-    except Exception as exc:
-        # The caller reports the primary failure. Cleanup must not discard
-        # already visible output or started Tool Calls.
-        _LOGGER.debug("Failed to close Model stream (error_type=%s)", type(exc).__name__)
