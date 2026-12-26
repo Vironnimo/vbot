@@ -64,6 +64,7 @@ from core.tools.file_state import FileReadState, _call_cwd, os_error_reason
 from core.tools.model_names import BASH_TOOL_NAME, READ_TOOL_NAME
 from core.tools.read_extract import (
     ExtractionLimitExceededError,
+    _looks_binary,
     detect_extractable_document,
     ensure_document_input_size,
     extract_document_text,
@@ -83,9 +84,6 @@ from core.tools.tools import (
 from core.utils.file_status import stat_or_none
 from core.utils.paths import display_path
 
-# A NUL byte within this leading window marks a file as binary (the classic
-# heuristic): text — even non-UTF-8 text shown with replacement chars — has none.
-_BINARY_DETECTION_BYTES = 8192
 _FILE_PROBE_BYTES = 64 * 1024
 
 READ_TOOL_DESCRIPTION = (
@@ -605,17 +603,6 @@ def _is_command_log(context: ToolContext, resolved: Path) -> bool:
     except OSError, RuntimeError:
         return False
     return resolved.is_relative_to(logs)
-
-
-def _looks_binary(raw: bytes) -> bool:
-    """Return whether the leading bytes contain a NUL, marking the file binary.
-
-    Checked only after media routing, so image/audio/video files (which contain
-    NUL bytes) are still handled by their own branches. A NUL is the reliable
-    text/binary signal: text has none, binaries almost always do — including
-    files that decode as valid UTF-8 but are really data.
-    """
-    return b"\x00" in raw[:_BINARY_DETECTION_BYTES]
 
 
 def _read_binary_notice(context: ToolContext, label: str) -> JsonObject:
