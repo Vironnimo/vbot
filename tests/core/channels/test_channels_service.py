@@ -72,7 +72,9 @@ def _registered_channels(service: Any) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_create_and_update_refuse_invalid_changes(tmp_path: Path) -> None:
+async def test_create_and_update_refuse_invalid_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = make_service(tmp_path, known_agent_ids={"assistant"})
     try:
         await service.create_channel(make_config(enabled=False))
@@ -92,11 +94,20 @@ async def test_create_and_update_refuse_invalid_changes(tmp_path: Path) -> None:
         for change in refused:
             with pytest.raises(ChannelConfigError):
                 await change
+        # Another writer can publish the name after the existence check.
+        competing = make_config("tg-other", enabled=False, allowed_chat_ids=["123"])
+        monkeypatch.setattr(
+            service, "_preflight_adapter_start", lambda _: ChannelStorage(tmp_path).save(competing)
+        )
+        with pytest.raises(ChannelConfigError, match="already exists"):
+            await service.create_channel(make_config("tg-other", enabled=False))
+        assert ChannelStorage(tmp_path).get("tg-other").allowed_chat_ids == ["123"]
+        assert _registered_channels(service) == ["tg-assistant"]
     finally:
         service.close()
 
     storage = ChannelStorage(tmp_path)
-    assert [config.id for config in storage.load_all()] == ["tg-assistant"]
+    assert [config.id for config in storage.load_all()] == ["tg-assistant", "tg-other"]
     assert storage.get("tg-assistant").agent_id == "assistant"
 
 
@@ -441,6 +452,9 @@ async def test_a_create_interrupted_during_registration_leaves_no_config_or_regi
     entered = threading.Event()
     release = threading.Event()
     real_reset = service._state.reset
+    prior = tmp_path / "channels" / "tg-assistant" / "other.txt"
+    prior.parent.mkdir(parents=True, exist_ok=True)
+    prior.write_bytes(b"keep")
 
     def reset(channel_id: str, platform: str) -> None:
         entered.set()
@@ -464,6 +478,7 @@ async def test_a_create_interrupted_during_registration_leaves_no_config_or_regi
         with pytest.raises(ChannelNotFoundError):
             storage.get("tg-assistant")
         assert _registered_channels(service) == []
+        assert prior.read_bytes() == b"keep"
         assert service._pending_config_changes == set()
         await service.create_channel(make_config(enabled=False))
         assert _registered_channels(service) == ["tg-assistant"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import shutil
 import threading
 from copy import deepcopy
@@ -139,7 +140,35 @@ class ChannelStorage:
             self._save(config)
             self._publish(config.id, config)
 
-    def _save(self, config: ChannelConfig) -> None:
+    def create(self, config: ChannelConfig) -> str:
+        """Publish exclusively and return the document owned by this creation."""
+        with self._config_lock:
+            document = self._save(config, replace_existing=False)
+            self._publish(config.id, config)
+            return document
+
+    def rollback_create(self, channel_id: str, document: str) -> None:
+        """Remove only this creation's file, keeping other files in the directory."""
+        channel_id = _normalize_channel_id(channel_id)
+        directory = self._channel_dir(channel_id)
+        path = directory / _CHANNEL_CONFIG_FILENAME
+        with self._config_lock, document_change(path):
+            self._publish(channel_id, None)
+            try:
+                if not is_file_strict(path, follow_symlinks=False):
+                    return
+                if path.read_bytes() != document.encode("utf-8"):
+                    return
+                path.unlink()
+                try:
+                    directory.rmdir()
+                except OSError as error:
+                    if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+                        raise
+            except FileNotFoundError:
+                pass
+
+    def _save(self, config: ChannelConfig, *, replace_existing: bool = True) -> str:
         """Persist one channel config using atomic replace.
 
         Unknown fields of the file on disk are kept; a file that fails to load
@@ -151,12 +180,17 @@ class ChannelStorage:
 
         config_path = self._channel_dir(config.id) / _CHANNEL_CONFIG_FILENAME
         try:
-            write_json_document(config_path, config.to_dict(), CHANNEL_FORMAT)
+            document = write_json_document(
+                config_path, config.to_dict(), CHANNEL_FORMAT, replace_existing=replace_existing
+            )
+        except FileExistsError as error:
+            raise ChannelConfigError(f"Channel already exists: {config.id}") from error
         except JsonDocumentWriteError as error:
             raise ChannelConfigError(str(error)) from error
         except OSError as error:
             raise ChannelError(f"Cannot write {config_path}: {error}") from error
         register_log_channel_ids((config.id,))
+        return document
 
     def delete(self, channel_id: str) -> None:
         """Delete and retire the config from the live projection; blocking."""

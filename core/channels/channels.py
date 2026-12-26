@@ -666,21 +666,22 @@ class ChannelService:
                 raise ChannelConfigError(f"Channel already exists: {config.id}")
 
             self._preflight_adapter_start(config)
-            persisted = False
+            persisted: str | None = None
 
             def persist() -> None:
                 nonlocal persisted
-                self._persist_created_channel(config)
-                persisted = True
+                persisted = self._persist_created_channel(config)
 
             try:
                 await self._state.database.run_async(persist)
                 if config.enabled:
                     await self._start_saved_channel(config)
             except BaseException:
-                if persisted:
+                if persisted is not None:
                     await _settle(
-                        self._state.database.run_async(self._rollback_created_channel, config.id),
+                        self._state.database.run_async(
+                            self._rollback_created_channel, config.id, persisted
+                        ),
                         "Rollback failed while removing newly created channel "
                         f"(channel={config.id})",
                     )
@@ -1530,24 +1531,25 @@ class ChannelService:
         for agent_id in config.telegram_grants:
             self._validate_agent_exists(agent_id)
 
-    def _persist_created_channel(self, config: ChannelConfig) -> None:
+    def _persist_created_channel(self, config: ChannelConfig) -> str:
         """Write ``channel.json``, then register the Channel with empty state; all or nothing.
 
         Blocking; runs on the state database's worker pool.
         """
-        self._storage.save(config)
+        document = self._storage.create(config)
         try:
             # A new Channel never inherits state rows left behind under its id.
             self._state.reset(config.id, config.platform)
             self._state.claim_conversations(config.id, self._conversation_owner(config))
         except BaseException:
-            self._rollback_created_channel(config.id)
+            self._rollback_created_channel(config.id, document)
             raise
+        return document
 
-    def _rollback_created_channel(self, channel_id: str) -> None:
+    def _rollback_created_channel(self, channel_id: str, document: str) -> None:
         """Remove a created Channel's config and registration, logging failures. Blocking."""
         try:
-            self._storage.delete(channel_id)
+            self._storage.rollback_create(channel_id, document)
         except Exception as error:
             _LOGGER.error(
                 "Rollback failed while deleting newly created channel config (channel=%s): %s",
