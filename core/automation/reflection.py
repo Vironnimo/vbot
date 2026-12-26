@@ -387,8 +387,12 @@ class ReflectionService:
         An unavailable dimension keeps its counter unchanged and is never due.
         """
         settings = self._runtime.storage.load_reflection_settings()
-        if not settings["enabled"] and not memory_tool_called and not skill_manage_called:
-            return None
+        if not settings["enabled"]:
+            if not memory_tool_called and not skill_manage_called:
+                return None
+            # Keep explicit writes as resets, without counting disabled activity
+            # toward a later review of the other dimension.
+            count_run = False
         state: dict[str, Any] = {"skip": False}
 
         def update(metadata: dict[str, Any]) -> None:
@@ -425,6 +429,7 @@ class ReflectionService:
                 skill_due=skill_due,
             )
             metadata[REFLECTION_COUNTERS_META_KEY] = {
+                **counters,
                 TURNS_SINCE_MEMORY_REVIEW_KEY: turns,
                 ITERATIONS_SINCE_SKILL_REVIEW_KEY: iterations,
                 COUNTER_GENERATION_KEY: counter_generation,
@@ -471,6 +476,7 @@ class ReflectionService:
             current_turns = _non_negative_int(counters.get(TURNS_SINCE_MEMORY_REVIEW_KEY))
             current_iterations = _non_negative_int(counters.get(ITERATIONS_SINCE_SKILL_REVIEW_KEY))
             metadata[REFLECTION_COUNTERS_META_KEY] = {
+                **counters,
                 TURNS_SINCE_MEMORY_REVIEW_KEY: max(current_turns - reviewed_turns, 0),
                 ITERATIONS_SINCE_SKILL_REVIEW_KEY: max(current_iterations - reviewed_iterations, 0),
                 COUNTER_GENERATION_KEY: current_generation + 1,
