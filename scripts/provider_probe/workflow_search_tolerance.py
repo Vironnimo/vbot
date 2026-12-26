@@ -12,10 +12,10 @@ from typing import Any
 import httpx
 import respx
 
-from core.permissions import PermissionBoundary
-from core.tools import ToolContext, ToolRegistry, tool_failure
+from core.tools import ToolRegistry
 from core.tools.web_search import register_web_search_tool
 from scripts.provider_probe.choices import WEB_SEARCH_CASES
+from scripts.provider_probe.common import dispatch_tolerance_calls
 from scripts.provider_probe.scenario_web import _web_search_scenario
 
 
@@ -104,30 +104,14 @@ async def search_case(
             },
         )
 
-    results = []
     with (
         TemporaryDirectory(prefix="vbot-search-tolerance-") as temporary,
         respx.mock(assert_all_called=False) as router,
     ):
         router.get("https://api.search.brave.com/res/v1/web/search").mock(side_effect=receive)
-        root = Path(temporary)
-        for call in calls:
-            context = ToolContext(
-                agent_id="probe",
-                session_id="probe",
-                run_id="probe",
-                tool_call_id=call["id"],
-                tool_name=call["name"],
-                tool_call_index=0,
-                workspace=root,
-                vbot_root=root,
-                data_root=root,
-                permissions=PermissionBoundary.UNRESTRICTED,
-            )
-            try:
-                results.append(await registry.dispatch(context, call["arguments"], ["web_search"]))
-            except ValueError as error:
-                results.append(tool_failure("invalid_arguments", str(error)))
+        results = await dispatch_tolerance_calls(
+            registry, Path(temporary), calls, allowed_tool="web_search"
+        )
     checks = {"one_call": len(calls) == len(results) == 1}
     if case.get("success", True):
         request = case["arguments"]

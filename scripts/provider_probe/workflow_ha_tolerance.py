@@ -12,9 +12,9 @@ import httpx
 import respx
 
 from core.extensions import ExtensionRegistry
-from core.permissions import PermissionBoundary
-from core.tools import ToolContext, ToolRegistry, tool_failure
+from core.tools import ToolRegistry
 from scripts.provider_probe.choices import HA_CALL_SERVICE_CASES
+from scripts.provider_probe.common import dispatch_tolerance_calls
 from scripts.provider_probe.scenario_extensions import _ha_call_service_scenario
 
 
@@ -173,26 +173,9 @@ async def ha_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any]) 
                 )
             return httpx.Response(200, json=[{"entity_id": "light.living_room", "state": "on"}])
 
-        results = []
         with respx.mock(assert_all_called=False) as router:
             router.route(url__startswith="https://ha.fixture/").mock(side_effect=receive)
-            for call in calls:
-                context = ToolContext(
-                    agent_id="probe",
-                    session_id="probe",
-                    run_id="probe",
-                    tool_call_id=call["id"],
-                    tool_name=call["name"],
-                    tool_call_index=0,
-                    workspace=root,
-                    vbot_root=root,
-                    data_root=root,
-                    permissions=PermissionBoundary.UNRESTRICTED,
-                )
-                try:
-                    results.append(await registry.dispatch(context, call["arguments"], [name]))
-                except ValueError as error:
-                    results.append(tool_failure("invalid_arguments", str(error)))
+            results = await dispatch_tolerance_calls(registry, root, calls, allowed_tool=name)
         checks = {"one_call": len(calls) == len(results) == 1}
         if name == "ha_list_services" and case.get("success", True):
             domain = case["arguments"].get("domain", "").strip().lower()

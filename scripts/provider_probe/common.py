@@ -1,4 +1,4 @@
-"""Scenario records, synthetic inputs and isolated probe Runtime startup."""
+"""Shared Provider probe scenarios, synthetic inputs and Tool calls."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from core.chat.wire_shaping import model_facing_request
-from core.tools import registry_tool_name
+from core.permissions import PermissionBoundary
+from core.tools import ToolContext, ToolRegistry, registry_tool_name, tool_failure
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -63,6 +64,35 @@ def _probe_messages(instruction: str) -> list[dict[str, Any]]:
             "content": instruction,
         },
     ]
+
+
+async def dispatch_tolerance_calls(
+    registry: ToolRegistry,
+    root: Path,
+    calls: list[dict[str, Any]],
+    *,
+    allowed_tool: str,
+    session_id: str = "probe",
+) -> list[dict[str, Any]]:
+    results = []
+    for call in calls:
+        context = ToolContext(
+            agent_id="probe",
+            session_id=session_id,
+            run_id="probe",
+            tool_call_id=call["id"],
+            tool_name=call["name"],
+            tool_call_index=0,
+            workspace=root,
+            vbot_root=root,
+            data_root=root,
+            permissions=PermissionBoundary.UNRESTRICTED,
+        )
+        try:
+            results.append(await registry.dispatch(context, call["arguments"], [allowed_tool]))
+        except ValueError as error:
+            results.append(tool_failure("invalid_arguments", str(error)))
+    return results
 
 
 class ModelFacingAdapter:

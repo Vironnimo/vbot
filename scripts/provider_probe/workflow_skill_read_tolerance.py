@@ -8,12 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from core.permissions import PermissionBoundary
 from core.skills import SkillRegistry
 from core.skills.authoring import SkillAuthoringService, SkillWriter
-from core.tools import ToolContext, ToolRegistry, tool_failure
+from core.tools import ToolRegistry
 from core.tools.skill import register_skill_tool
 from scripts.provider_probe.choices import SKILL_CASES
+from scripts.provider_probe.common import dispatch_tolerance_calls
 from scripts.provider_probe.scenario_agents import _skill_scenario
 
 _AGENT_WRITER = SkillWriter(actor="agent")
@@ -80,24 +80,7 @@ async def skill_read_case(
             max_tokens=args.max_tokens or 2500,
         )
         calls = adapter.normalize_response(raw, model_id=args.model).get("tool_calls") or []
-        results = []
-        for call in calls:
-            context = ToolContext(
-                agent_id="probe",
-                session_id="probe",
-                run_id="probe",
-                tool_call_id=call["id"],
-                tool_name=call["name"],
-                tool_call_index=0,
-                workspace=root,
-                vbot_root=root,
-                data_root=root,
-                permissions=PermissionBoundary.UNRESTRICTED,
-            )
-            try:
-                results.append(await registry.dispatch(context, call["arguments"], ["skill"]))
-            except ValueError as error:
-                results.append(tool_failure("invalid_arguments", str(error)))
+        results = await dispatch_tolerance_calls(registry, root, calls, allowed_tool="skill")
         checks = {"one_call": len(calls) == len(results) == 1}
         data = results[0].get("data") or {} if results else {}
         if not case.get("success", True):

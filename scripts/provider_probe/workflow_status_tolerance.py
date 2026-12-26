@@ -13,11 +13,11 @@ from unittest.mock import Mock
 from core.agents.agents import Agent
 from core.database import write_bootstrap_marker
 from core.models.models import ModelRegistry
-from core.permissions import PermissionBoundary
 from core.runs import ChatRunManager
 from core.sessions import ChatSessionManager
-from core.tools import ToolAccess, ToolContext, ToolRegistry, tool_failure
+from core.tools import ToolAccess, ToolRegistry
 from core.tools.status import register_status_tool
+from scripts.provider_probe.common import dispatch_tolerance_calls
 
 
 def status_tolerance_cases() -> list[dict[str, Any]]:
@@ -89,24 +89,9 @@ async def status_case(
             max_tokens=args.max_tokens or 2500,
         )
         calls = adapter.normalize_response(raw, model_id=args.model).get("tool_calls") or []
-        results = []
-        for call in calls:
-            context = ToolContext(
-                agent_id="probe",
-                session_id="current",
-                run_id="probe",
-                tool_call_id=call["id"],
-                tool_name=call["name"],
-                tool_call_index=0,
-                workspace=root,
-                vbot_root=root,
-                data_root=root,
-                permissions=PermissionBoundary.UNRESTRICTED,
-            )
-            try:
-                results.append(await registry.dispatch(context, call["arguments"], ["status"]))
-            except ValueError as error:
-                results.append(tool_failure("invalid_arguments", str(error)))
+        results = await dispatch_tolerance_calls(
+            registry, root, calls, allowed_tool="status", session_id="current"
+        )
         checks = {"one_call": len(calls) == len(results) == 1}
         if case.get("success", True):
             data = results[0].get("data") or {} if results else {}
