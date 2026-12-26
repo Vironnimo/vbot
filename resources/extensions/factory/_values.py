@@ -1,4 +1,4 @@
-"""Shared bounded text and state validation helpers for Factory."""
+"""Shared bounded text validation for Factory."""
 
 from __future__ import annotations
 
@@ -20,13 +20,3 @@ def text(arguments: Json, field: str, *, maximum: int = 20000) -> str:
             "text_too_long", f"{field} exceeds {maximum} characters. Shorten it and try again."
         )
     return value.strip() if field in {"title", "id", "project", "project_id"} else value
-
-
-def require_state(card: Json, states: set[str] | frozenset[str]) -> None:
-    if card["state"] not in states:
-        allowed = ", ".join(sorted(states))
-        raise FactoryError(
-            "invalid_state",
-            f"Card {card['id']} is {card['state']}. This action needs state {allowed}. "
-            "Refresh the Card to choose an available action.",
-        )

@@ -29,7 +29,7 @@ type Json = dict[str, Any]
 _READ_ACTIONS = {"list", "get", "history"}
 
 
-_PLURALS = {"factory": "factories", "member": "members", "task": "tasks", "topic": "topics"}
+_PLURALS = {"factory": "factories", "member": "members"}
 
 
 class NativeFactoryManagement:
@@ -110,18 +110,12 @@ class NativeFactoryManagement:
                     current = await getter(text(args, "id"))
                     args.setdefault("expected_revision", current["revision"])
                 result = await settle_before_cancelling(self._operation(operation, args, actor))
-            return tool_success({"text": self._tool_result(resource, action, result), **result})
+            return tool_success({"text": self._tool_result(resource, result), **result})
         except FactoryError as error:
             return tool_failure(error.code, str(error))
 
     @staticmethod
-    def _tool_result(resource: str, action: str, result: Json) -> str:
-        if "work" in result:
-            return f"{len(result['work'])} Project work items."
-        if "workflow_run" in result:
-            return (
-                f"Workflow run {result['workflow_run']['id']}: {result['workflow_run']['state']}."
-            )
+    def _tool_result(resource: str, result: Json) -> str:
         record = result.get(resource)
         if isinstance(record, dict):
             return (
@@ -340,8 +334,6 @@ class NativeFactoryManagement:
                         "boundaries. Ask the user to change these Factory settings."
                     ),
                 )
-        if resource == "task":
-            raise FactoryError("unknown_operation", "Factory tasks have been replaced by Jobs.")
 
     async def _factory(
         self, action: str, args: Json, identity: str, previous: Json | None, actor: Json | None
@@ -633,46 +625,4 @@ class NativeFactoryManagement:
         factory = await self.store.get_factory(str(factory_id))
         await self.identities._validate_effective_model(
             info, factory["project_id"], factory.get("config", {})
-        )
-
-    async def _topic(
-        self, action: str, args: Json, identity: str, previous: Json | None, actor: Json | None
-    ) -> Json:
-        if action == "create":
-            members = list(args.get("member_ids", []))
-            if actor and actor["member"]["id"] not in members:
-                members.append(actor["member"]["id"])
-            topic = await self.store.create_topic(
-                text(args, "factory_id"),
-                text(args, "title", maximum=200),
-                task_id=args.get("task_id", ""),
-                participants=members,
-                actor=identity,
-                initial_text=args.get("text", ""),
-            )
-            return await self.store.get_topic(topic["id"])
-        assert previous is not None
-        if action == "invite":
-            return await self.store.invite_topic(
-                previous["id"],
-                args.get("member_ids", []),
-                actor=identity,
-                expected_revision=previous["revision"],
-                text=args.get("text", ""),
-            )
-        if action == "post":
-            await self.store.add_post(
-                previous["id"],
-                text(args, "text"),
-                author=identity,
-                actor=identity,
-                recipients=args.get("recipients", []),
-                receipt=args.get("source_receipt", ""),
-            )
-            return await self.store.get_topic(previous["id"])
-        return await self.store.update_topic(
-            previous["id"],
-            {"state": "closed"},
-            actor=identity,
-            expected_revision=previous["revision"],
         )

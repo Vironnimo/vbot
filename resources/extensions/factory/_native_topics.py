@@ -279,63 +279,6 @@ class NativeTopicStore(NativeRecordStore):
     async def get_topic(self, topic_id: str) -> Json:
         return await self._get("topic", topic_id)
 
-    async def list_topics(
-        self,
-        factory_id: str | None = None,
-        *,
-        task_id: str | None = None,
-        state: str | None = None,
-        after: str = "",
-        limit: int = 100,
-    ) -> list[Json]:
-        return await self._list(
-            "topic", {"factory_id": factory_id, "task_id": task_id, "state": state}, after, limit
-        )
-
-    async def invite_topic(
-        self,
-        topic_id: str,
-        member_id: str | list[str],
-        *,
-        actor: str = "user",
-        expected_revision: int | None = None,
-        text: str = "",
-    ) -> Json:
-        member_ids = _ids([member_id] if isinstance(member_id, str) else member_id, "member_ids")
-        text = _text(text, "text")
-
-        def write(connection: sqlite3.Connection) -> Json:
-            topic = _get(connection, "topic", topic_id)
-            _revision(topic, expected_revision)
-            if topic["state"] != "open":
-                raise _error("topic_closed", "Reopen this topic before inviting a member.")
-            for invited_id in member_ids:
-                _member(connection, topic["factory_id"], invited_id)
-            if len(set(topic["participants"]) | set(member_ids)) > 100:
-                raise _error("too_many_participants", "A topic supports at most 100 members.")
-            changed = False
-            for invited_id in member_ids:
-                cursor = connection.execute(
-                    "INSERT OR IGNORE INTO native_topic_participants "
-                    "(topic_id, member_id, joined_at) VALUES (?, ?, ?)",
-                    (topic_id, invited_id, utc_now_timestamp()),
-                )
-                changed = changed or bool(cursor.rowcount)
-            if changed:
-                _save(connection, "topic", topic, {}, actor, "invited")
-            if text:
-                self._add_post(connection, topic_id, text, actor, member_ids, "", actor)
-            return _get(connection, "topic", topic_id)
-
-        return await self.database.write_async(write)
-
-    async def close_topic(
-        self, topic_id: str, *, actor: str = "user", expected_revision: int | None = None
-    ) -> Json:
-        return await self.update_topic(
-            topic_id, {"state": "closed"}, actor=actor, expected_revision=expected_revision
-        )
-
     async def update_topic(
         self,
         topic_id: str,
