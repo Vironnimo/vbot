@@ -190,8 +190,8 @@ class GoalService:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
-        self._restart_pauses: set[SessionAddress] | None = set()
-        self._restart_skip: frozenset[SessionAddress] = frozenset()
+        self._restart_pauses: set[str] | None = set()
+        self._restart_skip: frozenset[str] = frozenset()
         self._restart_scan_lock = asyncio.Lock()
         # State transitions and automatic admission share one Session boundary.
         self._locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = WeakValueDictionary()
@@ -228,21 +228,25 @@ class GoalService:
         try:
             addresses = self._active_goal_addresses()
         except DatabaseUnavailableError as error:
-            self._restart_skip = frozenset(skip_addresses)
+            # Runtime initializes this live identity view before recovery. A
+            # moved Session must keep its exemption even if the scan runs late.
+            skipped = self._sessions.live_generations().lookup(tuple(skip_addresses))
+            self._restart_skip = frozenset(g for g in skipped if g is not None)
             self._restart_pauses = None
             _LOGGER.warning("Restart goal scan deferred until goal processing resumes: %s", error)
             return 0
         skip = frozenset(skip_addresses)
         self._restart_pauses = set()
         paused = 0
-        for address in addresses:
+        for address, generation_id in addresses.items():
             if address in skip:
                 continue
             try:
-                if self._pause_sync(address, "restart"):
+                if self._pause_restart_goal(address, generation_id):
+                    self._restart_paused(address)
                     paused += 1
             except Exception:
-                self._restart_pauses.add(address)
+                self._restart_pauses.add(generation_id)
                 _LOGGER.warning(
                     "Could not pause a goal after restart (agent=%s session=%s)",
                     address.agent_id,
@@ -274,7 +278,7 @@ class GoalService:
             return
         await self._pause(address, "run_failed", generation_id=generation_id)
 
-    def _active_goal_addresses(self) -> list[SessionAddress]:
+    def _active_goal_addresses(self) -> dict[SessionAddress, str]:
         return self._sessions.live_addresses_with_metadata_field(
             SESSION_GOAL_META_KEY, "status", "active"
         )
@@ -284,21 +288,35 @@ class GoalService:
         if self._restart_pauses is None:
             async with self._restart_scan_lock:
                 if self._restart_pauses is None:
-                    self._restart_pauses = set(
-                        await self._sessions.run_async(self._active_goal_addresses)
-                    ).difference(self._restart_skip)
+                    active = await self._sessions.run_async(self._active_goal_addresses)
+                    self._restart_pauses = set(active.values()).difference(self._restart_skip)
                     self._restart_skip = frozenset()
                     _LOGGER.info(
                         "Restart goal scan recovered (goals=%d)", len(self._restart_pauses)
                     )
-        if address not in self._restart_pauses:
+        if not self._restart_pauses:
             return
-        async with self._lock(address):
-            if address not in self._restart_pauses:
+        try:
+            generation_id = (await self._sessions.get_async(address)).generation_id
+        except SessionNotFoundError:
+            return
+        if generation_id is None or generation_id not in self._restart_pauses:
+            return
+        # A Tool can already hold the Session lock while requesting a goal
+        # change. Always acquire that lock before the goal admission lock.
+        async with self._sessions.write_lock(address), self._lock(address):
+            if generation_id not in self._restart_pauses:
                 return
-            previous = await self._sessions.run_async(self._pause_metadata, address, "restart")
-            self._restart_pauses.remove(address)
-        await self._record_pause(address, "restart", previous)
+            try:
+                paused = await self._sessions.run_async(
+                    self._pause_restart_goal, address, generation_id
+                )
+            except SessionNotFoundError:
+                # The target moved again. It can still retry at its new address.
+                return
+            self._restart_pauses.remove(generation_id)
+            if paused:
+                self._restart_paused(address)
 
     async def aclose(self) -> None:
         self._closed = True
@@ -411,13 +429,7 @@ class GoalService:
     @staticmethod
     def stage_takeover_pause(metadata: dict[str, Any]) -> ChatMessage | None:
         """Stage a Goal pause and its history alongside the Session move."""
-        previous = _pause_goal_metadata(metadata, "takeover")
-        if previous is None:
-            return None
-        return ChatMessage.note(
-            _pause_note("takeover", previous) or "",
-            goal_event=_pause_event("takeover", previous),
-        )
+        return _stage_pause(metadata, "takeover")
 
     def takeover_committed(
         self, source: SessionAddress, target: SessionAddress, *, paused: bool
@@ -465,17 +477,17 @@ class GoalService:
         self._paused(address, reason, recorded=recorded)
         return True
 
-    def _pause_sync(self, address: SessionAddress, reason: PauseReason) -> bool:
-        """Pause like ``_pause`` while no Run can be active (Runtime start). Blocking."""
-        previous = self._pause_metadata(address, reason)
-        if previous is None:
-            return False
-        self._cancel_deferred(address)
-        self._sessions.get(address).add_note(
-            _pause_note(reason, previous) or "", goal_event=_pause_event(reason, previous)
+    def _pause_restart_goal(self, address: SessionAddress, generation_id: str) -> bool:
+        """Commit the pause and its History row in the same generation. Blocking."""
+        return self._sessions.mutate_metadata_with_note(
+            address,
+            lambda metadata: _stage_pause(metadata, "restart"),
+            expected_generation_id=generation_id,
         )
-        self._paused(address, reason, recorded=True)
-        return True
+
+    def _restart_paused(self, address: SessionAddress) -> None:
+        self._cancel_deferred(address)
+        self._paused(address, "restart", recorded=True)
 
     async def _record(
         self,
@@ -1195,6 +1207,15 @@ def _pause_goal_metadata(metadata: dict[str, Any], reason: PauseReason) -> dict[
         "updated_at": _now(),
     }
     return goal
+
+
+def _stage_pause(metadata: dict[str, Any], reason: PauseReason) -> ChatMessage | None:
+    previous = _pause_goal_metadata(metadata, reason)
+    if previous is None:
+        return None
+    return ChatMessage.note(
+        _pause_note(reason, previous) or "", goal_event=_pause_event(reason, previous)
+    )
 
 
 def _pause_event(reason: PauseReason, goal: dict[str, Any]) -> GoalEvent:

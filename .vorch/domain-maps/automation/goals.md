@@ -53,6 +53,8 @@ the display record.
 - `set` and `resumed` are the context note of the Run they start, so they sit
   in that Run before its first output; `turn` is the context note of each
   automatic Run. The Run emits `goal_event_recorded` for live clients.
+- Restart and Agent Takeover pauses commit the History row in the transaction
+  that changes the goal. A failed append rolls back the pause.
 - The other changes, and a set or resume that starts no Run, are written
   outside any Run through `_record` under the Session's write lock.
   `complete`, `blocked` and `paused` with `agent` follow the Run that set them,
@@ -105,7 +107,7 @@ History cannot cancel a later resume's fallback.
 Turns without Tool calls continue the goal. The user ruled out a `no_progress`
 pause because writing and counting can advance without Tools. Waiting for running work prevents idle turns, and the
 limit bounds the rest. Outside update verification, Runtime pauses every `active`
-goal with `restart` before any Run starts (`pause_after_restart`), except active goals kept alive by Auto-Resume (`automation/auto-resume.md`), which resume their interrupted Run or continue via `continue_after_restart` once ready. A temporary database outage defers the scan or individual pauses. Before a goal command, Tool update or Run completion processes a Session, it retries that Session's pending pause.
+goal with `restart` before any Run starts (`pause_after_restart`), except active goals kept alive by Auto-Resume (`automation/auto-resume.md`), which resume their interrupted Run or continue via `continue_after_restart` once ready. A temporary database outage defers the scan or individual pauses. Both exclusions and pending pauses follow Session generations across moves. Before a goal command, Tool update or Run completion processes a Session, it retries that generation's pending pause under the Session write lock and then the goal lock.
 
 ## Commands
 
@@ -138,7 +140,7 @@ conversations (user decision 2026-10-15).
   that races admission also cancels the automatic Run admitted before it acquired
   the lock, identified by that admission; a queued user Run that takes over the
   Session stays untouched. No automatic Run escapes the gap between Stop's first
-  lookup and its pause. History appends happen after releasing this lock because
+  lookup and its pause. Separate History appends happen after releasing this lock because
   an `update_goal` Tool already holds the Session append lock when it changes goal
   metadata; the two locks must never be acquired in the reverse order.
 

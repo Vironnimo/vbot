@@ -280,6 +280,28 @@ def mutate_metadata(
     return previous, updated
 
 
+def mutate_metadata_with_note(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    mutation: Callable[[JsonObject], ChatMessage | None],
+    *,
+    expected_generation_id: str,
+    preceding_messages: Sequence[ChatMessage] = (),
+) -> bool:
+    """Stage the Note from the exact metadata transition in this transaction."""
+    note: ChatMessage | None = None
+
+    def mutate(metadata: JsonObject) -> None:
+        nonlocal note
+        note = mutation(metadata)
+
+    mutate_metadata(connection, address, mutate, expected_generation_id=expected_generation_id)
+    append_messages(
+        connection, address, (*preceding_messages, note) if note is not None else preceding_messages
+    )
+    return note is not None
+
+
 def set_pinned(connection: sqlite3.Connection, address: SessionAddress, pinned: bool) -> str | None:
     """Pin or unpin one live Session and return its pin time.
 
@@ -552,15 +574,16 @@ def move(
         mutate_metadata(connection, target, clear_old_ssh)
     if takeover is not None:
         _takeovers.record(connection, session_key, takeover, sealed_task)
-    extra = None
     if finalize_metadata is not None:
-
-        def mutate(metadata: JsonObject) -> None:
-            nonlocal extra
-            extra = finalize_metadata(metadata)
-
-        mutate_metadata(connection, target, mutate)
-    append_messages(connection, target, (*messages, extra) if extra is not None else messages)
+        mutate_metadata_with_note(
+            connection,
+            target,
+            finalize_metadata,
+            expected_generation_id=str(state["generation_id"]),
+            preceding_messages=messages,
+        )
+    else:
+        append_messages(connection, target, messages)
     return str(state["generation_id"])
 
 

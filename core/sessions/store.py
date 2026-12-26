@@ -417,7 +417,7 @@ class SessionStore:
 
     def live_addresses_with_metadata_field(
         self, key: str, field: str, value: str
-    ) -> list[SessionAddress]:
+    ) -> dict[SessionAddress, str]:
         return self._read(
             lambda connection: _store_queries.live_addresses_with_metadata_field(
                 connection, key, field, value
@@ -689,6 +689,19 @@ class SessionStore:
                 mutation,
                 expected_generation_id=expected_generation_id,
                 expected_user_sequences=expected_user_sequences,
+            )
+        )
+
+    def mutate_metadata_with_note(
+        self,
+        address: SessionAddress,
+        mutation: Callable[[JsonObject], ChatMessage | None],
+        *,
+        expected_generation_id: str,
+    ) -> bool:
+        return self._execute_write(
+            lambda connection: _store_mutations.mutate_metadata_with_note(
+                connection, address, mutation, expected_generation_id=expected_generation_id
             )
         )
 
