@@ -267,14 +267,23 @@ class _Pairing:
                 ok=False,
             )
         try:
-            self.store.save_sign_in(
-                SignIn(self.origin, token, str(device.get("id") or ""), name, utc_now_timestamp())
+            saved = self.store.save_sign_in(
+                SignIn(self.origin, token, str(device.get("id") or ""), name, utc_now_timestamp()),
+                pairing=pending,
             )
         except SignInStoreError as exc:
             return self._done(
                 f"The server approved device {device_id}, but this computer could not store its "
                 f"token: {exc}. Revoke device {device_id} in the WebUI (Settings > Access & "
                 "devices), then pair again.",
+                ok=False,
+            )
+        if not saved:
+            return self._done(
+                f"The server at {self.origin} approved device {device_id}. "
+                "This computer discarded the sign-in because the pairing was removed or replaced. "
+                "On the server's computer, run vbot devices list. "
+                "If that device ID is still listed, use vbot devices revoke with that exact ID.",
                 ok=False,
             )
         return self._done(

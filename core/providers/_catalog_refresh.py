@@ -300,7 +300,7 @@ async def refresh_account_catalogs(
                     slots,
                     _runtime_provider_credential(
                         runtime, account.provider_id, account.connection_id, connection
-                    ) as credential,
+                    ) as (_, credential),
                 ):
                     with caller_owns_retries():
                         token, ids = await discovery.fetch_account_model_ids(
@@ -1134,12 +1134,13 @@ async def _runtime_provider_credential(
     provider_id: str,
     connection_id: str,
     connection: ConnectionConfig,
-) -> AsyncIterator[str | TokenGetter]:
+) -> AsyncIterator[tuple[ConnectionRef, str | TokenGetter]]:
     workers = connection_access_workers(runtime, connection_id)
     if connection.type != "oauth" or connection.oauth is None:
-        yield str(
+        value = str(
             await workers.run(runtime._credentials.get_credentials, provider_id, connection_id)
         )
+        yield ConnectionRef(provider_id, connection_id), value
         return
 
     token_store = runtime._token_store
@@ -1150,13 +1151,12 @@ async def _runtime_provider_credential(
         connection.id,
         account_id=requested_account_id,
     )
-    getter = OAuthTokenGetter(
-        token_store, Account(provider_id, connection.id, account_id), connection.oauth
-    )
+    account = Account(provider_id, connection.id, account_id)
+    getter = OAuthTokenGetter(token_store, account, connection.oauth)
     # Resolve expiring tokens before callers read token-derived endpoint metadata,
     # but keep recovery and per-attempt credential access alive through discovery.
     await getter()
-    yield getter
+    yield ConnectionRef(provider_id, account.connection_id), getter
 
 
 def _connection_models_endpoint(connection: Any, provider: Any) -> str | None:
@@ -1185,25 +1185,13 @@ async def discovery_credential(
     credential_context = (
         _runtime_provider_credential(runtime, provider_id, connection_id, connection)
         if getattr(connection, "catalog_requires_credentials", True)
-        else nullcontext("")
+        else nullcontext((ConnectionRef(provider_id, connection_id), ""))
     )
-    async with credential_context as credential_value:
-        yield (
-            await connection_access_workers(runtime, connection_id).run(
-                _copilot_discovery_connection, runtime, provider_id, connection_id, connection
-            ),
-            credential_value,
-        )
-
-
-def _copilot_discovery_connection(
-    runtime: ProviderRuntime,
-    provider_id: str,
-    connection_id: str,
-    connection: ConnectionConfig,
-) -> ConnectionConfig:
-    if provider_id != "github-copilot":
-        return connection
-    token_extra = runtime.get_connection_token_extra(ConnectionRef(provider_id, connection_id))
-    copilot_endpoint = token_extra.get(COPILOT_API_ENDPOINT_EXTRA_KEY)
-    return replace(connection, base_url=copilot_endpoint) if copilot_endpoint else connection
+    async with credential_context as (selected, credential_value):
+        if provider_id == "github-copilot":
+            token_extra = await connection_access_workers(runtime, connection_id).run(
+                runtime.get_connection_token_extra, selected
+            )
+            if endpoint := token_extra.get(COPILOT_API_ENDPOINT_EXTRA_KEY):
+                connection = replace(connection, base_url=endpoint)
+        yield connection, credential_value

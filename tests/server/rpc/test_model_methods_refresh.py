@@ -1194,7 +1194,7 @@ async def test_model_refresh_db_uses_oauth_token_getter_for_fresh_token(
     )
 
     def token_extra(connection: ConnectionRef) -> dict[str, str]:
-        assert connection == ConnectionRef("github-copilot", "github-copilot:oauth")
+        assert connection == ConnectionRef("github-copilot", f"github-copilot:oauth:{account_id}")
         assert "getter_args" in refreshed
         return {"copilot_api_endpoint": "https://api.enterprise.githubcopilot.com"}
 

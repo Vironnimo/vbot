@@ -11,17 +11,15 @@ import pytest
 from cli._server_target import resolve_instance
 from cli.server_client import access_refusal, http_options, websocket_target
 from cli.server_management import ServerInstance
-from cli.sign_ins import SignIn, SignInStore
+from cli.sign_ins import SignIn
 from core.access import AGENT_CLI_HEADER
-from tests.cli.cli_test_support import make_instance, start_local_token
+from tests.cli.cli_test_support import make_instance, seed_sign_in, start_local_token
 
 DEVICE_TOKEN = "vbt_dev1_" + "d" * 43
 
 
 def _sign_in(origin: str) -> None:
-    SignInStore().save_sign_in(
-        SignIn(origin, DEVICE_TOKEN, "dev1", "CLI on test", "2026-10-17T00:00:00Z")
-    )
+    seed_sign_in(SignIn(origin, DEVICE_TOKEN, "dev1", "CLI on test", "2026-10-17T00:00:00Z"))
 
 
 def _sent_authorization(instance: ServerInstance, url: str | None = None) -> list[str | None]:

@@ -123,27 +123,12 @@ class SignInEntry:
             signed_in_at=str(record.get("signed_in_at") or ""),
         )
 
-
-class SignInStore:
-    """Read and change the sign-in file; every change is one locked, atomic rewrite."""
-
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = path if path is not None else default_path()
-
-    def entry(self, origin: str) -> SignInEntry:
-        return SignInEntry(origin, self._servers().get(origin, {}))
-
-    def sign_in(self, origin: str) -> SignIn | None:
-        """The usable sign-in for ``origin``; ``None`` when there is none or it cannot be opened."""
-        return self.entry(origin).sign_in
-
-    def pending(self, origin: str) -> PendingPairing | None:
-        """The pairing that waits for approval at ``origin``, if one was stored."""
-
-        record = self._servers().get(origin, {}).get("pairing")
+    @property
+    def pending(self) -> PendingPairing | None:
+        record = self.record.get("pairing")
         if not isinstance(record, Mapping):
             return None
-        secret = _reveal(record.get("poll_secret"), origin, "poll_secret")
+        secret = _reveal(record.get("poll_secret"), self.origin, "poll_secret")
         fields = (record.get(name) for name in ("request_id", "code", "name"))
         request_id, code, name = fields
         expires_at = pairing_time(record.get("expires_at"))
@@ -156,7 +141,7 @@ class SignInStore:
         ):
             return None
         return PendingPairing(
-            origin=origin,
+            origin=self.origin,
             request_id=str(request_id),
             poll_secret=secret,
             code=str(code),
@@ -165,28 +150,55 @@ class SignInStore:
             poll_interval=interval,
         )
 
-    def save_sign_in(self, sign_in: SignIn) -> None:
-        """Store the sign-in for its origin, replacing an earlier one and its pairing."""
 
+class SignInStore:
+    """Read and change the sign-in file; every change is one locked, atomic rewrite."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path if path is not None else default_path()
+
+    def entry(self, origin: str) -> SignInEntry:
+        return SignInEntry(origin, self._read()["servers"].get(origin, {}))
+
+    def sign_in(self, origin: str) -> SignIn | None:
+        """The usable sign-in for ``origin``; ``None`` when there is none or it cannot be opened."""
+        return self.entry(origin).sign_in
+
+    def pending(self, origin: str) -> PendingPairing | None:
+        """The pairing that waits for approval at ``origin``, if one was stored."""
+        return self.entry(origin).pending
+
+    def save_sign_in(self, sign_in: SignIn, *, pairing: PendingPairing) -> bool:
+        """Complete only this pairing. Concurrent polls can return the same Device and token."""
+
+        if sign_in.origin != pairing.origin:
+            return False
         if not _DEVICE_TOKEN.fullmatch(sign_in.token):
             raise SignInStoreError("The server returned a Device token of an unknown form")
-        with self._changing() as servers:
-            servers[sign_in.origin] = {
-                "sign_in": {
-                    "device_id": sign_in.device_id,
-                    "device_name": sign_in.device_name,
-                    "signed_in_at": sign_in.signed_in_at,
-                    "token": _conceal(sign_in.token, sign_in.origin, "token"),
-                }
+        with self._changing(sign_in.origin) as entry:
+            current = SignInEntry(sign_in.origin, entry)
+            if current.pending != pairing:
+                stored = current.sign_in
+                return (
+                    stored is not None
+                    and stored.device_id == sign_in.device_id
+                    and stored.token == sign_in.token
+                )
+            del entry["pairing"]
+            entry["sign_in"] = {
+                "device_id": sign_in.device_id,
+                "device_name": sign_in.device_name,
+                "signed_in_at": sign_in.signed_in_at,
+                "token": _conceal(sign_in.token, sign_in.origin, "token"),
             }
+            return True
 
     def save_pending(self, pairing: PendingPairing) -> None:
         """Store a started pairing so that a later run continues it."""
 
         if not _SECRET.fullmatch(pairing.poll_secret):
             raise SignInStoreError("The server returned a pairing secret of an unknown form")
-        with self._changing() as servers:
-            entry = dict(servers.get(pairing.origin, {}))
+        with self._changing(pairing.origin) as entry:
             entry["pairing"] = {
                 "request_id": pairing.request_id,
                 "code": pairing.code,
@@ -195,30 +207,20 @@ class SignInStore:
                 "poll_interval": pairing.poll_interval,
                 "poll_secret": _conceal(pairing.poll_secret, pairing.origin, "poll_secret"),
             }
-            servers[pairing.origin] = entry
 
     def drop_pending(self, origin: str, request_id: str) -> None:
         """Forget the settled pairing, leaving a later request and any sign-in in place."""
 
-        if not _matches_pending(self._servers().get(origin, {}), request_id):
-            return
-        with self._changing() as servers:
-            entry = dict(servers.get(origin, {}))
-            if not _matches_pending(entry, request_id):
-                return
-            entry.pop("pairing", None)
-            if entry:
-                servers[origin] = entry
-            else:
-                servers.pop(origin, None)
+        with self._changing(origin) as entry:
+            if _matches_pending(entry, request_id):
+                del entry["pairing"]
 
     def forget(self, selected: SignInEntry) -> Literal["absent", "removed", "replaced"]:
         """Remove the selected credentials; retain any written during remote revocation."""
         fields = ("sign_in", "pairing")
         if not any(key in selected.record for key in fields):
             return "absent"
-        with self._changing() as servers:
-            current = servers.get(selected.origin, {})
+        with self._changing(selected.origin) as current:
             removed = False
             for key in fields:
                 if (
@@ -230,15 +232,9 @@ class SignInStore:
                     removed = True
             if any(key in current for key in fields):
                 return "replaced"
-            if not current:
-                servers.pop(selected.origin, None)
             return "removed" if removed else "absent"
 
     # File access -------------------------------------------------------------
-
-    def _servers(self) -> dict[str, dict[str, Any]]:
-        servers: dict[str, dict[str, Any]] = self._read()["servers"]
-        return servers
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -266,8 +262,8 @@ class SignInStore:
         return document
 
     @contextmanager
-    def _changing(self) -> Iterator[dict[str, dict[str, Any]]]:
-        """Yield the servers map under the file lock and write it back atomically.
+    def _changing(self, origin: str) -> Iterator[dict[str, Any]]:
+        """Replace or remove records for one origin under the lock, skipping unchanged entries.
 
         A file that cannot be read is never overwritten: the change fails and the
         file stays for the user to inspect.
@@ -278,8 +274,15 @@ class SignInStore:
             with _locked(self.path.with_name(f"{self.path.name}.lock")):
                 document = self._read()
                 servers = document["servers"]
-                yield servers
-                document["servers"] = servers
+                original = servers.get(origin, {})
+                entry = dict(original)
+                yield entry
+                if entry == original:
+                    return
+                if entry:
+                    servers[origin] = entry
+                else:
+                    del servers[origin]
                 atomic_write_text(
                     self.path,
                     json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
