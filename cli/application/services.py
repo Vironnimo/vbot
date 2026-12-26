@@ -87,31 +87,24 @@ class ManagedService:
         write_json(self.record_path, record)
 
     def _runtime(self, record: JsonObject) -> ContainerRuntime | None:
-        saved = record.get("runtime_options")
-        if saved is not None and not (
-            isinstance(saved, list)
-            and all(isinstance(item, str) for item in saved)
-            and (
-                saved in ([], ["--remote=false"])
-                or len(saved) == 2
-                and saved[0] in {"--context", "--connection"}
-            )
-        ):
+        preferred = record.get("runtime", "")
+        saved = record.get("runtime_options", [])
+        if not isinstance(saved, list) or not all(isinstance(item, str) for item in saved):
             raise ApplicationError("The managed service runtime target is invalid")
-        runtime = discover_runtime(
+        if record.get("machine"):
+            target = ["--connection", self.machine]
+            if (
+                preferred != "podman"
+                or record["machine"] != self.machine
+                or (saved and saved != target)
+            ):
+                raise ApplicationError("The managed service runtime target is invalid")
+            saved = target
+        return discover_runtime(
             self.commands,
-            preferred=record.get("runtime", ""),
-            saved_options=tuple(saved) if saved else None,
+            preferred=preferred,
+            saved_options=tuple(saved) if preferred or saved else None,
         )
-        if (
-            runtime is not None
-            and runtime.kind == "podman"
-            and record.get("machine") == self.machine
-        ):
-            runtime = ContainerRuntime("podman", runtime.executable, ("--connection", self.machine))
-            ready = self.commands.run(runtime.command("info", "--format", "json")).returncode == 0
-            return ContainerRuntime(runtime.kind, runtime.executable, runtime.options, ready)
-        return runtime
 
     def status(self, *, active: bool = False) -> JsonObject:
         record = self.read()
@@ -283,12 +276,8 @@ class ManagedService:
                         "Preparing the container runtime; approve any system authorization dialog",
                     )
                     runtime = prepare_runtime(self.commands, runtime, machine=self.machine)
-                    self.save(
-                        record,
-                        runtime=runtime.kind,
-                        machine=self.machine
-                        if runtime.options == ("--connection", self.machine)
-                        else "",
+                    record["machine"] = (
+                        self.machine if runtime.options == ("--connection", self.machine) else ""
                     )
                 if runtime is None or not runtime.ready:
                     raise ActionRequiredError(

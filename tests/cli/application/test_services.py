@@ -7,6 +7,7 @@ from typing import override
 
 import pytest
 
+from cli.application import _service_prerequisites as prerequisites
 from cli.application import services
 from cli.application._service_prerequisites import ActionRequiredError, Commands, ContainerRuntime
 from cli.application.services import ManagedService
@@ -19,6 +20,7 @@ class ContainerCommands(Commands):
         self.calls: list[list[str]] = []
         self.containers: dict[str, dict] = {}
         self.image = "sha256:" + "a" * 64
+        self.connections: list[dict] = []
 
     @override
     def run(self, args: list[str], *, timeout: float = 30) -> subprocess.CompletedProcess[str]:
@@ -26,7 +28,9 @@ class ContainerCommands(Commands):
         self.calls.append(args)
         command = args[1:]
         output = ""
-        if command[:2] == ["container", "ls"]:
+        if command[:3] == ["system", "connection", "list"]:
+            output = json.dumps(self.connections)
+        elif command[:2] == ["container", "ls"]:
             output = "\n".join(self.containers)
         elif command[:2] == ["container", "inspect"]:
             output = json.dumps([self.containers[command[2]]])
@@ -162,6 +166,32 @@ def test_service_remove_only_removes_owned_containers_and_keeps_runtime(managed)
         not (call[1:3] == ["image", "rm"] or call[1] == "machine") for call in commands.calls
     )
     assert (service.directory / "settings.yml").is_file()
+
+
+@pytest.mark.parametrize("action", ["remove", "uninstall"])
+@pytest.mark.parametrize("owned_machine", [False, True])
+def test_service_removal_never_falls_back_from_a_missing_podman_connection(
+    managed, monkeypatch, action, owned_machine
+):
+    service, commands = managed
+    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "executable", lambda name: name)
+    monkeypatch.setattr(services, "discover_runtime", prerequisites.discover_runtime)
+    monkeypatch.setattr(services, "Commands", lambda: commands)
+    record = service.read()
+    if owned_machine:
+        record["machine"] = service.machine
+    else:
+        record["runtime_options"] = ["--connection", "saved"]
+    service.save(record, installed=True, port=18888, runtime="podman")
+    commands.connections = [{"Name": "other", "URI": "ssh://localhost", "Default": True}]
+    with pytest.raises(ActionRequiredError):
+        if action == "remove":
+            service.execute("remove", allow_prerequisites=False)
+        else:
+            services.remove_for_uninstall(service.install)
+    assert service.read()["installed"] is True
+    assert commands.calls == [["podman", "system", "connection", "list", "--format", "json"]]
 
 
 @pytest.mark.parametrize(
