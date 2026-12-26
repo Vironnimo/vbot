@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 from collections.abc import Mapping
 from typing import Any, override
@@ -11,18 +9,30 @@ from urllib.parse import quote
 
 import httpx
 
+from core.model_tasks._codex_image import (
+    _OPENAI_CODEX_IMAGE_CARRIER_MODEL,
+    _build_openai_codex_image_payload,
+    _parse_openai_codex_image_response,
+    codex_response_usage,
+)
+from core.model_tasks._codex_image import (
+    _OPENAI_CODEX_IMAGE_INSTRUCTIONS as _OPENAI_CODEX_IMAGE_INSTRUCTIONS,
+)
+from core.model_tasks._codex_image import (
+    ImageCarrierError as ImageCarrierError,
+)
+from core.model_tasks._google_image import _build_google_image_payload, _parse_google_image_response
+from core.model_tasks._image_codec import (
+    _decode_image_entries,
+    _image_usage,
+    image_data_url,
+    image_options,
+)
 from core.model_tasks.image_profile import ImageWire, image_wire
 from core.model_tasks.image_types import (
-    GeneratedImage,
-    ImageGenerationFailure,
     ImageGenerationResult,
     ImageInput,
     JsonObject,
-)
-from core.providers._gemini_wire import (
-    _gemini_finish_reason,
-    _gemini_inline_media_type,
-    _normalize_gemini_usage,
 )
 from core.providers._openai_constants import (
     CODEX_EXTRA_HEADERS,
@@ -30,25 +40,12 @@ from core.providers._openai_constants import (
     CODEX_RESPONSES_MODE,
 )
 from core.providers._opencode_catalog import opencode_api_base
-from core.providers._opencode_usage import opencode_usage
-from core.providers._responses_output import (
-    _message_output_text_parts,
-    responses_incomplete_outcome,
-)
-from core.providers._responses_values import _non_empty_string_or_none, _response_output_items
-from core.providers.adapter import (
-    TERMINAL_OUTCOME_CONTENT_FILTERED,
-    TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
-)
-from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
-from core.providers.http import parse_sse_json_data, split_stream_lines
+from core.providers.errors import ProviderAuthError, ProviderError
 from core.providers.openai_subscription_auth import extract_chatgpt_account_id
 from core.providers.task_client import (
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
     ProviderTaskClient,
     TaskRequestRetryPolicy,
-    content_refusal_in,
-    is_omittable_option,
     merge_extra_options,
 )
 from core.utils.logging import get_logger
@@ -58,18 +55,6 @@ _OPENAI_IMAGES_GENERATIONS_ENDPOINT = "/images/generations"
 _OPENAI_IMAGES_EDITS_ENDPOINT = "/images/edits"
 _DEFAULT_IMAGE_TIMEOUT = 120.0
 _OPENAI_CODEX_IMAGE_TIMEOUT = 300.0
-_OPENAI_CODEX_IMAGE_CARRIER_MODEL = "gpt-6-luna"
-# The carrier Model sits between vBot and the image tool. Left alone it retried
-# refused requests with its own rewritten prompt (a named film character became
-# an original look-alike) and the calling Agent never learned of it.
-_OPENAI_CODEX_IMAGE_INSTRUCTIONS = (
-    "Make exactly one image_generation tool call that renders the image request in the "
-    "user message. Keep its subject, named characters and content as requested; do not "
-    "rewrite them. If the tool call fails, do not call the tool again; reply with one "
-    "sentence that states the reason the tool reported, or that it reported none."
-)
-_MAX_CARRIER_REPLY_CHARS = 500
-_CODEX_TERMINAL_EVENTS = ("response.completed", "response.failed", "response.incomplete", "error")
 _OPENROUTER_IMAGE_RETRY_POLICY = TaskRequestRetryPolicy(
     replay_safe=False,
     verified_safe_retry_status_codes=frozenset({503}),
@@ -83,16 +68,6 @@ _GOOGLE_IMAGE_RETRY_POLICY = TaskRequestRetryPolicy(
 )
 # Nano Banana renders take tens of seconds and, under load, minutes.
 _GOOGLE_IMAGE_TIMEOUT = 300.0
-# Text beside the image carries the Model's reason when it renders nothing.
-_GOOGLE_RESPONSE_MODALITIES = ("TEXT", "IMAGE")
-# Settings option -> ``generationConfig.imageConfig`` field.
-_GOOGLE_IMAGE_CONFIG_KEYS: tuple[tuple[str, str], ...] = (
-    ("aspect_ratio", "aspectRatio"),
-    ("resolution", "imageSize"),
-)
-# Finish reasons with which Google renders nothing on purpose: an image
-# blocked for an unnamed reason, or no image although one was expected.
-_GOOGLE_DECLINED_FINISH_REASONS = frozenset({"IMAGE_OTHER", "NO_IMAGE"})
 _LOGGER = get_logger("image.providers")
 
 # OpenRouter's unified image API top-level parameters. The wire layer only
@@ -140,35 +115,9 @@ _OPENAI_IMAGE_EDIT_KEYS: tuple[str, ...] = (
     "response_format",
 )
 
-# OpenAI subscription image generation rides through the Codex Responses wire:
-# the task model is the versionless ``chatgpt-images`` in vBot, while the request
-# is carried by a subscription text model that invokes the backend
-# image_generation tool, and the backend picks the image Model itself.
-_OPENAI_CODEX_IMAGE_TOOL_KEYS: tuple[str, ...] = (
-    "output_format",
-    "output_compression",
-    "moderation",
-    "background",
-    "size",
-    "quality",
-)
-_OPENAI_CODEX_IMAGE_FORBIDDEN_TOOL_KEYS: tuple[str, ...] = ("n", "model")
-_OPENAI_CODEX_IMAGE_PROMPT_HINT_KEYS: tuple[str, ...] = ("size", "quality", "background")
-
 # Option name owned by the option-schema layer that is never forwarded as a
 # literal request field: it maps to the nested ``provider.options`` object.
 _PROVIDER_OPTIONS_KEY = "provider_options"
-
-
-def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
-    """Images can report billing beside, or inside, their native token usage."""
-    raw = payload.get("usage")
-    if isinstance(raw, Mapping):
-        usage = {**raw, **opencode_usage(raw)}
-    else:
-        usage = _normalize_gemini_usage(payload.get("usageMetadata")) or {}
-    usage.update(opencode_usage(payload))
-    return usage or None
 
 
 class ProviderImageClient(ProviderTaskClient):
@@ -371,12 +320,11 @@ class ProviderImageClient(ProviderTaskClient):
         options: JsonObject,
         input_images: tuple[ImageInput, ...],
     ) -> ImageGenerationResult:
-        payload = _build_openai_codex_image_payload(
+        payload, requested_output_format = _build_openai_codex_image_payload(
             prompt,
             options,
             input_images=input_images,
         )
-        requested_output_format = _openai_codex_requested_output_format(payload)
 
         _LOGGER.debug(
             "Image generation request: url=%s%s model=%s carrier=%s",
@@ -409,20 +357,7 @@ class ProviderImageClient(ProviderTaskClient):
             return _image_usage(payload) if isinstance(payload, Mapping) else None
         if self._connection.mode != CODEX_RESPONSES_MODE:
             return await super()._observe_response_usage(response)
-        terminal: Mapping[str, Any] | None = None
-        failure: ProviderError | None = None
-        for data in _iter_sse_data_from_text(response.text):
-            if data.strip() == "[DONE]":
-                continue
-            try:
-                event = parse_sse_json_data(data, context="OpenAI Codex image accounting")
-            except ProviderError:
-                # The ordinary parser owns malformed-content errors. Earlier
-                # reported Usage is still valid even when later data is broken.
-                continue
-            if isinstance(event, Mapping) and event.get("type") in _CODEX_TERMINAL_EVENTS:
-                terminal, failure = _codex_terminal(event)
-        usage = _openai_codex_usage(terminal) or {}
+        usage, failure = codex_response_usage(response.text)
         carrier = usage.get("response")
         if self._usage_observer is not None and isinstance(carrier, Mapping):
             await self._usage_observer.related(
@@ -454,7 +389,7 @@ def _build_openrouter_image_payload(
     """Build the OpenRouter unified image API request payload.
 
     Top-level parameters are taken from the known unified keys that are
-    actually present in *options* — no defaults are invented for absent keys,
+    actually present in *options* â€” no defaults are invented for absent keys,
     so the provider's own defaults apply when the user has not pinned a
     value. Keys whose value is an empty placeholder (see
     :func:`core.providers.task_client.is_omittable_option`) are dropped so unset optional fields are
@@ -467,20 +402,13 @@ def _build_openrouter_image_payload(
         "model": model_id,
         "prompt": prompt,
     }
-    for key in _UNIFIED_IMAGE_KEYS:
-        if key in options and not is_omittable_option(options[key]):
-            payload[key] = options[key]
+    payload.update(image_options(options, _UNIFIED_IMAGE_KEYS))
 
     if input_images:
         payload["input_references"] = [
             {
                 "type": "image_url",
-                "image_url": {
-                    "url": (
-                        f"data:{image.media_type};base64,"
-                        f"{base64.b64encode(image.data).decode('ascii')}"
-                    )
-                },
+                "image_url": {"url": image_data_url(image)},
             }
             for image in input_images
         ]
@@ -493,126 +421,6 @@ def _build_openrouter_image_payload(
     return payload
 
 
-def _build_google_image_payload(
-    prompt: str,
-    options: JsonObject,
-    *,
-    input_images: tuple[ImageInput, ...] = (),
-) -> JsonObject:
-    """Build the Gemini ``generateContent`` image request.
-
-    The prompt comes first, then each source image as an ``inlineData`` part
-    in order. ``aspect_ratio`` and ``resolution`` become
-    ``generationConfig.imageConfig``, ``thinking_level`` its ``thinkingConfig``;
-    unset options are left to Google's defaults. ``extra_options`` adds
-    top-level request fields such as ``safetySettings`` or ``tools``.
-    """
-
-    parts: list[JsonObject] = [{"text": prompt}]
-    parts.extend(
-        {
-            "inlineData": {
-                "mimeType": image.media_type,
-                "data": base64.b64encode(image.data).decode("ascii"),
-            }
-        }
-        for image in input_images
-    )
-    generation_config: JsonObject = {"responseModalities": list(_GOOGLE_RESPONSE_MODALITIES)}
-    image_config = {
-        wire_key: options[key]
-        for key, wire_key in _GOOGLE_IMAGE_CONFIG_KEYS
-        if key in options and not is_omittable_option(options[key])
-    }
-    if image_config:
-        generation_config["imageConfig"] = image_config
-    thinking_level = options.get("thinking_level")
-    if not is_omittable_option(thinking_level):
-        generation_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
-    payload: JsonObject = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": generation_config,
-    }
-    merge_extra_options(payload, options)
-    return payload
-
-
-def _parse_google_image_response(payload: Any, *, model: str) -> ImageGenerationResult:
-    """Extract the rendered images of a Gemini ``generateContent`` answer.
-
-    Final images are the ``inlineData`` image parts outside the thoughts (the
-    interim thought images are drafts). When nothing was rendered, a blocked
-    prompt, a safety or prohibited-content finish, ``IMAGE_OTHER``,
-    ``NO_IMAGE`` or a text-only answer is a refusal whose reason is the
-    Model's own text when it wrote one; anything else is unconfirmed.
-    """
-
-    if not isinstance(payload, Mapping):
-        raise ProviderError("Google image response must be a JSON object", retryable=True)
-    candidates = payload.get("candidates")
-    candidate = (
-        candidates[0]
-        if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping)
-        else {}
-    )
-    content = candidate.get("content")
-    raw_parts = content.get("parts") if isinstance(content, Mapping) else None
-    parts = [
-        part
-        for part in (raw_parts if isinstance(raw_parts, list) else ())
-        if isinstance(part, Mapping) and part.get("thought") is not True
-    ]
-    entries: list[JsonObject] = []
-    texts: list[str] = []
-    for part in parts:
-        inline = part.get("inlineData")
-        if isinstance(inline, Mapping) and (
-            mime_type := _gemini_inline_media_type(inline)
-        ).startswith("image/"):
-            entries.append({"b64_json": inline.get("data"), "media_type": mime_type})
-        elif isinstance(part.get("text"), str):
-            texts.append(part["text"])
-    finish = candidate.get("finishReason")
-    if not isinstance(finish, str):
-        finish = None
-    usage = _image_usage(payload)
-    raw: JsonObject = {
-        key: payload[key]
-        for key in ("modelVersion", "responseId", "usageMetadata")
-        if key in payload
-    }
-    raw["finishReason"] = finish
-    raw["text"] = "".join(texts)
-
-    images, failures = _decode_image_entries(
-        entries, field="b64_json", requested_output_format=None
-    )
-    if images:
-        return ImageGenerationResult(
-            images=images, model=model, usage=usage, raw=raw, failures=failures
-        )
-    if entries:
-        raise ProviderError("Google image response images could not be decoded", retryable=True)
-
-    feedback = payload.get("promptFeedback")
-    block_reason = feedback.get("blockReason") if isinstance(feedback, Mapping) else None
-    if isinstance(block_reason, str) and block_reason.strip():
-        raise ProviderContentRefusedError(f"Google blocked the prompt ({block_reason})")
-    filtered = (
-        _gemini_finish_reason(finish, has_tool_calls=False) == TERMINAL_OUTCOME_CONTENT_FILTERED
-    )
-    reply = _carrier_reply(texts)
-    if filtered or finish in _GOOGLE_DECLINED_FINISH_REASONS or (finish == "STOP" and reply):
-        message = candidate.get("finishMessage")
-        if reply is None and isinstance(message, str) and message.strip():
-            reply = _carrier_reply([message])
-        raise ProviderContentRefusedError(reply or f"Google returned no image ({finish})")
-    raise ProviderError(
-        f"Google image response contains no image (finish reason {finish or 'missing'})",
-        retryable=True,
-    )
-
-
 def _build_openai_image_edit_form(
     model_id: str,
     prompt: str,
@@ -621,9 +429,7 @@ def _build_openai_image_edit_form(
     """Build scalar multipart fields for OpenAI's image-edit endpoint."""
 
     payload: JsonObject = {"model": model_id, "prompt": prompt}
-    for key in _OPENAI_IMAGE_EDIT_KEYS:
-        if key in options and not is_omittable_option(options[key]):
-            payload[key] = options[key]
+    payload.update(image_options(options, _OPENAI_IMAGE_EDIT_KEYS))
     merge_extra_options(payload, options)
     return {key: _multipart_form_value(value) for key, value in payload.items()}
 
@@ -663,143 +469,9 @@ def _build_openai_image_payload(
         "model": model_id,
         "prompt": prompt,
     }
-    for key in _OPENAI_IMAGE_KEYS:
-        if key in options and not is_omittable_option(options[key]):
-            payload[key] = options[key]
+    payload.update(image_options(options, _OPENAI_IMAGE_KEYS))
     merge_extra_options(payload, options)
     return payload
-
-
-def _build_openai_codex_image_payload(
-    prompt: str,
-    options: JsonObject,
-    *,
-    input_images: tuple[ImageInput, ...] = (),
-) -> JsonObject:
-    """Build the OpenAI subscription Codex Responses image request."""
-
-    tool: JsonObject = {"type": "image_generation"}
-    for key in _OPENAI_CODEX_IMAGE_TOOL_KEYS:
-        if key in options and not is_omittable_option(options[key]):
-            tool[key] = options[key]
-
-    merge_extra_options(tool, options)
-    _drop_openai_codex_forbidden_tool_keys(tool, options)
-    tool["type"] = "image_generation"
-
-    content: list[JsonObject] = [
-        {
-            "type": "input_text",
-            "text": _openai_codex_image_user_text(
-                prompt,
-                tool,
-                has_input_images=bool(input_images),
-            ),
-        }
-    ]
-    content.extend(
-        {
-            "type": "input_image",
-            "image_url": (
-                f"data:{image.media_type};base64,{base64.b64encode(image.data).decode('ascii')}"
-            ),
-        }
-        for image in input_images
-    )
-
-    return {
-        "model": _OPENAI_CODEX_IMAGE_CARRIER_MODEL,
-        "stream": True,
-        "store": False,
-        "instructions": _OPENAI_CODEX_IMAGE_INSTRUCTIONS,
-        "input": [
-            {
-                "type": "message",
-                "role": "user",
-                "content": content,
-            }
-        ],
-        "tools": [tool],
-    }
-
-
-def _drop_openai_codex_forbidden_tool_keys(tool: JsonObject, options: JsonObject) -> None:
-    dropped_keys = {
-        key
-        for key in _OPENAI_CODEX_IMAGE_FORBIDDEN_TOOL_KEYS
-        if key in tool or (key in options and not is_omittable_option(options[key]))
-    }
-    for key in sorted(dropped_keys):
-        tool.pop(key, None)
-        _LOGGER.debug("Dropped unsupported OpenAI Codex image option: %s", key)
-
-
-def _openai_codex_image_user_text(
-    prompt: str,
-    tool: Mapping[str, Any],
-    *,
-    has_input_images: bool = False,
-) -> str:
-    hints = [
-        f"{key} {tool[key]}"
-        for key in _OPENAI_CODEX_IMAGE_PROMPT_HINT_KEYS
-        if key in tool and not is_omittable_option(tool[key])
-    ]
-    action = "edit the provided image(s)" if has_input_images else "render"
-    if not hints:
-        return f"Use the image_generation tool to {action}: {prompt}"
-    return f"Use the image_generation tool to {action} ({', '.join(hints)}): {prompt}"
-
-
-def _openai_codex_requested_output_format(payload: Mapping[str, Any]) -> Any:
-    tools = payload.get("tools")
-    if not isinstance(tools, list) or not tools:
-        return None
-    tool = tools[0]
-    if not isinstance(tool, Mapping):
-        return None
-    return tool.get("output_format")
-
-
-def _decode_image_entries(
-    entries: list[Any], *, field: str, requested_output_format: Any
-) -> tuple[tuple[GeneratedImage, ...], tuple[ImageGenerationFailure, ...]]:
-    images: list[GeneratedImage] = []
-    failures: list[ImageGenerationFailure] = []
-    for index, entry in enumerate(entries):
-        encoded = entry.get(field) if isinstance(entry, dict) else None
-        if not isinstance(encoded, str) or not encoded:
-            reason = "No image data was returned."
-            if isinstance(entry, dict) and entry.get("url"):
-                reason = "Only an image URL was returned; inline image data is required."
-            elif isinstance(entry, dict) and entry.get("status") == "failed":
-                reason = "Image generation failed; no image data was returned."
-            failures.append(ImageGenerationFailure(index, reason))
-            continue
-        try:
-            decoded = base64.b64decode(encoded, validate=True)
-        except binascii.Error, ValueError:
-            failures.append(
-                ImageGenerationFailure(index, "The returned image data could not be decoded.")
-            )
-            continue
-        media_type = entry.get("media_type") or entry.get("mime_type")
-        if not isinstance(media_type, str) or not media_type.strip():
-            media_type = _media_type_from_output_format(
-                entry.get("output_format") or requested_output_format
-            )
-        revised = entry.get("revised_prompt")
-        images.append(
-            GeneratedImage(
-                data=decoded,
-                media_type=media_type,
-                index=index,
-                revised_prompt=revised.strip()
-                if isinstance(revised, str) and revised.strip()
-                else None,
-            )
-        )
-    return tuple(images), tuple(failures)
 
 
 def _parse_unified_image_response(
@@ -847,211 +519,3 @@ def _parse_unified_image_response(
         raw=payload,
         failures=failures,
     )
-
-
-def _codex_output_items(snapshots: list[tuple[int, Mapping[str, Any]]]) -> list[JsonObject]:
-    # Other output kinds still count towards the positions in the full list.
-    snapshots = [
-        (index, item)
-        for index, item in snapshots
-        if item.get("type") in ("image_generation_call", "message")
-    ]
-    # Resolve known ids first. A final list can reorder streamed items, and a
-    # position can stand in for a missing id only when it names a single item.
-    positions: dict[tuple[str, str], int] = {}
-    for index, item in snapshots:
-        if item_id := _non_empty_string_or_none(item.get("id")):
-            positions[item["type"], item_id] = index
-    by_position: dict[tuple[str, int], str | None] = {}
-    for (kind, item_id), index in positions.items():
-        slot = (kind, index)
-        by_position[slot] = None if slot in by_position else item_id
-
-    output: dict[tuple[int, str, str | None], JsonObject] = {}
-    for index, item in snapshots:
-        kind = item["type"]
-        item_id = _non_empty_string_or_none(item.get("id")) or by_position.get((kind, index))
-        if item_id is not None:
-            index = positions[kind, item_id]
-        # A sparse terminal item can supply the authoritative status while
-        # omitting the bytes, metadata or carrier reply already received.
-        merged = output.setdefault((index, kind, item_id), {})
-        for key, value in item.items():
-            if key not in merged or not is_omittable_option(value):
-                merged[key] = value
-    return [output[key] for key in sorted(output, key=lambda key: key[0])]
-
-
-class ImageCarrierError(ProviderError):
-    """A terminal carrier failure with a fixed, safe diagnostic for the caller."""
-
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-        super().__init__(f"Image response ended early ({reason})", retryable=False)
-
-
-def _codex_terminal(
-    event: Mapping[str, Any],
-) -> tuple[Mapping[str, Any], ProviderError | None]:
-    response = event.get("response")
-    if not isinstance(response, Mapping):
-        response = event
-    status = response.get("status")
-    if event.get("type") == "response.completed" and status not in ("failed", "incomplete"):
-        return response, None
-    error = response.get("error", event.get("error"))
-    if refusal := content_refusal_in(error):
-        return response, refusal
-    outcome = responses_incomplete_outcome(response)
-    if outcome == TERMINAL_OUTCOME_CONTENT_FILTERED:
-        return response, ProviderContentRefusedError()
-    code = error.get("code") if isinstance(error, Mapping) else event.get("code")
-    # Never echo free-form Provider values into an Agent's result or the log.
-    if outcome == TERMINAL_OUTCOME_OUTPUT_TRUNCATED:
-        issue = "max_output_tokens"
-    elif code == "server_error":
-        issue = "server_error"
-    elif status == "incomplete" or event.get("type") == "response.incomplete":
-        issue = "incomplete"
-    else:
-        issue = "failed"
-    return response, ImageCarrierError(issue)
-
-
-def _parse_openai_codex_image_response(
-    sse_body: str,
-    *,
-    model: str,
-    requested_output_format: Any = None,
-) -> ImageGenerationResult:
-    terminal: Mapping[str, Any] | None = None
-    failure: ProviderError | None = None
-    snapshots: list[tuple[int, Mapping[str, Any]]] = []
-
-    for data in _iter_sse_data_from_text(sse_body):
-        if data.strip() == "[DONE]":
-            continue
-        event = parse_sse_json_data(data, context="OpenAI Codex image generation")
-        if not isinstance(event, Mapping):
-            continue
-        event_type = event.get("type")
-        if event_type == "response.output_item.done":
-            item = event.get("item")
-            if isinstance(item, Mapping):
-                index = event.get("output_index")
-                if type(index) is not int or index < 0:
-                    index = len(snapshots)
-                snapshots.append((index, item))
-        elif event_type in _CODEX_TERMINAL_EVENTS:
-            terminal, failure = _codex_terminal(event)
-            snapshots.extend(enumerate(_response_output_items(terminal.get("output"))))
-
-    if terminal is None:
-        # A closed HTTP body or [DONE] alone confirms no carrier outcome.
-        # Finished image calls remain usable, but progress text is not a refusal.
-        failure = ImageCarrierError("incomplete")
-
-    image_items: list[JsonObject] = []
-    carrier_texts: list[str] = []
-    for item in _codex_output_items(snapshots):
-        if item.get("type") == "image_generation_call":
-            if item.get("status") not in (None, "completed"):
-                item.pop("result", None)
-            image_items.append(item)
-        elif item.get("type") == "message":
-            carrier_texts.extend(_message_output_text_parts(item.get("content")))
-
-    images, failures = _decode_image_entries(
-        image_items, field="result", requested_output_format=requested_output_format
-    )
-    if not images:
-        if failure is not None:
-            raise failure
-        # The tool reports a refused render only as an item with status
-        # "failed" and no reason; the carrier's reply carries the reason. A
-        # reply without any image call is the carrier declining by itself.
-        reply = _carrier_reply(carrier_texts)
-        refused = (image_items and all(item.get("status") == "failed" for item in image_items)) or (
-            not image_items and reply
-        )
-        if refused:
-            raise ProviderContentRefusedError(reply)
-        if not image_items:
-            raise ProviderError(
-                "OpenAI Codex image response contains no final image",
-                retryable=True,
-            )
-        raise ProviderError(
-            "OpenAI Codex image response images could not be decoded",
-            retryable=True,
-        )
-
-    raw: JsonObject = {"image_generation_calls": image_items}
-    if terminal is not None:
-        raw["response"] = dict(terminal)
-
-    return ImageGenerationResult(
-        images=images,
-        model=model,
-        usage=_openai_codex_usage(terminal),
-        raw=raw,
-        failures=failures,
-        carrier_issue=failure.reason
-        if isinstance(failure, ImageCarrierError)
-        else "refused"
-        if failure
-        else None,
-    )
-
-
-def _carrier_reply(texts: list[str]) -> str | None:
-    """Return the carrier's reply as one bounded line, or None when it said nothing."""
-
-    reply = " ".join(" ".join(texts).split())
-    if not reply:
-        return None
-    if len(reply) <= _MAX_CARRIER_REPLY_CHARS:
-        return reply
-    return reply[: _MAX_CARRIER_REPLY_CHARS - 3].rstrip() + "..."
-
-
-def _iter_sse_data_from_text(body: str):
-    data_parts: list[str] = []
-    for line in split_stream_lines(body.removeprefix("\ufeff")):
-        if line == "":
-            if data_parts:
-                yield "\n".join(data_parts)
-                data_parts = []
-            continue
-        if line.startswith(":"):
-            continue
-        if line.startswith("data:"):
-            data_parts.append(line[len("data:") :].lstrip(" "))
-    if data_parts:
-        yield "\n".join(data_parts)
-
-
-def _openai_codex_usage(completed_response: Mapping[str, Any] | None) -> JsonObject | None:
-    if completed_response is None:
-        return None
-
-    usage: JsonObject = {}
-    tool_usage = completed_response.get("tool_usage")
-    if isinstance(tool_usage, Mapping):
-        image_usage = tool_usage.get("image_gen")
-        if isinstance(image_usage, Mapping):
-            usage["image_gen"] = dict(image_usage)
-
-    response_usage = completed_response.get("usage")
-    if isinstance(response_usage, Mapping):
-        usage["response"] = dict(response_usage)
-
-    return usage or None
-
-
-def _media_type_from_output_format(requested_output_format: Any) -> str:
-    if requested_output_format == "svg":
-        return "image/svg+xml"
-    if isinstance(requested_output_format, str) and requested_output_format:
-        return "image/" + requested_output_format
-    return "image/png"
