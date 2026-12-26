@@ -473,10 +473,11 @@ function Get-TypeName($TypeName) {
 
 function Get-Feed($Ast) {
     # Only the processing/filter block receives the pipeline item as $_.
-    # Catch/trap handlers and nested/deferred blocks can give it another value.
+    # Switch clauses, handlers and nested/deferred blocks can rebind it.
     $node = $Ast.Parent
     while ($null -ne $node -and $node -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
-        if ($node -is [System.Management.Automation.Language.CatchClauseAst] -or
+        if ($node -is [System.Management.Automation.Language.SwitchStatementAst] -or
+            $node -is [System.Management.Automation.Language.CatchClauseAst] -or
             $node -is [System.Management.Automation.Language.TrapStatementAst] -or
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst]) { return $null }
         $node = $node.Parent

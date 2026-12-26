@@ -1070,7 +1070,11 @@ class Analysis:
             self.unresolve(UNRESOLVED_KIND[kind], raw.source, "it takes its targets from its input")
             return
         listing = self.listing_before(context, raw.pipeline)
-        if listing is None or listing.roots is None or (listing.full_names and kind != "read"):
+        if (
+            listing is None
+            or listing.roots is None
+            or (listing.full_names and (kind != "read" or listing.has_pattern_in_root()))
+        ):
             self.unresolve(
                 UNRESOLVED_KIND[kind],
                 raw.source,
@@ -1320,17 +1324,25 @@ class Analysis:
                 # A listing cmdlet distinguishes Path from LiteralPath. A
                 # native program can still interpret an operand as a pattern
                 # itself (for example a git pathspec), even on Windows.
+                expands_target = glob or raw.binding is None
                 listing = _dotnet.target_listing(
                     self,
                     context,
                     raw,
                     item.target,
                     recursive=deep,
-                    glob=glob or raw.binding is None,
+                    glob=expands_target,
                 )
                 if (
                     listing is not None
                     and listing.roots is not None
+                    # Loop strings were just resolved with the consumer's glob
+                    # semantics. A previously listed FullName was not.
+                    and not (
+                        expands_target
+                        and item.target.kind != "paths"
+                        and listing.has_pattern_in_root()
+                    )
                     and (kind == "read" or (not listing.full_names and not item.target.capture))
                 ):
                     self.listed_targets(listing, kind, subtree=subtree)

@@ -71,6 +71,12 @@ class Listing:
     filesystem_items: bool = False
     full_names: bool = False
 
+    def has_pattern_in_root(self) -> bool:
+        """A wildcard consumer could reinterpret a literal part of a FullName."""
+        return any(
+            _paths.has_glob(str(path)) or "`" in str(path) for path, _, _ in self.roots or ()
+        )
+
 
 @dataclass(slots=True)
 class Context:
