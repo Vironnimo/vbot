@@ -251,23 +251,28 @@ class GoalService:
                 )
         return paused
 
-    async def continue_after_restart(self, address: SessionAddress) -> None:
+    async def continue_after_restart(self, address: SessionAddress, *, generation_id: str) -> None:
         """Start the next automatic turn for an active goal kept alive across restart."""
         if self._closed:
             return
-        goal = await self.goal(address)
+        _, metadata = await self._sessions.get_with_metadata_async(
+            address, expected_generation_id=generation_id
+        )
+        goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
         if goal is None or goal["status"] != "active":
             return
         if int(goal.get("turns", 0)) >= int(goal.get("max_turns", DEFAULT_GOAL_TURN_LIMIT)):
-            await self._pause(address, "limit")
+            await self._pause(address, "limit", expected=goal, generation_id=generation_id)
             return
-        await self._continue(address, ended=None)
+        await self._continue(address, ended=None, generation_id=generation_id)
 
-    async def pause_after_failed_resume(self, address: SessionAddress) -> None:
+    async def pause_after_failed_resume(
+        self, address: SessionAddress, *, generation_id: str
+    ) -> None:
         """Pause an active goal whose Auto-Resume Run failed to start."""
         if self._closed:
             return
-        await self._pause(address, "run_failed")
+        await self._pause(address, "run_failed", generation_id=generation_id)
 
     def _active_goal_addresses(self) -> list[SessionAddress]:
         return self._sessions.live_addresses_with_metadata_field(
@@ -419,6 +424,7 @@ class GoalService:
     ) -> None:
         self._cancel_deferred(source)
         if paused:
+            self._cancel_deferred(target)
             self._paused(target, "takeover", recorded=True)
 
     async def _pause(
@@ -427,23 +433,34 @@ class GoalService:
         reason: PauseReason,
         *,
         expected: dict[str, Any] | None = None,
+        generation_id: str | None = None,
     ) -> bool:
         """Pause an open goal, write its note and announce the change."""
         async with self._lock(address):
             previous = await self._sessions.run_async(
-                self._pause_metadata, address, reason, expected
+                self._pause_metadata, address, reason, expected, generation_id=generation_id
             )
-        return await self._record_pause(address, reason, previous)
+        return await self._record_pause(address, reason, previous, generation_id=generation_id)
 
     async def _record_pause(
-        self, address: SessionAddress, reason: PauseReason, previous: dict[str, Any] | None
+        self,
+        address: SessionAddress,
+        reason: PauseReason,
+        previous: dict[str, Any] | None,
+        *,
+        generation_id: str | None = None,
     ) -> bool:
         # A Tool may hold the Session append lock while changing goal metadata.
         # Never wait for that append lock while holding the goal admission lock.
         if previous is None:
             return False
+        # A resume can install a new fallback while this pause waits for History.
+        self._cancel_deferred(address)
         recorded = await self._record(
-            address, _pause_event(reason, previous), _pause_note(reason, previous) or ""
+            address,
+            _pause_event(reason, previous),
+            _pause_note(reason, previous) or "",
+            generation_id=generation_id,
         )
         self._paused(address, reason, recorded=recorded)
         return True
@@ -453,13 +470,21 @@ class GoalService:
         previous = self._pause_metadata(address, reason)
         if previous is None:
             return False
+        self._cancel_deferred(address)
         self._sessions.get(address).add_note(
             _pause_note(reason, previous) or "", goal_event=_pause_event(reason, previous)
         )
         self._paused(address, reason, recorded=True)
         return True
 
-    async def _record(self, address: SessionAddress, event: GoalEvent, text: str = "") -> bool:
+    async def _record(
+        self,
+        address: SessionAddress,
+        event: GoalEvent,
+        text: str = "",
+        *,
+        generation_id: str | None = None,
+    ) -> bool:
         """Append a goal row to the History; *text*, if any, is what the Model reads.
 
         Returns whether the row was written; a failure is logged, since the goal
@@ -468,6 +493,8 @@ class GoalService:
         try:
             async with self._sessions.write_lock(address):
                 session = await self._sessions.get_async(address)
+                if generation_id is not None and session.generation_id != generation_id:
+                    return False
                 await session.add_note_async(text, goal_event=event)
         except Exception:
             _LOGGER.warning(
@@ -481,7 +508,12 @@ class GoalService:
         return True
 
     def _pause_metadata(
-        self, address: SessionAddress, reason: PauseReason, expected: dict[str, Any] | None = None
+        self,
+        address: SessionAddress,
+        reason: PauseReason,
+        expected: dict[str, Any] | None = None,
+        *,
+        generation_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Pause an open goal in metadata; returns the goal before, or ``None``. Blocking."""
         previous: dict[str, Any] | None = None
@@ -492,11 +524,10 @@ class GoalService:
                 return
             previous = _pause_goal_metadata(metadata, reason)
 
-        self._sessions.mutate_metadata(address, mutate)
+        self._sessions.mutate_metadata(address, mutate, expected_generation_id=generation_id)
         return previous
 
     def _paused(self, address: SessionAddress, reason: PauseReason, *, recorded: bool) -> None:
-        self._cancel_deferred(address)
         _LOGGER.info(
             "Goal paused (agent=%s session=%s reason=%s)",
             address.agent_id,
@@ -685,37 +716,44 @@ class GoalService:
         if pending is None or pending.status == RunStatus.COMPLETED:
             self._cancel_deferred(address)
 
-        async def finished(_status: RunStatus) -> None:
-            self._spawn(self._after_run(run))
+        async def finished(status: RunStatus) -> None:
+            # Reserve a failure before the Session is released. A new goal can
+            # supersede it even before the first metadata read; queued work cannot.
+            failure = status != RunStatus.COMPLETED
+            if failure and not self._closed:
+                self._pending_decisions.setdefault(address, run)
+            self._spawn(lambda: self._after_run(run, pending_required=failure))
 
         run.add_completion_observer(finished)
 
-    async def _after_run(self, run: Run, *, retry: bool = False) -> None:
+    async def _after_run(self, run: Run, *, pending_required: bool = False) -> None:
         address = _address(run)
         # Status and cancel_reason on the Run are the facts decided here.
         with contextlib.suppress(Exception):
             await run.wait()
         status = run.status
+        generation_id = run.expected_session_generation_id
+        expected_pending = run if pending_required else None
         try:
             await self._finish_restart_pause(address)
             async with self._lock(address):
-                pending = self._pending_decisions.get(address)
-                if (retry or pending is not None) and pending is not run:
-                    # Superseded retry or an earlier failure still owns the pause.
+                if self._pending_decisions.get(address) is not expected_pending:
+                    # Superseded decision or an earlier failure still owns the pause.
                     return
-                if pending and run.expected_session_generation_id is not None:
+                if pending_required and generation_id is not None:
                     session = await self._sessions.get_async(address)
-                    if session.generation_id != run.expected_session_generation_id:
+                    if session.generation_id != generation_id:
                         self._cancel_deferred(address)
                         return
                 goal = await self.goal(address)
-                if retry and self._pending_decisions.get(address) is not run:
+                if self._pending_decisions.get(address) is not expected_pending:
                     return
         except SessionNotFoundError:
-            self._cancel_deferred(address)
+            if self._pending_decisions.get(address) is run:
+                self._cancel_deferred(address)
             return
         except DatabaseUnavailableError, OSError:
-            if retry and self._pending_decisions.get(address) is not run:
+            if self._pending_decisions.get(address) is not expected_pending:
                 return
             # The Queue may have started a successor before our first read even
             # began. Its outcome now owns continuation, including a failure pause.
@@ -726,41 +764,49 @@ class GoalService:
                     "Goal decision deferred after a Session read failure (run=%s)", run.id
                 )
             self._pending_decisions[address] = run
-            self._defer(address, retry_read=True)
+            self._defer(address, generation_id=generation_id, retry_read=True)
             return
+        except BaseException:
+            # A failed check has no retry task to release this reservation.
+            if self._pending_decisions.get(address) is run:
+                self._pending_decisions.pop(address)
+            raise
         if self._work_failures.ended(("goal", address)):
             _LOGGER.info("Goal metadata recovered (run=%s)", run.id)
-        self._pending_decisions.pop(address, None)
+        if pending_required:
+            self._pending_decisions.pop(address, None)
         if goal is None or self._closed:
             return
         if _set_by_agent(run, goal):
             # The Agent's update_goal in this Run; its row follows the Run.
             reason = "agent" if goal["status"] == "paused" else None
             event = GoalEvent(cast(GoalEventKind, goal["status"]), reason=reason)
-            self._notify(address, history=await self._record(address, event))
+            self._notify(
+                address, history=await self._record(address, event, generation_id=generation_id)
+            )
         if status == RunStatus.CANCELLED:
             if run.cancel_reason != "shutdown":
-                await self._pause(address, "stop", expected=goal)
+                await self._pause(address, "stop", expected=goal, generation_id=generation_id)
             return
         if status != RunStatus.COMPLETED:
-            await self._pause(address, "run_failed", expected=goal)
+            await self._pause(address, "run_failed", expected=goal, generation_id=generation_id)
             return
         if self._latest_runs.get(address) is not run:
             return
         if goal["status"] == "blocked":
             if not _reactivates(run, goal):
                 return
-            if not await self._reactivate(address):
+            if not await self._reactivate(address, generation_id=generation_id):
                 return
             goal = {**goal, "status": "active", "turns": 0}
         if goal["status"] != "active":
             return
         if int(goal.get("turns", 0)) >= int(goal.get("max_turns", DEFAULT_GOAL_TURN_LIMIT)):
-            await self._pause(address, "limit")
+            await self._pause(address, "limit", expected=goal, generation_id=generation_id)
             return
-        await self._continue(address, ended=run)
+        await self._continue(address, ended=run, generation_id=generation_id)
 
-    async def _reactivate(self, address: SessionAddress) -> bool:
+    async def _reactivate(self, address: SessionAddress, *, generation_id: str | None) -> bool:
         """The user answered a blocked goal: it is active again with a new count."""
         changed: dict[str, bool] = {}
 
@@ -775,14 +821,26 @@ class GoalService:
             changed["goal"] = True
 
         async with self._lock(address):
-            await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
+            await self._sessions.run_async(
+                self._sessions.mutate_metadata,
+                address,
+                mutate,
+                expected_generation_id=generation_id,
+            )
         if changed:
-            recorded = await self._record(address, GoalEvent("reactivated"))
+            recorded = await self._record(
+                address, GoalEvent("reactivated"), generation_id=generation_id
+            )
             self._notify(address, history=recorded)
         return bool(changed)
 
     async def _continue(
-        self, address: SessionAddress, *, ended: Run | None, wait_for_work: bool = True
+        self,
+        address: SessionAddress,
+        *,
+        ended: Run | None,
+        generation_id: str | None,
+        wait_for_work: bool = True,
     ) -> None:
         """Start the next automatic Run when nothing else is waiting for the Session."""
         if self._closed or self._queued(address):
@@ -801,7 +859,7 @@ class GoalService:
                         type(error).__name__,
                         exc_info=True,
                     )
-                self._defer(address)
+                self._defer(address, generation_id=generation_id)
                 return
             if self._work_failures.ended(address):
                 _LOGGER.info(
@@ -810,7 +868,7 @@ class GoalService:
                     address.session_id,
                 )
             if pending:
-                self._defer(address)
+                self._defer(address, generation_id=generation_id)
                 return
         try:
             reply_surface = await self._latest_reply_surface(address)
@@ -824,29 +882,41 @@ class GoalService:
                     address.session_id,
                     exc_info=True,
                 )
-            self._defer(address, retry_read=True)
+            self._defer(address, generation_id=generation_id, retry_read=True)
             return
         self._work_failures.ended(("surface", address))
         async with self._lock(address):
-            run, paused = await self._admit_continuation(address, ended, reply_surface)
+            run, paused = await self._admit_continuation(
+                address, ended, reply_surface, generation_id
+            )
         if paused is not None:
-            await self._record_pause(address, "run_failed", paused)
+            await self._record_pause(address, "run_failed", paused, generation_id=generation_id)
         if run is None:
             return
         self._notify(address)
-        if reply_surface is not None and reply_surface.kind == "channel" and self._run_relay:
-            try:
-                await self._run_relay(run, reply_surface)
-            except Exception:
-                _LOGGER.error(
-                    "Goal Run relay failed (agent=%s session=%s)",
-                    address.agent_id,
-                    address.session_id,
-                    exc_info=True,
-                )
+        relay = self._run_relay
+        if reply_surface is not None and reply_surface.kind == "channel" and relay is not None:
+            # A Channel relay can wait for the whole Run and a reconnect. Other
+            # Sessions must finish restart admission independently of delivery.
+            async def deliver() -> None:
+                try:
+                    await relay(run, reply_surface)
+                except Exception:
+                    _LOGGER.error(
+                        "Goal Run relay failed (agent=%s session=%s)",
+                        address.agent_id,
+                        address.session_id,
+                        exc_info=True,
+                    )
+
+            self._spawn(deliver)
 
     async def _admit_continuation(
-        self, address: SessionAddress, ended: Run | None, reply_surface: ReplySurface | None
+        self,
+        address: SessionAddress,
+        ended: Run | None,
+        reply_surface: ReplySurface | None,
+        generation_id: str | None,
     ) -> tuple[Run | None, dict[str, Any] | None]:
         """Count and admit under the same lock as every live goal state transition."""
         if (
@@ -866,10 +936,12 @@ class GoalService:
             metadata[SESSION_GOAL_META_KEY] = turn
 
         try:
-            await self._sessions.run_async(self._sessions.mutate_metadata, address, count)
+            await self._sessions.run_async(
+                self._sessions.mutate_metadata, address, count, expected_generation_id=generation_id
+            )
         except asyncio.CancelledError:
             if turn:
-                await settle_before_cancelling(self._uncount(address, turn))
+                await settle_before_cancelling(self._uncount(address, turn, generation_id))
             raise
         if not turn:
             return None, None
@@ -892,39 +964,45 @@ class GoalService:
                     run_kind=RunKind.SYSTEM,
                     internal=True,
                     context_note=row,
+                    generation_id=generation_id,
                 )
             except asyncio.CancelledError:
-                await settle_before_cancelling(self._uncount(address, turn))
+                await settle_before_cancelling(self._uncount(address, turn, generation_id))
                 raise
-            except ActiveRunError:
-                active = self._run_manager.active_run(
-                    agent_id=address.agent_id,
-                    session_id=address.session_id,
-                    project_id=address.project_id,
-                )
-                if active is not None and active is ended:
-                    # The ended Run has not released the Session yet.
-                    await asyncio.sleep(0)
-                    continue
-                # Another Run won the Session; its end decides again.
-                await self._uncount(address, turn)
-                return None, None
-            except Exception:
+            except Exception as error:
+                if isinstance(error, ActiveRunError) and not isinstance(
+                    error, RunAdmissionBlockedError
+                ):
+                    active = self._run_manager.active_run(
+                        agent_id=address.agent_id,
+                        session_id=address.session_id,
+                        project_id=address.project_id,
+                    )
+                    if active is not None and active is ended:
+                        # The ended Run has not released the Session yet.
+                        await asyncio.sleep(0)
+                        continue
+                    # Another Run won the Session; its end decides again.
+                    await self._uncount(address, turn, generation_id)
+                    return None, None
+                # A lifecycle guard refuses admission without installing a successor.
                 _LOGGER.warning(
                     "Goal Run start failed (agent=%s session=%s)",
                     address.agent_id,
                     address.session_id,
                     exc_info=True,
                 )
-                await self._uncount(address, turn)
+                await self._uncount(address, turn, generation_id)
                 previous = await self._sessions.run_async(
-                    self._pause_metadata, address, "run_failed"
+                    self._pause_metadata, address, "run_failed", generation_id=generation_id
                 )
                 return None, previous
         self._automatic_runs[address] = run
         return run, None
 
-    async def _uncount(self, address: SessionAddress, counted: dict[str, Any]) -> None:
+    async def _uncount(
+        self, address: SessionAddress, counted: dict[str, Any], generation_id: str | None
+    ) -> None:
         def mutate(metadata: dict[str, Any]) -> None:
             if metadata.get(SESSION_GOAL_META_KEY) == counted:
                 metadata[SESSION_GOAL_META_KEY] = {
@@ -932,9 +1010,13 @@ class GoalService:
                     "turns": int(counted["turns"]) - 1,
                 }
 
-        await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
+        await self._sessions.run_async(
+            self._sessions.mutate_metadata, address, mutate, expected_generation_id=generation_id
+        )
 
-    def _defer(self, address: SessionAddress, *, retry_read: bool = False) -> None:
+    def _defer(
+        self, address: SessionAddress, *, generation_id: str | None, retry_read: bool = False
+    ) -> None:
         """Recheck an unreadable Session, or let pending work wake it before the fallback."""
         if address in self._deferred:
             return
@@ -951,18 +1033,22 @@ class GoalService:
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
                 if ended := self._pending_decisions.get(address):
-                    await self._after_run(ended, retry=True)
+                    await self._after_run(ended, pending_required=True)
                     return
                 try:
                     goal = await self.goal(address)
                 except DatabaseUnavailableError, OSError:
-                    self._defer(address, retry_read=True)
+                    self._defer(address, generation_id=generation_id, retry_read=True)
                     return
                 if goal is None or goal["status"] != "active" or self._busy(address):
                     return
-                await self._continue(address, ended=None, wait_for_work=retry_read)
+                await self._continue(
+                    address, ended=None, generation_id=generation_id, wait_for_work=retry_read
+                )
             except asyncio.CancelledError:
                 raise
+            except SessionNotFoundError:
+                return
             except Exception:
                 _LOGGER.error(
                     "Goal wait failed (agent=%s session=%s)",
@@ -1009,6 +1095,7 @@ class GoalService:
         internal: bool,
         context_note: ChatMessage,
         sender: MessageSender | None = None,
+        generation_id: str | None = None,
     ) -> Run:
         return await self._chat_loop.start_run(
             address.agent_id,
@@ -1020,6 +1107,7 @@ class GoalService:
             project_id=address.project_id,
             run_kind=run_kind,
             context_note=context_note,
+            expected_session_generation_id=generation_id,
         )
 
     async def _latest_reply_surface(self, address: SessionAddress) -> ReplySurface | None:
@@ -1055,17 +1143,17 @@ class GoalService:
             except Exception:
                 _LOGGER.warning("Goal change callback failed", exc_info=True)
 
-    def _spawn(self, coroutine: Awaitable[None]) -> None:
+    def _spawn(self, operation: Callable[[], Awaitable[None]]) -> None:
         if self._closed:
-            if asyncio.iscoroutine(coroutine):
-                coroutine.close()
             return
 
         async def guarded() -> None:
             try:
-                await coroutine
+                await operation()
             except asyncio.CancelledError:
                 raise
+            except SessionNotFoundError:
+                return
             except Exception:
                 _LOGGER.error("Goal decision after a Run failed", exc_info=True)
 

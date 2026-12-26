@@ -61,6 +61,7 @@ class _GoalChatLoop:
         run_kind: RunKind,
         sender: Any = None,
         context_note: ChatMessage | None = None,
+        expected_session_generation_id: str | None = None,
     ) -> Run:
         turn = self.turns.pop(0) if self.turns else _works
         address = SessionAddress(project_id, agent_id, session_id)
@@ -75,7 +76,14 @@ class _GoalChatLoop:
             return "done"
 
         return await self._manager.start(
-            address, executor, admission=RunAdmission(run_kind=run_kind)
+            address,
+            executor,
+            admission=RunAdmission(
+                run_kind=run_kind,
+                expected_session_generation_id=(
+                    expected_session_generation_id or self._sessions.get(address).generation_id
+                ),
+            ),
         )
 
 
@@ -267,11 +275,12 @@ async def test_the_last_automatic_turn_says_so_and_the_limit_pauses_the_goal(
     ("turn", "reason", "note"),
     [
         ("fail", "run_failed", "your turn failed"),
+        ("guarded", "run_failed", "your turn failed"),
         ("cancel", "stop", "the user stopped your turn"),
     ],
 )
 async def test_the_kernel_pauses_an_automatic_turn_that_cannot_go_on(
-    harness: _Harness, turn: Any, reason: str, note: str
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, turn: Any, reason: str, note: str
 ) -> None:
     async def fails(_run: Run) -> None:
         raise RuntimeError("provider down")
@@ -280,13 +289,25 @@ async def test_the_kernel_pauses_an_automatic_turn_that_cannot_go_on(
         harness.runs.cancel_by_session("coder", "session-one", project_id=None, reason="user")
         await asyncio.Event().wait()
 
-    automatic = {"fail": fails, "cancel": cancelled}.get(turn, turn)
-    harness.loop.turns = [_works, automatic]
+    if turn == "guarded":
+        start_run = harness.loop.start_run
+
+        async def guard_automatic(*args: Any, **kwargs: Any) -> Run:
+            if kwargs["run_kind"] == RunKind.SYSTEM:
+                async with harness.runs.session_admission_guard(_ADDRESS):
+                    return await start_run(*args, **kwargs)
+            return await start_run(*args, **kwargs)
+
+        monkeypatch.setattr(harness.loop, "start_run", guard_automatic)
+    else:
+        harness.loop.turns = [_works, {"fail": fails, "cancel": cancelled}[turn]]
 
     await harness.command("Fix the flaky test")
     await harness.settle()
 
-    assert len(harness.loop.started) == 2
+    expected_turns = 0 if turn == "guarded" else 1
+    assert len(harness.loop.started) == expected_turns + 1
+    assert harness.goal()["turns"] == expected_turns
     assert harness.goal()["status"] == "paused"
     assert harness.goal()["pause_reason"] == reason
     assert harness.notes()[-1] == (
@@ -392,6 +413,48 @@ async def test_running_background_work_holds_the_next_automatic_turn(
         RunKind.SYSTEM,
     )
     assert harness.goal()["status"] == "complete"
+
+
+@pytest.mark.parametrize("change", ["replace", "resume"])
+async def test_a_new_goal_decision_supersedes_an_unfinished_pause(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    harness.work_pending = True
+    entered, release = asyncio.Event(), asyncio.Event()
+    # Hold an old failure before it reads the Goal, or a committed pause
+    # while it waits for History. The next Goal must keep its own fallback.
+    method = "_after_run" if change == "replace" else "_record"
+    original = getattr(harness.goals, method)
+
+    async def hold_once(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(harness.goals, method, original)
+        entered.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    async def fail(_run: Run) -> None:
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(harness.goals, method, hold_once)
+    if change == "replace":
+        harness.loop.turns = [fail]
+    await harness.command("Original goal")
+    pause = None
+    if change == "resume":
+        await harness.settle()
+        pause = asyncio.create_task(harness.goals.pause_for_stop(_ADDRESS))
+    try:
+        await entered.wait()
+        await harness.command("New goal" if change == "replace" else "resume")
+        if pause is not None:
+            await harness.settle()
+    finally:
+        release.set()
+        if pause is not None:
+            await pause
+    await harness.settle()
+    assert harness.goal()["status"] == "active"
+    assert _ADDRESS in harness.goals._deferred  # noqa: SLF001
 
 
 async def test_queued_failure_supersedes_an_unreadable_success(

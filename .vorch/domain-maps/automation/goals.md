@@ -70,8 +70,9 @@ If Session metadata is temporarily unavailable, the deferred check retries that
 Run's decision with its original outcome and Session generation. A later message
 can take over continuation but cannot cancel a pending failure pause. A queued
 successor owns continuation even when it started before the earlier successful
-Run could read the goal or arrange a retry. Changing the goal explicitly
-supersedes the deferred decision.
+Run could read the goal or arrange a retry. An explicit change to the goal
+supersedes a pending decision even before its first read. Recording a pause in
+History cannot cancel a later resume's fallback.
 
 1. No goal: nothing. `cancelled` with a reason other than `shutdown`: pause
    `stop`. `failed` or `interrupted`: pause `run_failed`.
@@ -92,9 +93,13 @@ supersedes the deferred decision.
    `ChatLoop.start_run` with the Session's latest reply surface, the input
    `goal_continuation_text`: the quoted objective, automatic turn/count limit
    and work/evidence instructions, plus `GOAL_LAST_TURN_TEXT` at the limit,
-   and the `turn` row as its context note. A Channel surface relays the Run through `set_run_relay`. An unreadable surface defers admission and the turn count until the Session can be read again. A start that
-   loses the Session to another Run or is cancelled during preparation uncounts
-   the turn. A failed start pauses `run_failed`. Shutdown drains fallback
+   and the `turn` row as its context note. The service tracks a Channel relay
+   through `set_run_relay` independently of startup, so a pending delivery does
+   not delay other Sessions. An unreadable surface defers admission and the turn
+   count until the Session can be read again. A start that loses the Session to
+   another Run or is cancelled during preparation uncounts the turn. A failed
+   start, including refusal by a Run Admission Guard without a successor, also
+   uncounts the turn and pauses `run_failed`. Shutdown drains relays and fallback
    decisions even after they wake and begin preparing a Run.
 
 There is no progress check: a turn without a Tool call continues the goal, since
