@@ -105,22 +105,6 @@ def _parse_iso_datetime(value: str, *, field_name: str) -> datetime:
         raise CalendarValidationError(f"{field_name} must be a valid ISO 8601 datetime") from error
 
 
-def _merge_intervals(
-    intervals: list[tuple[datetime, datetime]],
-) -> list[tuple[datetime, datetime]]:
-    if not intervals:
-        return []
-    ordered = sorted(intervals)
-    merged = [ordered[0]]
-    for start, end in ordered[1:]:
-        last_start, last_end = merged[-1]
-        if start <= last_end:
-            merged[-1] = (last_start, max(last_end, end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
 def _round_up_to_minutes(value: datetime, minutes: int) -> datetime | None:
     """Align in UTC even outside the platform timestamp range."""
     instant = _as_utc(value)
