@@ -10,15 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import json
 import sys
-import threading
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from core.extensions import ExtensionAPI
 from core.extensions.operations import PENDING_INPUTS_RESOURCE, ExtensionHost
@@ -37,11 +33,13 @@ from ._access import (
     resolve_app,
     resolve_apps,
 )
-from ._actions import Action, ActionError, parse_action
+from ._actions import ActionError, parse_action
+from ._control import DesktopControl
 from ._desktop import CallRefusedError, Desktop, request_call
+from ._execution import SETTLE_SECONDS, ActionExecution
+from ._execution import STEP_SETTLE_SECONDS as STEP_SETTLE_SECONDS
 from ._presentation import (
     _STOPPED_ADVICE,
-    _batch_error,
     _listing,
     _target_text,
     _unexpected_text,
@@ -49,50 +47,23 @@ from ._presentation import (
 )
 from ._quick_chat import QuickChatImage
 from ._registration import register as register
+from ._worker import _STOPPED_MESSAGE, UNSUPPORTED, Hotkey
 from .target import AppInfo, CaptureChangedError, DesktopTarget, InputInterrupted, TargetError
 
 if TYPE_CHECKING:
     from ._routing import ComputerRouting
 
-UNSUPPORTED = "Computer Use requires a Windows desktop on the selected computer."
 READINESS_HINT = (
     "Computer Use needs a signed-in Windows desktop on the server or a connected Desktop app."
 )
-_STOPPED_MESSAGE = "Computer Use has stopped. Retry after Extensions have reloaded."
-# After input, the screen gets this long to react before the result's screenshot.
-SETTLE_SECONDS = 0.5
-# Between two input actions of a batch, so menus and focus can follow.
-STEP_SETTLE_SECONDS = 0.2
 # After bringing an app to the front, which may launch it.
 OPEN_SETTLE_SECONDS = 1.5
 # Let transient window movement settle before retrying an observation.
 CAPTURE_RETRY_SECONDS = 0.2
-# A cached "not ready" is checked again at most this often.
-READINESS_RECHECK_SECONDS = 30.0
 # Desktop control lasts from the first call that takes the desktop until the Agent
 # releases it, its Run ends, or no call came for this long.
 CONTROL_IDLE_SECONDS = 120.0
 ASK_SETTING = "ask_per_app"
-_STOPPED_BY = {
-    "control": "The user stopped Computer Use",
-    "double_escape": "The user stopped Computer Use by pressing Esc twice",
-    "run_cancel": "The Run was cancelled",
-    "shutdown": "vBot is shutting down, which stopped Computer Use",
-    "connection_lost": "The computer connection ended, which stopped Computer Use",
-}
-
-
-class Hotkey(Protocol):
-    """The global double-Esc stop, armed while an Agent controls the desktop."""
-
-    @property
-    def available(self) -> bool: ...
-
-    def start(self) -> None: ...
-
-    def set_armed(self, owner: object | None) -> None: ...
-
-    def close(self) -> None: ...
 
 
 async def _sleep(seconds: float, stop: asyncio.Event) -> bool:
@@ -125,7 +96,7 @@ def _session_key(context: ToolContext) -> SessionKey:
     return context.project_id, context.agent_id, context.session_id, context.session_generation_id
 
 
-class ComputerUseService:
+class ComputerUseService(DesktopControl):
     """Desktop access for Agents: permission, approvals, serialization and stop control."""
 
     def __init__(
@@ -139,44 +110,13 @@ class ComputerUseService:
         on_interrupt: Callable[[], None] | None = None,
         stopped_runs: dict[str, str] | None = None,
     ) -> None:
-        self.api = api
-        self.host: ExtensionHost | None = None
+        super().__init__(api, target_factory, on_interrupt, stopped_runs)
         self.sessions = Sessions()
         self.access = AccessRequests(self._inputs_changed)
-        self._target: DesktopTarget | None = None
-        self._unready: str | None = "Computer Use is starting."
-        self._checked = 0.0
-        self._rechecking = False
-        self._tasks: set[asyncio.Task[None]] = set()
-        self._executor: ThreadPoolExecutor | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._hotkey: Hotkey | None = None
-        self._closed = False
-        # Serializes whole Tool calls; a batch is atomic.
-        self._lock = asyncio.Lock()
-        # The target checks this between input events; ``_stopped`` wakes pauses.
-        self._stop = threading.Event()
-        self._stopped = asyncio.Event()
-        self._control_lock = threading.RLock()
-        # The running call that takes the desktop, and what stopped it.
-        self._active: str | None = None
-        self._stop_source: str | None = None
-        # Desktop control: shown by the frame, stoppable by the user while it lasts.
-        self._control_id: str | None = None
-        self._control_runs: set[str] = set()
-        self._control_history: dict[str, set[str]] = {}
-        self._control_timer: asyncio.TimerHandle | None = None
-        # Runs whose control the user stopped, mapped to how; refused until they end.
-        self._stopped_runs = stopped_runs if stopped_runs is not None else {}
-        self._control_revision = 0
         self._inputs_revision = 0
-        # The Run whose left_mouse_down still holds the left button.
-        self._held_run: str | None = None
-        self._target_factory = target_factory
         self._hotkey_factory = hotkey_factory
         self._computer_name = computer_name
         self._on_call_start = on_call_start
-        self._on_interrupt = on_interrupt
         self._routing: ComputerRouting | None = None
 
     # Lifecycle
@@ -188,40 +128,7 @@ class ComputerUseService:
             from ._routing import ComputerRouting
 
             self._routing = ComputerRouting(self, host)
-        self._executor = ThreadPoolExecutor(1, thread_name_prefix="computer-use")
-        try:
-            self._unready = await self._on_worker(self._probe_target) if probe else None
-        except TargetError as error:
-            self._unready = str(error)
-        except Exception:
-            self.api.logger.exception("Computer Use could not start its desktop target")
-            self._unready = "Computer Use could not start on the selected computer."
-        self._checked = time.monotonic()
-        if self._unready is not None:
-            self.api.logger.info("Computer Use is not ready: %s", self._unready)
-
-    def _probe_target(self) -> str | None:
-        """Probe availability on the desktop worker without loading the input stack."""
-        if self._target_factory is not None:
-            self._open_target()
-        if self._target is not None:
-            return self._target.readiness()
-        if sys.platform != "win32":
-            return UNSUPPORTED
-        from ._win32 import readiness
-
-        return readiness()
-
-    def _open_target(self) -> None:
-        """The single desktop worker owns construction, failed setup and shutdown."""
-        if self._target is None:
-            target = (self._target_factory or _new_target)()
-            try:
-                target.set_stop_event(self._stop)
-            except BaseException:
-                target.close()
-                raise
-            self._target = target
+        await self._start_worker(probe)
 
     async def close(self) -> None:
         if self._closed:
@@ -243,25 +150,7 @@ class ComputerUseService:
             await asyncio.gather(*tasks, return_exceptions=True)
         if self._routing is not None:
             await self._routing.close()
-        async with self._lock:
-            executor = self._executor
-            if executor is not None:
-
-                def close_native() -> None:
-                    try:
-                        if self._hotkey is not None:
-                            self._hotkey.close()
-                    finally:
-                        if self._target is not None:
-                            try:
-                                self._target.release_all()
-                            finally:
-                                self._target.close()
-
-                try:
-                    await asyncio.wrap_future(executor.submit(close_native))
-                finally:
-                    executor.shutdown(wait=False, cancel_futures=True)
+        await self._close_worker()
         self.sessions.clear()
 
     async def run_end(self, context: Any, **_: Any) -> None:
@@ -274,186 +163,10 @@ class ComputerUseService:
             # Hook cancellation must not cancel an admitted native release.
             await asyncio.wait(releases)
 
-    def _end_run(self, run_id: str) -> asyncio.Future[None] | None:
-        """Retire the Run before waiting on any Computer's worker."""
-        with self._control_lock:
-            self._stopped_runs.pop(run_id, None)
-            for control_id, runs in tuple(self._control_history.items()):
-                runs.discard(run_id)
-                if not runs:
-                    del self._control_history[control_id]
-            self._release_control(run_id)
-            if self._closed or self._held_run != run_id:
-                return None
-            if not self._lock.locked():
-                release = self._release_input()
-                return asyncio.wrap_future(release) if release is not None else None
-            # A different Run's batch can outlast the Hook. Let this desktop
-            # finish it and recheck button ownership before releasing any input.
-            task = asyncio.create_task(self._release_after_call(run_id))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-            return None
-
-    async def _release_after_call(self, run_id: str) -> None:
-        async with self._lock:
-            with self._control_lock:
-                if self._held_run == run_id and not self._closed:
-                    self._release_input()
-
     def ready(self) -> bool:
         if not self._closed and self._routing is not None and self._routing.ready():
             return True
-        if self._closed or self._executor is None:
-            return False
-        if self._unready is not None:
-            self._recheck_soon()
-        return self._unready is None
-
-    def _recheck_soon(self) -> None:
-        """Schedule a readiness check of the target; never blocks the caller."""
-        loop = self._loop
-        if loop is None or self._rechecking:
-            return
-        if time.monotonic() - self._checked < READINESS_RECHECK_SECONDS:
-            return
-        self._rechecking = True
-        try:
-            loop.call_soon_threadsafe(self._spawn_recheck)
-        except RuntimeError:
-            self._rechecking = False
-
-    def _spawn_recheck(self) -> None:
-        if self._closed:
-            self._rechecking = False
-            return
-        task = asyncio.ensure_future(self._recheck())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def _recheck(self) -> None:
-        try:
-            if not self._closed:
-                self._readiness(await self._on_worker(self._probe_target))
-        except Exception:
-            self.api.logger.warning("Computer Use readiness check failed", exc_info=True)
-        finally:
-            self._checked = time.monotonic()
-            self._rechecking = False
-
-    def _readiness(self, reason: str | None) -> None:
-        if reason != self._unready:
-            self.api.logger.info("Computer Use readiness changed: %s", reason or "ready")
-        self._unready = reason
-        self._checked = time.monotonic()
-
-    async def _on_worker[T](
-        self, function: Callable[..., T], *args: Any, interrupt_on_cancel: bool = False
-    ) -> T:
-        """Run *function* without releasing its caller while desktop work still runs."""
-        executor = self._executor
-        if executor is None or self._closed:
-            raise TargetError(_STOPPED_MESSAGE, "computer_use_unavailable")
-        pending = executor.submit(functools.partial(function, *args))
-        future = asyncio.wrap_future(pending)
-        try:
-            # Keep the executor Future intact so cancellation can distinguish
-            # queued work from a desktop operation that is already running.
-            await asyncio.wait((future,))
-        except asyncio.CancelledError:
-            if not pending.cancel():
-                if interrupt_on_cancel:
-                    self.interrupt(source="run_cancel")
-                try:
-                    await settle_before_cancelling(future)
-                except InputInterrupted:
-                    pass
-                except Exception:
-                    self.api.logger.exception("Computer Use worker failed after cancellation")
-                finally:
-                    if interrupt_on_cancel and self._target is not None:
-                        # Input can complete just before cancellation reaches
-                        # this task, before _act records a held mouse button.
-                        # The target then has no later stop checkpoint to run.
-                        try:
-                            await settle_before_cancelling(
-                                asyncio.wrap_future(executor.submit(self._target.release_all))
-                            )
-                            self._held_run = None
-                        except Exception:
-                            self.api.logger.exception(
-                                "Computer Use could not release input after cancellation"
-                            )
-            raise
-        return future.result()
-
-    # Stop control
-
-    def stop(self, control_id: object | None = None, *, source: str = "control") -> None:
-        """End desktop control as the user (only *control_id*'s, when given).
-
-        Interrupts the running call, hides the frame, and refuses further calls of the
-        Runs that held control until they end. Safe from any thread.
-        """
-        with self._control_lock:
-            current = self._control_id
-            if current is None or (control_id is not None and control_id != current):
-                return
-            if self._active is None:
-                self._release_input()
-            self.interrupt(source=source)
-            self._end_control(stopped_by=source)
-
-    def native_stopped(self, control_id: str) -> None:
-        """Reconcile a native stop, including one first received after release/idle."""
-        with self._control_lock:
-            runs = self._control_history.get(control_id, set())
-            for run_id in runs:
-                self._stopped_runs[run_id] = "double_escape"
-            # A reply can arrive after this same Run has already begun another
-            # control. The stop belongs to the Run, not just its former id.
-            current = self._control_id if runs & self._control_runs else control_id
-            self.stop(current, source="double_escape")
-
-    def interrupt(self, owner: object | None = None, *, source: str) -> None:
-        """Interrupt the running call (only *owner*'s, when given); safe from any thread."""
-        with self._control_lock:
-            active = self._active
-            if active is None or self._stop_source is not None:
-                return
-            if owner is not None and owner != active:
-                return
-            self._stop_source = source
-            self._stop.set()
-            if self._on_interrupt is not None:
-                self._on_interrupt()
-            self._release_input()
-            loop, stopped = self._loop, self._stopped
-            if loop is not None:
-                # A closed loop has nothing waiting any more.
-                with contextlib.suppress(RuntimeError):
-                    loop.call_soon_threadsafe(stopped.set)
-            self.api.logger.debug("Computer Use call interrupted (source=%s)", source)
-            self._control_changed()
-
-    def _release_input(self) -> Future[None] | None:
-        """Queue release even when no target input remains to observe the stop event.
-
-        The control lock is held: release enters the desktop worker before another
-        call can take control and queue input of its own.
-        """
-        self._held_run = None
-        executor, target = self._executor, self._target
-        if executor is None or target is None:
-            return None
-
-        def release() -> None:
-            try:
-                target.release_all()
-            except Exception:
-                self.api.logger.warning("Computer Use could not release input", exc_info=True)
-
-        return executor.submit(release)
+        return self._worker_ready()
 
     async def control(self, arguments: dict[str, Any]) -> dict[str, Any]:
         if self._routing is not None:
@@ -476,18 +189,6 @@ class ComputerUseService:
                 **({"control_id": self._control_id} if self._control_id is not None else {}),
             }
 
-    def _control_changed(self) -> None:
-        """Tell accessors that the ``control`` status changed; ``_control_lock`` is held."""
-        host = self.host
-        if self._closed or host is None or host.publish_change is None:
-            return
-        self._control_revision += 1
-        try:
-            host.publish_change("control", ["control"], self._control_revision)
-        except ValueError:
-            # A retired registration invalidates every Extension surface itself.
-            self.api.logger.debug("Computer Use change not published: registration retired")
-
     def _inputs_changed(self, request_id: str) -> None:
         """Tell accessors that the pending inputs gained or lost *request_id*."""
         host = self.host
@@ -508,75 +209,6 @@ class ComputerUseService:
 
     def pending_inputs(self) -> list[dict[str, Any]]:
         return self.access.list() + (self._routing.pending_inputs() if self._routing else [])
-
-    # Desktop control
-
-    def _take_control(self, run_id: str) -> None:
-        """Start or join desktop control for *run_id*; ``_control_lock`` is held."""
-        if self._control_timer is not None:
-            self._control_timer.cancel()
-            self._control_timer = None
-        self._control_runs.add(run_id)
-        if self._control_id is not None:
-            self._control_history[self._control_id].add(run_id)
-            return
-        self._control_id = new_id("ctl")
-        self._control_history[self._control_id] = {run_id}
-        if self._hotkey is not None:
-            self._hotkey.set_armed(self._control_id)
-        if self._target is not None:
-            self._target.set_activity(True)
-        self.api.logger.debug("Computer Use desktop control began")
-
-    def _release_control(self, run_id: str) -> bool:
-        """End *run_id*'s part in desktop control; return whether it had one."""
-        with self._control_lock:
-            if run_id not in self._control_runs:
-                return False
-            self._control_runs.discard(run_id)
-            if not self._control_runs:
-                self._end_control()
-            return True
-
-    def _end_control(self, *, stopped_by: str | None = None) -> None:
-        """Hide the frame and disarm the stop; *stopped_by* refuses the Runs' later calls.
-
-        Safe from any thread; only the event loop cancels the idle timer, and a timer
-        that fires late finds its control ended.
-        """
-        with self._control_lock:
-            if stopped_by is not None:
-                for run_id in self._control_runs:
-                    self._stopped_runs[run_id] = stopped_by
-            self._control_runs.clear()
-            if self._control_id is None:
-                return
-            self._control_id = None
-            if self._hotkey is not None:
-                hotkey, self._hotkey = self._hotkey, None
-                hotkey.set_armed(None)
-                if self._executor is not None:
-                    self._executor.submit(hotkey.close)
-            if self._target is not None:
-                self._target.set_activity(False)
-            self.api.logger.debug("Computer Use desktop control ended (stopped_by=%s)", stopped_by)
-            self._control_changed()
-
-    def _call_done(self) -> None:
-        """Let desktop control lapse when no call follows within the idle time."""
-        control_id, loop = self._control_id, self._loop
-        if control_id is None or loop is None:
-            return
-        if self._control_timer is not None:
-            self._control_timer.cancel()
-
-        def lapse() -> None:
-            with self._control_lock:
-                if self._control_id == control_id and self._active is None:
-                    self._release_input()
-                    self._end_control()
-
-        self._control_timer = loop.call_later(CONTROL_IDLE_SECONDS, lapse)
 
     @asynccontextmanager
     async def _active_call(
@@ -639,17 +271,7 @@ class ComputerUseService:
                     if self._active == owner:
                         self._active = None
                         self._control_changed()
-                self._call_done()
-
-    def _check_run(self, run_id: str) -> None:
-        with self._control_lock:
-            stopped_by = self._stopped_runs.get(run_id)
-        if stopped_by is not None:
-            raise CallRefusedError(
-                "computer_use_interrupted",
-                f"{_STOPPED_BY.get(stopped_by, _STOPPED_BY['control'])}. Nothing was "
-                f"done. {_STOPPED_ADVICE}",
-            )
+                self._call_done(CONTROL_IDLE_SECONDS)
 
     def _admit(self, context: ToolContext, desktop: Desktop, app: AppInfo | None) -> None:
         """Recheck authority at desktop admission, after every preparation wait."""
@@ -670,19 +292,12 @@ class ComputerUseService:
             "Take a new screenshot before sending input; request app access again if needed.",
         )
 
-    def _check_stop(self) -> None:
-        if self._stop.is_set():
-            raise InputInterrupted()
-
     async def _pause(self, seconds: float) -> None:
         """Wait *seconds*, ending early with ``InputInterrupted`` on a stop."""
         self._check_stop()
         if seconds > 0:
             await _sleep(seconds, self._stopped)
         self._check_stop()
-
-    def _stopped_text(self) -> str:
-        return _STOPPED_BY.get(self._stop_source or "control", _STOPPED_BY["control"])
 
     # Calls
 
@@ -907,63 +522,12 @@ class ComputerUseService:
             action = parse_action(arguments)
             async with self._active_call(context, desktop):
                 try:
-                    return await self._computer(context, desktop, action)
+                    return await ActionExecution(self, desktop).single(action)
                 finally:
                     if action.name == "left_mouse_up":
                         await self._release_button(context)
 
         return await self._handle(context, "computer", work)
-
-    async def _computer(self, context: ToolContext, desktop: Desktop, action: Action) -> str:
-        frame = await self._on_worker(desktop.frame, action)
-        desktop.check_bounds(action, frame)
-        lines: list[str] = []
-        try:
-            if action.name == "screenshot":
-                lines.append(
-                    await self._capture_image(
-                        desktop.screenshot, action.display, action.view, action.window_id
-                    )
-                )
-            elif action.name == "inspect":
-                lines.append(await self._on_worker(desktop.inspect, action))
-            elif action.name == "zoom":
-                lines.append(await self._capture_image(desktop.zoom, frame, action))
-            elif action.name == "cursor_position":
-                lines.append(await self._on_worker(desktop.cursor, frame))
-            elif action.name == "wait":
-                await self._pause(action.seconds)
-                lines.append(f"Waited {action.seconds:g} s.")
-                lines.append(await self._capture_image(desktop.screenshot))
-            else:
-                self._check_stop()
-                desktop.completed_action = (
-                    f"Done: {await self._act(context, desktop, action, frame)}."
-                )
-                lines.append(desktop.completed_action)
-                if action.name != "left_mouse_down":
-                    await self._pause(SETTLE_SECONDS)
-                    lines.append(await self._capture_image(desktop.screenshot))
-        except InputInterrupted:
-            if desktop.completed_action is not None:
-                raise TargetError(
-                    f"{self._stopped_text()} before the following screenshot. "
-                    f"Held keys and buttons were released. {_STOPPED_ADVICE}",
-                    "computer_use_interrupted",
-                ) from None
-            sent = desktop.input_started and action.sends_input
-            raise TargetError(
-                f"{self._stopped_text()} during {action.describe()}"
-                + ("; it may have been partly sent" if sent else "")
-                + f". Held keys and buttons were released. {_STOPPED_ADVICE}",
-                "computer_use_interrupted",
-            ) from None
-        except CaptureChangedError:
-            raise
-        except Exception:
-            await self._screen_after_failure(desktop)
-            raise
-        return "\n".join([*lines, *action.notes])
 
     async def _capture_image(self, capture: Callable[..., str], *args: Any) -> str:
         for attempt in range(3):
@@ -1000,36 +564,6 @@ class ComputerUseService:
             await self._on_worker(self._target.button, "left", False)
             self._held_run = None
 
-    async def _act(self, context: ToolContext, desktop: Desktop, action: Action, frame: Any) -> str:
-        failed = False
-        try:
-            done = await self._on_worker(desktop.act, action, frame, interrupt_on_cancel=True)
-            if action.name == "hold_key":
-                await self._pause(action.seconds)
-        except BaseException as error:
-            failed = True
-            if isinstance(error, asyncio.CancelledError):
-                self.interrupt(source="run_cancel")
-            if action.name == "left_mouse_up":
-                await self._release_button(context)
-            raise
-        finally:
-            if action.name == "hold_key" and self._executor is not None:
-                try:
-                    await settle_before_cancelling(
-                        asyncio.wrap_future(self._executor.submit(desktop.target.end_hold))
-                    )
-                except Exception:
-                    if not failed:
-                        raise
-                    self.api.logger.exception("Computer Use could not release keys after failure")
-        with self._control_lock:
-            if action.name == "left_mouse_down" and not self._stop.is_set():
-                self._held_run = context.run_id or ""
-            elif action.name == "left_mouse_up":
-                self._held_run = None
-        return done
-
     async def computer_batch(
         self, context: ToolContext, arguments: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1048,97 +582,12 @@ class ComputerUseService:
                     raise ActionError(f"Action {number}: {error} Nothing was run.") from None
             async with self._active_call(context, desktop):
                 try:
-                    return await self._batch(context, desktop, actions)
+                    return await ActionExecution(self, desktop).batch(actions)
                 finally:
                     if any(action.name == "left_mouse_up" for action in actions):
                         await self._release_button(context)
 
         return await self._handle(context, "computer_batch", work)
-
-    async def _batch(self, context: ToolContext, desktop: Desktop, actions: list[Action]) -> str:
-        frames = []
-        for number, action in enumerate(actions, start=1):
-            try:
-                frame = await self._on_worker(desktop.frame, action)
-                desktop.check_bounds(action, frame)
-                frames.append(frame)
-            except CallRefusedError as refusal:
-                raise CallRefusedError(
-                    refusal.code, f"Action {number}: {refusal} Nothing was run."
-                ) from None
-        lines: list[str] = []
-        sent = False
-        number = 0
-        step_started = False
-        try:
-            for number, (action, frame) in enumerate(zip(actions, frames, strict=True), start=1):
-                step_started = False
-                if action.sends_input and sent:
-                    await self._pause(STEP_SETTLE_SECONDS)
-                self._check_stop()
-                step_started = True
-                lines.append(f"{number}. {await self._step(context, desktop, action, frame)}")
-                lines.extend(f"   {note}" for note in action.notes)
-                sent = sent or action.sends_input
-        except Exception as error:
-            if not isinstance(error, CallRefusedError | TargetError):
-                self.api.logger.exception("Computer Use computer_batch call failed")
-                error = TargetError("Computer Use failed unexpectedly.", "computer_use_failed")
-            if not isinstance(error, InputInterrupted | CaptureChangedError):
-                await self._screen_after_failure(desktop)
-            raise _batch_error(
-                error,
-                actions,
-                number,
-                lines,
-                self._stopped_text(),
-                desktop.failure_screen,
-                input_started=desktop.input_started,
-                step_started=step_started,
-            ) from None
-        if sent and actions[-1].name != "screenshot":
-            try:
-                await self._pause(SETTLE_SECONDS)
-                lines.append(await self._capture_image(desktop.screenshot))
-            except InputInterrupted:
-                raise TargetError(
-                    f"{self._stopped_text()} after all {len(actions)} actions ran, before the "
-                    f"final screenshot. {_STOPPED_ADVICE}\n" + "\n".join(lines),
-                    "computer_use_interrupted",
-                ) from None
-            except Exception as error:
-                code = "computer_use_failed"
-                if isinstance(error, CallRefusedError | TargetError):
-                    code = error.code
-                    if code == "invalid_arguments":
-                        code = "screen_changed"
-                else:
-                    self.api.logger.exception("Computer Use final batch screenshot failed")
-                raise TargetError(
-                    f"All requested actions ran, but the final screenshot failed: {error}. "
-                    "Take a screenshot before repeating any input.\nActions that ran:\n"
-                    + "\n".join(lines),
-                    code,
-                ) from None
-        return f"Ran {len(actions)} actions:\n" + "\n".join(lines)
-
-    async def _step(
-        self, context: ToolContext, desktop: Desktop, action: Action, frame: Any
-    ) -> str:
-        if action.name == "screenshot":
-            return await self._capture_image(
-                desktop.screenshot, action.display, action.view, action.window_id
-            )
-        if action.name == "inspect":
-            return await self._on_worker(desktop.inspect, action)
-        if action.name == "zoom":
-            return await self._capture_image(desktop.zoom, frame, action)
-        if action.name == "cursor_position":
-            return await self._on_worker(desktop.cursor, frame)
-        if action.name == "wait":
-            await self._pause(action.seconds)
-            return action.describe()
-        return await self._act(context, desktop, action, frame)
 
     async def computer_apps(
         self, context: ToolContext, arguments: dict[str, Any]

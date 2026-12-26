@@ -27,8 +27,8 @@ One published image's pixel space mapped to its physical desktop rectangle, toge
 ## Ownership and source routing
 
 `resources/extensions/computer_use/`:
-- `extension.py` - `ComputerUseService`: readiness, Tool Access Policy check per Tool, Session state lookup, call serialization, desktop control and stop, hotkey arming, `run_end`/shutdown release, the three Tool handlers. `_registration.py` owns the declarations and display summaries, re-exported as `extension.register`. `_presentation.py` owns app-list text and result/error presentation without controlling the desktop.
-- `_tools.py` - descriptions, schemas, argument normalizers (other harnesses' spellings; Agent error tolerance per `tools.md`).
+- `extension.py` - `ComputerUseService`: Tool handlers, policy and Session checks, admission, hotkey startup and lifecycle. `_worker.py` owns native target readiness and work on its single thread. `_control.py` tracks desktop control, stop and input release across Runs. `_execution.py` runs single actions and batches through the same native steps. `_registration.py` owns the declarations and display summaries, re-exported as `extension.register`. `_presentation.py` owns app-list text and result/error presentation without controlling the desktop.
+- `_schemas.py` - Tool descriptions, schemas and shared action vocabulary. `_tools.py` owns argument normalizers (other harnesses' spellings; Agent error tolerance per `tools.md`).
 - `_actions.py` - parses one `computer` action into an `Action` (points, seconds, notes).
 - `_desktop.py` - `Desktop`: one call's view of the desktop under its `Access`: frame resolution, display selection, screenshot/zoom/cursor, access checks before input, dispatch to the target.
 - `_access.py` - `Access` (the call's mode and what it may operate), Session state (approvals, capture choice, bounded image/window/element references), expiry, app name resolution, access requests as pending inputs.
