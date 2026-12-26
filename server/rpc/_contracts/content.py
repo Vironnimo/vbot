@@ -14,6 +14,7 @@ from .common import (
     boolean,
     enum,
     integer,
+    nonempty,
     nullable,
     obj,
     params,
@@ -21,19 +22,14 @@ from .common import (
     string,
 )
 
-
-def _text(description: str = "") -> JsonObject:
-    return {**string(description), "minLength": 1}
-
-
-_ID = _text("Opaque identifier returned by the corresponding list/create operation.")
-_AGENT = _text("Identity Agent id, or agent@project for a Project Agent where supported.")
-_PROJECT = _text("Registered Project id.")
+_ID = nonempty("Opaque identifier returned by the corresponding list/create operation.")
+_AGENT = nonempty("Identity Agent id, or agent@project for a Project Agent where supported.")
+_PROJECT = nonempty("Registered Project id.")
 _WORKING_PROJECT = nullable(
-    _text("Working Project id; null selects the Identity Agent's Workspace. Omission inherits.")
+    nonempty("Working Project id; null selects the Identity Agent's Workspace. Omission inherits.")
 )
 _SOURCE = enum("codex", "claude-code", "hermes", "openclaw", "opencode")
-_PATH = _text("Local source data directory or exported source file.")
+_PATH = nonempty("Local source data directory or exported source file.")
 _POSITIVE = integer(1)
 _ID_PARAMS = params({"id": _ID}, ("id",))
 _AGENT_PARAMS = params({"agent_id": _AGENT}, ("agent_id",))
@@ -44,7 +40,7 @@ def _memory_params(
     properties: JsonObject | None = None, required: tuple[str, ...] = ()
 ) -> JsonObject:
     result = params(
-        {"agent_id": _text("Identity Agent id."), "project_id": _PROJECT, **(properties or {})},
+        {"agent_id": nonempty("Identity Agent id."), "project_id": _PROJECT, **(properties or {})},
         required,
     )
     result["oneOf"] = [{"required": ["agent_id"]}, {"required": ["project_id"]}]
@@ -62,17 +58,17 @@ def _memory_params(
 
 
 _AGENT_PROFILE = {
-    "expected_incarnation": _text("Creation stamp of the Identity Agent the caller opened.")
+    "expected_incarnation": nonempty("Creation stamp of the Identity Agent the caller opened.")
 }
 _MEMORY_SCOPE = enum("agent", "user", "project")
 _MEMORY_ENTRY = {
     "scope": _MEMORY_SCOPE,
     "entry_id": _POSITIVE,
-    "expected_scope_version": _text("Version of the scope when the caller selected the entry."),
+    "expected_scope_version": nonempty("Version of the scope when the caller selected the entry."),
 }
 _RUN_OVERRIDES = obj(
     {
-        "model": nullable(_text("Provider/Model selection; null restores inheritance.")),
+        "model": nullable(nonempty("Provider/Model selection; null restores inheritance.")),
         "thinking_effort": enum("none", "minimal", "low", "medium", "high", "xhigh", "max", None),
     }
 )
@@ -80,9 +76,9 @@ _DELIVERY = obj(
     {
         "kind": enum("none", "app", "chat"),
         "channel_id": nullable(_ID),
-        "platform_target": nullable(_text("Platform conversation id.")),
-        "thread_id": nullable(_text("Optional thread within the conversation.")),
-        "platform": nullable(_text("Expected Channel platform; detects a changed platform.")),
+        "platform_target": nullable(nonempty("Platform conversation id.")),
+        "thread_id": nullable(nonempty("Optional thread within the conversation.")),
+        "platform": nullable(nonempty("Expected Channel platform; detects a changed platform.")),
     },
     ("kind",),
 )
@@ -91,7 +87,7 @@ _DELIVERY["allOf"] = [
         "if": {"properties": {"kind": {"const": "chat"}}},
         "then": {
             "required": ["channel_id", "platform_target"],
-            "properties": {"channel_id": _ID, "platform_target": _text()},
+            "properties": {"channel_id": _ID, "platform_target": nonempty()},
         },
         "else": {
             "properties": {
@@ -104,21 +100,21 @@ _DELIVERY["allOf"] = [
 _WATCH = obj(
     {
         "command": nullable(
-            {**_text("Host shell command in the job's working directory."), "maxLength": 4000}
+            {**nonempty("Host shell command in the job's working directory."), "maxLength": 4000}
         ),
-        "url": nullable({**_text("Absolute HTTP(S) URL read with GET."), "maxLength": 2048}),
+        "url": nullable({**nonempty("Absolute HTTP(S) URL read with GET."), "maxLength": 2048}),
         "always": boolean("Start a Run at every due time instead of only after a changed result."),
     }
 )
 _WATCH["oneOf"] = [
-    {"required": ["command"], "properties": {"command": _text(), "url": {"type": "null"}}},
-    {"required": ["url"], "properties": {"url": _text(), "command": {"type": "null"}}},
+    {"required": ["command"], "properties": {"command": nonempty(), "url": {"type": "null"}}},
+    {"required": ["url"], "properties": {"url": nonempty(), "command": {"type": "null"}}},
 ]
 _CRON_EMAIL = obj(
     {
-        "channel_id": _text("Email Channel of the target Identity Agent."),
+        "channel_id": nonempty("Email Channel of the target Identity Agent."),
         "senders": nullable(
-            {**array(_text("Full sender address or @domain suffix.")), "maxItems": 20}
+            {**array(nonempty("Full sender address or @domain suffix.")), "maxItems": 20}
         ),
         "subject": nullable(
             {**string("Case-insensitive text contained in the subject."), "maxLength": 200}
@@ -129,22 +125,24 @@ _CRON_EMAIL = obj(
 _CRON_FIELDS = {
     "agent_id": _AGENT,
     **_AGENT_PROFILE,
-    "name": nullable(_text("Display name; omission derives it from the prompt on creation.")),
-    "prompt": _text("Instruction used by the scheduled nonhuman Run."),
+    "name": nullable(nonempty("Display name; omission derives it from the prompt on creation.")),
+    "prompt": nonempty("Instruction used by the scheduled nonhuman Run."),
     "schedule_type": enum(
         "cron", "interval", "once", "event", "webhook", "email", "task", "startup"
     ),
     "startup_mode": enum("once", "always"),
     "session_rule": enum("new", "same", "pinned"),
-    "cron_expression": nullable(_text("Cron expression in the application timezone.")),
+    "cron_expression": nullable(nonempty("Cron expression in the application timezone.")),
     "interval_seconds": nullable(integer(1)),
     "run_at": nullable(
-        _text("ISO date-time for a one-time Run; timezone rules are owner validated.")
+        nonempty("ISO date-time for a one-time Run; timezone rules are owner validated.")
     ),
     "event_id": nullable(_ID),
-    "event_time": nullable(_text("Event edge and optional offset, for example 'start - 30m'.")),
+    "event_time": nullable(nonempty("Event edge and optional offset, for example 'start - 30m'.")),
     "repeat": nullable(integer(1)),
-    "session_id": nullable(_text("Existing target Session; omission creates Sessions as needed.")),
+    "session_id": nullable(
+        nonempty("Existing target Session; omission creates Sessions as needed.")
+    ),
     "working_project_id": _WORKING_PROJECT,
     "run_overrides": nullable(_RUN_OVERRIDES),
     "delivery": nullable(_DELIVERY),
@@ -159,9 +157,9 @@ _CRON_CREATE["allOf"] = [
         "then": {"required": [field], "properties": {field: schema}},
     }
     for schedule, field, schema in (
-        ("cron", "cron_expression", _text()),
+        ("cron", "cron_expression", nonempty()),
         ("interval", "interval_seconds", integer(1)),
-        ("once", "run_at", _text()),
+        ("once", "run_at", nonempty()),
         ("event", "event_id", _ID),
         ("email", "email", _CRON_EMAIL),
     )
@@ -183,12 +181,12 @@ _CRON_UPDATE = params(
     {
         **_CRON_FIELDS,
         "id": _ID,
-        "name": _text(),
-        "cron_expression": _text(),
+        "name": nonempty(),
+        "cron_expression": nonempty(),
         "interval_seconds": integer(1),
-        "run_at": _text("ISO date-time."),
+        "run_at": nonempty("ISO date-time."),
         "event_id": _ID,
-        "event_time": _text("Event edge and optional offset, for example 'end + 10m'."),
+        "event_time": nonempty("Event edge and optional offset, for example 'end + 10m'."),
         "status": enum("active", "paused"),
     },
     ("id",),
@@ -204,21 +202,23 @@ _CRON_READ = params(
     {
         "id": _ID,
         "through": nullable(integer(1)),
-        "alert_at": nullable(_text("Exact alert timestamp.")),
+        "alert_at": nullable(nonempty("Exact alert timestamp.")),
     },
     ("id",),
 )
 _CRON_READ["anyOf"] = [
     {"required": ["through"], "properties": {"through": integer(1)}},
-    {"required": ["alert_at"], "properties": {"alert_at": _text()}},
+    {"required": ["alert_at"], "properties": {"alert_at": nonempty()}},
 ]
 _EVENT_FIELDS = {
-    "title": {**_text(), "maxLength": 200},
-    "start": _text("ISO date for all-day events, or ISO local/offset date-time for timed events."),
-    "end": _text(
+    "title": {**nonempty(), "maxLength": 200},
+    "start": nonempty(
+        "ISO date for all-day events, or ISO local/offset date-time for timed events."
+    ),
+    "end": nonempty(
         "Exclusive end in the same date/date-time form as start; omission uses one hour/day."
     ),
-    "timezone": _text("IANA timezone for a timed series, such as Europe/Berlin."),
+    "timezone": nonempty("IANA timezone for a timed series, such as Europe/Berlin."),
     "description": nullable({**string(), "maxLength": 5000}),
     "location": nullable({**string(), "maxLength": 500}),
     "rrule": nullable(
@@ -229,16 +229,16 @@ _EVENT_FIELDS = {
     ),
 }
 _CHANNEL_EMAIL_FIELDS = {
-    "address": {**_text("Mailbox address."), "maxLength": 254},
-    "username": _text("Authentication username; omission uses the address."),
-    "imap_host": _text("IMAP host name or IP address."),
+    "address": {**nonempty("Mailbox address."), "maxLength": 254},
+    "username": nonempty("Authentication username; omission uses the address."),
+    "imap_host": nonempty("IMAP host name or IP address."),
     "imap_port": nullable(integer(1, 65535)),
-    "smtp_host": _text("SMTP host name or IP address."),
+    "smtp_host": nonempty("SMTP host name or IP address."),
     "smtp_port": nullable(integer(1, 65535)),
     "smtp_security": enum("ssl", "starttls"),
-    "folders": {**array(_text("IMAP folder name.")), "minItems": 1},
+    "folders": {**array(nonempty("IMAP folder name.")), "minItems": 1},
     "require_sender_authentication": boolean(),
-    "trusted_authserv_ids": array(_text("Trusted Authentication-Results authserv-id.")),
+    "trusted_authserv_ids": array(nonempty("Trusted Authentication-Results authserv-id.")),
     "mailbox_access": boolean(
         "Grant the owning Agent full mailbox access while the email Channel is enabled."
     ),
@@ -246,16 +246,16 @@ _CHANNEL_EMAIL_FIELDS = {
 _CHANNEL_FIELDS = {
     "id": {**_ID, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
     "platform": {
-        **_text("Installed platform id from channel.list.platforms."),
+        **nonempty("Installed platform id from channel.list.platforms."),
         "pattern": "^[a-z][a-z0-9_-]*$",
     },
-    "agent_id": _text("Identity Agent id; Channels do not target Project Agents."),
+    "agent_id": nonempty("Identity Agent id; Channels do not target Project Agents."),
     "dm_scope": enum("per_conversation", "main", "per_peer", "per_account_channel_peer"),
-    "allowed_chat_ids": array({"anyOf": [_text(), integer()]}),
+    "allowed_chat_ids": array({"anyOf": [nonempty(), integer()]}),
     "token_env_var": string("Credential reference, never a token value."),
     "enabled": boolean(),
     "response_mode": enum("mention", "all"),
-    "mention_patterns": array(_text("Regular expression used for group wake words.")),
+    "mention_patterns": array(nonempty("Regular expression used for group wake words.")),
     "observe_unaddressed": boolean(),
     "app_token_env_var": string("Slack application credential reference."),
     "server_url": string("Mattermost HTTP(S) server URL without credentials, query or fragment."),
@@ -271,8 +271,8 @@ _CHANNEL_FIELDS = {
 _CHANNEL_CREATE = params(
     {
         **_CHANNEL_FIELDS,
-        "token": {**_text("Write-only managed bot token or email password."), "writeOnly": True},
-        "app_token": {**_text("Write-only Slack application token."), "writeOnly": True},
+        "token": {**nonempty("Write-only managed bot token or email password."), "writeOnly": True},
+        "app_token": {**nonempty("Write-only Slack application token."), "writeOnly": True},
     },
     ("id", "platform", "agent_id"),
 )
@@ -387,7 +387,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "memory.add",
         "execute",
         _memory_params(
-            {**_AGENT_PROFILE, "scope": _MEMORY_SCOPE, "content": _text()}, ("scope", "content")
+            {**_AGENT_PROFILE, "scope": _MEMORY_SCOPE, "content": nonempty()}, ("scope", "content")
         ),
         ("memories",),
         "Append one Memory entry within the owner's budget.",
@@ -396,7 +396,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "memory.replace",
         "execute",
         _memory_params(
-            {**_AGENT_PROFILE, **_MEMORY_ENTRY, "content": _text()},
+            {**_AGENT_PROFILE, **_MEMORY_ENTRY, "content": nonempty()},
             ("scope", "entry_id", "content"),
         ),
         ("memories",),
@@ -417,8 +417,8 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 "scope": _MEMORY_SCOPE,
                 "source": _SOURCE,
                 "path": _PATH,
-                "entries": nullable({**array(_text()), "minItems": 1}),
-                "expected_digest": {**_text(), "pattern": "^[0-9a-f]{64}$"},
+                "entries": nullable({**array(nonempty()), "minItems": 1}),
+                "expected_digest": {**nonempty(), "pattern": "^[0-9a-f]{64}$"},
             },
             ("scope", "source", "path"),
         ),
@@ -562,8 +562,8 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "query",
         params(
             {
-                "from": _text("Inclusive ISO date or date-time window start."),
-                "to": _text("ISO date or date-time end; date bounds include the whole day."),
+                "from": nonempty("Inclusive ISO date or date-time window start."),
+                "to": nonempty("ISO date or date-time end; date bounds include the whole day."),
             },
             ("from", "to"),
         ),
@@ -652,7 +652,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "channel.set_token",
         "execute",
         params(
-            {"id": _ID, "token": {**_text(), "writeOnly": True}, "slot": enum("bot", "app")},
+            {"id": _ID, "token": {**nonempty(), "writeOnly": True}, "slot": enum("bot", "app")},
             ("id", "token"),
         ),
         ("channels", "data_store"),
@@ -668,7 +668,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 "cursor": nullable(
                     obj(
                         {
-                            "archived_at": _text(
+                            "archived_at": nonempty(
                                 "Canonical UTC timestamp copied from next_cursor."
                             ),
                             "entry_id": _ID,
@@ -748,7 +748,10 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "librarian.undo",
         "execute",
         params(
-            {"agent_id": _AGENT, "started_at": _text("Exact started_at value of a retained pass.")},
+            {
+                "agent_id": _AGENT,
+                "started_at": nonempty("Exact started_at value of a retained pass."),
+            },
             ("agent_id", "started_at"),
         ),
         ("skills",),
@@ -764,7 +767,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "external.list",
         "query",
-        params({**_EXTERNAL_FIELDS, "query": nullable(_text("Text filter."))}, ("source",)),
+        params({**_EXTERNAL_FIELDS, "query": nullable(nonempty("Text filter."))}, ("source",)),
         (),
         "Page saved external conversations without running their originating application.",
     ),
@@ -775,7 +778,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
             {
                 **_EXTERNAL_FIELDS,
                 "source_session_id": _ID,
-                "query": nullable(_text()),
+                "query": nullable(nonempty()),
                 "char_offset": integer(0),
             },
             ("source", "source_session_id"),
