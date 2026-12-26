@@ -10,6 +10,7 @@ import {
 } from '../../../lib/chatState.js';
 import { onDestroy, tick, untrack } from 'svelte';
 import { createSessionProvenance } from './provenance.svelte.js';
+import { createSessionDeletion } from './sessionDeletion.svelte.js';
 
 export function createChatViewNavigation(context) {
   let viewingSessionId = $state(
@@ -73,20 +74,18 @@ export function createChatViewNavigation(context) {
     applySessionNavigation(navigation);
   });
 
-  // A Session deleted from the other Chat area of the workspace or reported
-  // deleted by the server (another window, or this window's own deletion
-  // echoed back): release this area's pointer to it too, without a history
-  // entry or composer focus.
-  let handledSiblingDeletionId = 0;
-  $effect(() => {
-    const deletion = context.siblingSessionDeletion;
-    const requestId = deletion?.requestId ?? 0;
-    if (!requestId || requestId === handledSiblingDeletionId) {
-      return;
-    }
-    handledSiblingDeletionId = requestId;
-    void handleSessionDeleted(deletion, { passive: true });
-  });
+  const { beginSessionDeletion, handleSessionDeleted } = createSessionDeletion(
+    context,
+    {
+      get viewingSessionId() {
+        return viewingSessionId;
+      },
+      setViewedSession,
+      clearSessionOverride,
+      showDraft,
+      loadActiveOwnHistory,
+    },
+  );
 
   // `step: false` follows a selection made elsewhere (the shared Agent
   // selection) without a new history step.
@@ -360,12 +359,12 @@ export function createChatViewNavigation(context) {
   // return to its current session); picking while a cross-agent override is
   // displayed keeps that agent's framing. The address form serves both
   // worlds — a project agent's sessions go through `agent@project`.
-  const setViewedSession = (
+  function setViewedSession(
     agentAddress,
     sessionId,
     isSubAgentSession,
     generationId = '',
-  ) => {
+  ) {
     viewingGenerationId = generationId;
     const isOwnAgent = agentAddress === context.target.activeOwnAgentAddress();
     const ownCurrentSessionId = isOwnAgent ? ownCurrentSession() : '';
@@ -379,154 +378,7 @@ export function createChatViewNavigation(context) {
       !generationId && isOwnAgent && sessionId === ownCurrentSessionId
         ? ''
         : sessionId;
-  };
-
-  // A session was deleted from the drawer (or passively: from the other Chat
-  // area, or reported by the server). The area first releases its own pointer
-  // to it: this area keeps its Session selection across roster refreshes
-  // (`preserveSessionSelection`), so an identity Agent's current pointer would
-  // otherwise keep naming the archived Session, and a Project Agent's locally
-  // held Session would reopen it on the next agent selection. The server
-  // re-aimed the identity pointer to the landing it returned (#2:
-  // most-recently-active remaining, else none: the Agent shows a draft). If
-  // this area was viewing the deleted Session (current or override), it then
-  // navigates to that landing; otherwise it stays put and lets the list
-  // refresh.
-  //
-  // The server's deletion event and the drawer's delete response arrive in
-  // either order. When the event came first, this area already followed
-  // passively; the drawer's deletion then completes the deliberate part
-  // (composer focus) instead of finding nothing to do. Either way the deleted
-  // Session's history entry is corrected to its landing, never a new step.
-  let passiveDeletionFollow = null;
-  let localDeletionFocus = null;
-  const beginSessionDeletion = ({ sessionId, agentAddress }) => {
-    const intent = { sessionId, agentAddress };
-    localDeletionFocus = intent;
-    return {
-      focusAfterLoad: context.layout.captureComposerFocus(),
-      release() {
-        if (localDeletionFocus === intent) localDeletionFocus = null;
-      },
-    };
-  };
-  const handleSessionDeleted = async (
-    { deletedSessionId, nextSessionId, agentAddress } = {},
-    { passive = false, focusAfterLoad } = {},
-  ) => {
-    const removedId = String(deletedSessionId ?? '').trim();
-    const landingId = String(nextSessionId ?? '').trim();
-    const ownerAddress =
-      String(agentAddress ?? '').trim() ||
-      context.target.activeAddressing().agentAddress;
-    if (!removedId || !ownerAddress) {
-      return;
-    }
-    const viewedSessionId =
-      viewingSessionId || context.target.activeAgent?.current_session_id || '';
-    const viewedOwner = context.target.activeAddressing().agentAddress;
-    if (passive) {
-      // The server echo is part of this area's confirmed deletion. It may
-      // land first without retiring the focus captured at confirmation.
-      if (
-        viewedSessionId === removedId &&
-        viewedOwner === ownerAddress &&
-        (localDeletionFocus?.sessionId !== removedId ||
-          localDeletionFocus.agentAddress !== ownerAddress)
-      ) {
-        context.layout.cancelComposerFocus();
-      }
-    } else {
-      focusAfterLoad ??= context.layout.captureComposerFocus();
-    }
-    releaseDeletedSession(ownerAddress, removedId, landingId);
-    if (!passive) {
-      context.onSessionDeleted?.({
-        deletedSessionId: removedId,
-        nextSessionId: landingId,
-        agentAddress: ownerAddress,
-      });
-    }
-    const followed = passiveDeletionFollow;
-    if (
-      !passive &&
-      followed?.removedId === removedId &&
-      followed.ownerAddress === ownerAddress &&
-      viewedOwner === ownerAddress &&
-      followed.landingId === viewedSessionId
-    ) {
-      passiveDeletionFollow = null;
-      await followed.loaded;
-      focusAfterLoad?.();
-      return;
-    }
-    if (viewedSessionId !== removedId || viewedOwner !== ownerAddress) {
-      return;
-    }
-    if (passive) {
-      // Another area's or window's action: follow it without stealing
-      // composer focus.
-      const loaded = followDeletionLanding(ownerAddress, landingId);
-      passiveDeletionFollow = { ownerAddress, removedId, landingId, loaded };
-      await loaded;
-      return;
-    }
-    passiveDeletionFollow = null;
-    // The deleted Session's entry now names its landing.
-    await followDeletionLanding(ownerAddress, landingId);
-    focusAfterLoad?.();
-  };
-
-  // Without a landing the owner has no Session left and shows a draft; a
-  // deleted foreign override returns to the active Agent's own view.
-  const followDeletionLanding = async (ownerAddress, landingId) => {
-    if (landingId) {
-      setViewedSession(ownerAddress, landingId, false);
-      await context.loadHistoryForSession(ownerAddress, landingId);
-      return;
-    }
-    clearSessionOverride();
-    if (ownerAddress === context.target.activeOwnAgentAddress()) {
-      showDraft(ownerAddress);
-      return;
-    }
-    await loadActiveOwnHistory();
-  };
-
-  const releaseDeletedSession = (agentAddress, removedId, landingId) => {
-    const projectSessions = context.target.projectAgentSessions;
-    if (projectSessions[agentAddress] === removedId) {
-      context.target.projectAgentSessions = {
-        ...projectSessions,
-        [agentAddress]: landingId,
-      };
-    }
-    const { agentId, projectId } = parseAgentAddress(agentAddress);
-    if (projectId) {
-      return;
-    }
-    const agents = context.chatState.agents;
-    context.chatState.unlistedAgentSessions =
-      context.chatState.unlistedAgentSessions.map(([id, held]) => [
-        id,
-        id === agentId && held === removedId ? landingId : held,
-      ]);
-    if (
-      agents.some(
-        (agent) =>
-          agent.id === agentId && agent.current_session_id === removedId,
-      )
-    ) {
-      setAgents(
-        context.chatState,
-        agents.map((agent) =>
-          agent.id === agentId
-            ? { ...agent, current_session_id: landingId }
-            : agent,
-        ),
-      );
-    }
-  };
+  }
 
   // When the active agent's current session catches up to a same-agent override
   // that now points at it — e.g. the server re-aimed current after we deleted the
@@ -554,12 +406,12 @@ export function createChatViewNavigation(context) {
     }
   };
 
-  const clearSessionOverride = () => {
+  function clearSessionOverride() {
     viewingGenerationId = '';
     viewingSessionId = '';
     viewingSessionAgentId = '';
     viewingSubAgentSession = false;
-  };
+  }
 
   // The user explicitly accepted the replacement. Correct this history
   // entry while retaining a pin against any subsequent replacement.
@@ -648,7 +500,7 @@ export function createChatViewNavigation(context) {
   // Load the active agent's own current view after an override was cleared:
   // the project team agent's locally chosen session when one is active, else
   // the selected identity agent's current session.
-  const loadActiveOwnHistory = async () => {
+  async function loadActiveOwnHistory() {
     if (context.target.projectAgentActive) {
       await context.target.ensureProjectAgentSession(
         resolveAgentAddressing(
@@ -660,7 +512,7 @@ export function createChatViewNavigation(context) {
       return;
     }
     await context.loadCurrentHistory();
-  };
+  }
 
   const handleReturnToCurrentSession = () => asStep(returnToCurrentSession);
 
@@ -674,7 +526,7 @@ export function createChatViewNavigation(context) {
     // `subagent_parent` metadata). Without resolvable parent metadata (old
     // child sessions, deleted parent agent) the button falls back to the
     // return-to-current behavior below.
-    if (subAgentSessionActive && provenance.subAgentParentTarget) {
+    if (provenance.subAgentParentTarget) {
       await showParentSession(provenance.subAgentParentTarget);
       focusAfterLoad();
       return;
@@ -782,7 +634,7 @@ export function createChatViewNavigation(context) {
   // Identity Agent's current Session in this area becomes empty (the server
   // pointer is untouched until the draft's first send); a Project Agent holds
   // an empty Session id.
-  const showDraft = (agentAddress) => {
+  function showDraft(agentAddress) {
     clearSessionOverride();
     if (parseAgentAddress(agentAddress).projectId) {
       context.target.projectAgentSessions = {
@@ -799,7 +651,7 @@ export function createChatViewNavigation(context) {
           : agent,
       ),
     );
-  };
+  }
 
   // `/new` asked for a fresh conversation with the Agent of the Session it
   // was sent in: show that Agent's draft. An Identity Agent becomes the
@@ -958,6 +810,7 @@ export function createChatViewNavigation(context) {
       false,
     );
   };
+
   return {
     beginSessionDeletion,
     shownSession,
@@ -989,59 +842,22 @@ export function createChatViewNavigation(context) {
     get sessionParentLink() {
       return provenance.sessionParentLink;
     },
-    get sessionOverrideActive() {
-      return sessionOverrideActive;
-    },
-    get handleSelectAgent() {
-      return handleSelectAgent;
-    },
-    get handleSessionSelected() {
-      return handleSessionSelected;
-    },
-    get handleSessionDeleted() {
-      return handleSessionDeleted;
-    },
-    get clearSessionOverride() {
-      return clearSessionOverride;
-    },
-    get renameAgent() {
-      return renameAgent;
-    },
-    get asStep() {
-      return asStep;
-    },
-    get handleReturnToCurrentSession() {
-      return handleReturnToCurrentSession;
-    },
-    get handleReturnToReflectionSource() {
-      return handleReturnToReflectionSource;
-    },
-    get navigateToParentSession() {
-      return navigateToParentSession;
-    },
-    get handleNewSession() {
-      return handleNewSession;
-    },
-    get handleNewSessionWith() {
-      return handleNewSessionWith;
-    },
-    get showAgentDraft() {
-      return showAgentDraft;
-    },
-    get adoptCreatedSession() {
-      return adoptCreatedSession;
-    },
-    get switchToCurrentSession() {
-      return switchToCurrentSession;
-    },
-    get moveSessionToAgent() {
-      return moveSessionToAgent;
-    },
-    get handleNavigateToSubAgentLink() {
-      return handleNavigateToSubAgentLink;
-    },
-    get handleOpenReflection() {
-      return handleOpenReflection;
-    },
+    handleSelectAgent,
+    handleSessionSelected,
+    handleSessionDeleted,
+    clearSessionOverride,
+    renameAgent,
+    asStep,
+    handleReturnToCurrentSession,
+    handleReturnToReflectionSource,
+    navigateToParentSession,
+    handleNewSession,
+    handleNewSessionWith,
+    showAgentDraft,
+    adoptCreatedSession,
+    switchToCurrentSession,
+    moveSessionToAgent,
+    handleNavigateToSubAgentLink,
+    handleOpenReflection,
   };
 }
