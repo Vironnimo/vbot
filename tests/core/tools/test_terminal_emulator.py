@@ -134,11 +134,21 @@ XTERM_SCREENS = [
     pytest.param("a\x1b[38:2::255:0:0mb\x1b[4:3mc\x1b[1:2Hd", 20, "dbc", id="colon-sub-parameters"),
     pytest.param("a\x1b[>4;1mb\x1b[=1uc\x1b[<ud\x1b[?1u", 20, "abcd", id="keyboard-modes"),
     pytest.param("a\x85b\x84c", 20, "a\nb\n c", id="c1-next-line-index"),
+    # A vertical move cancels the pending wrap. A tab at the right edge keeps it.
+    pytest.param("0123456789\nX", 10, "0123456789\n         X", id="linefeed-at-edge"),
+    pytest.param("0123456789\x1b[AX", 10, "012345678X", id="cursor-up-at-edge"),
+    pytest.param("0123456789\t\x1b[ZX", 10, "0123456789\nX", id="tab-at-edge"),
+    pytest.param("abc\x1b[2;3r\x1b[3;2H\x1b[rX", 10, "Xbc", id="reset-margins"),
+    pytest.param("\x1b[2;3r\x1b[AX", 10, "X", id="above-scroll-region"),
+    pytest.param("\x1b[1;2r\x1b[3;1H\x1b[BX", 10, "\n\nX", id="below-scroll-region"),
+    pytest.param("\x1b[2;3r\x1b[?6h\x1b[9;3HX", 10, "\n\n  X", id="origin-clamps"),
+    pytest.param("\x1b[?6h\x1b[2dX", 10, "\nX", id="origin-full-screen"),
     # One saved cursor (CSI s, ESC 7), tab stops forward and back, column position.
     pytest.param("ab\x1b[sXYZ\x1b[uQ", 20, "abQYZ", id="save-restore-cursor"),
     pytest.param("a\x1b7b\x1b7c\x1b8d\x1b8e", 20, "abe", id="one-saved-cursor"),
     pytest.param("\x1b[!p\x1b[2;3r\x1b8X", 20, "X", id="reset-cursor-outside-margins"),
     pytest.param("abc\x1b7\x1b[2;3r\x1b8X", 20, "abcX", id="saved-cursor-outside-margins"),
+    pytest.param("\x1b7\x1b[?7l\x1b80123456789X", 10, "012345678X", id="restore-keeps-wrap-mode"),
     # 1049 saves the current primary cursor; 47/1047 keep the earlier savepoint,
     # also after scrolling moved its line above the current cursor.
     *[
@@ -163,6 +173,7 @@ XTERM_SCREENS = [
     pytest.param("\x1b[30Ga\x1b[Zb\x1b[2Zc", 40, " " * 16 + "c       b    a", id="tab-back"),
     pytest.param("abc\x1b[10`X", 20, "abc      X", id="column-position"),
     pytest.param("abc\x1b[?3hX\x1b[?3lY", 20, "abcXY", id="fixed-pty-width"),
+    pytest.param("abc\x1b[96hX\x1b[96lY", 20, "abcXY", id="unknown-mode-is-not-deccolm"),
     # DEC Special Graphics in G0 or, shifted out, G1.
     pytest.param("\x1b(0lqqk\x1b(B x", 20, "\u250c\u2500\u2500\u2510 x", id="graphics-g0"),
     pytest.param("\x1b)0a\x0elqqk\x0fb", 20, "a\u250c\u2500\u2500\u2510b", id="graphics-g1"),
@@ -187,7 +198,7 @@ def test_screen_shows_what_xterm_shows_whole_or_split(
     whole = TerminalEmulator(columns, 3, scrollback_lines=10)
     split = TerminalEmulator(columns, 3, scrollback_lines=10)
 
-    whole.feed(output)
+    assert not whole.feed(output).skipped
     for character in output:
         split.feed(character)
 
@@ -251,6 +262,9 @@ def test_terminal_queries_are_answered_in_the_update(chunk_size: int) -> None:
     emulator.resize(100, 30)
     assert emulator.feed("\x1b[18t").responses == "\x1b[8;30;100t"
     assert emulator.feed("\x1b[?1004l").focus_reporting is False
+    # Soft reset makes the cursor visible again, including after a restore.
+    assert emulator.feed("\x1b[?25l\x1b[!p\x1b8\x1b[?25$p").responses == "\x1b[?25;1$y"
+    assert emulator.observe().cursor == (1, 1)
 
 
 @pytest.mark.parametrize("chunk_size", [1, 5, 1000])
@@ -439,6 +453,16 @@ def test_pattern_text_holds_the_logical_lines_printed_after_the_last_input() -> 
     assert paged.pattern_text(start_line=None)["next_line"] == 2
     assert paged.pattern_text(start_line=2)["text"] == "line2\nline3\nline4\nline5\nend"
 
+    # A wide character can leave one painted filler cell. Only a real trailing
+    # space belongs to the logical line, even after widening and scrolling.
+    wide = TerminalEmulator(4, 4, scrollback_lines=10)
+    wide.feed("abc\x1b[7m界\x1b[m\r\nabc 界")
+    assert wide.pattern_text(start_line=None)["text"] == "abc界\nabc 界"
+    wide.resize(8, 4)
+    wide.feed("\r\nend")
+    assert wide.pattern_text(start_line=None)["text"] == "abc界\nabc 界\nend"
+    assert wide.page(start_line=0, limit=1, ansi=True)["text"] == "abc\x1b[7m \x1b[m"
+
 
 def test_only_scrolling_from_the_top_row_of_the_primary_screen_keeps_history() -> None:
     emulator = TerminalEmulator(20, 5, scrollback_lines=10)
@@ -615,17 +639,30 @@ def test_scroll_up_and_down_move_the_region_and_keep_the_cursor() -> None:
     assert emulator.screen_text() == "\n\nb!"
 
 
+def test_resizing_keeps_tabs_inside_the_viewport_and_extends_the_grid() -> None:
+    emulator = TerminalEmulator(80, 3, scrollback_lines=10)
+    emulator.resize(42, 3)
+    emulator.feed("\x1b[41G\tX")
+    assert emulator.screen_text() == " " * 41 + "X"
+    emulator.resize(100, 3)
+    emulator.feed("\r\n\x1b[73G\x1b[2IY")
+    assert emulator.screen_text().endswith("\n" + " " * 88 + "Y")
+
+
 def test_repeat_draws_the_last_character_again_at_most_one_screen_long() -> None:
     emulator = TerminalEmulator(20, 3, scrollback_lines=10)
     emulator.feed("\x1b[5b")
     assert emulator.screen_text() == ""
 
-    emulator.feed("ab\x1b[3b")
-    assert emulator.screen_text() == "abbbb"
+    emulator.feed("ax\u0301\x1b[")
+    emulator.feed("3b\x1b[2b")
+    assert emulator.screen_text() == "a" + "x\u0301" * 4
+    emulator.feed("\x1b[8mZ\x1b[m\x1b[2b")
+    assert emulator.screen_text() == "a" + "x\u0301" * 4
 
-    emulator.feed("\x1b[1000b")
+    emulator.feed("b\x1b[1000b")
     everything = emulator.page(start_line=0, limit=100)["text"]
-    assert everything.count("b") == 4 + 20 * 3
+    assert everything.count("b") == 1 + 20 * 3
 
 
 def test_dim_and_conceal_follow_their_sgr_codes_but_not_color_operands() -> None:
@@ -693,7 +730,14 @@ def test_sequences_render_as_their_equivalent_whole_or_split(
 
 @pytest.mark.parametrize("alternate", [False, True])
 @pytest.mark.parametrize(
-    "text", ["\u4e2d\u6587AB", "\U0001f600AB", "e\u0301\u4e2d", "x" * 38 + "\u4e2d"]
+    "text",
+    [
+        "\u4e2d\u6587AB",
+        "\U0001f600AB",
+        "e\u0301\u4e2d",
+        "x" * 38 + "\u4e2d",
+        "x" * 39 + "\x1b[7m\u4e2d",
+    ],
 )
 def test_unicode_snapshot_preserves_screen_and_cursor(text: str, alternate: bool) -> None:
     source = TerminalEmulator(40, 10, scrollback_lines=20)
