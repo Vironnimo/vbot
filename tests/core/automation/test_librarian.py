@@ -125,8 +125,11 @@ class _Harness:
                     if getattr(agent, "builtin", None) is None
                 ],
                 list_with_order=lambda *, include_builtins: SimpleNamespace(
-                    complete=True, agents=[SimpleNamespace(id=agent_id) for agent_id in self.agents]
+                    complete=True,
+                    unresolved=(),
+                    agents=[SimpleNamespace(id=agent_id) for agent_id in self.agents],
                 ),
+                get=self.agents.__getitem__,
                 exists=lambda agent_id: agent_id in self.agents,
                 find=self.agents.get,
                 lifecycle_guard=nullcontext,
@@ -197,7 +200,10 @@ class _Harness:
     @staticmethod
     def agent(*, name: str = "Main", librarian_enabled: bool = True) -> Any:
         return SimpleNamespace(
-            name=name, librarian_enabled=librarian_enabled, created_at="2026-09-01T00:00:00.000000Z"
+            name=name,
+            librarian_enabled=librarian_enabled,
+            created_at="2026-09-01T00:00:00.000000Z",
+            allowed_skills=["*"],
         )
 
     def announce(self) -> None:
@@ -417,6 +423,28 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     history_size = len(harness.authoring.history(root))
     await harness.service.undo("main", last_pass["started_at"])
     assert len(harness.authoring.history(root)) == history_size
+
+
+@pytest.mark.asyncio
+async def test_aging_keeps_only_the_shared_packages_a_receiver_triggers(harness: _Harness) -> None:
+    harness.settings["consolidate"] = False
+    harness.agents["shared"] = harness.agent()
+    root = harness.home("shared")
+    names = frozenset({"selected", "shadowed", "excluded"})
+    for name in names:
+        harness.authoring.create(root, name, _document(name), writer=_HUMAN)
+    (root / "selected").rename(root / "pkg-selected")
+    harness.authoring.create(harness.home("main"), "shadowed", _document("shadowed"), writer=_HUMAN)
+    harness.agents["main"].allowed_skills = ["selected", "shadowed"]
+    harness.scheduled["main"] = names
+
+    # Sharing can be committed during the usage read, just like a new Automation.
+    async with harness.reference_lock:
+        await harness.service.run("shared")
+        await asyncio.wait_for(harness.usage_read.wait(), timeout=2)
+        harness.shared["shared"] = {name: frozenset({"main"}) for name in names}
+    await harness.service.wait_for_pass("shared")
+    assert set(harness.authoring.records(root)) == {"pkg-selected"}
 
 
 @pytest.mark.asyncio

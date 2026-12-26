@@ -13,10 +13,9 @@ A pass has two parts:
    Agent or an outside edit, last used in a conversation) is older than
    ``librarian.archive_after_days`` is archived with the reason ``inactive``.
    Changes by background Runs do not keep a Skill. Use of a shared Skill by
-   the Agents it is shared with counts as use. A Skill that a live Bootstrap
-   job or Cron job of the Agent triggers by name is kept: its
-   use is recorded only when the automation runs, which can be rarer than the
-   aging period.
+   the Agents it is shared with counts as use. Live Automations of the owner
+   or receivers keep the Skills they trigger. Actual use is only recorded
+   when an Automation runs, which can be rarer than the aging period.
 2. **Consolidation** (``librarian.consolidate``): when at least two Skills are
    candidates and the candidates changed since the last consolidation (their
    fingerprint: names and latest revision ids), the built-in Librarian Agent
@@ -130,7 +129,7 @@ from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_
 if TYPE_CHECKING:
     from core.automation.learning import LearningChanges
     from core.runtime.interfaces import RuntimeServices
-    from core.skills import SkillRevision
+    from core.skills import SkillMetadata, SkillRevision
 
 
 _LOGGER = get_logger("automation.librarian")
@@ -781,14 +780,17 @@ class LibrarianService:
         active.base = (await _LIBRARIAN_WORKERS.run(self._read_state, agent_id)).settled()
         await self._write_progress(agent_id, active)
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
-        receivers = await _LIBRARIAN_WORKERS.run(self._shared_skill_receivers, agent_id)
         if active.usage is None:
             active.usage = await self._skill_usage()
         cutoff = self._clock() - timedelta(days=settings["archive_after_days"])
         # An Automation can bind a Skill during the usage read. Keep its triggers
         # stable through the archives, even if shutdown cancels this pass.
         async with self._runtime.automation_references.lock:
-            scheduled = self._triggered_skill_names(agent_id)
+            receivers = await _LIBRARIAN_WORKERS.run(self._shared_skill_receivers, agent_id)
+            scheduled = {
+                target: self._triggered_skill_names(target)
+                for target in {agent_id}.union(*receivers.values())
+            }
             library = await settle_before_cancelling(
                 self._age_and_record(agent_id, active, active.usage, receivers, scheduled, cutoff)
             )
@@ -834,7 +836,7 @@ class LibrarianService:
         active: _ActivePass,
         usage: Sequence[SkillActivationUse],
         receivers: Mapping[str, frozenset[str]],
-        scheduled: frozenset[str],
+        scheduled: Mapping[str, frozenset[str]],
         cutoff: datetime,
     ) -> _Library:
         """Keep archives, invalidation and their pass record together on shutdown."""
@@ -914,12 +916,43 @@ class LibrarianService:
                 "Librarian could not record a failed pass (agent=%s)", agent_id, exc_info=True
             )
 
+    def _scheduled_skills(
+        self,
+        agent_id: str,
+        skills: Mapping[str, SkillMetadata],
+        receivers: Mapping[str, frozenset[str]],
+        scheduled: Mapping[str, frozenset[str]],
+    ) -> set[str]:
+        """Keep owner triggers and shared packages selected by a receiver's trigger."""
+        protected = set(scheduled[agent_id])
+        by_name = {skill.name: skill for skill in skills.values()}
+        for target, triggers in scheduled.items():
+            if target == agent_id:
+                continue
+            names = {
+                name for name in triggers if name in by_name and target in receivers.get(name, ())
+            }
+            if not names:
+                continue
+            receiver = self._runtime.agents.get(target)
+            registry = self._runtime.skills_for(None, target)
+            for name in names:
+                if not registry.is_allowed(name, receiver.allowed_skills):
+                    continue
+                selected = registry.get(name)
+                if (
+                    selected.package_ref == by_name[name].package_ref
+                    and selected.path == by_name[name].path
+                ):
+                    protected.add(name)
+        return protected
+
     def _age_library(
         self,
         agent_id: str,
         activations: Sequence[SkillActivationUse],
         receivers: Mapping[str, frozenset[str]],
-        scheduled: frozenset[str],
+        scheduled: Mapping[str, frozenset[str]],
         cutoff: datetime,
         *,
         agent_created_at: str,
@@ -937,6 +970,7 @@ class LibrarianService:
             history = self._authoring.history(root, limit=_ALL_REVISIONS)
             records = self._authoring.records(root)
             skills = _library_skills(root, records, agent_id)
+            protected = self._scheduled_skills(agent_id, skills, receivers, scheduled)
             usage = _library_usage(activations, agent_id, receivers, skills)
             changed = _attended_changes(history)
             visible = self._runtime.skills_for(None, agent_id)
@@ -944,7 +978,7 @@ class LibrarianService:
             before_revisions = _latest_revisions(before, history, skills)
             for folder, skill in skills.items():
                 name = skill.name
-                if name in scheduled:
+                if name in protected:
                     continue
                 if not _inactive(records[folder], usage.get(name), changed.get(folder), cutoff):
                     continue
