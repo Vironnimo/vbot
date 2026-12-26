@@ -212,11 +212,20 @@ describe('holding a Live voice call', () => {
     expect(f.relay.setEnabled).toHaveBeenLastCalledWith(false);
     f.socket().handlers.onAudio(new ArrayBuffer(8));
     expect(f.relay.play).toHaveBeenCalledOnce();
-    // The disabled microphone track makes the relay send silence.
+    // Even a frame queued before the microphone was disabled sends silence.
     expect(f.track.enabled).toBe(false);
+    const queued = new Int16Array([123, -456]).buffer;
+    f.relay.onFrame(queued);
+    expect(f.socket().sendAudio).toHaveBeenLastCalledWith(new ArrayBuffer(4));
 
+    f.controller.mute(true);
     f.controller.release('wakeword');
     expect(f.relay.setEnabled).toHaveBeenLastCalledWith(true);
+    f.relay.onFrame(queued);
+    expect(f.socket().sendAudio).toHaveBeenLastCalledWith(new ArrayBuffer(4));
+    f.controller.mute(false);
+    f.relay.onFrame(queued);
+    expect(f.socket().sendAudio).toHaveBeenLastCalledWith(queued);
     const speech = new ArrayBuffer(8);
     f.socket().handlers.onAudio(speech);
     expect(f.relay.play).toHaveBeenLastCalledWith(speech);

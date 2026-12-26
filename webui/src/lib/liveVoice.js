@@ -100,10 +100,11 @@ async function cancelEchoOfAllOutput(microphone) {
   }
 }
 
-function waitForIceGathering(peer) {
+function waitForIceGathering(call, peer) {
   if (peer.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
+      call.cancelIceGathering = null;
       clearTimeout(timer);
       peer.removeEventListener('icegatheringstatechange', check);
       resolve();
@@ -112,6 +113,7 @@ function waitForIceGathering(peer) {
       if (peer.iceGatheringState === 'complete') done();
     };
     const timer = setTimeout(done, ICE_GATHERING_TIMEOUT_MS);
+    call.cancelIceGathering = done;
     peer.addEventListener('icegatheringstatechange', check);
   });
 }
@@ -234,10 +236,11 @@ export function createLiveVoice({
   }
 
   const isHeld = (call) => call.holds.size > 0;
+  const microphoneEnabled = (call) => !state.muted && !isHeld(call);
 
   // The microphone sends only while neither the user nor a hold mutes it.
   function applyMicrophone(call) {
-    const enabled = !state.muted && !isHeld(call);
+    const enabled = microphoneEnabled(call);
     for (const track of call.microphone?.getAudioTracks?.() ?? [])
       track.enabled = enabled;
   }
@@ -256,6 +259,9 @@ export function createLiveVoice({
 
   function releasePeer(call) {
     const { channel, peer } = call;
+    call.cancelIceGathering?.();
+    cancel(call, call.disconnectTimer);
+    call.disconnectTimer = null;
     call.channel = null;
     call.peer = null;
     channel?.close();
@@ -308,7 +314,7 @@ export function createLiveVoice({
   }
 
   function fail(call, code) {
-    if (!isCurrent(call)) return;
+    if (!isCurrent(call) || call.closing) return;
     state.error = code;
     notify(code, 'error');
     requestStop(call);
@@ -326,6 +332,7 @@ export function createLiveVoice({
     releaseMedia(call);
     cancel(call, call.startupTimer);
     cancel(call, call.disconnectTimer);
+    cancel(call, call.reattachTimer);
     schedule(call, () => applyClosed(call, {}), CLOSE_TIMEOUT_MS);
   }
 
@@ -375,7 +382,8 @@ export function createLiveVoice({
       connection = api.openLiveCallSocket(call.callId, {
         onOpen: () => {
           if (!owns()) return;
-          call.socketLostAt = null;
+          cancel(call, call.reattachTimer);
+          call.reattachTimer = null;
           call.socketHeardAt = now();
           sendContext(call);
           if (call.relay) {
@@ -461,11 +469,14 @@ export function createLiveVoice({
       fail(call, call.reachedLive ? 'connection_lost' : 'connection_failed');
       return;
     }
-    call.socketLostAt ??= now();
-    if (now() - call.socketLostAt >= SOCKET_REATTACH_WINDOW_MS) {
-      fail(call, call.reachedLive ? 'connection_lost' : 'connection_failed');
-      return;
-    }
+    // One deadline covers all retries, including a stalled opening handshake
+    // that delivers neither an open nor another close event.
+    call.reattachTimer ??= schedule(
+      call,
+      () =>
+        fail(call, call.reachedLive ? 'connection_lost' : 'connection_failed'),
+      SOCKET_REATTACH_WINDOW_MS,
+    );
     schedule(call, () => attachSocket(call), SOCKET_REATTACH_DELAY_MS);
   }
 
@@ -726,7 +737,7 @@ export function createLiveVoice({
     if (!isCurrent(call)) return null;
     await peer.setLocalDescription(offer);
     if (!isCurrent(call)) return null;
-    await waitForIceGathering(peer);
+    await waitForIceGathering(call, peer);
     if (!isCurrent(call)) return null;
     return api.startLiveCall({
       media: MEDIA_WEBRTC,
@@ -784,7 +795,11 @@ export function createLiveVoice({
   // earlier audio anyway.
   function sendAudio(call, pcm) {
     if (!isCurrent(call) || !call.reachedLive || call.closing) return;
-    call.socket?.sendAudio?.(pcm);
+    // A worklet frame may already be queued when the microphone track is
+    // disabled. Keep sending silence for the provider's speech detector.
+    call.socket?.sendAudio?.(
+      microphoneEnabled(call) ? pcm : new ArrayBuffer(pcm.byteLength),
+    );
   }
 
   function currentWakePhrases() {
@@ -826,8 +841,9 @@ export function createLiveVoice({
       timers: new Set(),
       requests: new Set(),
       startupTimer: null,
+      cancelIceGathering: null,
       disconnectTimer: null,
-      socketLostAt: null,
+      reattachTimer: null,
       socketHeardAt: 0,
       socketWatchdog: null,
 
@@ -929,6 +945,8 @@ export function createLiveVoice({
     }
     beginClosing(call);
     requestStop(call);
+    // Between reattach attempts there is no socket left to await a close on.
+    if (!call.socket) finish(call);
   }
 
   function mute(muted = !state.muted) {
