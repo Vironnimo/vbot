@@ -49,11 +49,13 @@
   let listElement = $state();
   let open = $state(false);
   let listStyle = $state('');
-  let activeIndex = $state(-1);
+  // A new step can move the highlighted time or remove it from the list.
+  let activeTime = $state('');
   // Typed text while the field is being edited; null shows the value.
   let draft = $state(null);
 
   let options = $derived(timeOptions(step));
+  let activeIndex = $derived(options.indexOf(activeTime));
   let displayText = $derived(draft ?? formatTimeValue(value));
   let listboxId = $derived(`${id || componentId}-times`);
   let fieldClass = $derived(
@@ -87,7 +89,7 @@
     open = true;
     const anchor = nearestTimeOption(options, value);
     const index = anchor ? options.indexOf(anchor) : -1;
-    activeIndex = activate ? Math.max(index, 0) : -1;
+    activeTime = activate ? anchor || options[0] : '';
     await tick();
     positionList();
     // The list opens on the field's time, not at midnight.
@@ -97,7 +99,7 @@
   function closeList() {
     if (!open) return;
     open = false;
-    activeIndex = -1;
+    activeTime = '';
     listStyle = '';
   }
 
@@ -125,16 +127,16 @@
 
   function moveActive(delta) {
     const count = options.length;
-    activeIndex =
+    activeTime =
       activeIndex < 0
-        ? Math.max(options.indexOf(nearestTimeOption(options, value)), 0)
-        : (activeIndex + delta + count) % count;
+        ? nearestTimeOption(options, value) || options[0]
+        : options[(activeIndex + delta + count) % count];
     void tick().then(() => scrollToOption(activeIndex));
   }
 
   function handleInput(text) {
     draft = text;
-    activeIndex = -1;
+    activeTime = '';
     const parsed = parseTimeText(text);
     if (parsed === '') {
       if (!required && value !== '') onChange('');
@@ -318,7 +320,7 @@
         class:active={index === activeIndex}
         role="option"
         aria-selected={option === value}
-        onmouseenter={() => (activeIndex = index)}
+        onmouseenter={() => (activeTime = option)}
         onclick={() => choose(option)}
       >
         {formatTimeValue(option)}

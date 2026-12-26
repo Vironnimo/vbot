@@ -69,6 +69,7 @@ export function createPathBrowser(
   let createFailure = $state('');
   let createBusy = $state(false);
   let loadToken = 0;
+  let pathRevision = 0;
   let title = $derived(
     mode === 'file'
       ? t('pathPicker.titleFile')
@@ -194,9 +195,18 @@ export function createPathBrowser(
   // A double click or Enter: folders open, files are chosen.
   async function openFolder(
     path,
-    { highlight = '', quiet = false, restore = null } = {},
+    {
+      highlight = '',
+      quiet = false,
+      restore = null,
+      currentDraft = null,
+      token = ++loadToken,
+    } = {},
   ) {
-    const token = ++loadToken;
+    // A typed path is tentative until it opens. Keep any previous navigation
+    // alive if the user changes or cancels the draft while the read is pending.
+    const superseded = () =>
+      token !== loadToken || (currentDraft && !currentDraft());
     if (!quiet) {
       view = 'folder';
       status = 'loading';
@@ -204,11 +214,11 @@ export function createPathBrowser(
       filter = '';
       activeKey = '';
       closeCreate();
-      focusList();
+      if (!editingPath) focusList();
     }
     try {
       let result = await listDirectory(listingParams(path));
-      if (token !== loadToken) return 'superseded';
+      if (superseded()) return 'superseded';
       if (
         highlight &&
         result.truncated &&
@@ -221,7 +231,8 @@ export function createPathBrowser(
         const entry = match.entries.find((item) => item.name === highlight);
         if (entry) result = { ...result, entries: [...result.entries, entry] };
       }
-      if (token !== loadToken) return 'superseded';
+      if (superseded()) return 'superseded';
+      if (currentDraft) ++loadToken;
       closeCreate();
       listing = result;
       separator = result?.separator === '\\' ? '\\' : '/';
@@ -264,15 +275,14 @@ export function createPathBrowser(
       await revealActive();
       return null;
     } catch (error) {
-      if (token !== loadToken) return 'superseded';
+      if (superseded()) return 'superseded';
       const reason = listingErrorReason(error);
       if (!quiet) showFailure(reason);
       return reason;
     }
   }
 
-  async function openPlaces() {
-    const token = ++loadToken;
+  async function openPlaces(token = ++loadToken) {
     selectedKeys = [];
     rangeAnchor = '';
     view = 'places';
@@ -281,7 +291,7 @@ export function createPathBrowser(
     filter = '';
     activeKey = '';
     closeCreate();
-    focusList();
+    if (!editingPath) focusList();
     try {
       const [result, found] = await Promise.all([
         listDirectory({ path: null }),
@@ -314,8 +324,8 @@ export function createPathBrowser(
     return shortcutRequest;
   }
 
-  function openStart() {
-    return root ? openFolder('') : openPlaces();
+  function openStart(token = ++loadToken) {
+    return root ? openFolder('', { token }) : openPlaces(token);
   }
 
   async function startPaths(text) {
@@ -339,12 +349,15 @@ export function createPathBrowser(
       ? fromValue
       : await startPaths(lastFolder || startPath);
     if (token !== loadToken) return;
+    // Parent-folder fallback continues the initial read. It must not cancel a
+    // more recent path typed while the first folder was still loading.
     for (const { path, highlight } of candidates) {
-      const failure = await openFolder(path, { highlight, quiet: true });
-      if (failure === null || failure === 'superseded') return;
+      const failure = await openFolder(path, { highlight, quiet: true, token });
+      if (failure === null || failure === 'superseded' || token !== loadToken)
+        return;
       if (!parentMayList(failure)) break;
     }
-    await openStart();
+    await openStart(token);
   }
 
   // Lists the open folder (or the places) again, keeping the highlight.
@@ -362,14 +375,14 @@ export function createPathBrowser(
   // `text` replaces the open folder's path, with the caret at its end.
   function startPathEdit(text = null) {
     if (editingPath && text === null) return;
-    pathText =
+    setPathText(
       text ??
-      (view === 'folder'
-        ? root
-          ? target
-          : toNativePath(target, separator)
-        : '');
-    pathFailure = '';
+        (view === 'folder'
+          ? root
+            ? target
+            : toNativePath(target, separator)
+          : ''),
+    );
     editingPath = true;
     onEditPath(text);
   }
@@ -384,12 +397,14 @@ export function createPathBrowser(
   // with the file highlighted. A path that does not open keeps the field.
   async function goToTypedPath() {
     // Ctrl+L is already available while the first listing is pending.
+    const revision = ++pathRevision;
+    const currentDraft = () => editingPath && revision === pathRevision;
     const typed = pathText;
     const token = loadToken;
     const syntax = separator
       ? { root, nativeSeparator: separator }
       : await options.pathSyntax(typed);
-    if (token !== loadToken || !editingPath || typed !== pathText) return;
+    if (token !== loadToken || !currentDraft()) return;
     if (!syntax) {
       pathFailure = listingFailureText('failed', { root: rootText });
       return;
@@ -413,17 +428,19 @@ export function createPathBrowser(
       pathFailure = listingFailureText('invalid', { root: rootText });
       return;
     }
-    let reason = await openFolder(path, { quiet: true });
+    let reason = await openFolder(path, { quiet: true, currentDraft, token });
     if (reason === 'not_a_directory' && mode !== 'directory') {
       const parent = parentPath(path, { relative: Boolean(root) });
       if (parent !== null) {
         reason = await openFolder(parent, {
           highlight: path.slice(path.lastIndexOf('/') + 1),
           quiet: true,
+          currentDraft,
+          token,
         });
       }
     }
-    if (reason === 'superseded') return;
+    if (reason === 'superseded' || !currentDraft()) return;
     if (reason === null) {
       endPathEdit();
     } else {
@@ -596,6 +613,7 @@ export function createPathBrowser(
   }
 
   function setPathText(next) {
+    pathRevision += 1;
     pathText = next;
     pathFailure = '';
   }
