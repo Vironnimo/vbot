@@ -22,7 +22,7 @@ from core.providers.adapter import (
     tool_result_text,
 )
 from core.providers.errors import ProviderError
-from core.usage import request_token_count
+from core.usage import bounded_usage_count, request_token_count
 
 if TYPE_CHECKING:
     from core.attachments.images import ImageConverter
@@ -280,13 +280,8 @@ def _extract_ollama_usage(response: Mapping[str, Any]) -> dict[str, Any] | None:
     if output_tokens is not None:
         usage["output_tokens"] = output_tokens
         # Ollama measures generation itself: eval_duration in nanoseconds.
-        eval_duration = response.get("eval_duration")
-        if (
-            output_tokens > 0
-            and isinstance(eval_duration, int)
-            and not isinstance(eval_duration, bool)
-            and eval_duration > 0
-        ):
+        eval_duration = bounded_usage_count(response.get("eval_duration"))
+        if output_tokens > 0 and eval_duration:
             usage["reported_output_tokens_per_second"] = output_tokens * 1e9 / eval_duration
             usage["reported_output_duration_ms"] = eval_duration / 1e6
     return usage or None
@@ -315,7 +310,7 @@ def _build_error_detail(status_code: int, response_body: str = "") -> str:
         error_message = error_data.get("error", "") if isinstance(error_data, dict) else ""
         if error_message:
             detail = f"{status_code}: {error_message}"
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         if response_body:
             detail = f"{status_code}: {response_body}"
     return detail
