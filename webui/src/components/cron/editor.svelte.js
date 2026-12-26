@@ -25,22 +25,12 @@ import {
   updateCronSchedule,
   buildCreateCronPayload,
   buildUpdateCronPayload,
-  CRON_STATUS_ACTIVE,
 } from '$lib/cronView.js';
 import { useAutosaveContext, createDebouncedAutosave } from '$lib/autosave.js';
 import { t } from '$lib/i18n.js';
-import {
-  createCronJob,
-  updateCronJob,
-  disableCronJob,
-  enableCronJob,
-  retryCronDelivery,
-  markCronRead,
-  convertCronToReminder,
-  deleteCronJob,
-  getCronWebhookSecret,
-  rotateCronWebhookSecret,
-} from '$lib/api.js';
+import { createCronJob, updateCronJob } from '$lib/api.js';
+import { createWebhookSecret } from './webhookSecret.svelte.js';
+import { createJobActions } from './jobActions.svelte.js';
 import {
   cronSessionError,
   describeCron,
@@ -71,34 +61,9 @@ export function createCronEditor(context) {
 
   let submittingForm = $state(false);
 
-  // The id of the job whose enable/disable/delete mutation is in flight, so its
-  // controls disable without freezing the whole pane.
-  let mutatingJobId = $state('');
-  let convertingJobId = $state('');
-  let convertingSelected = $derived(
-    Boolean(convertingJobId) && convertingJobId === selectedJobId,
-  );
-
-  // The cron job awaiting delete confirmation (null = dialog closed).
-  let deleteConfirmJob = $state(null);
+  const secret = createWebhookSecret(context, () => selectedJobId);
 
   let pendingDiscardAction = null;
-
-  // The shown webhook job's secret once the user asked to see it; '' while
-  // hidden. It is never kept beyond the shown job.
-  let webhookSecret = $state('');
-
-  let webhookSecretBusy = $state(false);
-  let secretRevision = 0;
-
-  function forgetSecret() {
-    secretRevision++;
-    webhookSecret = '';
-    showRotateConfirm = false;
-  }
-
-  let showRotateConfirm = $state(false);
-
   let showDiscardConfirm = $state(false);
 
   let pendingJobsResult = null;
@@ -116,6 +81,23 @@ export function createCronEditor(context) {
   );
 
   const autosaveContext = useAutosaveContext();
+
+  const actions = createJobActions(context, {
+    autosaveContext,
+    onConverted(jobId, converted) {
+      if (!isCreating && selectedJobId === jobId) selectJobNow(converted);
+    },
+    onDeleted(jobId) {
+      if (!isCreating && selectedJobId === jobId) {
+        selectedJobId = '';
+        context.navigation.replace([]);
+      }
+    },
+  });
+  let convertingSelected = $derived(
+    Boolean(actions.state.convertingJobId) &&
+      actions.state.convertingJobId === selectedJobId,
+  );
 
   const autosave = createDebouncedAutosave({
     getSnapshot: () => ({ jobId: selectedJobId, values: formValues }),
@@ -218,7 +200,7 @@ export function createCronEditor(context) {
 
   function selectJobNow(job) {
     if (job.id !== selectedJobId) {
-      forgetSecret();
+      secret.forgetSecret();
     }
     isCreating = false;
     selectedJobId = job.id;
@@ -252,7 +234,7 @@ export function createCronEditor(context) {
   }
 
   function startCreateNow() {
-    forgetSecret();
+    secret.forgetSecret();
     isCreating = true;
     const blank = createCronFormValues(null, context.viewState.systemTimezone);
     updateCronFormField(
@@ -367,7 +349,7 @@ export function createCronEditor(context) {
       Object.keys(binding).some((key) => binding[key] !== submitted[key]) ||
       savedForm.schedule_type !== submitted.schedule_type
     )
-      forgetSecret();
+      secret.forgetSecret();
     formBaseline = cronFormFingerprint({ ...savedForm, ...binding });
     const saved = savedValues;
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -452,7 +434,7 @@ export function createCronEditor(context) {
       ].includes(fieldName) &&
       value !== formValues[fieldName]
     )
-      forgetSecret();
+      secret.forgetSecret();
     updateCronFormField(formValues, fieldName, value, context.viewState.agents);
     formErrorMessage = '';
   }
@@ -462,7 +444,7 @@ export function createCronEditor(context) {
   // fields in step.
   function updateSchedule(patch) {
     if (patch.frequency && patch.frequency !== formValues.frequency)
-      forgetSecret();
+      secret.forgetSecret();
     updateCronSchedule(formValues, patch);
     formErrorMessage = '';
   }
@@ -645,186 +627,8 @@ export function createCronEditor(context) {
     }
   }
 
-  // Show the shown webhook job's secret, or hide it again.
-  async function toggleWebhookSecret() {
-    if (webhookSecret) {
-      webhookSecret = '';
-      return;
-    }
-    const jobId = selectedJobId;
-    const revision = secretRevision;
-    if (!jobId || webhookSecretBusy) return;
-    webhookSecretBusy = true;
-    try {
-      const result = await getCronWebhookSecret(jobId);
-      if (
-        !context.destroyed &&
-        jobId === selectedJobId &&
-        secretRevision === revision
-      ) {
-        webhookSecret = typeof result?.secret === 'string' ? result.secret : '';
-      }
-    } catch (error) {
-      context.showToast(t('cron.errors.secret'), 'error', error);
-    } finally {
-      webhookSecretBusy = false;
-    }
-  }
-
-  function requestRotateSecret() {
-    if (selectedJobId && !webhookSecretBusy) showRotateConfirm = true;
-  }
-
-  function cancelRotateSecret() {
-    showRotateConfirm = false;
-  }
-
-  // Replace the secret and show the new one, which the caller needs next.
-  async function confirmRotateSecret() {
-    showRotateConfirm = false;
-    const jobId = selectedJobId;
-    const revision = secretRevision;
-    if (!jobId || webhookSecretBusy) return;
-    webhookSecretBusy = true;
-    try {
-      const result = await rotateCronWebhookSecret(jobId);
-      if (
-        !context.destroyed &&
-        jobId === selectedJobId &&
-        secretRevision === revision
-      ) {
-        webhookSecret = typeof result?.secret === 'string' ? result.secret : '';
-      }
-      context.showToast(t('cron.webhook.rotated'));
-    } catch (error) {
-      context.showToast(t('cron.errors.rotate'), 'error', error);
-    } finally {
-      webhookSecretBusy = false;
-    }
-  }
-
-  async function retryDelivery(job, delivery = null) {
-    if (!job?.id || mutatingJobId) return false;
-    mutatingJobId = job.id;
-    try {
-      if (delivery) {
-        const result = await retryCronDelivery(job.id, { delivery });
-        context.showToast(
-          t('cron.delivery.rebound', {
-            count: result.rebound_notifications ?? 0,
-          }),
-          'success',
-        );
-      } else await retryCronDelivery(job.id);
-      await context.loadJobs({ silent: true });
-      return true;
-    } catch (error) {
-      context.showToast(t('cron.delivery.retryError'), 'error', error);
-      return false;
-    } finally {
-      mutatingJobId = '';
-    }
-  }
-
-  async function acknowledgeAlert(job) {
-    if (!job?.id || !job.unread_alert?.at || mutatingJobId) return;
-    mutatingJobId = job.id;
-    try {
-      // A newer alert may already be waiting while the list refreshes.
-      await markCronRead(job.id, { alert_at: job.unread_alert.at });
-      await context.loadJobs({ silent: true });
-    } catch (error) {
-      context.showToast(t('cron.alert.acknowledgeError'), 'error', error);
-    } finally {
-      mutatingJobId = '';
-    }
-  }
-
-  async function toggleJob(job) {
-    if (!job?.id || isTerminalJob(job)) return;
-
-    mutatingJobId = job.id;
-
-    try {
-      if (job.status === CRON_STATUS_ACTIVE) {
-        await disableCronJob(job.id);
-        context.showToast(t('cron.messages.disabled'));
-      } else {
-        await enableCronJob(job.id);
-        context.showToast(t('cron.messages.enabled'));
-      }
-
-      await context.loadJobs({ silent: true });
-    } catch (error) {
-      context.showToast(t('cron.errors.toggle'), 'error', error);
-    } finally {
-      mutatingJobId = '';
-    }
-  }
-
-  function convertToReminder(job) {
-    if (!job?.can_convert_to_reminder || mutatingJobId) return;
-    return autosaveContext.requestTransition(async () => {
-      if (
-        mutatingJobId ||
-        !context.jobs.find((item) => item.id === job.id)
-          ?.can_convert_to_reminder
-      )
-        return;
-      mutatingJobId = job.id;
-      convertingJobId = job.id;
-      try {
-        const { job: converted } = await convertCronToReminder(job.id);
-        if (!context.destroyed && !isCreating && selectedJobId === job.id)
-          selectJobNow(converted);
-        await context.loadJobs({ silent: true, external: true });
-        context.showToast(t('calendar.converted'));
-      } catch (error) {
-        context.showToast(t('calendar.errors.convert'), 'error', error);
-      } finally {
-        convertingJobId = '';
-        mutatingJobId = '';
-      }
-    });
-  }
-
-  function deleteJob(job) {
-    if (!job?.id) {
-      return;
-    }
-    deleteConfirmJob = job;
-  }
-
-  function cancelDeleteJob() {
-    deleteConfirmJob = null;
-  }
-
-  async function confirmDeleteJob() {
-    const job = deleteConfirmJob;
-    deleteConfirmJob = null;
-    if (!job?.id) {
-      return;
-    }
-
-    mutatingJobId = job.id;
-
-    try {
-      await deleteCronJob(job.id);
-      context.showToast(t('cron.messages.deleted'));
-      await context.loadJobs({ silent: true });
-      // Removing the selected job returns to Overview.
-      if (!isCreating && selectedJobId === job.id) {
-        selectedJobId = '';
-        context.navigation.replace([]);
-      }
-    } catch (error) {
-      context.showToast(t('cron.errors.delete'), 'error', error);
-    } finally {
-      mutatingJobId = '';
-    }
-  }
   return {
-    convertToReminder,
+    convertToReminder: actions.convertToReminder,
     get executionDisabled() {
       // Terminal history still accepts notification policy changes.
       return isCreating ? submittingForm : isTerminalJob(selectedJob);
@@ -840,7 +644,7 @@ export function createCronEditor(context) {
       return selectedJobId;
     },
     set selectedJobId(value) {
-      if (value !== selectedJobId) forgetSecret();
+      if (value !== selectedJobId) secret.forgetSecret();
       selectedJobId = value;
     },
     get isCreating() {
@@ -871,16 +675,16 @@ export function createCronEditor(context) {
       submittingForm = value;
     },
     get mutatingJobId() {
-      return mutatingJobId;
+      return actions.state.mutatingJobId;
     },
     set mutatingJobId(value) {
-      mutatingJobId = value;
+      actions.state.mutatingJobId = value;
     },
     get deleteConfirmJob() {
-      return deleteConfirmJob;
+      return actions.state.deleteConfirmJob;
     },
     set deleteConfirmJob(value) {
-      deleteConfirmJob = value;
+      actions.state.deleteConfirmJob = value;
     },
     get showDiscardConfirm() {
       return showDiscardConfirm;
@@ -943,25 +747,25 @@ export function createCronEditor(context) {
       return isEmailSchedule;
     },
     get webhookSecret() {
-      return webhookSecret;
+      return secret.state.value;
     },
     get webhookSecretBusy() {
-      return webhookSecretBusy;
+      return secret.state.busy;
     },
     get showRotateConfirm() {
-      return showRotateConfirm;
+      return secret.state.showRotateConfirm;
     },
     get toggleWebhookSecret() {
-      return toggleWebhookSecret;
+      return secret.toggleWebhookSecret;
     },
     get requestRotateSecret() {
-      return requestRotateSecret;
+      return secret.requestRotateSecret;
     },
     get cancelRotateSecret() {
-      return cancelRotateSecret;
+      return secret.cancelRotateSecret;
     },
     get confirmRotateSecret() {
-      return confirmRotateSecret;
+      return secret.confirmRotateSecret;
     },
     set isOnceSchedule(value) {
       isOnceSchedule = value;
@@ -1012,22 +816,22 @@ export function createCronEditor(context) {
       return toggleWeekday;
     },
     get retryDelivery() {
-      return retryDelivery;
+      return actions.retryDelivery;
     },
     get acknowledgeAlert() {
-      return acknowledgeAlert;
+      return actions.acknowledgeAlert;
     },
     get toggleJob() {
-      return toggleJob;
+      return actions.toggleJob;
     },
     get deleteJob() {
-      return deleteJob;
+      return actions.deleteJob;
     },
     get cancelDeleteJob() {
-      return cancelDeleteJob;
+      return actions.cancelDeleteJob;
     },
     get confirmDeleteJob() {
-      return confirmDeleteJob;
+      return actions.confirmDeleteJob;
     },
   };
 }
