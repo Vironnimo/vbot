@@ -16,6 +16,7 @@ class RuntimeCommands(Commands):
         self.calls = []
         self.connections = "[]"
         self.connection_exit = 0
+        self.docker_ready = True
 
     @override
     def run(self, args: list[str], *, timeout: float = 30) -> subprocess.CompletedProcess[str]:
@@ -26,6 +27,8 @@ class RuntimeCommands(Commands):
             output = json.dumps(
                 [{"Name": "local", "Endpoints": {"docker": {"Host": self.endpoint}}}]
             )
+        elif args[0] == "docker" and "info" in args and not self.docker_ready:
+            return subprocess.CompletedProcess(args, 1, "", "")
         elif args[1:4] == ["system", "connection", "list"]:
             return subprocess.CompletedProcess(args, self.connection_exit, self.connections, "")
         elif args[1:3] == ["machine", "list"]:
@@ -87,6 +90,24 @@ def test_windows_podman_requires_verified_connection_before_probe(
             commands, preferred="podman", saved_options=("--connection", saved) if saved else None
         )
     assert commands.calls == [["podman", "system", "connection", "list", "--format", "json"]]
+
+
+def test_windows_prefers_stopped_local_docker_over_an_unbound_remote_podman_default(monkeypatch):
+    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "executable", lambda name: name)
+    commands = RuntimeCommands()
+    commands.docker_ready = False
+    commands.connections = '[{"Name":"remote","URI":"ssh://another.example","Default":true}]'
+    runtime = prerequisites.discover_runtime(commands)
+    assert runtime is not None and runtime.kind == "docker" and not runtime.ready
+    commands.connection_exit = 1
+    with pytest.raises(ActionRequiredError):
+        prerequisites.discover_runtime(commands)
+    assert all(
+        call[1:4] == ["system", "connection", "list"]
+        for call in commands.calls
+        if call[0] == "podman"
+    )
 
 
 def test_windows_podman_selects_an_explicit_local_connection(monkeypatch):

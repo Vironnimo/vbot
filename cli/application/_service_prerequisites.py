@@ -17,6 +17,9 @@ from core.utils.processes import subprocess_creation_flags
 
 _START_RUNTIME = "Start the selected container runtime, then resume setup."
 _DOCKER_UNAVAILABLE = "Restore the selected local Docker context, then resume setup."
+_PODMAN_UNAVAILABLE = (
+    "Podman could not verify a local connection. Check Podman connections, then resume setup."
+)
 PLAN_CHANGED = "The installation plan changed. Review the current plan before continuing"
 
 
@@ -108,16 +111,13 @@ def _json(commands: Commands, args: list[str]) -> object:
 
 def _windows_podman(
     commands: Commands, path: str, saved_options: tuple[str, ...] | None
-) -> ContainerRuntime:
-    """An empty target means first-time machine setup, never an implicit connection."""
+) -> ContainerRuntime | None:
+    """Skip a remote default during discovery. Only an empty list allows machine setup."""
     connections = _json(commands, [path, "system", "connection", "list", "--format", "json"])
     if connections == [] and saved_options is None:
         return ContainerRuntime("podman", path)
-    error = (
-        "Podman could not verify a local connection. Check Podman connections, then resume setup."
-    )
     if not isinstance(connections, list):
-        raise ActionRequiredError(error)
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     matches = [
         item
         for item in connections
@@ -125,17 +125,22 @@ def _windows_podman(
         and (item.get("Name") == saved_options[1] if saved_options else item.get("Default") is True)
     ]
     if len(matches) != 1:
-        raise ActionRequiredError(error)
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     name = matches[0].get("Name")
     uri = matches[0].get("URI")
     if not isinstance(name, str) or not name.strip() or not isinstance(uri, str):
-        raise ActionRequiredError(error)
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     try:
         endpoint = urlsplit(uri)
+        port = endpoint.port
     except ValueError as exc:
-        raise ActionRequiredError(error) from exc
-    if not endpoint.scheme or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        raise ActionRequiredError(error)
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE) from exc
+    if not endpoint.scheme or not endpoint.hostname or port == 0:
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE)
+    if endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        if saved_options is None:
+            return None
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     return ContainerRuntime("podman", path, ("--connection", name), endpoint=uri)
 
 
@@ -189,7 +194,12 @@ def discover_runtime(
                 raise ActionRequiredError(_START_RUNTIME)
             continue
         elif sys.platform == "win32":
-            runtime = _windows_podman(commands, path, saved_options)
+            podman = _windows_podman(commands, path, saved_options)
+            if podman is None:
+                if pending is not None:
+                    return pending
+                raise ActionRequiredError(_PODMAN_UNAVAILABLE)
+            runtime = podman
             if not runtime.options:
                 return pending or runtime
         else:
