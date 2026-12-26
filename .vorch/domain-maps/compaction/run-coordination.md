@@ -1,6 +1,6 @@
 # Compaction Run Coordination
 
-How `core/compaction/run_coordination.py` runs Compaction inside Runs: preparation, when automatic Compaction evaluates, the context-card request, commit and staleness, the Compaction Run events, limits, failures, logging and the prompt refresh through Chat's host. See `compaction.md` for the host boundary and invariants.
+`core/compaction/run_coordination.py` evaluates automatic Compaction and coordinates both Run lifecycles. `_manual.py` executes and commits a manual request. Both paths use `_run_request.py` for route pressure and Engine input and `_run_events.py` for shared Run events. See `compaction.md` for the host boundary and invariants.
 
 ## Preparation
 
@@ -70,7 +70,7 @@ The coordinator emits the shared lifecycle on the Run (constants in `core.runs`,
 
 ## Prompt refresh
 
-The Chat host prepares Skill, Working Project, Agent body, SOUL and Memory inputs before projecting the new request. It keeps the admitted Model, Connection, Tool access, Agent, Working Project identity and cwd. `core/chat/compaction_host.py::_prompt_epoch` builds the pins and seen-Skill set for Sessions to commit with the checkpoint. Ordinary refresh preparation failure can reuse previous prompt snapshots and seen Skills. Even then the projected request supplies its Tool, dynamic block, effort and image pins. Reusing old Tool, block or effort pins would lose changes because the Projection drops their announcements (`chat/request-building.md` -> Tool catalog per prompt epoch, Dynamic prompt blocks per prompt epoch, Thinking effort per prompt epoch).
+The Chat host prepares Skill, Working Project, Agent body, SOUL and Memory inputs before projecting the new request. It keeps the admitted Model, Connection, Tool access, Agent, Working Project identity and cwd. `core/chat/_compaction_epoch.py::_prompt_epoch` builds the pins and seen-Skill set for Sessions to commit with the checkpoint. Ordinary refresh preparation failure can reuse previous prompt snapshots and seen Skills. Even then the projected request supplies its Tool, dynamic block, effort and image pins. Reusing old Tool, block or effort pins would lose changes because the Projection drops their announcements (`chat/request-building.md` -> Tool catalog per prompt epoch, Dynamic prompt blocks per prompt epoch, Thinking effort per prompt epoch).
 
 Manual Compaction resolves the Session's current Permission Boundary when it builds the summary request. Both manual and automatic Compaction resolve it again after the Model returns, before reading the Working Project's auto-loaded files for the next epoch. A temporary Agent resolves through its generation-bound configuration, including for a child Session. If the permission inputs change during rendering, Chat discards the rendered context. After three mismatches, automatic Compaction emits `stale_context` and keeps the existing epoch. Manual Compaction fails with retry guidance. Neither commits a checkpoint with the unstable refresh. The committed automatic refresh also updates the active Run's boundary. Prompt files, including Workspace includes rendered during projection, count as read only after the new epoch commits. A discarded projection leaves the previous read stamps intact. A stamping failure is logged and the checkpoint still completes.
 
