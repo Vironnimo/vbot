@@ -2,9 +2,22 @@
 
 Design rules for every Generation 1 table and later addition in a kernel database, core or Extension. They complement the additive rules of `../database.md` -> Evolution contract, which decide whether a change may ship at all.
 
+## Identity and evolution
+
+Both kernel tables are STRICT. `PRAGMA application_id` comes from `APPLICATION_IDS`, one per owner family with a shared id for Extensions. `canonical_database_path` maps core names to hyphenated filenames (`provider_usage` -> `provider-usage.db`) and `ext.<owner>.<name>` to `extension-data/<owner>/<name>.db`.
+
 - The format generation is stored three times: `PRAGMA user_version`, `kernel_meta.format_generation` and the database's marker entry; generation 1 is current.
 - `kernel_meta` holds `database_id`, `database_name`, `format_generation`, `created_at`, `created_by_version`, and `projection_version` for disposable databases.
 - Applied data migrations are recorded only in the Migration ledger `kernel_migrations` (one row per migration: `name`, `applied_at`, `applied_by_version`, `breaks_older`), never in ad-hoc version keys in owner tables.
+
+New tables, views, indexes and triggers are additive. Give a changed index, view or trigger a fresh name. Reconciliation refuses a different live object, an addition existing rows reject (such as a unique index over duplicates), or an unreadable declared table or view with `DatabaseSchemaMismatchError` (`database/connections.md` -> Open sequence).
+
+A `Migration` name matches `[a-z0-9][a-z0-9_.-]*`, for example `sessions.0003_backfill_x`. Its optional `apply` runs after reconciliation in the same transaction. A marker without `apply` suffices for a new role or enum value older binaries would misread. A release with any `breaks_older=True` migration, core or bundled Extension, must name the affected database and downgrade cost under Before you update (`.vorch/workflows/release-workflow.md`).
+
+The named-column guard recognizes private write targets by `temp.` qualification or `CREATE TEMP TABLE` in the same file. It has no allowlist.
+
+## Table design
+
 - No enum CHECK constraints on extensible vocabularies (roles, kinds, statuses, causes); CHECK stays for permanent invariants such as `>= 0`, `json_valid`, paired nullability.
 - Hot tables stay narrow, with large payloads in 1:1 side tables.
 - Integer surrogate keys for internal relations.

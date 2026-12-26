@@ -1,6 +1,22 @@
-# Vector and Hybrid Backends
+# Recall backends
 
-Read this reference when you change vector or hybrid search: the search flow, KNN filtering, RRF fusion and depth, degradation, or their continuations. The cross-backend search contract and the ranking invariants stay in `recall.md`; the Passage index they read is `recall/passage-index.md`.
+The shared search contract is in `recall.md`. See `recall/passage-index.md`
+for the index behind semantic and Hybrid retrieval.
+
+## Message search
+
+`CanonicalSessionRecallBackend` (`canonical.py`) implements the internal
+`canonical_scan` through `ChatSessionManager.search_messages(use_fts=False)`.
+`sqlite_fts` reuses this path with FTS enabled. See `sessions/search.md` -> `search_messages`.
+Sessions rechecks literal matches before paging. Standard
+FTS can over-match, for example on the token `c` in `C#`.
+
+Request one extra hit beyond the page to establish `has_more`. A search
+cut short by the 10,000-candidate budget is explicitly partial. A scan due
+to FTS catch-up or failure is degraded even if the scan completes.
+The continuation includes the search method and any ranking revision in
+addition to the generation-aware selection. A switch between FTS and a
+scan requires a fresh search.
 
 ## `vector`
 

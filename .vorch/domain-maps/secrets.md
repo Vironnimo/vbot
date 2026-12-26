@@ -1,90 +1,86 @@
 # Secrets
 
-The Secret Store: credentials, OAuth tokens and ingress secrets of a data directory, encrypted at rest in `<data-dir>/secrets.json`, plus the conversion of the plaintext credential files it replaced; and Agent Secrets, kept in the same store.
+`core/secrets/` owns the encrypted Secret Store, data key protection, credential name matching, conversion of plaintext credentials, store health and Agent Secrets.
 
 ## Overview
 
-`core/secrets/` owns the store document, the protection of its data key, the one-time conversion of `.env` and `oauth/*.json`, and Agent Secrets. It is a kernel module of its own rather than part of `core/storage/` because it carries its own persisted format, cryptography, per-system key protection and operator commands, and because consumers outside Storage build on it directly: the Provider `TokenStore`, `doctor` validation and the `vbot data-store secrets` commands work without a `StorageManager`. Storage keeps the credential API that every other domain uses; the database kernel never imports it (it only receives the health projection).
+Use `StorageManager` for data-directory credentials, including Skill environment requirements, Extension and MCP writes and credential RPCs (`storage.md`). Consumers choose their environment-variable names. Runtime resolves process environment first (`runtime/service-properties.md`). Provider `TokenStore`, doctor validation and offline CLI commands can use the Secret Store directly.
 
-`store.py` owns store state, key opening, transactions and process locking; `_document.py` owns the document schema, structural validation and decoding. Public store exports remain in `store.py`.
-
-- Owns: `secrets.json` (format, reads, writes, reset), `secrets.lock`, key creation and lookup, entry encryption, credential-name folding, plaintext import/retirement, the health projection.
-- Does not own: which names a domain stores (environment-variable names chosen by Providers, Extensions, Channels, web Tools; token ids chosen by `core/providers/token_store.py`, ingress entries named by Automation), process-environment precedence (`runtime/service-properties.md` -> Members, `provider_credentials`), the `secrets.*` RPC handlers (`server/rpc/secret_methods.py`, contract below), the operator command grammar (`cli/data-store.md`), or the WebUI.
-
-Runtime shares `StorageManager.secrets`: Storage's credential helpers use `credentials` (`storage.md`), `TokenStore` uses `oauth_tokens` (`providers/connections.md`), `CronService` uses `webhook_secrets` (`automation/cron-webhooks.md`, `automation/triggers.md`), and `AgentSecrets` uses `agent_secrets`. `SessionStore` uses the same key to protect opaque Tool data (`sessions/storage.md` -> Protected Tool data). Runtime credential resolution, Skill `env` requirements, Extension and MCP credential writes and `secrets.*` RPCs reach credentials through Storage. Process environment still wins; names stay environment-variable names.
-
-Agent Secrets (`agent_secrets.py` and its helpers) decide which values exist, who may use them where, and what masking replaces. Where values go is not owned here: Tools declare sink arguments and the Tool registry substitutes (`tools.md` -> Contracts), Chat and Compaction apply the masker, Extensions contribute Secret Sources. The `secrets` Tool, `/secret` and the RPCs live with their callers (`secrets/agent-secrets.md` -> Source).
+`store.py` owns the public store API, key access, transactions and locking. `_document.py` owns the schema and structural checks. `AgentSecrets` (`agent_secrets.py`) owns records, grants and masking. Tools declare sinks and dispatch substitutes values (`tools.md` -> Contracts). Chat and Compaction apply the masker. Extensions contribute Secret Sources. The `secrets` Tool, `/secret` and RPCs live with their callers (`secrets/agent-secrets.md` -> Source).
 
 ## Terms
 
-Secret Store and Agent Secret are shared terms (`.vorch/GLOSSARY.md`); Secret reference, Sink, Secret Source and Secret request: `secrets/agent-secrets.md` -> Terms.
+Secret Store and Agent Secret are shared terms in `.vorch/GLOSSARY.md`.
 
 ### Data key
-The one random AES key per store that encrypts its entries; created with the store, never rotated in place (Keys, States).
+The random AES key that encrypts the entries of one store (Keys).
 
 ### Damaged entry
-An entry whose sealed value is malformed or fails authentication under the store's key, name and section; it reads as missing and stays reported and untouched until replaced or removed (States).
+An entry whose sealed value is malformed or fails authentication under its store key, section and name (States).
 
 ### Import record
-The record of an unfinished plaintext conversion: which files it imported and the keyed fingerprint of each value it stored, which decides what it may still replace or remove (`secrets/plaintext-conversion.md`).
+The record of an unfinished plaintext conversion that identifies which imported values may still be replaced or removed (`secrets/plaintext-conversion.md` -> Import record).
+
+### Secret reference
+The placeholder an Agent writes for a concealed value and sees when that value is masked (`secrets/agent-secrets.md` -> References and sinks).
+
+### Sink
+A class of Tool arguments eligible for substitution of an allowed Agent Secret (`secrets/agent-secrets.md` -> References and sinks).
+
+### Secret Source
+An Extension-provided password manager that supplies values for bound Agent Secrets, never grants (`secrets/agent-secrets.md` -> Secret Sources). Not a credential the Extension stores for itself.
+
+### Secret request
+A request for a Secret made by an Agent through the `secrets` Tool for the user to answer or decline (`secrets/agent-secrets.md` -> Secret requests and generate).
 
 ## Data Model
 
-`secrets.json` is a Generation 1 JSON document (`SECRET_STORE_FORMAT`, written by `write_json_document` owner-only on every platform, with mode 0o600 on POSIX, sorted keys, unknown fields preserved):
+`<data-dir>/secrets.json` is an owner-only Generation 1 document. Runtime consumers share `StorageManager.secrets`. Keep the namespaces separate:
 
-- `store_id`: random 128-bit hex id.
-- `key`: `{id, protection, check, wrapped?}`. `protection` is `dpapi` or `key_file`; `check` is a sealed constant that proves a key belongs to this store; `wrapped` is the DPAPI-wrapped data key (DPAPI only).
-- `credentials`: environment-variable name -> sealed value.
-- `oauth_tokens`: token id -> sealed token document text. `token_store.py` owns the id and OAuth token JSON format (`providers/connections.md` -> Identity and Accounts).
-- `webhook_secrets` holds credentials for both URL triggers. Each key is scoped to its protocol and, for program tasks, SSH binding (`automation/triggers.md`, `automation/cron-webhooks.md`). A restored job with no live secret requires rotation.
-- `agent_secrets`: Secret id -> sealed Agent Secret record, metadata and values together (`secrets/agent-secrets.md` -> Records).
-- `archive_revocations`: cleanup receipts (`archive/recovery.md`).
-- `plaintext_import`: the Import record, only while a conversion is unfinished.
+- Storage manages `credentials`. `core/providers/token_store.py` owns the ids and format of the sealed OAuth token documents in `oauth_tokens` (`providers/connections.md` -> Identity and Accounts).
+- Automation owns `webhook_secrets` keys for both URL triggers. They are scoped to protocol and, for program tasks, SSH binding (`automation/triggers.md`, `automation/cron-webhooks.md`). A restored job without its live secret needs rotation.
+- `agent_secrets` holds metadata and values sealed together per Secret id. `archive_revocations` holds cleanup receipts (`archive/recovery.md`).
 
-The document is in `DURABLE_DOCUMENTS` (`"secrets"`, validated by `validate_secret_store_file` in `doctor config`, which also reports an unopenable key and damaged entries), in `SNAPSHOT_DOCUMENTS`, and therefore in configuration backups. All three copies hold only ciphertext; a copy restores usefully only where its key is available. Whole-set restores keep the live store (`DOCUMENTS_KEPT_BY_RESTORES`, `database/snapshots-and-recovery.md` -> JSON document set restore): a configuration backup restores it only when it is named (`--file secrets.json`), because the store holds credentials set, rotated or converted after the copy, whose plaintext files are gone.
+`doctor config` checks the document, key and damaged entries. Data snapshots and configuration backups copy the encrypted values. A copy needs its original key to be useful. Whole-set restores keep the live store so they cannot undo later changes or lose converted credentials whose plaintext files are gone. A configuration backup replaces it only on explicit selection (`--file secrets.json`, `database/snapshots-and-recovery.md` -> JSON document set restore).
 
 ## Keys
 
-On Windows DPAPI wraps the data key for the current user, so a copy of the data directory opens only under the same Windows account on the same computer; other systems keep it in a key file, by default `~/.config/vbot/keys/<store id>.key`, or in the exclusive `VBOT_SECRET_KEY_FILE`. A key file is never overwritten, and a missing, foreign or unreadable key makes the store unavailable (`secrets/store-internals.md` -> Keys).
+The store creates its data key on first write and never rotates it in place. Windows defaults to DPAPI for the current account on this computer. Other systems use a key file. Key lookup depends on the account, home directory and `VBOT_SECRET_KEY_FILE`. Never overwrite an existing key file (`secrets/store-internals.md` -> Keys).
 
 ## Interfaces
 
-- `SecretStore(data_dir, protections=None)` with sections `CREDENTIALS`, `OAUTH_TOKENS`, `WEBHOOK_SECRETS`, `AGENT_SECRETS` and `ARCHIVE_REVOCATIONS`: `update(change)` makes one write for a `SecretTransaction`; `entry_names(section)` needs no key; `reset()` is the only replacement of a store (States). `status()` returns a `SecretStoreStatus` naming the key location found, every location this process searches (`key_locations`) and where it would create a new key (`new_key_location`); never a value.
-- Credential names (`store.py`): `CREDENTIAL_NAME_PATTERN` (an environment-variable name of at most 200 characters; Storage's `ENV_KEY_PATTERN`, the RPCs, the CLI and the import accept only such names, while `ENTRY_NAME_PATTERN` also admits OAuth token ids), `CREDENTIAL_NAMES_IGNORE_CASE` (Windows), `credential_name_key(name)` (uppercase on Windows, the name elsewhere), `fold_credential_names(entries)` (one entry per credential: the all-uppercase spelling wins, otherwise the first spelling in sorted order). Storage, the Runtime fallback and the import use this one rule.
-- Errors: `SecretStoreError` (a `StorageError`; nothing changed), `SecretStoreUnavailableError`, `SecretEntryUnavailableError`.
-- `seal_data`/`open_data` protect caller-owned bytes bound to purpose and identity. Opening never creates a key (`sessions/storage.md` -> Protected Tool data).
-- Health: `secret_store_health` (`plaintext.py`) is the status projection; `data-store.status` carries it as `secrets`, and its `degraded_reason` degrades the data store (`database/snapshots-and-recovery.md` -> Status).
-- Plaintext files: vBot never reads `.env` or `oauth/*.json` except through the conversion, which `settle_plaintext_credentials` runs in every Runtime start before credentials load; other plaintext files stay ignored (`secrets/plaintext-conversion.md` -> Settle per start mode).
+- Use `credential_name_key` and `fold_credential_names` for the Windows case-insensitive rule shared by Storage, the Runtime fallback and plaintext conversion. Elsewhere distinct spellings identify distinct credentials.
+- `seal_data` and `open_data` protect caller-owned bytes bound to purpose and identity. Opening never creates a key (`sessions/storage.md` -> Protected Tool data).
+- `status()` reports state and key locations without values. The database kernel receives only the `secret_store_health` projection. Its `degraded_reason` degrades `data-store.status`, which includes the projection as `secrets` (`database/snapshots-and-recovery.md` -> Status).
+- Runtime calls `settle_plaintext_credentials` before loading credentials. Only conversion consumes `.env` and `oauth/*.json` (`secrets/plaintext-conversion.md` -> Settle per start mode). Ignored plaintext credential files produce warnings.
 
 ### Credential RPCs
 
-`secrets.list|set|unset` manage the `credentials` section by name. A value enters only through `secrets.set` and never appears in a result, an error or a log (contract: `secrets/credential-rpcs.md`). The `vbot data-store secrets` commands use them, or the store directly for a stopped loopback target (`cli/data-store.md`).
+`secrets.list|set|unset` manage credentials by name (`server/rpc/secret_methods.py`). A value enters only through `secrets.set` and never appears in a result, error or log. The `vbot data-store secrets` commands use the RPCs or the store directly for a stopped loopback target (`cli/data-store.md`).
 
 ### Agent Secrets
 
-- `Runtime.agent_secrets` (`AgentSecrets` over `StorageManager.secrets`) and `Runtime.secret_requests`: reads come from memory; writes and Secret Source calls block, so run them off the Event Loop.
-- Grants use the full `SessionAddress`. A Sub-Agent uses only bound or passed Secrets (`passed_only`). Only sink substitution, shell `environment` and the `agent_secrets.reveal` RPC return concealed values. Outputs show a reference the recipient can use, or `[redacted]`.
-- The `agent_secrets.*` RPCs are distinct from `secrets.*`; changes publish `resource_changed` kind `agent_secrets`. Extension API 17 adds `api.register_secret_source` and `secret_sinks`.
+`Runtime.agent_secrets` and `Runtime.secret_requests` serve in-memory reads. Run blocking writes and Secret Source calls off the Event Loop. Session grants require the full `SessionAddress`. Sub-Agents use only Secrets bound or passed to their Session (`passed_only`).
+
+Only sink substitution, the shell environment and explicit `agent_secrets.reveal` can expose concealed values for use. Agent-visible outputs show a reference the recipient can use or `[redacted]`. `agent_secrets.*` is distinct from `secrets.*`. Changes publish `resource_changed` with kind `agent_secrets`.
 
 ## States
 
-- `absent`: no document; the first write creates the store and its key.
-- `available`: the key opens the store; damaged entries read as missing, stay untouched and are reported.
-- `unavailable`: the envelope, the encryption library, the key protection or the key fails. Reads are empty, every write raises `SecretStoreUnavailableError` and the files stay byte-identical; the server keeps starting, credentials report as not configured and the data-store status degrades. `vbot data-store secrets reset --yes` replaces the store after saving a private copy.
-
-Transient read failures, caching and `reset()` rules: `secrets/store-internals.md` -> States.
+- `absent` means no document. A missing entry returns `None`.
+- `available` means the key opens the store. Bulk reads omit damaged entries, `entry` raises `SecretEntryUnavailableError` for them, and they stay reported and untouched until replaced or removed.
+- `unavailable` means the envelope, encryption library, key protection or key failed. Default bulk reads return empty, while `entry` and ordinary writes raise `SecretStoreUnavailableError`. Stored credentials become unavailable and status degrades. The server can still start, and `entry_names` works without a key if the document loads.
 
 ## Conventions
 
-- Never log, return or print a value. Operator reports identify the exact entries and files; logs and exceptions omit Provider Account suffixes, including in OAuth paths.
-- One `SecretStore` instance per data directory and process; every write holds the inter-process `secrets.lock` from its re-read to its write, so the server, the CLI and an update's verification start never lose each other's changes (`secrets/store-internals.md` -> Locking).
-- Enter writes through `update` (it holds `document_change` for the snapshot freeze before the store lock).
-- Tests use `KeyFileProtection(directories=...)` or the isolated test home (`tests/conftest.py` clears `XDG_CONFIG_HOME` and `VBOT_SECRET_KEY_FILE`); on Windows the default store uses real DPAPI. Case-folding tests monkeypatch `core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE`. Tests: `tests/core/secrets/`, `tests/core/storage/test_storage_credentials.py`, `tests/core/providers/test_token_store.py`, `tests/cli/test_data_store.py`, `tests/server/rpc/test_secret_methods.py`.
+Use one `SecretStore` per data directory and process. `update(change)` commits a `SecretTransaction` with at most one write. It enters `document_change` before the store lock and holds the inter-process `secrets.lock` from re-read through publication. `SecretStoreError` is a `StorageError`. Check the visible state after a failed write because a directory flush can fail after publication (`storage/atomic-files.md`).
+
+Never log or print values. Operator reports can identify exact entries and files. Omit Provider Account suffixes from logs and exceptions, including OAuth paths (`logging.md`).
 
 ## Constraints & Gotchas
 
-- Key lookup depends on the process: its account (DPAPI, `HOME`) and `VBOT_SECRET_KEY_FILE`. A CLI started with another account or variable can fail to open a store the server opens; `secrets reset` therefore defers to the running server, and the store is never destroyed.
-- Because restores keep the live store, a future store format change needs its own rollback story. Restoring a named copy from before a `reset` brings back a document whose key may be gone.
+A CLI in another account or environment can fail to open a store the server opens. `vbot data-store secrets reset --yes` defers to the running server. Reset refuses a readable store or a transient read failure and saves a private copy before replacing an unavailable store.
+
+Whole-set restores leave the live store in place, so a format change needs its own rollback path. A named pre-reset copy may refer to a key that is gone.
 
 ## Agent-facing text
 
@@ -95,7 +91,9 @@ This domain owns the `secrets` Tool definition, results and errors and the `## S
 Read these only when your task matches - not by default.
 
 - Changing the `.env`/`oauth` conversion (import, retire, `settle_plaintext_credentials`), the Import record, or the plaintext and quarantined-store findings of `doctor` and the data-store status -> `secrets/plaintext-conversion.md`
-- Changing the `secrets.*` RPCs or their clients -> `secrets/credential-rpcs.md`
-- Changing the store's encryption, key protection or lookup, read states and caching, `reset()` or locking -> `secrets/store-internals.md`
+- Changing credential names, case folding, the `secrets.*` RPCs or their clients -> `secrets/credential-rpcs.md`
+- Changing the store document, key protection or lookup, encryption, read states, status, caching, `reset()`, locking or platform-specific tests -> `secrets/store-internals.md`
 - Changing Agent Secrets: capture, grants, sinks, masking, Secret Sources, requests, `/secret`, Channels or `agent_secrets.*` RPCs -> `secrets/agent-secrets.md`
 - Changing the bundled KeePassXC or 1Password Secret Source -> `extensions/keepassxc.md`, `extensions/onepassword.md`
+- Changing how Secret references or requests reach a Model -> `model-communication.md`
+- Changing the durable store format or snapshot coverage -> `json-documents.md`

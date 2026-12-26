@@ -1,6 +1,8 @@
 # Shared adapter I/O
 
-Helpers every platform adapter uses instead of its own logic, so platforms cannot drift.
+Adapters receive the engine at construction. Built-ins attach their `ConversationTransport` (`_conversation_work.py`) in `start()`. Supply the platform display name, direct/group classification, message and thread ids, mentions and replies to the bot. Keep raw media and quoted messages opaque to the engine. Extract captions for gating, but defer quoted attachment downloads until response gating and Queue admission succeed.
+
+The transport handles replies with thread and button support where available, best-effort activity indicators, media conversion and message deletion. Tools and service code hand outbound files to adapters as `FileData` (filename, media type and raw bytes).
 
 - A registered receiver carries its platform and Agent identity from construction. Proactive sends and the Session notes recording those sends resolve against the selected receiver. An independent receiver can therefore deliver without a running conversation engine; a host-supplied receiver with no registration needs its engine to check an explicitly required Agent or platform.
 

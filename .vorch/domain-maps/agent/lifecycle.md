@@ -4,7 +4,13 @@ Read when changing how `AgentStore` renames, archives or restores an Identity Ag
 
 ## Store operations
 
-- `rename`, `revert_rename`, `recover_rename`, `archive_files` and `restore_files` change `sessions.db` and the Agent tree as one unit (the archive service commits the Sessions inside the last two), and `create` writes the Agent tree with its `agent.json` (no Session), so each enters the injected snapshot barrier before its document change and the store lock (`database.md` -> Snapshot consistency).
+`_change` admits the Agent document change before taking the store lock, including for `lifecycle_guard`. Reads without repairs continue during data snapshots. If a dangling current-Session pointer, absent Workspace field or roster needs a write during a freeze, `_repairing_read` releases the lock on `MemberFrozenError` and repeats the read under `_change` after admission (`database/snapshot-consistency.md` -> Freeze admission, `test_agents_mutations.py`). Agent document writes use atomic replacement.
+
+Runtime gives Skill authoring the same guard to protect shared owners from concurrent rename and archive. Guarded work cannot call back into the Event Loop. Agent deletion offloads the roster read and the archive service offloads archiving (`tests/core/runtime/test_runtime_skill_lifecycle.py`).
+
+Creation stages the config before Workspace seeding. A failure in either step cleans up the new Agent directory. A later order write failure does not undo creation (`_mutations.py`).
+
+- `rename`, `revert_rename`, `recover_rename`, `archive_files` and `restore_files` change `sessions.db` and the Agent directory as one unit (the archive service commits the Sessions inside the last two), and `create` writes the Agent directory with its `agent.json` (no Session), so each enters the injected snapshot barrier before its document change and the store lock (`database.md` -> Snapshot consistency).
 
 `AgentStore` composes `_mutations.py` (validated creation/configuration changes and Workspace compensation), `_rename.py` (durable rename record and recovery), `_roster.py` (enumeration and order revisions), `_builtins.py` (availability and seeding), and `_archive.py` (archive/restore file moves plus cross-Agent grants/roster steps). `_types.py` holds records, errors and built-in constants. The public store retains the shared locks, persistence and Session coordination.
 
@@ -22,7 +28,7 @@ Read when changing how `AgentStore` renames, archives or restores an Identity Ag
 
 ## Tree moves
 
-Archive and restore move the Agent tree through `move_tree` (`core/utils/tree_move.py`), which is all or nothing: a refused or failed move leaves its source exactly as it was and creates no destination, so compensation only moves trees back and never deletes payload content (that may be the last complete copy of the Agent's data).
+Archive and restore move the Agent directory through `move_tree` (`core/utils/tree_move.py`), which is all or nothing: a refused or failed move leaves its source exactly as it was and creates no destination, so compensation only moves trees back and never deletes payload content (that may be the last complete copy of the Agent's data).
 
 Placement changes, owner retargeting and archive lookups for Private Agents
 or rooted Agents require a complete roster. If a config cannot be read, the
@@ -48,7 +54,7 @@ An Identity Agent rename refuses before writing its record if either id has an a
 
 The pending rename record may carry `channel_reply_keys`, the Channel/reply id pairs selected for this rename before it moves any Sessions. Runtime uses the same pairs in both directions (`runtime/agent-rename.md`).
 
-Before removing grants for the new id, rename checks the complete roster needed to retarget Private owners in either direction. It leaves a missing `order.json` absent. An existing order must be readable at that check and again at the start of each direction, including recovery. A failed check after the record prevents that attempt from moving Sessions, the Agent tree or the roster slot. If recovery stalls with the current Session under the other pending id, verified reads refuse that Agent and the roster is incomplete rather than clearing its selection.
+Before removing grants for the new id, rename checks the complete roster needed to retarget Private owners in either direction. It leaves a missing `order.json` absent. An existing order must be readable at that check and again at the start of each direction, including recovery. A failed check after the record prevents that attempt from moving Sessions, the Agent directory or the roster slot. If recovery stalls with the current Session under the other pending id, verified reads refuse that Agent and the roster is incomplete rather than clearing its selection.
 
 `agents/rename-pending.json` (Generation 1 document: `source_id`, `target_id`, `staging_name`, `rollback`) is written atomically before moving the identity and removed only after every reference moved. Every step selects only what still names `source_id` or converges on its target state. A failed forward rename records the swapped ids (`rollback: true`) before attempting to revert in-process. A process that dies leaves the record, and the next start applies it again before the first roster read and `ensure_bootstrap` (`AgentStore.recover_rename`), then Runtime moves the references before Channels and Cron start (`runtime/agent-rename.md`). Rollback is one-way: a failed rollback or unreadable record stays pending and logs ERROR, never retrying the rejected forward rename.
 

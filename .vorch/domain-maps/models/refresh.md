@@ -4,6 +4,8 @@ Read this reference when you change Model DB roots, the manifest, per-file root 
 
 ## Refresh pipeline
 
+`model.refresh_db` normally publishes to the installation's runtime root. Maintainers use `scripts/refresh_model_db.py` to refresh the shipped system root. Keep the canonical mirror unfiltered, without discovery defaults.
+
 `fetch_model_catalog` fetches and normalizes one Connection's Models without touching the Model DB. The resulting `PreparedModelCatalog.write(resources_dir)` reads the current Provider file when it writes, retaining sibling Connection memberships, windows and previous enrichment from the latest staged data. Its report counts the Models in that merged file. `refresh_models` combines both steps for direct callers. Canonical models.dev refresh fetches asynchronously, then projects Models, updates Provider prices, seeds Overrides and computes its report together on the Model DB worker.
 
 Refresh (`discovery.py` + `models_dev.py`) fetches provider `/models`, the public models.dev `catalog.json`, and any adapter-declared task-capability catalog, projecting results to disk per file. Where a `/models` endpoint omits facts, refresh fills them from that provider's own models.dev section ("fill, don't overwrite"). When the models.dev catalog is unavailable (outage, or the local sweep that never fetches it), or its exact Provider/Model entry is absent, a wire id the current catalog already holds keeps what earlier enrichment gave it - canonical pointer, pricing, limits, family, widened modalities, `metadata.<provider>.npm`/`interleaved_field`, and the reasoning control description as one unit - under the same fill-don't-overwrite rules (`_carry_forward_enrichment`), so an outage never strips the protocol hint that routes and admits a gateway Model. Refresh writes only Models the wire profile admits on the refreshed Connection (restricted and retired ones are skipped); a Runtime passes its own wire data, so a Custom Provider's Settings `wire` block decides admission too; advertised-but-unusable ids drop via `ProviderConfig.catalog_exclusions`. Per-model enrichment (`enrich_discovered_models`, e.g. Ollama `POST /api/show`) and task-capability catalogs (e.g. OpenRouter image/video APIs) are adapter-declared hooks merging typed facts after normalization; failures degrade per model/catalog, never failing the refresh.
@@ -15,6 +17,8 @@ For an identity-only listing, refresh retains the known display name when the no
 OpenCode chat Models retain their published input MIME types in Provider metadata. The Model DB advertises the input modalities at least one admitted Connection can transport and derives chat tasks from those inputs. On a selected Connection the wire profile narrows the inputs to its codec's supported types, which also govern Attachment conversion and delivery.
 
 ## Roots, manifest and selection
+
+Change `MODEL_DATABASE_SCHEMA_VERSION` in `core/models/database.py` when the manifest format changes or Load starts requiring a fact older generated roots lack. Do not add legacy field fallbacks. Regenerate the bundled manifest and account for `providers/catalog-discovery.md` -> Startup restore of installation catalogs.
 
 System root is the tracked `resources/models/`; runtime root is `<data_dir>/artifacts/models/`. The system root is complete: every generated catalog it ships, all bundled Overrides, and `manifest.json`. The runtime root holds only the generated catalogs this installation fetched, plus its `manifest.json`; Overrides always come from the system root. The Provider ids `models` and `manifest` use `<id>.provider.json` so their catalogs remain distinct from both database files. A manifest (`schema_version`, UTC `refreshed_at`, `source` `runtime`|`system`, `catalogs`) records in `catalogs` each generated file name (`models.json`, `<provider>.json`) with the timezone-aware time a refresh of that root last fetched it. A manifest with another schema version, without `catalogs`, or with a record that is not a generated catalog file name or lacks a timezone is incompatible. Timestamps outside the representable UTC range likewise make the root incompatible rather than aborting Load.
 
@@ -52,6 +56,8 @@ Connection-aware refresh preserves each surviving Connection's effective window 
 
 ## Reload concurrency
 
+`reload_async` assembles on the `model-registry` worker and swaps the complete result on the calling Event Loop. Loop readers cannot see a partially updated registry.
+
 `ModelRegistry.reload` and `reload_async` share one generation guard: once a newer reload begins, an older in-flight assembly cannot publish its catalog or cache entry. Readers retain the last published state until the newest reload succeeds. Both return whether the swap changed the assembled catalog (`False` for an identical or superseded reload); the local catalog sweep signals Model changes only on `True` (`providers/catalog-discovery.md`).
 
 Publishing either root invalidates cached registry loads that use it, including loads still assembling that root. Existing holders need the in-place reload. Reloading a cached registry with Custom Providers or with different roots detaches it from its old cache key. Subsequent bundled loads see only the catalogs for their requested roots.
@@ -61,4 +67,4 @@ Publishing either root invalidates cached registry loads that use it, including 
 ## Source and tests
 
 - Roots, manifest, selection and staging: `core/models/database.py`; Provider lifecycle/policy `core/providers/_catalog_refresh.py`; discovery pipeline `core/models/discovery.py`, catalog HTTP `_discovery_http.py`, Connection projection `_discovery_projection.py`, models.dev facts `core/models/models_dev.py`; RPC `server/rpc/model_methods.py`; maintainer refresh `scripts/refresh_model_db.py`
-- Tests: `tests/server/rpc/test_model_methods_refresh.py`, Model DB and discovery tests under `tests/core/models/`
+- `tests/server/rpc/test_model_methods_refresh.py` covers publication, cancellation and public discovery. `tests/core/models/test_database.py` covers manifest selection and staging.

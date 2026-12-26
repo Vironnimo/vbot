@@ -2,6 +2,12 @@
 
 Read this reference when you change what every local engine shares: the installation job (`LocalSetup`), managed environments, pinned Model files and downloads, or the generic local engine RPCs. Engine-specific setup stays in `model_tasks/speech.md` and `model_tasks/embeddings.md` -> Local Engine.
 
+## Registration and isolation
+
+Runtime registers local STT and TTS descriptors from the speech executor and `text_embedding` descriptors from the embedding executor (`core/runtime/_bootstrap.py`). `local_targets.py` rejects unknown task types. Each owner supplies its live availability callback and option fields.
+
+Packaged installations keep optional engine dependencies in managed data-directory environments and run them in child processes, outside the immutable release runtime. Development speech setup differs (`model_tasks/speech.md`). The standalone STT worker imports `speech_local.py` through the package's lazy exports without loading unrelated services. Settings can import `constants.py` during initialization. Its `paths.py` imports target equality only when preparing a patch.
+
 ## Installation job
 
 `local_setup.py` holds `LocalSetup`, the shared fixed-recipe installation job of every local engine; local speech (`model_tasks/speech.md`) and local embeddings (`model_tasks/embeddings.md` -> Local Engine) extend it. It owns:

@@ -28,7 +28,9 @@ Create and publish refuse a name already declared by a package in the destinatio
 
 ## Shared-owner invalidation
 
-`SkillRuntime.invalidate_agent_skills(owner_id)` owns the dependency from a private home to its shared receivers and invalidates their cached registries across every Project context. Tool and Accessor writes identify the owner without duplicating that dependency. This includes creating, changing or deleting a package named by an existing share, and archiving or renaming the owning Agent; unrelated Agent caches remain intact (`test_runtime_shared_skills.py`).
+`SkillRuntime.invalidate_agent_skills(owner_id)` owns the dependency from a private home to its shared receivers and invalidates their cached registries across every Project context. Creating, changing or deleting a package named by an existing share and archiving or renaming its owner can all invalidate by owner alone, leaving unrelated caches intact (`test_runtime_shared_skills.py`). After a receiver edits a shared Skill or a global change occurs, `skill_manage` conservatively invalidates all Agent scopes (`core/tools/skill_manage.py`).
+
+After invalidation `skill_manage` reports a successful mutation through `SkillRuntime.notify_changed`. The server subscribes via `Runtime.add_skill_changed_callback` and `SkillRuntime.add_changed_callback` in `server/_app_lifecycle.py`, publishing `resource_changed(kind="skills")`.
 
 ## RPC and user Accessors
 

@@ -1,12 +1,22 @@
 # Development: push check and CI details
 
-Mechanics behind `development.md` -> Push check and CI that only a change to `scripts/push.py`, the WSL run or the workflows needs.
+Local and hosted verification for `development.md`. Operational procedures are in `.vorch/workflows/push-workflow.md` and `.vorch/workflows/release-workflow.md`.
 
 ## Push scope and logs
 
+`scripts/push.py` uses a detached checkout in `.worktrees/.push-*`. It runs Ruff, mypy for Windows and Linux, the native pytest suite on every core of the local test pool and the WebUI format check, lint, Vitest and build. On Windows it also runs the Linux suite in WSL (`scripts/linux/push_tests.sh`, cache in `~/.cache/vbot-push`). Failed backend tests get one isolated retry for diagnosis. The first failure still blocks the push (`tests/scripts/test_push.py`).
+
 The push checks the commit from `refs/heads/main` even if a tag has the same name. It disables Git's automatic tag following. Only the full `--hotfix` option skips checks. Native and WSL checks clear inherited `PYTEST_ADDOPTS` and `VBOT_TEST_SHARD` so local test filters cannot narrow the push check.
 
-Rotation records closure order under its lock and keeps the last ten finished checks plus all active ones. An OS lease protects each writer and is released even if it crashes.
+Each check has a readable log in `.git/vbot-push-logs/checks/`. Rotation records closure order under its lock and keeps the last ten finished checks plus all active ones. An OS lease protects each writer and is released even if it crashes.
+
+## CI and publication
+
+`ci.yml` combines static, authorship, backend and WebUI checks. Backend jobs run the full pytest suite on Linux x64 and ARM64 and across Windows x64 shards. `.github/actions/packaged-python` uses the Linux standalone runtime from `scripts/linux/python.lock.json` or Windows CPython with `scripts/windows/sqlite.lock.json`. This keeps the database journal policy aligned with installations independently of the runner's own SQLite.
+
+- A newer `main-build.yml` run cancels the older run's CI and package jobs. A publication already underway finishes. The signed packages publish to the rolling `main-build` prerelease only when checks and packages pass.
+- `release.yml` validates the version's changelog before building packages. In parallel with the builds, `scripts/release_gate.py` looks for a completed `main-build` run of the dispatched commit in which every CI job succeeded, explicitly including `ci / verified`. One such run suffices. If none passed, a pending CI can still finish. The gate fails when all runs failed or were cancelled, or when no run appeared within ten minutes (`tests/scripts/test_release_gate.py`).
+- A documentation-only push ignored by `main-build.yml` needs a manual dispatch for that commit before release. The release input `hotfix` skips this gate and the release-only Windows smokes. It does not skip building either platform's package.
 
 ## Backend shards
 
@@ -16,11 +26,11 @@ When `VBOT_TEST_SHARD` is set, every test file belongs to one shard based on its
 
 Before sending the archive, `push.py` requires a readiness signal from a separate systemd user scope with the test limits. A cold WSL boot can miss the user login even when `wsl.exe` exits successfully. The probe gets up to three 45-second attempts with a 25-second wait on Windows between attempts, allowing an idle distribution to stop on its own. No command stops the distribution or changes system settings. Only the probe retries. A failure after handing off the archive always blocks the push.
 
-The WSL suite runs alongside WebUI in four sequential CI-style shards with two workers each, releasing retained state between groups. `push.py` puts extraction, setup and all test processes in one systemd user scope: memory reclamation above 2.5 GiB, a hard 3 GiB limit including file cache, and no swap. An OOM kills the whole scope and fails the step, rather than retrying an incomplete suite. This needs WSL 2 with systemd and a working user manager; there is no unbounded fallback. The limit belongs to this test run, not the whole WSL VM: Linux, existing cache and other workloads add to the Windows Task Manager total. CI keeps its own concurrency.
+The WSL suite runs alongside WebUI in four sequential CI-style shards with up to two workers each, releasing retained state between groups. `push.py` puts extraction, setup and all test processes in one systemd user scope: memory reclamation above 2.5 GiB, a hard 3 GiB limit including file cache, and no swap. An OOM kills the whole scope and fails the step, rather than retrying an incomplete suite. This needs WSL 2 with systemd and a working user manager; there is no unbounded fallback. The limit belongs to this test run, not the whole WSL VM: Linux, existing cache and other workloads add to the Windows Task Manager total. CI keeps its own concurrency.
 
 ## CI provisioning
 
-Before pytest, CI provisions the pinned ripgrep and Himalaya executables and the token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` because the first native host build takes 20-30 s. GitHub notifies the maintainer of a red run, and the release workflow checks the latest run on `main`. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
+Before pytest, CI provisions the pinned ripgrep and Himalaya executables and the token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` because the first native host build takes 20-30 s. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
 
 ## Pages publication
 

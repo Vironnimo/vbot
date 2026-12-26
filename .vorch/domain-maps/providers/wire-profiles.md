@@ -30,6 +30,8 @@ Go and Zen publish per-Model sampling flags, a separate input-token ceiling and 
 
 ## Family defaults
 
+Provider and Connection `family_defaults` use the same ordered matchers as `rules` (family, id prefix, metadata and Connection). Exact catalog facts and explicit corrections outrank them. Preserve the order of existing rules, including in durable Custom Provider Settings.
+
 A family entry's `set.protocol` proposes its fallback route and scopes its other values to that protocol. A different exact catalog route therefore cannot inherit the old route's dialect or request fields. Use `reasoning.floor` for a fallback ladder; `reasoning.levels` is rejected in family defaults because it is an explicit override. Defaults never copy sibling prices, limits or modalities. Family inference does not create a verification record. Concrete known restrictions remain exact and Connection-scoped where needed; neither unknown compatibility nor an id suffix such as `-free` establishes a restriction.
 
 ## Wire reads and learned facts
@@ -46,7 +48,7 @@ Learned facts live in `<data-dir>/artifacts/wire-observations.json` (`WireObserv
 
 For Chat Models, `WireProfile.effective_input_modalities` intersects the advertised media inputs with the Connection's native MIME types across all Providers. PDF requires `application/pdf`. The projection only removes tasks lost with an input, preserving explicit catalog exclusions such as a Chat Model that accepts audio but omits `speech_to_text`.
 
-Each `wire_profiles` entry reports status and verification date. `verified` requires a verification record for that Connection, `configured` a Model entry or matching `ids` rule, and other profiles are `inferred` (`WireProfiles._status()`). `model.get` adds protocol, reasoning dialect and ladder, replay fidelity and learned facts about fields and values. The WebUI picker uses the list statuses for its verified marker (`webui/source-map.md` -> Shared dropdowns).
+Each `wire_profiles` entry reports status and verification date. `verified` requires a verification record for that Connection, `configured` a Model entry or matching `ids` rule, and other profiles are `inferred` (`WireProfiles._status()`). `model.get` adds protocol, reasoning dialect and ladder, replay fidelity and learned facts about fields and values. The WebUI picker uses the list statuses for its verified marker (`webui/shared-controls.md` -> Modal and Dropdown keyboard).
 
 `request.fast_mode` (default false) declares support for priority processing on a Responses route. The Provider Adapter's `fast_mode_kwargs` translates the Chat preference into `service_tier: priority`; that route must also allow the parameter. `model.list` exposes `fast_mode: true` for the offered Connection and on each supporting `wire_profiles` entry; `model.get` exposes it per Connection. This is availability, not a statement of the tier a particular response received.
 

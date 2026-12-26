@@ -1,12 +1,12 @@
 # Home Assistant Extension
 
-The first shipped **bundled extension** (`resources/extensions/homeassistant/`): four LLM-callable tools that wrap the Home Assistant REST API. Loaded out of the box; its Tools remain unavailable until a token is set.
+The bundled Home Assistant Extension (`resources/extensions/homeassistant/`) exposes the Home Assistant REST API.
 
 ## Overview
 
-Lives in the install tree at `resources/extensions/homeassistant/` (`extension.py` + `extension.json`), so it is scanned as the last extension root and is default-on (see `.vorch/domain-maps/extensions.md` -> Loading and identity invariants). It is a **normal extension** after loading - its `register(api)` declares a settings schema, declares the `home_assistant` Tool Family labeled `Home Assistant`, and registers the four Tools into that family through `api.register_tool`, which the runtime's `apply_tools` folds into the same `ToolRegistry` as the built-ins (`.vorch/domain-maps/tools.md`). There is no kernel built-in anymore; `core/tools/homeassistant.py` is gone.
+`extension.py` registers a settings schema and four Tools in the `home_assistant` Tool Family. The normal Extension load order and collision rules apply (`extensions.md` -> Loading and identity invariants).
 
-The four tools are **always registered** regardless of configuration. A shared readiness predicate keeps them out of the prompt, the provider definitions, and every tool picker until `HASS_TOKEN` resolves to a non-empty string; the Extensions tab then shows the extension as loaded and `ready_state="waiting"` until it does.
+The Extension is enabled by default and registers these Tools even without credentials. Until `HASS_TOKEN` resolves to a nonblank value the shared readiness predicate hides them from the prompt, Provider definitions and Tool pickers. The Extensions tab reports `ready_state="waiting"`.
 
 The bundled `home-assistant` Skill under `resources/skills/home-assistant/` is the separate deep-configuration surface. It requires the same `HASS_TOKEN`, which activation grants to the server shell, and teaches the bundled WebSocket script for Lovelace dashboard export, validation, race-safe backup/apply, creation with rollback, and allowlisted read-only registry inspection. In an SSH Session or without a shell the Agent uses the available Extension Tools and reports which steps require the server shell. It assumes the Extension connection already exists and never teaches or mutates setup. Keep ordinary entity/state/service work in the four Extension Tools; do not widen the script to bypass their validation or blocked-domain policy.
 

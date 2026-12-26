@@ -10,6 +10,10 @@ After Model work, the Chat host releases every owned Adapter independently. A fa
 
 ## Evaluation
 
+`CompactionSettings` is a typed view of the resolved Policy (`enabled`, `trigger`, `strategy`), never a second settings source. The Policy's `enabled` flag controls automatic Compaction. The `context_ratio` Trigger fires at the first of the ratio `threshold` or an optional absolute `tokens` cap, and `input_tokens` uses only `tokens`. The `summary_tail` Strategy accepts `tail_tokens` and `summary_model`, while `continuation` uses the active Model (`compaction/strategies-and-checkpoints.md` -> Strategies).
+
+Resolve only the `compaction_policy` metadata value through `metadata_value` on a cache miss. Session listings, Policy updates and current `chat.history` reads expose effective values from the same resolution as Runs. Agent payloads omit the Session level. The WebUI edits each scope (`compaction.md` -> Policy Resolution).
+
 An explicit Provider Context rejection before output can trigger one recovery evaluation for the rejected Model step, even below configured thresholds or without a known numeric window. It honors the automatic Policy, fresh Skill deferral, selected strategy and a positive estimated reclaim. Only its successfully committed checkpoint permits resending.
 
 
@@ -40,6 +44,8 @@ Manual attempts load one complete snapshot and its cursor under the Session writ
 
 ## Run events
 
+A manual Run uses normal Session admission, terminal transaction and History completeness checks. Its checkpoint carries the Run identity and needs no separate terminal proof.
+
 The coordinator emits the shared lifecycle on the Run (constants in `core.runs`, `runs/events.md`); none is transient.
 
 - `compaction_started`: an automatic attempt emits `{context_tokens_before, context_usage}` once its summary Adapter is acquired; a manual Compaction Run emits `{context_usage}` (or `{}` without one) after loading its snapshot.
@@ -64,6 +70,8 @@ The coordinator emits the shared lifecycle on the Run (constants in `core.runs`,
 
 ## Prompt refresh
 
+The Chat host prepares Skill, Working Project, Agent body, SOUL and Memory inputs before projecting the new request. It keeps the admitted Model, Connection, Tool access, Agent, Working Project identity and cwd. `core/chat/compaction_host.py::_prompt_epoch` builds the pins and seen-Skill set for Sessions to commit with the checkpoint. Ordinary refresh preparation failure can reuse previous prompt snapshots and seen Skills. Even then the projected request supplies its Tool, dynamic block, effort and image pins. Reusing old Tool, block or effort pins would lose changes because the Projection drops their announcements (`chat/request-building.md` -> Tool catalog per prompt epoch, Dynamic prompt blocks per prompt epoch, Thinking effort per prompt epoch).
+
 Manual Compaction resolves the Session's current Permission Boundary when it builds the summary request. Both manual and automatic Compaction resolve it again after the Model returns, before reading the Working Project's auto-loaded files for the next epoch. A temporary Agent resolves through its generation-bound configuration, including for a child Session. If the permission inputs change during rendering, Chat discards the rendered context. After three mismatches, automatic Compaction emits `stale_context` and keeps the existing epoch. Manual Compaction fails with retry guidance. Neither commits a checkpoint with the unstable refresh. The committed automatic refresh also updates the active Run's boundary. Prompt files, including Workspace includes rendered during projection, count as read only after the new epoch commits. A discarded projection leaves the previous read stamps intact. A stamping failure is logged and the checkpoint still completes.
 
-Temporary Agents refresh from their admitted immutable configuration, never the Identity/Team resolver, and rescan Skills without a private Identity scope. Their Working Project Context pins and refreshes like ordinary Sessions, including temporary self-delegation. A committed refresh updates SOUL and Memory in the active Run and its persisted pins. The new epoch uses the current Agent display name and System Prompt scope for its layout, blocks and Workspace includes. The active Run keeps its admitted Model, Workspace and Tool access. The projected request and subsequent Tool calls use the same refreshed personal and Project Memory selection (see `memory/prompt-block.md` -> Pinning, `core/chat/compaction_host.py`, `tests/core/chat/test_chat_loop_compaction_prompt_epoch.py`).
+Temporary Agents refresh from their admitted immutable configuration, never the Identity/Team resolver, and rescan Skills without a private Identity scope. Their Working Project Context pins and refreshes like ordinary Sessions, including temporary self-delegation. A committed refresh updates SOUL and Memory in the active Run and its persisted pins. The new epoch uses the current Agent display name and System Prompt scope for its layout, blocks and Workspace includes. The Workspace stays fixed. The projected request and subsequent Tool calls use the same refreshed personal and Project Memory selection (see `memory/prompt-block.md` -> Pinning, `core/chat/compaction_host.py`, `tests/core/chat/test_chat_loop_compaction_prompt_epoch.py`).

@@ -1,6 +1,6 @@
 # Access: request pipeline
 
-The access guard's per-request rules in detail: peer and transport checks, forwarding headers, Host names, credentials, live connections, response headers, the exempt routes and the refusal reasons. Pipeline order, outcomes and invariants: `access.md` -> Request pipeline.
+The access guard's per-request rules in detail: peer and transport checks, forwarding headers, Host names, credentials, live connections, response headers, the exempt routes and the refusal reasons. Order and invariants: `access.md` -> Request pipeline. Client-visible refusal codes: `access/accessor-contracts.md` -> Errors and refusals.
 
 ## Route classes
 
@@ -8,7 +8,7 @@ The access guard's per-request rules in detail: peer and transport checks, forwa
 
 ## Peer and transport
 
-`_rules.inspect_request`; a refusal answers 403 `access_denied` (WebSocket close 4403):
+Rate limits, refusal logs and a Device's last client use the effective client. A refusal by `_rules.inspect_request` answers 403 `access_denied` (WebSocket close 4403):
 
 - `local`/`lan`: any proxy or CDN header (`_PROXY_HEADERS`: `Forwarded`, `Via`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `X-Original-Forwarded-For`, `True-Client-IP`, `CF-Connecting-IP`, `Fastly-Client-IP`, and every `X-Forwarded-*`) refuses the request (`proxy_headers`): a proxy in front means the request may come from anywhere. A peer outside the admitted networks is refused (`peer_not_admitted`).
 - `authenticated`: forwarding headers count only when the direct peer is a trusted proxy. The effective client is the rightmost `X-Forwarded-For` entry that is not a trusted proxy (entries with a port are accepted; a missing chain, a chain containing only trusted proxies, or any non-address entry refuses, `invalid_forwarded_for`); the rightmost `X-Forwarded-Proto` must be `https` (for a WebSocket also `wss`). A direct peer needs HTTPS unless it is loopback (`insecure`).
@@ -18,17 +18,19 @@ The access guard's per-request rules in detail: peer and transport checks, forwa
 
 ## Server hosts
 
-`AccessService.server_hosts()` (blocking) returns what reaches this server besides loopback, for the Permission Rules (`BoundaryContext.own_hosts`, `permissions.md`): empty while it listens on loopback only, else the `HostPolicy` names plus every interface address (`psutil`, the host name's addresses), read again at most once a minute. the server lifecycle (`server/_app_lifecycle.py`) hands it to the Runtime with the port (`Runtime.set_server_port(port, own_hosts=...)`); only a restricted boundary build calls it. In `lan` a restricted Agent would otherwise reach the credential-free API through this computer's LAN address.
+`AccessService.server_hosts()` (blocking) returns what reaches this server besides loopback, for the Permission Rules (`BoundaryContext.own_hosts`, `permissions.md`): empty while it listens on loopback only, else the `HostPolicy` names plus every interface address (`psutil`, the host name's addresses), read again at most once a minute. The server lifecycle (`server/_app_lifecycle.py`) hands it to the Runtime with the port (`Runtime.set_server_port(port, own_hosts=...)`); only a restricted boundary build calls it. In `lan` a restricted Agent would otherwise reach the credential-free API through this computer's LAN address.
 
 ## Credential
 
-`AccessService.authenticate`: `Authorization: Bearer` wins over the `__Host-vbot_device` cookie; a second `Authorization` header, another scheme, or more than one device cookie value is malformed (those cookies are not cleared: one of them may be valid). A `vbl_` token is checked against this start's local token, and only from a direct loopback peer; a `vbt_` token through the device store (in memory, constant-time hash comparison). In `local`/`lan` a refused credential still yields `open`; in `authenticated` it is logged, counted per effective client, and a dead cookie is cleared (`Max-Age=0`), unless the response sets a new device cookie itself (a ticket redemption or a browser's pairing claim). A well-formed `vbt_` token that an unavailable device store cannot check is neither accepted nor refused (Invariants).
+`AccessService.authenticate`: `Authorization: Bearer` wins over the `__Host-vbot_device` cookie; a second `Authorization` header, another scheme, or more than one device cookie value is malformed (those cookies are not cleared: one of them may be valid). A `vbl_` token is checked against this start's local token, and only from a direct loopback peer; a `vbt_` token through the device store (in memory, constant-time hash comparison). In `local`/`lan` a refused credential still yields `open`; in `authenticated` it is logged, counted per effective client, and a dead cookie is cleared (`Max-Age=0`), unless the response sets a new device cookie itself (a ticket redemption or a browser's pairing claim). A well-formed `vbt_` token that an unavailable device store cannot check is neither accepted nor refused (`access.md` -> Invariants).
 
 For capability routes in `authenticated` mode, `FileDelivery.access_claims` verifies the signed recipient and any capability-specific request-admission deadline, then `AccessService.principal_for_capability` resolves that issuer. The issuer becomes this request's principal regardless of any cookie or Bearer token. An internal unsigned-for-recipient reference, invalid/expired capability or revoked/expired issuer returns 404; an unavailable Device store returns 503. Another Device's credential cannot revive a capability. File and preview token projection belongs to `server/browser-capabilities.md`.
 
 Android token admission requires `authenticated` mode, secure transport and a Bearer header. A WebView uses its own browser Device (`access/accessor-contracts.md`).
 
 ## Principal
+
+The guard writes `scope["vbot.principal"]`. HTTP RPC binds it through `bound_principal` only for the dispatching task (`access.md` -> Interfaces).
 
 `server/access/_principal.py`: `host` (the local access token), `device` (a paired Device) or `open` (a request admitted in `local`/`lan` without a valid credential). A capability request in `authenticated` mode acts for its signed issuer (above); there an exempt request without a valid credential, and every Cron webhook or Task input request, has no principal (`None`). Logs, a Device's `approved_by` and a ticket's issuer name a principal by its `actor`: the device id, `host` or `open`.
 

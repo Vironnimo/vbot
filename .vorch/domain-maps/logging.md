@@ -4,27 +4,20 @@ Cross-cutting policy for what vBot writes to its application logs and at which l
 
 ## Overview
 
-Every domain logs through per-module `vbot.<domain>` loggers into one pipeline: `LogManager` writes daily files `<data_dir>/logs/YYYY-MM-DD.log` in the canonical line format `timestamp [LEVEL] name - message` (parse contract: `logs.md`) and keeps them for 90 days and 500 MB at most (`logging/pipeline.md` -> Retention). The default level is INFO; the `LOG_LEVEL` configuration value (`core.utils.config.Config`: the server's process environment, or a `Config(overrides=...)` of a dev tool) selects DEBUG. The standalone Desktop writes the same format to its own config directory (`desktop/window.md` -> Standalone logging); the Windows application host, its update worker and every CLI command run on a packaged installation log under `<install root>/logs/` (`cli/application.md`). Fatal errors that end a process without a log record go to the server's and the Desktop's crash logs (`logging/pipeline.md` -> Crash logs).
+Use a per-module `vbot.<domain>` logger. The server's `LogManager` writes daily files in the format the viewer parses (`logs.md`). For output locations, level selection, crash logs and retention, see `logging/pipeline.md`.
 
-This map is a policy. Code that logs differently is a finding, not a precedent: before changing a level or removing a line, check it against the purpose below, not only against the "silent" list.
+Treat a deviation from this policy as a finding. Check an existing line against the purpose below before changing its level or removing it.
 
 ## Purpose of INFO
 
-The INFO log alone must let an operator reconstruct what the server did:
-
-- which version ran, in which mode, and why each process started and stopped;
-- what work finished and how: one terminal line per Run, per scheduled job firing, per update phase;
-- which control-plane state changed, by whom, with stable ids and changed field names;
-- which health transitions happened - degradation and recovery.
-
-Everything that happens per step, per call, per attempt or per poll belongs at DEBUG. A quieter log that loses this thread is a regression, not a cleanup; a louder log that buries it is one too.
+An operator reading the default log must be able to reconstruct which version and mode ran, why processes started and stopped, how work ended, who changed control-plane state and when health degraded or recovered. Preserve that thread when reducing volume.
 
 ## Level rules
 
-- **INFO** - process lifecycle (one start line, one stop line with the reason); Run terminal outcome; each material control-plane mutation, once, after the change; recovery back to healthy; rare significant events (update phases, schema evolution, data snapshots).
+- **INFO** - one process start line and one stop line with the reason, one terminal outcome per Run, scheduled job firing and update phase, each material control-plane change once after mutation, recovery to healthy and rare events such as schema evolution or a data snapshot. Failures use the levels below even on an outcome line.
 - **WARNING** - expected operational failures and degradation: a failed Run, a Provider or Channel that stops working, a scheduled job disabled after failures, an invalid user file that is ignored.
 - **ERROR** - unexpected failures (with traceback) and events that risk or cause data loss (automatic restore after corruption, a Channel reply that could not be delivered).
-- **DEBUG** - per-attempt retries, per-Tool-call statistics, request and stream traffic, reads, polls, acknowledgements, cache maintenance, Run starts, internal mechanics.
+- **DEBUG** - per-step and per-call details, per-attempt retries, per-Tool-call statistics, request and stream traffic, reads, polls, acknowledgements, cache maintenance, Run starts, internal mechanics.
 - **Silent** - effective no-ops, appearance and UI-selection changes.
 
 ## Conventions
@@ -33,7 +26,7 @@ Everything that happens per step, per call, per attempt or per poll belongs at D
 - **One event, one line.** A "started" plus "completed" pair for one short operation is merged into the outcome line; the start moves to DEBUG.
 - **Log at the owner.** A mutation logs in the core owner that performs it, so RPC, Tool, command and CLI paths are all covered; when more than one path can cause the change, an `actor=` field (for example `rpc`, `tool`, `command`, `agent=<id>`) says which one did; a single-path owner omits it. The RPC layer does not add a second line.
 - **Transitions, not repetitions.** A persistent condition (unreachable server, invalid configuration file, missing include, unsupported SQLite build) logs once when it starts and once when it ends - not on every read, build, poll or attempt. Retry loops log attempts at DEBUG and the final outcome once. Track such conditions with `core/utils/log_conditions.py` (`LoggedConditions`, bounded) rather than a private warn-once set. Events that outsiders can repeat at will, such as refused requests at the server edge, log the first occurrence per reason and then one summary line per interval (`access.md`).
-- **Failures are never INFO.** An outcome field such as `outcome=failed` on an INFO line is a WARNING.
+- In tests, check observable behavior such as the exclusion of external ids. Avoid assertions on exact wording (`development/testing.md` -> Assertions and timing).
 
 ## Never log
 
@@ -47,14 +40,6 @@ Use the vBot-owned id of the same object instead (`core/utils/ids.py`). Channel-
 
 asyncio Task names follow the same rules: they appear in asyncio's own log lines (an unretrieved Task exception) and in the `python -m asyncio ps` task listing (`performance/diagnosis.md`), which no formatter pseudonymizes. Long-lived Tasks are named `<purpose>:<vBot-owned id>` (for example `run:<run id>`, `mcp-call:<connection id>:<operation>`); a name never carries a platform id, Channel-derived Session id, resource URI, user content or credential.
 
-## Constraints & Gotchas
-
-- `vbot.*` loggers reach the daily files at the configured level. Other libraries' loggers (asyncio, httpx, Channel libraries) reach them only at WARNING and above, under their own logger name, through the router `LogManager` adds to the root logger - never through `logging.lastResort` on stderr. Windows' Proactor `_call_connection_lost` ConnectionResetError callback noise is written at DEBUG.
-- The server process (`server/main.py`) owns the one start line and one stop line; the Runtime only contributes its startup summary, so a Runtime embedded without the server (scripts, tests) logs its lifecycle at DEBUG (`server.md`).
-- Tests that assert log output own the behavior they assert (for example "no external id is logged"); do not add tests that merely pin a message's wording (`development/testing.md` -> Assertions and timing).
-
 ## References
 
-Read these only when your task matches - not by default.
-
-- Changing `core/utils/logging.py` (`LogManager`, retention, the formatter's Session-id pseudonymization, uvicorn and third-party routing), `core/utils/crash_logging.py`, or managed-server console logging (`VBOT_LOG_STDIO`), or diagnosing a server end without a stop line -> `logging/pipeline.md`
+- Choosing a log destination or configuring the process log level, changing the formatter, Session-id pseudonymization, retention, third-party or uvicorn routing, console logging (`VBOT_LOG_STDIO`) or crash logging, or diagnosing an end without a stop line -> `logging/pipeline.md`

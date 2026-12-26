@@ -6,6 +6,8 @@ Every metric, counter and gauge the server and WebUI record, with the owner that
 
 Durations are milliseconds; counters are occurrence totals. Names are dotted lowercase words with low cardinality.
 
+For scale, the recorded Python 3.14 Windows measurements for `measure()` were about 0.7 us per call outside a Recording and 2.4 us with a Track while recording. Check hot paths on the target machine (`scripts/README-perf.md`).
+
 Tracks (one Perfetto process each, only inside a Recording; histograms ignore them): a Session address (`session_track()`: `<agent>@<project>/<session>` or `<agent>/<session>`), `rpc`, `sqlite`, `events` (server-pushed invalidations), `webui` (WebUI client reports), `runtime` (Event Loop lag, stalls, process gauges) and `worker pool <name>`.
 
 - `rpc.<method>` - every registered RPC method in `server/rpc/dispatcher.py::dispatch_method`, track `rpc`. Unknown method names return before measurement.

@@ -1,6 +1,6 @@
 # Calendar Tool
 
-Manages the local calendar through `CalendarService`: events and their occurrences, and free-time search. It runs nothing itself; an instruction at an event is a cron job (`tools/cron.md`, `automation.md` -> Event jobs).
+Manages the local calendar through `CalendarService`: events and their occurrences, and free-time search. It runs nothing itself; an instruction at an event is a cron job (`tools/cron.md`, `automation/event-jobs.md`).
 
 ## Interfaces
 

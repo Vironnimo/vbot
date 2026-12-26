@@ -13,7 +13,7 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
   is not exact pins `call_tool` from the first request of each epoch, including
   when no normal Tool is selected yet or nothing is on demand, so a Tool enabled
   later needs no change to `tools[]`. Enabling On-demand pins `load_tools` too,
-  even when all Tools are already loaded (`chat/request-building.md` -> Prompt epoch). Tool access
+  even when all Tools are already loaded (`chat/request-building.md` -> Tool catalog per prompt epoch). Tool access
   `none` offers neither. An offered app needs both transports even with
   On-demand off or exact selection. Exact access still requires explicit
   action grants. The Agent's loading choice and always-loaded selection

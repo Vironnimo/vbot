@@ -441,7 +441,7 @@ Every parsed source and destination is preflighted together before the first ope
   text stands beside it on its first or last line, which the change would have
   replaced: `x;"` stands in `x;")` whether or not `(x;")` became `x;"`;
   `_edit_locations._new_text_line`, Swarm run 2026-10-20). An `old_string` replacement whose change
-  the file already holds, by the evidence `tools/edit.md` -> Results names,
+  the file already holds, by the evidence in `tools/edit.md` -> Results,
   changes nothing instead of failing (`_new_text_in_place`; an `apply_patch`
   step then reports `already contains this change`). An `old_string` of at
   least 20 non-whitespace characters that is not in the file but stands as

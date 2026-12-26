@@ -30,12 +30,14 @@ When a once startup job fails, its terminal checkpoint includes the configured c
 
 ## Queued triggers
 
-`submit_channel_message` uses Chat's single `queue_run(steering=True)` admission for idle and busy Sessions. It returns the Queue item so the Channel can coordinate stop with the steering commit. Its future identifies the Run that took the message. The Channel worker can admit further input before that future resolves (`channels/conversation-routing.md`).
+`TriggerService.trigger_run` (`core/automation/automation.py`) forwards the reply surface, static Tool restriction, live denial resolver, Permission Ceiling, Tool-iteration limit, input persistence hook, Run origin and activity policy to both immediate and queued starts. A fresh Session also takes `working_project_id` and creation `actor`. Run overrides leave Session defaults alone (`test_automation.py`).
 
-- Only busy Sessions queue triggers. Guarded or invalidated triggers fail at admission. A manual retry refuses a busy Session without queueing. The Queue shares the 32-item system limit and loses queued triggers on restart. Removing an item raises `RunCancelledError` for its producer. Producer-task cancellation still propagates. Recurring Cron jobs keep scheduling. A removed one-shot fails and releases its fire claim.
+`internal=True` persists input as a note instead of a visible turn. Scheduled and visible startup Runs use `RunKind.CRON`. A system-owned startup Run uses `RunKind.SYSTEM` with internal input and activity disabled. Set activity policy explicitly. A completion policy can decide activity from the final outcome (`cron.md` -> Delivery).
+
+`submit_channel_message` calls Chat's `queue_run(steering=True)` with `RunKind.CHANNEL` for both idle and busy Sessions. It returns the Queue item so the Channel can coordinate stop with the steering commit. Its future identifies the Run that took the message. The Channel worker can admit further input before that future resolves (`channels/conversation-routing.md`).
+
+- `trigger_run` queues only on a busy Session. Guarded or invalidated triggers fail at admission. A manual retry refuses a busy Session without queueing. These queued triggers share the waiting-work limit (`runs.md`) and are lost on restart. Program tasks use the durable admission above. Removing an item raises `RunCancelledError` for its producer. Producer-task cancellation still propagates. Recurring Cron jobs keep scheduling. A removed one-shot fails and releases its fire claim.
 - Queue transfer consumes a trigger's Waiting-Work Admission. Immediate starts, including fresh Sessions, failures and cancellations release it (`test_automation.py`).
-
-Coverage: `tests/core/automation/test_inputs.py`, `test_bootstrap.py`, `tests/server/test_direct_inputs.py`, `tests/server/rpc/test_application_methods.py`, and the durable recovery tests under Chat and Sessions.
 
 ## Agent-facing text
 

@@ -28,7 +28,7 @@ Read for the Desktop side of Live voice: hands-free starts (a wake phrase with t
 
 ## Live request push
 
-- `PageEventDispatcher.request_live(action, source)` accepts `action` `start` | `toggle` and `source` `wakeword` | `hotkey`, and dispatches `window.dispatchEvent(new CustomEvent("vbot-desktop-live", {cancelable: true, detail: {action, source}}))` through `Window.evaluate_js`. The page acknowledges with `preventDefault()`; `dispatchEvent` returning `false` means handled. The same delivery thread carries the Voice pushes (`desktop.md` -> Page pushes).
+- `PageEventDispatcher.request_live(action, source, origin)` accepts `action` `start` | `toggle` and `source` `wakeword` | `hotkey`, and dispatches `window.dispatchEvent(new CustomEvent("vbot-desktop-live", {cancelable: true, detail: {action, source}}))` through `Window.run_js` guarded by the source server's origin. A missing origin drops the request. The page acknowledges with `preventDefault()`; `dispatchEvent` returning `false` means handled. The same delivery thread carries the Voice pushes (`desktop.md` -> Page pushes).
 - Producers (the Voice detection thread, the shortcut thread) never block: at most 4 requests wait, excess requests are dropped, and a request older than 5 s at delivery is dropped instead of starting a call long after the user asked. The connection screen has no listener, so requests there go unhandled.
 - `onDesktopLiveRequest` (WebUI) validates `action` and `source` and calls `preventDefault()` unless the handler returns `false`. `LiveVoice.svelte`: server unavailable -> not handled; no Live voice Model bound -> `not_configured` notice (handled); no call -> start; `toggle` during a call that is not closing -> stop; `start` during a call -> ignored.
 

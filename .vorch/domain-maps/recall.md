@@ -1,67 +1,137 @@
 # Recall
 
-Backend-selected read model for discovering content in persisted chat Sessions. Canonical Session storage stays owned by `core/sessions/`; curated durable facts stay owned by `core/memory/`.
+`core/recall/` searches persisted conversations. Sessions owns canonical
+history and visibility, Memory owns curated facts and Tools owns the
+`session_search` surface. Recall supplies ranked excerpts with bounded
+canonical context. A result is partial evidence, never a transcript.
 
 ## Overview
 
-One Agent-facing Tool, `session_search`, returns backend-ranked excerpts with bounded canonical conversation context; its definition, arguments, result shaping and the `vbot-docs` Skill path for extended inspection belong to `tools/session_search.md`. There is no `session_read` Tool.
+`core/runtime/_recall.py::RecallIntegration` owns the selected backend,
+one Passage index and one `SemanticIndexer` per Runtime. The index and
+indexer outlive backend reloads. `Runtime.reload_recall_backend()` rebuilds
+the registry from Settings and Extension contributions, then registers
+`session_search` with the resolved backend. Registration fixes both
+behavior and description.
 
-The selected backend fixes at Tool registration. The selectable first-party backends are `sqlite_fts`, `vector`, and `hybrid`; `sqlite_fts` is the Built-in default. `Runtime.reload_recall_backend()` rebuilds the registry from `settings.recall.backend` and re-registers the Search Tool with the resolved name; an unknown name or non-default backend construction failure falls back to `sqlite_fts` (recording the resolved name so description and behavior align); an unknown name warns once per configured value, not on every reload. Failing to construct `sqlite_fts` itself is fatal; search inside a constructed SQLite backend may still degrade to the Session store's bounded literal scan when the derived index is unavailable.
-
-`core/runtime/_recall.py::RecallIntegration` owns the one Passage index (`core/recall/passage_index.py`) and the one `SemanticIndexer` (`core/recall/semantic_indexer.py`) per Runtime; both outlive backend reloads. `RecallBackendRegistry.with_builtins(passage_index=..., on_waiting=...)` hands that index to `vector` and `hybrid`; a backend built without one (scripts, tests) opens and owns its own. Extension backends keep receiving only `RecallBackendContext`.
+The default is `sqlite_fts`. An unknown backend or failure constructing a
+non-default backend falls back to it. Failure to construct the default
+is fatal. A running `sqlite_fts` backend can still degrade to a bounded
+literal scan when its derived index is unavailable.
 
 ## Terms
 
-Session and Tool terms live in `.vorch/GLOSSARY.md`.
+See GLOSSARY -> Current view for the Session history visible to Recall.
 
 ### Semantic Recall
-Meaning-based search over vector embeddings instead of keywords, so a Session about "vehicles" matches "cars"; the `vector` and `hybrid` backends provide it (Semantic Indexing, Backends). Not keyword search (`sqlite_fts`), curated Memory, or Session browsing.
+Search by meaning using vector embeddings (see Semantic Indexing).
+Distinct from literal matching, curated Memory and Session browsing.
 
 ### Passage
-A source-derived, overlapping span of eligible canonical Message text that carries stable Message boundaries and offsets, so results point back exactly; the retrieval and fusion unit of semantic and Hybrid search (Passage Policy). Not a Message, a Session summary, or an independently persisted source of truth.
+An overlapping span of eligible canonical Message text anchored by its
+source boundaries and offsets. The retrieval and fusion unit for semantic
+and Hybrid search (see Passage Policy).
 
 ### Embedding space
-The embedding identity whose vectors one Passage index holds, so vectors of two spaces never mix and leaving a space drops every vector (`recall/passage-index.md` -> Index storage). Not the model name a provider reports serving.
+The identity shared by comparable embeddings. A Provider's reported Model
+name alone does not identify the space (`recall/passage-index.md` -> Index storage).
 
 ## Search Contract
 
-- `RecallSearchCapabilities` declares the active backend's result unit, Agent-facing texts, literal-match support, ordering, and role-filter meaningfulness; one capability value drives both Tool texts and declared defaults while the Tool's five public parameters stay stable across backends.
-- `RecallSearchRequest` normalizes scope (agent/project, Recall visibility via `include_subagents`, excluded Sessions), query, time range, roles, literal mode, order, and pagination into the shared backend contract. Every backend admits only Sessions whose Session-store Recall visibility (see `sessions/lists-and-metadata.md` -> Recall visibility) the request allows: `conversation` always, `subagent` only with `include_subagents`, `hidden` never. Explicit exclusions name individual Sessions only. The Agent-facing Tool uses the capability-declared match default (`any_term` for Hybrid, `all_terms` for literal backends) and defaults to ten hits, accepting an unadvertised `limit` of 1-10; it excludes the current conversation and, under an inherited permission ceiling, the Agent's Sessions outside its conversation tree (`tools/session_search.md`). Role/match/order controls and pagination remain lower-layer capabilities, never public Tool controls.
-- Hits are backend-ranked Messages or Passages with canonical source identifiers; raw scores never leave Recall. Built-in hits retain the canonical Message sequence; Passage hits also retain their source character offset and complete Message length, so Tool clipping stays relative to the original Message. Literal match spans refer to the original text even when Unicode case folding or whitespace normalization changes its length. Pages carry deterministic ranking slices, continuation state, candidate counts, and optional explicit degradation. Continuation snapshots bind the backend, query, scope, filters, ordering and canonical history, including its restore identity; offset and page size may vary within that selection. Every request scopes by `ToolContext.project_id`, never a model-supplied argument - derived indexes key scope separately so equal Session UUIDs cannot collide.
-- All built-in and Extension backends implement `RecallBackend.search_capabilities` and `search_page`; registry construction rejects missing methods or invalid capability values. Synchronous search methods run off the event loop. Session listing and exact reads are outside the Search Tool.
+- Every built-in or Extension backend implements `search_capabilities` and
+  `search_page` (`core/recall/recall.py`). Registry creation checks both
+  methods and requires a `RecallSearchCapabilities` result. Synchronous
+  page calls run off the Event Loop.
+- Capabilities describe actual result units, match modes, ordering and
+  role support. They supply Tool guidance and defaults. Keep the public
+  parameter set stable across backends. Role, match and order controls
+  and pagination belong to the backend interface. The Tool owns query
+  interpretation, scope restrictions and excerpt fitting
+  (`tools/session_search.md`).
+- `RecallSearchRequest` carries the normalized query, scope, filters,
+  order and pagination. The Tool supplies `ToolContext.project_id`.
+  Never accept a Project scope from Model input. Partition derived indexes
+  by scope because Session ids can repeat. Admit `conversation` Sessions
+  and, with `include_subagents`, `subagent` Sessions. Never admit `hidden`
+  Sessions (`sessions/lists-and-metadata.md` -> Recall visibility).
+  Apply explicit exclusions to the named Sessions only, including when
+  a request selects one exact Session.
+- A page is a deterministic slice of ranked Messages or Passages with
+  canonical identifiers, continuation state, candidate Session count and
+  explicit degradation when applicable. Keep scores internal. Built-in
+  hits preserve canonical Message sequence. Passage hits also retain
+  character offset and full source length. Literal match spans must refer
+  to original text even when case folding or whitespace normalization
+  changes length.
+- Continuations bind the backend, scope, query, filters, order and
+  candidate histories including generation and restore identity. Only
+  offset and page size can vary within a selection. Reject stale cursors
+  instead of mixing rankings.
 
 ## Passage Policy
 
-Sessions owns canonical searchable content and the shared literal-query policy in `core/sessions/search_content.py` (`sessions/search.md` -> Indexes); Recall consumes them without its own matching or query-tokenization rules. Passages cover only default conversation roles (`user`, `assistant`, `compaction_checkpoint`), with Compaction summaries as separately labeled Passages; each canonical entry owns its own overlapping windows, which never cross entry boundaries, and `PASSAGE_POLICY_VERSION` rebuilds the index when the policy changes (`recall/passage-index.md` -> Passage windows).
+Sessions defines searchable content and shared literal query rules
+(`core/sessions/search_content.py`, `sessions/search.md` -> Indexes).
+Passages cover default conversation roles, including separately labeled
+Compaction summaries, and never cross an entry boundary. Change
+`PASSAGE_POLICY_VERSION` when changing window policy to force a rebuild.
 
 ## Passage index
 
-`<data_dir>/recall/passage_index.sqlite` is one kernel disposable projection (`database.md`) serving `vector` and `hybrid`: the Passage catalog, literal Passage FTS, and the vectors of one pinned Embedding space. It is never authoritative and is used only through async reads and writes, so no SQLite work runs on the Event Loop. Passages are stored once per Recall scope and shared by every Session that shows them; a hit is reported for exactly one candidate Session, the owner when it is eligible and still shows it, else the newest eligible Session that shows it - the same attribution as store search (`sessions/search.md`). Tables, refresh, restore after a `sessions.db` snapshot restore, space pinning and damage recovery: `recall/passage-index.md`.
+`vector` and `hybrid` share the disposable kernel projection
+`<data_dir>/recall/passage_index.sqlite`. It holds one Passage catalog,
+literal Passage FTS and vectors of one pinned Embedding space. Changing
+space drops all vectors. Keep SQLite work off the Event Loop and use
+the async index API.
+
+Store a shared Passage once per scope. Attribute it to one eligible
+Session still showing it, preferring the owner and then the newest
+eligible viewer, as in store search. Multiple distinct Passages from
+the same Session remain separate hits.
 
 ## Semantic Indexing
 
-`SemanticIndexer` is the only owner of document embedding; searches embed only their query. It runs while the selected backend is `vector` or `hybrid` and a `text_embedding` binding is set, as the Runtime loop task `recall-semantic-indexer` (never in safe-startup mode), nudged by every terminal Run, a periodic sweep, `text_embedding` binding changes and searches that find waiting Passages. A pass catalogs every Recall-visible Session of every live scope and embeds the waiting Passages; a text the provider permanently rejects is bisected out and skipped until the space changes or a rebuild, and a local Model's failures read `local_model_missing` or `local_engine_failed`. Its `IndexStatus` reaches listeners on every state change and at most every 2 s while indexing; the server bridges it to the `recall_index_status` event and serves `recall.status`/`recall.rebuild_index` (`server/rpc/recall_methods.py`). Triggers, batching, failures and backoff, space changes and status fields: `recall/semantic-indexing.md`.
+Only `SemanticIndexer` embeds documents. It runs outside safe startup
+with `vector` or `hybrid` selected and `text_embedding` bound. Searches
+embed only their query and can wake the indexer when Passages are waiting.
+A pass catalogs Recall-visible Sessions across live scopes. Skipped texts
+do not count as waiting, so a complete page can miss semantic matches
+until an Embedding space change or rebuild.
+
+The server bridges `IndexStatus` to `recall_index_status` and exposes
+`recall.status` and `recall.rebuild_index` (`server/rpc/recall_methods.py`).
 
 ## Backends
 
-- `canonical_scan` (`CanonicalSessionRecallBackend`): internal, not registered or selectable in Settings, and the base whose Message page shaping `sqlite_fts` reuses. It calls `ChatSessionManager.search_messages(use_fts=False)` and asks for one hit beyond the page, so `has_more` is exact; a page the 10,000-candidate budget cut short is degraded/partial. Continuations bind to a generation-aware selection digest so changed arguments, recreated Sessions, or changed history fail rather than mix content.
-- `sqlite_fts`: lexical search using the Sessions-owned disposable `session-search.db`. It calls `search_messages`, whose literal check keeps pages full and `has_more` exact even when standard FTS over-matches (a `C#` query searches the token `c`). It reports a fallback scan during index catch-up or failure, or an incomplete candidate budget, as explicit degradation. Continuations also bind the search method so a change between FTS and a scan requires a fresh search. See `sessions/search.md` -> `search_messages`.
-- `vector`: semantic top-K Passages by cosine distance; structural filters run inside the vec0 KNN. Missing or failed embeddings degrade to literal Passage search with an explicit keyword-only reason, retaining the pinned vectors. Keyword continuations stay on that ranking even after recovery. `hybrid`: a literal Passage FTS arm and a semantic arm over the same index, fused by Reciprocal Rank Fusion (`k=60`); one failing arm degrades the page, both failing yields `hybrid_unavailable`. Search flows, fusion depth and continuations: `recall/backends.md`.
+- `canonical_scan` is an internal Message scan, unavailable for selection.
+  `sqlite_fts` uses Sessions' `session-search.db` and the same Message
+  page shaping. Missing FTS and incomplete candidate searches report
+  degradation.
+- `vector` ranks Passages by cosine distance. Unavailable embeddings allow
+  explicit keyword-only degradation without dropping the pinned vectors.
+- `hybrid` combines literal and semantic Passage ranks. One failed arm
+  degrades results. Both failing yields `hybrid_unavailable`.
 
 ## Lifecycle & Removal
 
-Canonical Messages always come from `ChatSessionManager`: Recall constructs no Session paths and indexes and reads only each Session's current view, and freshness compares `(generation_id, history_revision)`, never revision alone. Reading, freshness, startup cleanup of `<data_dir>/recall/` and backend closing: `recall/lifecycle.md`.
+Read each Session's Current view through `ChatSessionManager`. Recall
+constructs no Session paths. Validate freshness with generation and history
+revision within one canonical history. A restore invalidates the old proof
+even if the revision matches. Additive catalog metadata can refresh from
+source while preserving vectors.
 
-- The Passage index is a kernel disposable projection, rebuilt on a projection version change or damage. Additive catalog metadata uses schema reconciliation and a normal source refresh that preserves existing vectors (`recall/passage-index.md`).
-- Deletion is best-effort and independent of the selected backend: when the archive service archives a Session (`session.delete`, `archive.md`), `Runtime.remove_session_from_recall` evicts it from the Passage index whenever its file exists, and from an Extension backend implementing `SupportsSessionRemoval` (synchronous removals are serialized on that backend's cleanup worker); when it archives an Agent (`agent.delete`), `RecallIntegration.remove_agent_from_recall` evicts the Agent's whole scope. Index errors are logged, never fail the delete. A restore needs no call, because its Sessions are live again and the next semantic indexing pass catalogs them again; a purge deletes only archived Sessions, which Recall already left. A Session that vanishes between listing, freshness lookup, and Vector hydration is skipped; a stale derived hit never fails the whole search and is removed by a later refresh's pruning.
+Archive eviction (`archive.md`) is best effort regardless of the active backend. Index
+failures must never block deletion. A stale hit cannot authorize a read
+or fail an entire search when the source Session disappears.
 
 ## Constraints & Gotchas
 
-- Never expose backend tuning just to make payloads look alike: capabilities describe real behavior while the public Tool keeps one compact field set with declared defaults.
-- Search returns selected excerpts and explicitly partial context, not a transcript. The Skill owns guidance for extended read-only SQLite inspection; runtime Recall callers continue to use `ChatSessionManager`.
-- Do not deduplicate Passages by Session - multiplicity is Vector/Hybrid semantics. Do report each shared Passage once: attribution, not per-viewer rows, decides the Session. Do not move structural filters after KNN - post-filtering global top-K produces false empty pages. Do not fuse raw FTS scores with vector distances.
-- Never embed documents on the search path, and never ask vec0 for `k > KNN_MAX_K`: sqlite-vec rejects it, and the kernel would treat the rejection as damage and discard every vector.
-- Skipped texts never count as waiting, so a page can be complete while a skipped Passage stays unsearchable by meaning; only a space change or `recall.rebuild_index` retries them.
+- Apply structural filters inside vec0 KNN. Filtering global top-K
+  afterwards can return false empty pages. Keep `k` within `KNN_MAX_K`.
+  A rejected `k` is a query error, never grounds for discarding vectors.
+- Fuse ranks, never raw FTS scores and vector distances.
+- For extended read-only SQLite inspection follow the `vbot-docs` Skill
+  route in `tools/session_search.md`. Runtime callers use the Session API.
 
 ## Agent-facing text
 
@@ -69,11 +139,9 @@ This domain owns the backends' Agent-facing search texts in `core/recall/`: the 
 
 ## References
 
-Read these only when your task matches - not by default.
-
-- Changing the Passage catalog or index: Passage windows, tables, refresh and restore, attribution, literal FTS or vec0 storage, Embedding space pinning, the KNN limit, or damage recovery -> `recall/passage-index.md`
-- Changing semantic indexing: triggers, passes, batching, failures, backoff and skips, space changes, `IndexStatus` fields, or indexer logs -> `recall/semantic-indexing.md`
-- Changing how Recall reads canonical history or checks freshness, the startup cleanup of `<data_dir>/recall/`, or backend closing -> `recall/lifecycle.md`
-- Changing vector or hybrid ranking, KNN filtering, RRF depth, degradation, or their continuations -> `recall/backends.md`
-- Changing the `session_search` Tool surface, its arguments, result shaping or excerpt caps -> `tools/session_search.md`
-- Changing Session FTS, `search_messages` or the scan the `sqlite_fts` and `canonical_scan` backends use -> `sessions/search.md`
+- Changing Passage windows, refresh, restore, attribution, literal FTS, Embedding space pinning, KNN limits or damage recovery -> `recall/passage-index.md`
+- Changing semantic indexing triggers, batching, failures, backoff, skips, status events, rebuilds or logs -> `recall/semantic-indexing.md`
+- Changing backend selection, reload or shutdown, canonical history reads, freshness, archive eviction or startup cleanup -> `recall/lifecycle.md`
+- Changing Message or Passage ranking, candidate limits, KNN filtering, fusion, degradation or continuations -> `recall/backends.md`
+- Changing `session_search` arguments, permissions, result shaping or excerpt caps -> `tools/session_search.md`
+- Changing Session FTS, `search_messages` or the scan used by `sqlite_fts` and `canonical_scan` -> `sessions/search.md`

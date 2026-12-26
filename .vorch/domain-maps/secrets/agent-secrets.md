@@ -2,19 +2,7 @@
 
 Task-gated reference for Agent Secrets (GLOSSARY -> Agent Secret): records and lifetimes, grants and Sub-Agent pass-through, references and sinks, masking, Secret Sources, Secret requests, `/secret`, the `agent_secrets.*` RPCs and events, recent uses and Channel message removal. The domain boundary and the interfaces other code relies on are in `../secrets.md` -> Overview and Interfaces -> Agent Secrets; why each Agent-facing sentence exists: `secrets/agent-facing-text.md`.
 
-## Terms
-
-### Secret reference
-The placeholder an Agent writes where a Secret's value belongs, and the text masking shows instead of the value; outside a sink it stays literal text, and its escaped form writes the reference text itself (References and sinks).
-
-### Sink
-A class of Tool arguments in which vBot substitutes Secret references; each Agent Secret lists the sinks it may be used in (References and sinks).
-
-### Secret Source
-A password manager an Extension contributes, to which an Agent Secret can be bound; it supplies values, never grants (Secret Sources). Not a credential an Extension stores for itself.
-
-### Secret request
-An Agent's request through the `secrets` Tool for a Secret, which the user answers or declines in a form (Secret requests and generate).
+Definitions of Secret reference, Sink, Secret Source and Secret request: `../secrets.md` -> Terms.
 
 ## Source
 
@@ -55,7 +43,7 @@ Generation-bound records seal the local `session_binding` or `generation_grants`
 - Grammar (`REFERENCE_PATTERN`): `{{secret:NAME}}` or `{{secret:NAME.field}}`, spaces inside the braces tolerated, name and field case-insensitive. Without a field it means the only field, else `password`, else `value`. The same text is the mask, so masked text written back through a sink restores the value.
 - Escape (user decision 2026-10-22): `{{!secret:NAME[.field]}}` is not a reference; wherever references are interpreted (every sink, the shell `command` and `env` values) it loses one `!` and becomes the reference text, so `{{!!secret:X}}` writes `{{!secret:X}}` and any text can be written. It never resolves, so it needs no grant and is never refused. Masking never produces it: output shows a stored value and reference text in a file alike, as `{{secret:NAME}}`.
 - Old text follows the file: in the file edit Tools (`edit` `old_string`, `apply_patch` context and `-` lines) a reference first means its value. Dispatch hands the handler each value it put into a `files` sink with the reference text it replaced (`ToolContext.secret_literals`); when the old text with values has no precise match, the engine tries the same change with every value read back as its reference text, precisely only (`_edit_engine.with_literal_readings`). If that matches, the file holds the reference text, and the change writes its new text with the references kept as text too, with a result note (`Kept {{secret:X}} as text: ...`). So a line copied from any output (read, shell, search) into an edit works whether the file holds the value or the reference text. Limits: the Secret was still resolved, so the display lists it as used and a `once` Secret is spent; new text without old text to follow (`write`, `apply_patch` Add File, a pure `+` block) needs the escape for reference text.
-- A Tool declares sinks with `secret_sinks` (root argument -> sink class) in `ToolRegistry.register`, `api.register_tool` or a live Extension catalog declaration (API 17). After argument normalization and validation, dispatch replaces references in those arguments, nested strings included, on the handler's copy only, on a Tool worker because a source may block. The persisted call, its events and its display keep the references. A reference in any other argument stays literal text.
+- A Tool declares sinks with `secret_sinks` (root argument -> sink class) in `ToolRegistry.register`, `api.register_tool` or a live Extension catalog declaration. After argument normalization and validation, dispatch replaces references in those arguments, nested strings included, on the handler's copy only, on a Tool worker because a source may block. The persisted call, its events and its display keep the references. A reference in any other argument stays literal text.
 - A reference that cannot be used here (`unknown_secret`, `not_granted`, `unknown_field`, `sink_not_allowed`, `source_failed`; `SecretUseError`) fails the call as `secret_unavailable` with that message, and nothing runs. The `unknown_secret` message names the escape for the reference text the caller supplied. Tool display grants determine whether each `secrets_used` label can show `NAME.field (sink)`.
 
 | Sink class | Declared by |
@@ -106,7 +94,7 @@ Shell environment (`core/tools/_shell_arguments.py`, `shell.py`):
 ## Secret Sources
 
 - `SecretSource` (`core/secrets/sources.py`): `name` (lowercase letters, digits and hyphens, starting with a letter, at most 40), `label`, `unlock_fields`, `capabilities`, `status()` (`available`, `locked` or `unavailable`, with a reason), `containers()`, `entries(container)` (never a concealed value), `resolve(reference, field)`, `unlock(inputs)`, `lock()` and `store(entry)`. Methods run on worker threads; values are fetched per call and never cached on disk. A source never decides who may use a value: grants, lifetimes, sinks and masking stay with `AgentSecrets`.
-- An Extension declares one with `api.register_secret_source(source)` (API 17, shape checked at registration). Runtime offers the sources of the loaded Extensions after each Extension load, reload and disable (`Runtime._refresh_secret_sources` -> `replace_sources`); the first declarer of a name wins and later ones are diagnosed on their Extension record. A source with unreadable identity or label is skipped. Removing a source revokes its cached references before attempting its lock. A source not offered reads `unavailable` (`its Extension is not enabled`).
+- An Extension declares one with `api.register_secret_source(source)` (shape checked at registration). Runtime offers the sources of the loaded Extensions after each Extension load, reload and disable (`Runtime._refresh_secret_sources` -> `replace_sources`); the first declarer of a name wins and later ones are diagnosed on their Extension record. A source with unreadable identity or label is skipped. Removing a source revokes its cached references before attempting its lock. A source not offered reads `unavailable` (`its Extension is not enabled`).
 - A failed Extension callback, including a call to `sys.exit()`, makes only that source operation unavailable. Settings checks each source's live status, capabilities and unlock fields before sending them. Malformed metadata leaves that source unavailable with an empty form; the overview still includes healthy sources and bound Secrets. Unexpected exception text is kept out of results and logs; a source can provide a display-safe reason with `SecretSourceError`.
 - A bound Secret (`agent_secrets.create` with `source`, `source_reference` and `source_fields`, mapping vBot field names to the source's) stores no values: each use resolves the field from the source, and a delivered value is remembered for masking in this process. Its values change only in the source: `update` refuses values, a `secrets` request for its name is refused (`secret_from_source`), and `/secret` or `give` never replaces them.
 - Only single entries are bound. Binding a whole container (group, vault) is not implemented, although `containers()` exists and `source_entries` lists them. vBot never calls `store` yet: `generate` stores into vBot's own store. KeePassXC and 1Password are bundled sources (`extensions/keepassxc.md`, `extensions/onepassword.md`).

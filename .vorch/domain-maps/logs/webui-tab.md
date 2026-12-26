@@ -2,6 +2,10 @@
 
 Supplementary to `logs.md`. Covers the WebUI Logs tab's bounded entry window, paging and mounting (`webui/src/lib/logsView.js`) and the reconnect of its log stream (`webui/src/components/LogsView.svelte`). Its look is `webui/design.md`.
 
+## Selection and filters
+
+A catalog event preserves the active selection even when a newer file appears. If the selected file vanishes, fall back to the catalog default and restart its read and stream flow. Switching between newest-first and oldest-first is local and must not trigger a read. The level filter uses only parsed `level`. Search includes logger names without a separate logger filter. Keep the opaque read cursor out of user-visible state.
+
 ## Bounded window
 
 Older reads include the cursor from the latest newest-page read or stream reset. Appends preserve this cursor. This lets the server reject a page from a replacement file even before the stream announces the replacement.

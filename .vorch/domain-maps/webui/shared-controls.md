@@ -1,6 +1,15 @@
 # WebUI shared controls
 
-Read when using or changing the behavior of the shared `LazyContent`, `SortableList`, `PathField`, `DataTable`, `DateField`, `TimeField`, `Button`, `Modal`, `MediaLightbox` or `Dropdown` controls. The rule to use them is in `webui.md` -> Ownership; their appearance is in `webui/design.md` -> Shared controls and feedback, their files in `webui/source-map.md` -> UI primitives.
+Read when using or changing the behavior of the shared `ContextMenu`, `EmptyState`, `LazyContent`, `SortableList`, `PathField`, `DataTable`, `DateField`, `TimeField`, `Button`, `Modal`, `MediaLightbox` or `Dropdown` controls. The rule to use them is in `webui.md` -> Ownership; their appearance is in `webui/design.md` -> Shared controls and feedback, their files in the UI primitives entry of `webui/source-map.md`.
+
+## Component callers
+
+A helper test alone cannot detect a wrongly wired Svelte prop. Mount the component, exercise the action and assert its effect.
+
+- Wrap `Modal.svelte` content in `{#snippet body()}`. Use the optional `footer` snippet for actions. Plain children leave the modal empty.
+- `EmptyState.svelte` calls its optional `icon` and `actions` snippets. An array or string in their place throws at render time.
+- The shared `Button` takes `onClick`. A lowercase `onclick` prop is silently overwritten because the component sets `onclick={onClick}` after spreading `{...rest}`. Native HTML buttons take lowercase `onclick`.
+- When opening `ContextMenu.svelte` (`components/ui/contextMenu.js`), call `preventDefault()` on the originating `contextmenu` event. Otherwise AppShell may also open the Desktop menu (`webui/app-shell.md` -> Desktop context menu).
 
 ## LazyContent
 
@@ -32,7 +41,7 @@ dnd-kit setup: the manager gets its plugins and sensors at construction, because
 
 ## DataTable
 
-`components/ui/DataTable.svelte` owns sortable headers with `aria-sort`, the optional filter with its "N of M" count, the optional row limit with Show all / Show fewer, activatable rows, and the keyboard-scrollable horizontal region, so a wide table scrolls inside itself instead of widening the page; the pure sorting, filtering, and limiting rules live in `lib/dataTable.js`. Callers pass translated column labels, rows, and a stable row key; a column sets `align: 'end'` for numbers, `mono` only for code-like values (paths, commands, codes, opaque ids), and a `cell` snippet called as `(row, column)` for custom markup. A compact readout that fits its container can set `focusScrollRegion={false}` to leave the Tab stop to its action. Visual rules: `webui/design.md` -> Tables. Tests: `ui/__tests__/DataTable.test.js`, `lib/__tests__/dataTable.test.js`.
+`components/ui/DataTable.svelte` owns sortable headers with `aria-sort`, the optional filter with its "N of M" count, the optional row limit with Show all / Show fewer, activatable rows, and the keyboard-scrollable horizontal region, so a wide table scrolls inside itself instead of widening the page; the pure sorting, filtering, and limiting rules live in `lib/dataTable.js`. Callers pass translated column labels, rows, and a stable row key; a column sets `align: 'end'` for numbers, `mono` only for code-like values (paths, commands, codes, opaque ids), and a `cell` snippet called as `(row, column)` for custom markup. A compact readout that fits its container can set `focusScrollRegion={false}` to leave the Tab stop to its action. Visual rules: `webui/design.md` -> Shared controls and feedback. Tests: `ui/__tests__/DataTable.test.js`, `lib/__tests__/dataTable.test.js`.
 
 ## DateField and TimeField
 

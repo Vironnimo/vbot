@@ -14,6 +14,8 @@ Coverage: `test_model_names.py`, `test_tools_execution.py`, `test_chat_loop_tool
 
 ## Shared argument repair
 
+A unique similar name, existing alternative path or fewer schema errors cannot establish a mutation target or replace an explicit one. Report judgments that affect interpretation, for example a timeout read as milliseconds (`_shell_arguments.py`). A familiar alias alone must never change the meaning of application data.
+
 For an array of strings, an object with exactly one `item` field holding a
 string or a list of strings is the same list representation. Shared schema
 repair unwraps it; objects with other fields, object-valued items and arrays
@@ -62,6 +64,8 @@ A validation failure reports every problem at once in Agent-readable sentences (
 `normalize_call_arguments` is used by `argument_normalizer` hooks and item-validating handlers. It repairs one declared call object's field formatting, explicit field aliases, and known wrappers; enum formatting and empty-as-omission require explicit field selection, and so does `wrapping_fields`: a selected field whose value is an object of the call's own fields (or JSON text of one) wraps those fields, so owners select only fields whose real values can never be such an object (apply_patch's `patch`). Optional per-field normalizers run on canonical field names before shared schema conversion and alias conflict checks. It never applies edit-distance matching and never recursively treats nested payloads as call syntax. Conflicts are checked before omission. Batch owners invoke it separately per item to preserve independent execution. Target ids are not vocabulary enums.
 
 ## Private file replay
+
+Use `python -m scripts.tool_lab` to inspect the definitions a Model sees (`definitions`), exercise a call (`probe`), audit persisted calls (`sessions`) or reproduce their file effects in isolation (`replay`).
 
 Each replay case has its own synthetic Session generation, shared by its reconstructed read stamps and dispatch context. Tool probes pass their persisted Session's generation so read-before-replacement checks behave as they do in Chat.
 

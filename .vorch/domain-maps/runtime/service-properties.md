@@ -9,3 +9,7 @@ Non-obvious members of the started Runtime's service surface. Read before using 
 - `file_read_state` - the shared read stamps and mutation locks behind read, the edit Tools and chat `@`-mention snapshots.
 - `build` - the `BuildIdentity` of the running code (`core/utils/version.py`: version, source commit, and release or branch), resolved once at startup because a checkout's HEAD moves on while the process keeps running its startup code. A packaged version reads its `release.json` (`cli/application.md`); a Git checkout, Worktree included, its HEAD files without running Git, where a detached HEAD counts as a release only when the tag `v<version>` points at it. The System Prompt's `{vbot_version}` and `settings.get` `general.build` read it.
 - `computers` - the shared `ComputerRegistry` for Computer discovery, Session-policy resolution and native capability requests (`computers.md`).
+
+## Provider facade
+
+`prepare_provider_http(ConnectionRef)` is the worker-safe Runtime entry for binding credentials and HTTP pools to one Account. The reference pairs the Provider id with the compositional Connection id (`core/providers/accounts.py`, `providers/connections.md`). `ProviderRuntime` owns credential and token binding, Adapter selection and construction, Debug and local Context injection, Reasoning descriptions, pools, refresh, staging and reachability. Check `providers/request-policy.md` -> HTTP, retry, and streaming for transport invalidation and shutdown, `providers/catalog-discovery.md` for refresh policy.

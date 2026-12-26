@@ -1,6 +1,6 @@
 # Attachment Sniffing
 
-MIME sniffing in `core/attachments/` (`AttachmentStore.store`, the public `sniff_media_type`): the signatures it recognizes, their false-positive guards and the canonical storage extensions. The domain-wide rule (bounded magic bytes only, the one OLE exception) stays in `attachments.md` -> Contracts.
+MIME sniffing in `core/attachments/` (`AttachmentStore.store`, the public `sniff_media_type`): the signatures it recognizes, their false-positive guards and the canonical storage extensions. For the content checks and the OLE filename exception see `attachments.md` -> Contracts.
 
 ## Signatures and conventions
 

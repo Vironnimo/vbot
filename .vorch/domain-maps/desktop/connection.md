@@ -14,7 +14,7 @@ The Connection screen (`desktop/connection.py`, HTML from `desktop/connection_sc
 
 Explicit `--host`/`--port` is a deliberate override connecting straight to that target (missing half fills from `127.0.0.1`/`22332`; an `https://` address in `--host` carries its own port). With neither flag, the controller auto-connects to the last-used remembered server or shows the connection screen on first run - the old silent localhost auto-default is gone; `127.0.0.1:22332` survives only as a prefill suggestion in the connect form. A combined package defaults the packaged launch to its recorded server (`cli/application.md`).
 
-The `--open-session` parameters (`open_agent`, `open_session`, contract in `desktop.md` -> Interfaces) ride only on the launch connect, never on later connects or server switches; a first run without a remembered server drops the request with the connection screen. Each value must be non-empty, printable, whitespace-free, and at most 512 characters.
+The launch connect appends the `--open-session` Agent address (`agent` or `agent@project`) and Session id as URL-encoded `open_agent` and `open_session` after `accessor` and `desktop_session`. The WebUI opens the Session and removes the parameters (`webui/app-shell.md` -> Navigation). Later connects or server switches never carry them. A first run without a remembered or explicit target drops the request at the Connection screen. Each value must be non-empty, printable, whitespace-free, and at most 512 characters.
 
 ## Launch wait
 

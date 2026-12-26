@@ -1,6 +1,15 @@
 # Temporary files
 
-Filenames and the cleanup sweep of `TemporaryFileManager` (`core/storage/temp_files.py`, `test_temp_files.py`). Categories, retention and leases are in `../storage.md` -> Temporary files.
+`TemporaryFileManager` (`core/storage/temp_files.py`) owns retention, including crash cleanup. See `../storage.md` -> Temporary files for Session access and `tests/core/storage/test_temp_files.py` for lease and sweep races.
+
+## Ownership and retention
+
+- Use `<category>/<artifact_owner(...)>/` for Session command logs (`CommandManager`), Computer Use screenshots, and the link or copy that `generate_speech` hands a restricted Session for shared audio under `artifacts/speech`. Sub-Agent activity files go in the Parent's folder because the Parent reads them. Terminal logs have a separate launch scope.
+- Only full access permits path reads of loose files from older versions and of `web_fetch` snapshots at the category root. The latter carry a Session owner in the file. Tools resolve refs and check ownership (`tools/web_fetch.md`).
+- `scratch/` and `scratch-state/` belong to `tools/scratch.md`. The web_fetch browser removes its throwaway `browser/` profile at shutdown and the next start (`tools/web_fetch.md` -> Local browser). Producers remove `atomic/` staging. None is a retained category.
+- Default retention is 72 hours except `subagents` (24 hours) and Storage-managed `providers` crash leftovers (5 minutes). Computer Use writes without leases, so its retention starts at each file's modification time (`extensions/computer-use.md`). Cleanup runs at startup and every 60 seconds. It removes expired inactive regular files and empty expired owner folders.
+
+## Allocation and sweep
 
 - New retained filenames use `tmp_` plus 12 lowercase base32 characters and the owner-selected suffix. Exclusive file creation retries collisions without truncating existing logs. Creation and reopening reject names that Windows would shorten, so a sweep sees the same name that the lease protects.
 - With a running Event Loop every sweep, the first included, runs on the `temporary-files` worker pool, never on the loop (a sweep lists every retained file, more than ten thousand command logs on a busy install); a start without a loop sweeps once inline.

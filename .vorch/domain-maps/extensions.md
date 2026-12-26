@@ -1,69 +1,52 @@
 # Extensions
 
-`core/extensions/` is the in-process Python extension kernel: it discovers extension identities, collects declarations, applies capabilities, dispatches hooks and interactions, and coordinates extension lifecycle with the runtime.
+`core/extensions/` discovers Extensions, collects declarations, applies capabilities and coordinates callback dispatch and lifecycle.
 
 ## Overview
 
-An Extension is the unit of discovery, identity, configuration, enable/disable, and lifecycle. Extensions contribute UI, Chat hooks, Slash Commands, Tools, Recall backends, System Prompt blocks, Provider and Channel implementations, settings and management operations. The owning domain decides execution and payload semantics; ExtensionRegistry owns declarations and lifetime, WebUI owns presentation, and Runtime coordinates bootstrap/rebuild ordering.
+An Extension is one unit of discovery, identity, configuration, enablement and lifecycle. `ExtensionRegistry` owns its declarations, dispatch tables, diagnostics and registration lifetime. Runtime coordinates startup and rebuilds. The receiving domain owns execution and payload semantics. For example `CommandDispatcher` validates, schedules and executes Slash Commands and produces neutral outcomes after the registry applies declarations. WebUI owns presentation.
 
-Extensions execute arbitrary code in the vBot process on the normal asyncio runtime. They share the kernel trust boundary. Callback deadlines require a responsive Event Loop. Blocking synchronous work inside an async callback can freeze that loop, and native crashes or direct process termination can stop the server. Offline document validators run in separate processes (`extensions/management.md`). Skills composes manifest-declared usage documents into `vbot-docs` (`skills/loading.md`); see References for authoring guidance and runnable templates.
+Extensions execute trusted code in the server process. Never expose Extension directories as remote-install targets. A coroutine that blocks the Event Loop can defeat deadlines, and a native crash or process exit can stop the server. Offline document validation uses separate processes (`extensions/management.md`).
 
 ## Terms
 
-Shared terms (Tool, Skill, Session) live in `.vorch/GLOSSARY.md`.
+Shared terms (Tool, Skill, Session, Service) live in `.vorch/GLOSSARY.md`.
 
 ### Bundled Extension
-An Extension that ships with vBot in its install tree; it loads after the user's Extensions, so a same-name user Extension shadows it (Loading and identity invariants). Not a separate runtime mechanism: once loaded, bundled and user Extensions use the same records, declarations and dispatch paths.
+An Extension shipped in the install tree. After discovery it uses the same registration and lifecycle as user Extensions (Loading and identity invariants).
 
 ### Extension Reload
-The serialized, restart-equivalent rebuild of the Extension layer that picks up added, deleted, edited, fixed and newly enabled Extensions without restarting the server process (`extensions/management.md` -> Full reload sequence). Not live disable, which deactivates only the newly disabled loaded Extension.
+A complete rebuild of the Extension layer without restarting the server. Live disable affects only the disabled owner (`extensions/management.md` -> Full reload sequence).
 
 ### Extension Settings Schema
-The typed field declarations an Extension registers in code to validate and render its configuration (`extensions/management.md` -> Settings schemas and live values). Not a credential store: a secret field names an environment key, and its value is never stored or returned as normal config.
+An Extension's typed declarations for validating and displaying its configuration (`extensions/management.md` -> Settings schemas and live values). Distinct from credential storage.
 
 ## Loading and identity invariants
 
-- `ExtensionRegistry.load()` scans immediate children in deterministic root order: `<data_dir>/extensions/`, configured `extension_directories`, then bundled `resources/extensions/` last. Failure to enumerate one root is logged and contributes no Extensions from that root; the remaining roots still load and Runtime startup continues.
-- The first scan root containing a filesystem name claims that Extension identity and keeps its Sessions. Multiple entry points claiming it in that root suspend the owner and report all conflicting paths. Disabled or unreadable entries also retain the name. Copies in later roots appear as `overridden` and never load. An unreadable `.py` entry reserves both its file stem and its possible directory name.
-- Loading is two-phase. `register(api)` only collects declarations into an `ExtensionRecord`; `aload()` runs discovery and page-path resolution on the loader worker. Both loaders give Python import and synchronous registration a per-owner deadline. With `aload()`, async registration and declaration publication stay on the serving Event Loop (`extensions/management.md`). Successful async registrations finish deterministically before loaded records are applied in load order; a registration past its hard 10-second deadline fails only that Extension. Extension code never writes live registry tables directly.
-- Record status is one of `loaded`, `failed`, `disabled`, or `overridden`. Import, manifest (including I/O, malformed JSON, or UTF-8 decoding), or registration failure isolates that Extension; a collision or apply error for one capability stays a non-fatal `capability_errors` diagnostic while the record remains loaded.
-- `API_VERSION` (`core/extensions/_declarations.py`) is the public contract version, currently 50. Bump it when the Extension contract changes detectably and record the addition in `extensions/management.md` -> API versions. A directory-form `extension.json` may supply metadata, required features, UI declarations and local Desktop entry metadata without Python. Unavailable required features or a newer API fail that Extension (`extensions/presentation.md`).
+- The filesystem name determines ownership. Scan `<data_dir>/extensions/` first, then configured `extension_directories` in order, then `resources/extensions/`. The first root containing a name keeps that identity and its Sessions even when disabled, unreadable or in conflict. A later copy never takes over. If a root cannot be enumerated, keep loading the other roots but treat installation discovery as incomplete.
+- `register(api)` collects declarations for one record through `ExtensionAPI`. Finish registration, including async handlers, before applying successful declarations in deterministic load order. Extension code must never change live registry tables directly. See `extensions/management.md` for discovery rules and deadlines on imports and registration.
+- A failed import, invalid manifest or failed registration isolates the Extension. An unavailable required feature or a newer API requirement also blocks loading. A capability collision or application error instead skips the affected contribution with a diagnostic. Built-ins and earlier owners win. Never override them.
+- Bump `API_VERSION` in `core/extensions/_declarations.py` for detectable public contract changes and update `extensions/management.md` -> API versions. Directory Extensions can declare metadata, required features, UI and Desktop entries in `extension.json` without Python (`extensions/presentation.md`).
 
 ## Cross-task contracts
 
-Callbacks run in the server process: synchronous handlers (blocking Tool handlers included) on four workers per Extension name, coroutine handlers on the Event Loop, where they must yield normally. Startup, shutdown, Session-owner quiesce and ordinary Chat Hooks have a 30 s deadline; Tool policies and interactions can wait for human input. Worker assignment, deadlines, warnings and detached-work rules: `extensions/capabilities.md` -> Callback execution.
-
-- `ExtensionAPI` is the declaration facade. `api.config` is the register-time snapshot for structural choices; `api.get_config()` and `api.resolve_credential()` are live per-call reads for values that can change without rebuilding code.
-- `ExtensionRegistry` is the sole owner of records, hook dispatch tables, interaction-prefix routing, capability application, diagnostics, startup/shutdown, and deactivation primitives. `CommandDispatcher` remains the sole owner of Command validation, recognition, scheduling, execution, and neutral outcomes after the registry applies declarations.
-- Ordinary Hook, Command, lifecycle, and interaction handlers may be synchronous or asynchronous. Their dispatch isolates failures. Session-owning Extensions instead use the explicit required Session runtime contract; failed delivery propagates to the owned Run. Completion notifications run after the durable outcome is committed; failures remain observable in logs and the terminal `completion_notification_errors` field without undoing that commit.
-- Capability collisions never override an existing owner. Built-ins and earlier-loaded Extensions win; skipped capabilities are diagnosed on the affected records.
-- Configuration values are live, but declaration structure is registration-bound. Config-only saves require no reload; enabling or explicit reload rebuilds the layer; disabling a loaded Extension removes its live effects and fires shutdown under the same runtime lock.
-- Packaged installs may append one managed user dependency site before discovery; a recipe change needs a server restart, not an Extension Reload (`extensions/management.md` -> Startup and shutdown).
-- Callback-data prefixes `run` (wakes the Agent through Channels) and `chk` (Channel checklist items) are reserved by the runtime. `ExtensionRegistry` refuses Extension ownership of reserved prefixes; all other interaction prefixes remain first-wins Extension capabilities.
+- Use the registration-time `api.config` snapshot for structure. Read changing values through `api.get_config()` and `api.resolve_credential()`. Secret fields reference credentials and never carry secret values as ordinary configuration.
+- Config-only saves apply live. Enabling or explicitly reloading rebuilds the layer. Disabling removes the loaded owner's live effects and runs its shutdown handlers. `ExtensionRuntime` serializes these lifecycle changes. A packaged dependency recipe change still requires a server restart (`extensions/management.md`).
+- Add a hook only with typed dispatch in the registry and a matching invocation point and payload contract in its owner. Callback execution keeps synchronous handlers, including blocking Tool handlers, on workers assigned by Extension name. Coroutines run on the Event Loop and must yield. Check `extensions/capabilities.md` before changing callback deadlines, Tool decisions or interactions that wait for people.
+- Ordinary Hook, Command, lifecycle and interaction dispatch isolates failures. Required Session callbacks propagate delivery failures to the owned Run. Completion notification follows the durable commit. A failure there is logged and reported in `completion_notification_errors` on the terminal event without undoing the commit.
 
 ## Owner-bound host
 
-Each loaded Extension reaches Runtime services only through its owner-bound host and the owned-execution capabilities (`extensions/host.md`; owned-Session storage and authority: `sessions/owned-execution.md`). Invariants every Extension change must keep:
+Use the host bound to the exact live registration to reach Runtime services (`extensions/host.md`). A new registration with the same name cannot inherit the previous registration's live authority. Group titles, deferred calls, result payloads and database handles stay within the calling owner.
 
-- Private Session Tools require their exact live declaration. Ordinary selections cannot grant them and public catalogs exclude them. For explicit grants and opt-in human Chat in owned Sessions see `extensions/host.md` -> Temporary execution groups.
-- While its Extension is installed (loaded, failed, disabled or overridden), only the owner removes its Sessions. Owners no longer installed in any root get their live Sessions archived at the next load, before startup handlers run.
-- Owner-scoped capabilities (group titles, Tool result payloads, deferred-call receipts, databases) stay within the calling owner, and a retired registration's host capabilities fail closed.
-- Deferred Tool outcomes are delivered once per receipt through Sessions. Explicitly deferred calls can finish after a pending Tool Result and join the existing completion coordinator; recovery never replays the call or revives a prior execution epoch.
-- Tool result payloads attach only inside a Session; elsewhere the Extension returns the data inline. An Extension reads back only its own; built-in Tools own theirs as `tool:<name>`.
-- `host.computers` exposes the shared Computer registry for Session-selected native capability routing; capability owners resolve the calling context before execution (`computers.md`, `extensions/host.md`).
+- A private Session Tool requires the exact live declaration. Public catalogs and ordinary selections cannot grant it. For explicit grants and opt-in human Chat see `extensions/host.md` -> Temporary execution groups.
+- Only an installed owner can remove its managed Sessions. After a complete scan confirms removal, Runtime tries to archive the owner's live Sessions before startup handlers. Missing roots and active work can postpone cleanup (`extensions/host.md` -> Owner-managed Session lifetime).
+- Sessions owns canonical bindings and receipts (`sessions/owned-execution.md`). Deliver a deferred outcome once per receipt. Recovery never replays the call or revives an old execution epoch. Keep Extension domain state in the Extension's own database.
+- Use `host.computers` for native routing. The capability owner resolves the calling context before execution (`computers.md`).
 
 ## Extension databases
 
-An Extension opens its databases only through `await host.open_database(name, schema_sql, ...)`: each is the canonical kernel database `ext.<owner>.<name>` under `<data-dir>/extension-data/<owner>/`, with additive schema changes. Extensions never open SQLite files, `core.database` internals or `core.sessions` storage themselves. Opening point, snapshots, restore and unregister: `extensions/databases.md`; kernel side: `database.md`.
-
-## Constraints and gotchas
-
-- Never treat Extensions as untrusted sandboxed code or expose their directories as remote-install targets. Loading Python is code execution with process privileges.
-- Do not add a new hook by accepting arbitrary event names alone. The registry's typed dispatch method and the owning domain's fire-point/payload contract must exist together.
-- Full reload purges `vbot_ext` and its submodules. Mutable roots always read source. Only bundled Extensions in a signed installation use packaged bytecode.
-- Disabling clears a record's declarations after removing hooks, interaction handlers, applied Tools and Commands, and running shutdown. Re-enabling therefore requires the full load path.
-- An Extension database handle dies with its registration: shutdown handlers may still use it, but code that keeps running after shutdown (background tasks, cached handles in module globals) gets a closed handle. Open again from the next startup's owner host instead of caching across reloads.
-- Secret clients submit the schema field key, never an arbitrary environment key. The server resolves the declared `env_key`, writes or removes the data-dir credential, reloads credential state, and returns only whether it is set.
+Open a database only through `await host.open_database(...)`. Never open SQLite files, kernel internals or Session storage directly. Shutdown handlers can still use their open handles. Release closes them, so reopen from the next registration instead of caching across reloads. The kernel owns canonical persistence (`database.md`, `extensions/databases.md`).
 
 ## Agent-facing text
 
@@ -78,11 +61,12 @@ Factory Agent-facing texts belong to `resources/extensions/factory/_job_agent_te
 Read these only when your task matches - not by default.
 
 - Adding UI contributions, manifest-only Extensions, embedded pages, custom icon geometry or declared page services -> `extensions/presentation.md`
-- Authoring an Extension or adapting a runnable template -> `resources/skills/vbot-docs/references/extensions.md` (API 32 platform entry: `resources/skills/vbot-docs/references/extension-platform.md`; pages and owned Sessions: `resources/skills/vbot-docs/references/extension-pages.md`) and `resources/skills/vbot-docs/assets/extensions/` (repository-relative); bundled usage documents live under `resources/extensions/`, composed into `vbot-docs` by `skills/loading.md`
+- Authoring an Extension or adapting a runnable template -> `resources/skills/vbot-docs/references/extensions.md` (platform: `resources/skills/vbot-docs/references/extension-platform.md`; pages and owned Sessions: `resources/skills/vbot-docs/references/extension-pages.md`) and `resources/skills/vbot-docs/assets/extensions/`
+- Composing manifest-declared usage documents under `resources/extensions/` into `vbot-docs` -> `skills/loading.md`
 - Installing or building the public SDKs, including standalone consumers and Python contracts -> `sdk/python/README.md` and `webui/extension-sdk/README.md` (repository-relative)
-- Adding or changing hooks, Command/Tool/Recall/Prompt capabilities, page declarations, channel interactions, dispatch decisions, collision behavior, or handler payloads -> `extensions/capabilities.md`
+- Adding or changing hooks, Command/Tool/Recall/Prompt capabilities, page declarations, channel interactions, callback deadlines, detached work, reserved prefixes, collisions or handler payloads -> `extensions/capabilities.md`
 - Changing discovery, manifests, `config_documents` validators, records, settings schemas, secret handling, visibility, enable/disable, startup/shutdown, the managed dependency site, or full reload, or bumping `API_VERSION` -> `extensions/management.md`
-- Changing owner-bound Services, Resources, subscriptions, execution groups, Decisions, notifications, prompt inspection, Session lifetime, receipts, Tool payloads, OAuth or Computer routing -> `extensions/host.md`
+- Changing private Session Tool grants, owner-bound Services, Resources, subscriptions, execution groups, Decisions, notifications, prompt inspection, Session lifetime, receipts, Tool payloads, OAuth or Computer routing -> `extensions/host.md`
 - Changing how an Extension opens, migrates, snapshots, restores or unregisters its databases -> `extensions/databases.md`
 - Changing Computer Use, its Tools, the access mode and app approvals, screenshots and coordinates, the desktop target, or desktop input -> `extensions/computer-use.md`
 - Routing an Extension's native capability to the Session's Computer -> `computers.md`

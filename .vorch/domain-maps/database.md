@@ -1,84 +1,83 @@
 # Database
 
-The shared SQLite kernel (`core/database/`): how every vBot database opens, evolves, stays consistent under concurrency, and is snapshotted and recovered.
+The SQLite kernel (`core/database/`) owns connection policy, additive schema evolution, the data-store marker and maintenance guard, snapshots, recovery, configuration backups and data-store status. Owners declare a `DatabaseSpec` and keep their DDL, queries, domain errors and decisions.
 
 ## Overview
 
-`core/database/` owns connection policy, schema evolution, the canonical and disposable profiles, the data-store marker and maintenance guard, data snapshots and their consistency, recovery (quarantine, incidents, automatic and operator restores, the update rollback), configuration backups and operator-safe status. An owner declares a `DatabaseSpec` and calls `open_database`; it keeps its own DDL, queries, domain errors and domain semantics. The kernel knows no Session, Channel or Provider concept.
-
 Canonical owners: the Session store (`sessions.md`), the Provider usage history (`providers/usage.md`), the Channel state (`channels.md`), the Model Usage recorder (`usage.md`) and Extension databases opened through `host.open_database` (`extensions/databases.md`; the bundled Swarm Extension is one). The Session message index (`sessions/search.md`), Statistics index (`statistics.md`) and Recall Passage index (`recall.md`) are disposable databases.
 
-Not owned here: data-directory placement and creation (`storage.md`; initialization only writes the bootstrap marker, `write_bootstrap_marker`), the lifecycle of Extension databases (when an Extension opens, restores or releases them, `extensions/databases.md`) and the operator surfaces (`cli/data-store.md`, `server.md`, `webui.md`).
+Storage places and creates the data directory, calling `write_bootstrap_marker` for a new root (`storage.md`). Extensions own when to open, restore or release their databases (`extensions/databases.md`). Operator surfaces live in `cli/data-store.md`, `server.md` and `webui.md`.
 
 ## Terms
 
-Shared terms (Session, Run) live in `.vorch/GLOSSARY.md`.
+For Data snapshot and Configuration backup see `.vorch/GLOSSARY.md`. Capture and restore rules live in `database/snapshots-and-recovery.md` and `database/config-backups.md`.
 
 ### Format generation
-The incompatible-format counter of one database: within a generation only additive changes happen, and a new generation needs an explicit offline conversion (Evolution contract; where it is stored: `database/schema-design.md`).
+The counter identifying one database's compatible format family (Evolution contract).
 
 ### Migration ledger
-The per-database record of applied named data migrations (Data Model; columns: `database/schema-design.md`).
+The database's record of applied data migrations (`database/schema-design.md`).
 
 ### Retired index
-An index a spec no longer declares but lists as retired, which the kernel drops on open: it is derived data, so dropping it loses nothing.
+A derived index explicitly withdrawn from a spec (Evolution contract).
 
 ### Canonical / disposable profile
-Canonical: authoritative data that data snapshots include and recovery quarantines and restores (`database/snapshots-and-recovery.md`). Disposable: a rebuildable projection that the kernel discards and rebuilds empty instead of repairing (`database/disposable.md`).
-
-### Data snapshot
-A verified copy of the durable data: every canonical database registered in the marker plus the JSON document set; databases restore per member, the documents only as one set (`database/snapshots-and-recovery.md`). Not a Session-only backup.
+A canonical database holds authoritative data covered by snapshots and recovery. A disposable database holds a projection the kernel can discard and rebuild empty (`database/disposable.md`).
 
 ### JSON document set
-The durable JSON documents that data snapshots and configuration backups capture, as one snapshot member (which files: `database/snapshots-and-recovery.md` -> Files; restore exceptions: -> JSON document set restore).
+The JSON files captured together as one snapshot member (`json-documents.md` -> Snapshots and doctor).
 
 ### Compound mutation
-One change that spans a canonical database and durable JSON documents as a unit, such as an Agent rename. An online data snapshot copies it either before or after the whole change (Snapshot consistency); an ordinary write to one database or one document is not one.
+A change that spans a canonical database and snapshot documents as a unit, such as an Agent rename (Snapshot consistency).
 
 ### Capture role
-How an online data snapshot captures one canonical database: whether its writes wait during the capture's freeze, fix the instant the snapshot stands for, or are copied after the freeze (roles and current assignments: `database/snapshot-consistency.md` -> Capture roles).
-
-### Configuration backup
-A frequent, deduplicated copy of the JSON document set and other configuration files (`database/config-backups.md`). Not a data snapshot: it holds no database, the Runtime takes it while it runs, and it restores per file.
+The relationship of a database's copy to the instant an online snapshot represents (`database/snapshot-consistency.md` -> Capture roles).
 
 ### Update snapshot
-The pre-update state captured while the server is offline. It can remain a private rollback copy until verification publishes it as a data snapshot. Only a failed candidate verification start can trigger an automatic whole-snapshot restore (`database/snapshots-and-recovery.md` -> Update rollback).
+The pre-update state captured offline for rollback, which may still be private pending verification (`database/snapshots-and-recovery.md` -> Update rollback).
 
 ## Evolution contract (Generation 1)
 
-This is the engineering contract behind the PROJECT.md "Persisted formats are stable" convention.
+1. Additive schema changes and pending data migrations apply automatically on open, in one transaction. New columns must be nullable or have a default and cannot be generated or part of the primary key (`database/schema-design.md`).
+2. Reconciliation tolerates extra objects and columns. Never rename, remove or retype tables or columns, change constraints on existing tables or redefine an index, view or trigger in place. Only explicitly retired indexes are dropped.
+3. Data migrations have stable append-only names. They must be idempotent and may fill only new structures or NULLs. A fresh database records migrations without running them.
+4. Declare `breaks_older=True` when older code would misread the result. Older versions refuse an unknown breaking migration without quarantine. Going back requires restoring the pre-update data snapshot.
+5. Name SQL columns so additive changes cannot break older binaries. No wildcard reads under `core/`, `server/` or `resources/extensions/`. List columns for every `INSERT` or `REPLACE` there and in `cli/` except into private temporary tables (`tests/core/database/test_named_columns.py`).
+6. Only the updater or CLI performs destructive generation conversion, offline under a data snapshot and maintenance guard. An older canonical generation or missing data-store marker raises `DatabaseConversionRequiredError`, a newer generation `DatabaseFormatError`. Pre-Generation-1 data (vBot 0.4.4 and earlier) has no converter. Refusals, marker-less status and missing JSON `format_version` diagnostics share `older_format_hint()` (`database/agent-facing-text.md`).
 
-1. Additive schema changes apply automatically on open: new tables, views, indexes, triggers, and new columns that are nullable or have a default (not generated, not part of the primary key). Missing objects and pending migrations apply in one transaction (`database/connections.md` -> Open sequence).
-2. Within a generation, no column/table renames, retypes or drops, no new or changed constraints on existing tables, no NOT NULL column without default, and no changed index/view/trigger definition: changed objects need new names. Reconciliation never drops or rewrites objects, except retired indexes (Terms). It raises `DatabaseSchemaMismatchError` for a differing live object, an addition rejected by existing rows (e.g. UNIQUE over duplicates), or an unreadable declared table/view, and never quarantines or restores the intact file (comparison rules: `database/connections.md` -> Open sequence). Extra live columns, tables and objects from newer vBot versions are tolerated.
-3. Data migrations are `Migration(name, breaks_older=False, apply=None)` steps with stable append-only names (`[a-z0-9][a-z0-9_.-]*`, e.g. `sessions.0003_backfill_x`). `apply` must be idempotent and may only fill new structures or NULLs; it runs after the reconcile inside the same transaction. A freshly created database records every declared migration as applied without running it.
-4. `breaks_older=True` is required when older code would misread the data (a new role or enum value, a changed meaning); a marker migration without `apply` is enough. An older vBot that finds an unknown ledger row with `breaks_older=1` refuses to open with `DatabaseFormatError` and never quarantines; recovery is the pre-update data snapshot. A release that ships such a migration (core or bundled Extension) says so in its GitHub release notes (`.vorch/workflows/release-workflow.md` -> step 2, Before you update).
-5. SQL names its columns: Runtime reads under `core/`, `server/` or `resources/extensions/` use no `SELECT *` or `alias.*`, and every `INSERT` or `REPLACE` there and in `cli/` lists its columns, because an older binary's positional insert fails once a table gains a column. Only connection-private `temp` tables (`temp.` qualified or `CREATE TEMP TABLE` in the same file) are exempt; `tests/core/database/test_named_columns.py` enforces both, without an allowlist.
-6. A generation change is a destructive offline conversion by the updater or CLI under a data snapshot and the maintenance guard; normal startup never converts. An older canonical generation, and an existing data directory without a marker (every pre-Generation-1 directory, and any existing directory vBot did not create), raise `DatabaseConversionRequiredError` (a `DatabaseFormatError`). Pre-Generation-1 data (vBot 0.4.4 and earlier) has no converter: it was deleted once every known data directory was converted (user decision, 2026-10-01). Its message, the marker-less status and the JSON documents' missing-`format_version` diagnostic (`json-documents.md`) end with `older_format_hint()` (`database/agent-facing-text.md`). A newer generation raises a plain `DatabaseFormatError`.
-
-Stored timestamps are fixed-width UTC text `YYYY-MM-DDTHH:MM:SS.ffffffZ` from `core/utils/timestamps.py`, compared in SQL as text, never through `julianday()`. Designing a table, index or column follows `database/schema-design.md`.
+Compare canonical UTC timestamps as text in SQL, never through `julianday()` (`database/schema-design.md`).
 
 ## Data Model
 
-- Kernel tables in every database: `kernel_meta(key, value)` (identity and generation; keys: `database/schema-design.md`) and `kernel_migrations` (the Migration ledger), both STRICT. `PRAGMA application_id` comes from `APPLICATION_IDS` (one id per owner; Extensions share one).
-- Names: `lower_snake` for core owners, `ext.<owner>.<name>` for Extensions. Canonical paths are fixed by name (`canonical_database_path`): `provider_usage` -> `provider-usage.db` (`_` becomes `-`), `ext.<owner>.<name>` -> `extension-data/<owner>/<name>.db`.
+The kernel reserves `kernel_meta` for identity and generation and `kernel_migrations` for the Migration ledger. Canonical names determine paths through `canonical_database_path` (`spec.py`). Use `lower_snake` for core owners, `ext.<owner>.<name>` for Extensions (`database/schema-design.md`).
 
 ## Interfaces
 
-- Declarations (`spec.py`): a `DatabaseSpec` declares identity, profile, generation, schema, migrations and retired indexes, plus optional hooks: `after_open(writer)` (owner checks and repairs after the reconcile), `health(connection)` (status), `snapshot_facts` (integer facts verified per snapshot member), `connection_setup(connection)` (runs first on every connection and must not write; `database/connections.md`), `projection_version` (disposable) and `snapshot_capture` (Capture role).
-- Opening: `open_database(spec) -> Database` (sequence: `database/connections.md` -> Open sequence). A canonical open refuses during maintenance and without a marker, auto-restores a registered database that is missing, corrupt or of another identity, and registers an unlisted database, so new owners stay additive (`database/snapshots-and-recovery.md` -> Canonical open and automatic restore). Disposable owners hold a `DisposableDatabase` (`database/disposable.md`). `open_offline_database(spec)` opens a canonical file anywhere without marker, guard, registration or restore (offline conversions, staging, tests): never use it for Runtime paths.
-- `Database`: `read()` is one read transaction (contention raises `DatabaseUnavailableError` at once); `write(op)` is one `BEGIN IMMEDIATE` transaction with bounded busy retry that first passes the member freeze; `read_async` retries the whole side-effect-free callback on contention; `write_async` and `run_writer_async` share the serial writer and `read_async`/`run_async` share eight general workers (`database/connections.md`). Owners route all blocking work that uses the database through `run_async`, not `asyncio.to_thread` or a private pool (two databases: one hop each; own pools only where the owning map says why). Metrics: `performance/metric-catalog.md`.
-- Errors (`errors.py`): `DatabaseError` base; `DatabaseUnavailableError` (busy, locked, permission, disk full, transient I/O, a contended operation lock; subclasses `OperationLockBusyError` and `MemberFrozenError`); `DatabaseCorruptError` (classified SQLite corruption, failed `quick_check` or `foreign_key_check`, a missing, foreign or mismatched kernel identity, untrusted snapshot/incident evidence) - the only class that grounds quarantine and automatic restore; `DatabaseFormatError` (unreadable or newer marker, maintenance guard, newer generation, unknown `breaks_older` migration, a failing migration or `after_open` check; subclasses `DatabaseConversionRequiredError` and `DatabaseSchemaMismatchError`) - never quarantined or restored; `IncidentConflictError`; `UpdateRollbackRefusedError`. None inherits a domain error; owners may subclass (`SessionStoreCorruptError`). Messages name the database and the failure kind; RPC mapping: `server/operator-surfaces.md`.
-- Runtime composition: `Runtime.snapshot_barrier` is the one barrier of a Runtime, injected into the stores and services that hold compound mutations (`database/snapshot-consistency.md` -> Barrier holders). `Runtime.canonical_databases()` returns the open handles; `core/runtime/databases.canonical_database_specs(data_dir)` declares them for offline tools (`database/snapshots-and-recovery.md` -> Interfaces). A new canonical owner is added in both places; Extension databases have no offline spec (`extensions/databases.md`).
+- `open_database(spec)` refuses canonical opens during maintenance or without a marker. It registers new owners and attempts automatic restore of a missing, corrupt or foreign registered database from a verified snapshot. Missing with no suitable copy means unavailable, never a new empty database. Disposable owners use `DisposableDatabase` with a `projection_version`. Keep `open_offline_database` for conversions, staging and tests. It reconciles a canonical file anywhere without checking the marker or guard, registering it or restoring it.
+- `Database.read()` opens one read transaction and fails immediately on contention. `write(op)` passes the member freeze and uses a `BEGIN IMMEDIATE` transaction with bounded busy retry. `read_async` may repeat the entire callback, so keep it side-effect-free.
+- Route blocking work through that database's `run_async`, one hop per database. Do not use `asyncio.to_thread` or private pools unless the owner documents the exception. `read_async` shares those workers. `write_async` and `run_writer_async` use a separate serial writer (`database/connections.md`, metrics in `performance/metric-catalog.md`).
+- Add each core canonical owner both to `Runtime.canonical_databases()` (open handles) and `core/runtime/databases.canonical_database_specs` (offline tools). Extension databases have no offline spec (`extensions/databases.md`).
+
+### Failure policy
+
+Kernel failures derive from `DatabaseError`. Owners may subclass them to add domain context. Preserve the database and failure kind for callers (`errors.py`, RPC mapping in `server/operator-surfaces.md`).
+
+- `DatabaseUnavailableError` covers contention, permissions, disk full and transient I/O. Retry a busy operation lock (`OperationLockBusyError`) later. On `MemberFrozenError` release the owner lock before retrying with waiting enabled. An inaccessible path is not evidence of a missing file.
+- `DatabaseCorruptError` covers classified SQLite corruption, failed integrity or foreign-key checks, missing or mismatched identity and untrusted evidence. Only corruption or identity failure of the database itself can justify quarantining it. Malformed incident evidence cannot.
+- `DatabaseFormatError` covers an unreadable marker, incompatible formats, maintenance and ordinary migration or `after_open` failures. `DatabaseSchemaMismatchError` covers incompatible live declarations or rejected additions. Neither triggers quarantine or automatic restore.
+
+## Process-wide state
+
+The connection registry keys on the resolved database path. Quarantine, discard and restore refuse a file with a live connection (`database/connections.md`). The member freeze keys on the resolved data directory so independent stores in one process share admission. The separate compound-mutation barrier belongs to a Runtime and is injected into its stores (`database/snapshot-consistency.md` -> Barrier holders).
 
 ## Conventions
 
-- Restore identity: a restore keeps `database_id` but brings back older content, so a projection or cursor that follows a canonical database keys on `database_id` and `Database.restore_id` and rebuilds when `restore_id` changes (`usage.md`; Statistics and Recall through `ChatSessionManager.history_id`; mechanics: `database/snapshots-and-recovery.md` -> Canonical open and automatic restore).
-- Transaction control: under legacy transaction control a statement outside an explicit transaction commits on its own, and `commit()` ends nothing unless a `BEGIN` is open. `write` and `read` own their transactions; `after_open(writer)` runs outside any, so a multi-statement hook step opens its own `BEGIN IMMEDIATE` and rolls back on failure (`database/connections.md` -> Transaction control).
-- Owners never open their own connections to a kernel database, never commit inside a helper that receives the kernel's connection, and keep domain decisions (e.g. FTS repair) in their `after_open`/`health` hooks.
+- Restore identity: a restore keeps `database_id` but brings back older content, so a projection or cursor keys on both `database_id` and `Database.restore_id` and rebuilds when the latter changes (`usage.md`, Statistics and Recall through `ChatSessionManager.history_id`).
+- Transaction control: `read` and `write` own their transactions. Never commit in a helper receiving their connection or open a private connection. `connection_setup` runs first on each connection and must not write. `after_open` runs after reconciliation outside a transaction, so a multi-statement repair must start its own `BEGIN IMMEDIATE` and roll back on failure. Keep owner checks here and in `health` (`database/connections.md` -> Transaction control).
 
 ## Snapshot consistency
 
-An online data snapshot equals a crash at the start of the anchor copy and holds every compound mutation whole (`database/snapshot-consistency.md`). For owners:
+An online snapshot captures held members and the anchor as of the start of the anchor copy. Only data that stays correct ahead of that instant may trail. A compound mutation must appear whole. Ordinary restores select individual databases or the JSON document set as a unit. Only a failed candidate verification start can trigger automatic whole-snapshot rollback (`database/snapshots-and-recovery.md` -> Update rollback).
 
 - `Database.write` and canonical open gate every registered database (offline and disposable handles never), and `write_json_document` every document write; owners wrap removals and moves of snapshot documents outside compound mutations in `document_change` (`json-documents.md` -> Writing).
 - Compound mutations enter `compound_mutation()` (worker threads) or `compound_mutation_async()` (Event Loop) before any store lock and outside database transactions, never take the operation lock and stay short; nesting is allowed.
@@ -96,6 +95,7 @@ Read these only when your task matches - not by default.
 - Changing the kernel files, snapshots, the marker, manifest or incident format, the operation lock, canonical open and automatic restore, incidents, quarantine, staging, unregister or retire, `remove_retired_document_copies`, `read_retained_snapshot_members`, the update rollback, status or the kernel's log lines -> `database/snapshots-and-recovery.md`
 - Adding a compound mutation or a snapshot-member write under an owner lock or on the Event Loop, or changing the barrier, freeze or capture order -> `database/snapshot-consistency.md`
 - Changing configuration backups or `purge_config_backup_files` -> `database/config-backups.md`
-- Changing the open sequence, connections and their process-wide tracking, the reader pool, retry, closure, transaction control, the journal mode or `backup()` -> `database/connections.md`
-- Designing or changing a table, column, index or stored timestamp in any kernel database -> `database/schema-design.md`
+- Changing owner hooks, the open sequence, connections and their process-wide tracking, the reader pool, retry, closure, transaction control, the journal mode or `backup()` -> `database/connections.md`
+- Adding a database, planning a migration or changing schema objects or timestamps -> `database/schema-design.md`
+- Registering, writing or moving durable JSON documents -> `json-documents.md`
 - Writing or changing a disposable owner or `DisposableDatabase` -> `database/disposable.md`

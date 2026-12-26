@@ -4,6 +4,8 @@ The server side of the chat RPCs: `server/rpc/chat_methods.py` owns submission, 
 
 ## Chat submission target
 
+`server/rpc/chat_methods.py` owns submission and Run control. `_chat_reads.py`, `_chat_input.py` and `_chat_queue.py` carry the parsed `SessionAddress` through reads, commands, Queue operations and invalidation. Serialize the address only at the transport boundary.
+
 Chat clients can submit `reply_surface` as `webui`, `tui` or `cli`. Omission defaults to WebUI/Desktop. The one-shot CLI sends its surface on both messages and Slash Commands.
 
 Operator `chat.send` and `chat.stream` submissions can include up to eight Quick Chat captures. Each PNG media block carries its own `quick_chat` object with the Computer name, app, window title, process name, capture time and optional Computer id and native receipt (`desktop/quick-chat.md`). The labels are untrusted attachment data. Computer Use verifies the receipt against the image and window separately. The client cannot supply Tool screenshot references or pixel policy. Public History and Run payloads omit the receipt. Extension Services and Agent CLI cannot submit captures. Coverage: `tests/server/rpc/test_chat_methods_quick_chat.py`.

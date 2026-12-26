@@ -1,6 +1,6 @@
 # Development: writing tests
 
-How backend and WebUI tests are written so they stay deterministic and isolated: what to assert, how to wait, and what the shared test fixtures isolate. Read it before writing or changing a test. What to test at all: `AGENTS.md` -> Testing; running tests: `.vorch/PROJECT.md` -> Testing.
+How to keep backend and WebUI tests deterministic and isolated, and how local pytest runs share cores. Read it before writing or changing a test. What to test at all: `AGENTS.md` -> Testing; running tests: `.vorch/PROJECT.md` -> Testing.
 
 ## Test module layout
 
@@ -43,3 +43,9 @@ Async tests and fixtures on a worker share one session-scoped Event Loop, so a t
 - **Temporary files:** on Windows the root `tests/conftest.py` points `tempfile`, `tmp_path` and the `TMP`/`TEMP` of child processes at `<repo>-data/.tmp` beside the primary checkout, also from worktrees: outside the user profile, so the projects folder's antivirus exclusion covers test writes, and outside the repository, so test Git repositories and ignore rules stay their own. Under the default retention policy, `tmp_path` uses a per-worker counter instead of scanning the worker's directory for every test. Other policies use pytest's own fixture. Assertions must not assume temporary paths are free of the word `vBot`.
 - **Disk syncs:** the root `tests/conftest.py` skips the disk syncs that protect data only against power loss: for the whole session the database kernel opens every database with `synchronous=OFF` (the test seam `core.database.database.SYNCHRONOUS_OVERRIDE`) and `os.fsync` does nothing. A test that observes the production syncs (SQLite `synchronous` levels, `os.fsync` calls) carries the `durable` marker, which restores them for that test.
 - **Unreadable files:** the `deny_access(path)` fixture of `tests/core/conftest.py` simulates an entry that exists but cannot be checked or read, the same way on Windows and Linux: listing a denied folder, and `stat` or a reading open of a path inside it (or of a denied file), raise `PermissionError`, while `os.path.exists`/`isdir`/`isfile` answer `False` as Python 3.14 does; writes still succeed, so a regression that takes the entry for missing overwrites it visibly. `monkeypatch.undo()` lifts the denial before the test inspects the result.
+
+## Test core pool
+
+`tests/cpu_pool.py` sizes the local pool at all logical cores minus two, with a floor of the physical core count. `-n auto` requests two workers and `-n N` requests N, both capped by the pool size. A waiting run claims all its slots together, holding none while it waits. Nested runs bypass the pool while a parent holds cores to avoid deadlock.
+
+Release slots and restore the caller's environment on shutdown or failed plugin registration. A later pytest run in the same interpreter needs to claim its own slots. Each pooled run records its checkout, cores, wait, duration and outcome in `~/.cache/vbot-test-cores/runs.jsonl`. A separate file lock serializes rotation and append across checkouts so a waiting run cannot block logging. `tests/test_cpu_pool.py` covers waiting, worker caps, rotation and cleanup after failed registration.

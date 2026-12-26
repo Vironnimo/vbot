@@ -74,7 +74,7 @@ semantics and never acquires personal context.
 An actual binding has the identity address anchor (`project_id=None`, actual
 Agent id), a new canonical Session, and its selected Working Project. Each
 binding keeps the owner's instructions, cwd, Tool/Skill selection, optional Model
-choices and Permission Ceiling. Identity resolution retains Workspace, private
+choices and Permission Ceiling (GLOSSARY -> Permission Ceiling). Identity resolution retains Workspace, private
 Skills, SOUL and live identity settings. Personal Memory follows the identity
 unless the binding sets `personal_memory_enabled=False`, independent of Project
 Memory. Both switches retain the original binding shape at their defaults.

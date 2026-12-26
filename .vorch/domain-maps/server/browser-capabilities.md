@@ -1,10 +1,16 @@
 # Server: browser capabilities
 
-What the server serves to browsers by capability instead of credential: signed original-file URLs and Tool media, website previews, Extension page routes, the opaque-origin exceptions and the OAuth callback. Origin guard and transport rules: `server.md`.
+What the server serves to browsers by capability instead of credential: signed original-file URLs and Tool media, website previews, Extension page routes, the opaque-origin exceptions and the OAuth callback. Transport contracts: `server.md`.
 
 Original-file and website HTTP reads, revision scans and download cleanup share workers by their signed directory. Selecting capacity verifies the signed path in memory, and opening the current file still verifies its authority and filesystem identity. Extension asset requests check only the requested registration and its declared entry.
 
 Original text and SVG files, text/SVG/JSON website assets, and rendered website and widget documents negotiate gzip or zstd with `Vary: Accept-Encoding`. Compression starts at 2 KiB when the client accepts identity. Original and website files stream from the verified handle in bounded blocks. Range requests for negotiated assets use the identity representation, and a request that excludes every available representation receives an empty 406.
+
+## Browser origins and WebUI paths
+
+`server/_origins.py` accepts a concrete bind's configured origin and the configured public origin in `authenticated` mode. On any bind a known server name also works, and on wildcard binds an IP literal works, when Origin matches the request scheme, Host authority and configured port. Access checks Host separately against DNS rebinding. Missing Origin is valid. See Opaque-origin exceptions below for the narrow `Origin: null` cases.
+
+`server/app.py` mounts the WebUI only with `webui/dist/index.html` present. The SPA document uses `no-store` so Desktop WebView profiles refresh. Other files keep their own delivery policy. Reject reserved server paths in the fallback using `is_server_path` from Access. Validate path text before touching the filesystem (`_webui_relative_parts` rejects backslash, colon, NUL, empty and dot segments). On Windows resolving a UNC path can contact its host (`tests/server/test_app_http.py`).
 
 ## Recipient authority
 

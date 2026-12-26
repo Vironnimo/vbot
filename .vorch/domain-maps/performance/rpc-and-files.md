@@ -2,6 +2,12 @@
 
 The `performance.*` RPC shapes and errors, the Recording and History Window files, the trace events a Recording writes, and the costs and limits of Recordings and History Windows. Field names here are a contract: an external load-test harness and the `vbot performance` CLI consume them.
 
+## Service lifecycle
+
+`PerformanceService.start()` opens the first History Window (default interval 600 seconds, `history_interval_s=None` disables it). `stop()` and `aclose()` close the last window with reason `shutdown`. Only async close waits for pending Recording publications. Recording start, successful stop and discard at shutdown each log one INFO event.
+
+A conflicting start raises `RecordingActiveError` and a stop with no active capture, outstanding save or retry raises `RecordingInactiveError`, both under `PerformanceError`. An invalid label or `max_seconds` raises `ValueError`. The RPC mapping is below.
+
 ## RPC contract
 
 - `performance.snapshot` `{}` -> `{started_at, uptime_seconds, metrics, gauges, counters, stalls, recording}`. `metrics` maps name -> `{count, sum_ms, min_ms, max_ms, p50_ms, p90_ms, p99_ms}`; `gauges` maps name -> latest value; `counters` maps name -> total occurrences; `stalls` is the retained list (max 50, oldest first) of `{started_at, duration_ms, gc_ms, cpu_window_ms, loop_cpu_ms, samples: [{count, stack: [frame]}], awaited_by: [frame], threads: [{name, cpu_ms, samples}]}` with samples ordered most frequent first; `awaited_by` holds at most 40 frames of the Tasks awaiting the Task the loop ran, innermost first, and is empty when the loop ran no Task during the stall's samples, nothing awaited it, or the call graph could not be read; `gc_ms` is the cyclic garbage collection pause time of all threads between the stall's last on-time monitor tick and its end, capped at `duration_ms` (its window opens up to one 100 ms tick early); `cpu_window_ms` is the stretch from the stall's first sample until the watchdog saw the loop resume, over which `loop_cpu_ms` and each thread's `cpu_ms` were measured (Windows counts CPU in 15.6 ms ticks); `threads` lists at most 5 other threads by CPU, each with at most 5 distinct stacks; the three CPU fields are `null`/empty on platforms without per-thread CPU time; `recording` is the status below or `null`. Values are process-lifetime, not windowed.
@@ -32,6 +38,8 @@ Recording publications and their retention sweeps serialize even when capture wi
 After a write I/O failure the service keeps one closed Recording in memory. A retry writes both files again with the original identity, measurements and stop time. A repeated failure keeps it available. A successful retry, another Recording's failed save, enough newer saves to push it past retention, or server shutdown ends that retry opportunity.
 
 ## Trace events
+
+A span takes the lowest Lane in its Track that is free at its start. Concurrent spans never overlap on one Lane, even when a span is reported retroactively. See `tests/core/performance/test_recording.py` for overlap and reuse.
 
 Each Track emits a `process_name` metadata event and each Lane a `thread_name` (`lane <n>`); spans are `X` events with `cat` = first metric segment; gauges and `event_loop.lag` are `C` counters; stalls are process-scoped `i` events named `event_loop.stall` with `duration_ms`, `gc_ms`, `cpu_window_ms`, `loop_cpu_ms`, `samples`, `awaited_by` and `threads` args; counted occurrences with a track are process-scoped `i` events named after their counter (an accepted client report is a `webui.reports` event on the `webui` Track with `rpcs`, `long_tasks`, `long_task_max_ms` and `invalidations` args); garbage collections of at least 1 ms are `gc gen<n>` spans on the `runtime` Track.
 

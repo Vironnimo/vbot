@@ -18,7 +18,7 @@ Session and group titles may be read outside the originating Session. vBot anony
 
 `titles.py` owns immediate local titles and optional background Model titles. A Session with a manual title or an Ephemeral Session (GLOSSARY -> Ephemeral Session) gets the local title but no Model title request (`_prepare_title`).
 
-The Model is asked for one `[title=...]` block. The parser reads only the answer content after shared response finalization has split off inline Reasoning (`chat.md` -> `split_inline_reasoning`).
+The Model is asked for one `[title=...]` block. The parser reads only the answer content after shared response finalization has split off inline Reasoning (`chat/run-execution.md` -> Reasoning/content normalization).
 
 - The first non-empty `[title=...]` block wins, even amid commentary. If there is none, the first non-empty block whose key has one extra letter (e.g. `Ntitle`) or two adjacent letters swapped (e.g. `tilte`, `Titel`) wins. Case and spacing are flexible. Both use the same value parser: a closed block can span lines, and a single-line block can omit its final bracket at the end of the response (observed with `glm-5.3-flash`). A colon can replace the equals sign when the block occupies the whole answer.
 - The plain-text fallback accepts one title, optionally fenced or labeled `Title:` or `Titel:` (including bold labels). Bracketed qualifiers, internal quotes and attached hashes such as `C#` can be title content. Every candidate goes through the same empty-title, length and known meta-phrase checks.

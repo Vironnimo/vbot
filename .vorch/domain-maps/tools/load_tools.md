@@ -1,6 +1,6 @@
 # load_tools Tool
 
-`core/tools/load_tools.py` registers the internal Tool `load_tools(names, query, offset)`. It returns definitions of On-demand Tools and their deferred actions (`tools.md` -> Terms) as readable text, including apps with `tool_loading.on_demand` off. The classification of On-demand Tools is `core/tools/on_demand.py` (On-demand Tools, below); how a load joins the prompt epoch is Chat's (`chat/request-building.md`). This file also owns the Tool `summary` that lists a Tool where its definition is not shown (Tool summaries, below).
+`core/tools/load_tools.py` registers the internal Tool `load_tools(names, query, offset)`. It returns definitions of On-demand Tools and their deferred actions (GLOSSARY -> On-demand Tool) as readable text, including apps with `tool_loading.on_demand` off. The classification of On-demand Tools is `core/tools/on_demand.py` (On-demand Tools, below); how a load joins the prompt epoch is Chat's (`chat/request-building.md`). This file also owns the Tool `summary` that lists a Tool where its definition is not shown (Tool summaries, below).
 
 ## Interfaces
 

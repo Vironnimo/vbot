@@ -2,6 +2,17 @@
 
 Supplementary to `logs.md`. Covers how `LogViewer` follows a log file for `/ws/logs`: the directory watcher, tail advance, subscriber queues, watcher lifecycle and failure handling, and how the read cursor closes the gap between `log.read` and the stream.
 
+## Socket contract
+
+`server/app.py` subscribes to the shared viewer for `/ws/logs?file=<name>&cursor=<cursor>`. The file parameter is required. The cursor is optional (Read cursor below).
+
+- `reset` carries `file`, `entries` and `next_before` in the page format (`logs/page-reads.md`). When older pages exist it also carries a new `cursor`.
+- `append` carries `file`, `from_offset` and `entries`. Replace the tail starting at the offset, inclusive (`logs.md` -> Interfaces).
+- `catalog` carries the selected `file` and the catalog's `files` and `default_file`.
+- `server/_streams.py` adds `{type: "heartbeat", timestamp}` after 25 seconds of silence. This is a transport frame outside the viewer's data events.
+
+Invalid names, missing files at attachment and malformed cursors close with `1008`. An ended watcher or a file I/O error during stream start or resync closes with `1011` for reconnect. The read error logs one WARNING without traceback. Poll failures follow the retry behavior below.
+
 ## Directory watcher
 
 `watchfiles` - `awatch` watches every existing registered logs *directory* (`recursive=False`) in forced-polling mode (`force_polling=True`, `poll_delay_ms=500`, `debounce=100`), not the single selected file. Half-second timeouts are yielded for reliable watcher teardown. Empty batches compare only selected-file and log-directory metadata before lock acquisition; unchanged metadata stops there, while changed metadata triggers a targeted tail advance or catalog reconciliation. Live append/reset events are derived by advancing the file's tail (below), while a changed sorted filename tuple emits a catalog event even when the selected file did not change - this polling setup is deliberate for reliable Windows behavior and naturally covers daily rollover.
@@ -19,9 +30,9 @@ A file removed between directory enumeration and its status read is skipped indi
 
 ## Watcher lifecycle and failures
 
-- **Watcher lifecycle is per-file and ref-counted.** One watcher task per file, shared by all subscribers; it starts on the first subscriber and stops when the last one leaves. `aclose()` (called on server shutdown with a 1 s timeout) tears down every watcher. The tail is advanced under a single async lock, and that same lock serializes watcher lookup/creation, subscriber registration and watcher retirement: `subscribe` finds or starts the watcher and appends its queue in one lock scope, so the last old subscriber leaving cannot evict the watcher a joining subscriber is about to use (a split would leave that subscriber on a dead watcher with no updates). `_ensure_watcher` therefore requires the caller to hold `_watch_lock`. When the subscribe's start read fails (a share lock or a virus scanner), a watcher it started for nobody else is unregistered and stopped before the error propagates, so no watcher outlives its last subscriber.
+- **Watcher lifecycle is per-file and ref-counted.** One watcher task per file, shared by all subscribers; it starts on the first subscriber and stops when the last one leaves. `aclose()` (called on server shutdown with a 1 s timeout) tears down every watcher. A single async lock serializes tail advance, watcher lookup/creation, subscriber registration and watcher retirement. `subscribe` finds or starts the watcher and appends its queue in one lock scope, so the last old subscriber leaving cannot evict the watcher a joining subscriber is about to use (a split would leave that subscriber on a dead watcher with no updates). `_ensure_watcher` therefore requires the caller to hold `_watch_lock`. When the subscribe's start read fails (a share lock or a virus scanner), a watcher it started for nobody else is unregistered and stopped before the error propagates, so no watcher outlives its last subscriber.
 - **A watcher that dies must end its streams.** Heartbeats keep an idle `/ws/logs` socket open, so a subscriber left on a dead watcher would look connected and never reconnect. A watch loop that ends before it was stopped (a crash) therefore retires its watcher under `_watch_lock`: it is unregistered (only if still the registered one) and every subscriber queue is shut down at once, discarding its backlog (`asyncio.Queue.shutdown(immediate=True)`), so even a full bounded queue ends, `subscribe` returns and the server closes the socket (`1011`). `aclose()` uses the same retirement before stopping its watcher tasks, so waiting subscribers terminate on intentional shutdown too. `_ensure_watcher` never hands out a watcher whose task is done, and a subscriber leaving a retired watcher never touches its successor for the same file. The crash itself is logged at ERROR by the task's done callback.
-- **A poll that cannot read the log is skipped, not fatal.** An `OSError` from a metadata check or tail advance (Windows share locks, virus scanners) skips that poll; the tail is not moved, so the next poll sees the change again. A failure streak logs one WARNING and its recovery one INFO (`LoggedConditions`). Files decode as UTF-8 with replacement, so undecodable bytes show as U+FFFD instead of stopping the watcher or failing `log.read`.
+- **A poll that cannot read the log is skipped, not fatal.** An `OSError` from a metadata check or tail advance (Windows share locks, virus scanners) skips that poll; the tail is not moved, so the next poll sees the change again. A failure streak logs one WARNING and its recovery one INFO (`LoggedConditions`).
 
 ## Read cursor
 

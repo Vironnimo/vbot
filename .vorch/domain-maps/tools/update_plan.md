@@ -54,7 +54,7 @@ called-name resolver.
   notice would set off re-planning.
 - Every store or close notifies `SessionPlans` callbacks; the server publishes
   them as a scoped `sessions` invalidation, and `session.get` rows carry
-  `plan` (`webui/chat.md` -> Plan).
+  `plan` (see the Plan entry in `webui/chat.md` -> Composer and inputs).
 - The handler's only effect is storing the plan of its own Session, so the
   Tool needs no grant.
 

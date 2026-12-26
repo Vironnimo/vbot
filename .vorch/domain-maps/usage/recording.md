@@ -1,6 +1,33 @@
 # Model Usage: recording rules
 
-What `UsageRecorder.finish` and `update` store and which value wins when a call is enriched; the startup correction of oversized measurements. Read before changing a producer's accounting or these rules. Interfaces overview: `usage.md` -> Interfaces.
+Producer accounting and ledger reads. For shared recorder contracts see `usage.md` -> Interfaces.
+
+## Dispatch and attempt boundaries
+
+Chat passes the admitted Session generation and actual Session binding to
+`start`. The Run kind, Sub-Agent status and execution owner establish
+`chat_origin` (`_chat_origin.py`). For producers without a generation, the
+recorder reads the current generation at the supplied Session address. A
+grouped request missing its binding uses retained evidence for that exact
+generation and Run. These reads run off the Event Loop.
+
+Chat overlaps registering intent with projecting Messages and Tools
+(`core/chat/request_runner.py`). Both must finish before Adapter dispatch.
+A failed or cancelled projection settles the intent. Shrinking an unsent
+image upload locally reuses it. Abandoning that rebuild before the next
+admission settles it as cancelled.
+
+An inner Adapter transport retry with no separate Usage has no separate
+accounting record. The shared Task client observes individual POST attempts.
+GET polling and downloads create no Model request. Task accounting covers
+the Task Model types and the delegated Live Voice backend.
+
+Chat and Compaction retain their stream accumulator's Usage on failure or
+cancellation. Chat also records buffered `failure_usage`. For Session/group
+titles, Agent description drafts (`agent_description`), image understanding
+(`TaskUsage.attempt(reported)`) and Extension sampling,
+`stream_model_response(..., on_usage=...)` preserves partial reports.
+A failed stream with no reported evidence leaves counters unknown.
 
 ## Settlement and enrichment
 
@@ -19,7 +46,7 @@ What `UsageRecorder.finish` and `update` store and which value wins when a call 
   Group and report totals sum the known counters without applying the request limit.
   Besides counters, flags and cost it keeps only Chat's validated
   output `speed` (`chat/usage.md` -> Output speed) and the request outcome
-  (Failures); other producer metadata such as `context_usage` returns to the
+  (`usage.md` -> Failures). Other producer metadata such as `context_usage` returns to the
   caller unpersisted. Chat captures the duration at the response boundary, then settles
   the outcome, completed counters, speed, cost and input calibration in a single write.
   Small plain Usage payloads normalize immediately. Larger or nonstandard payloads
@@ -45,6 +72,26 @@ What `UsageRecorder.finish` and `update` store and which value wins when a call 
   Completion without new Usage retains earlier measurements.
   A Decision request uses its endpoint price or a Provider charge; Chat catalog
   prices never fill an unknown Decision price during enrichment.
+
+## Failure classification
+
+A Chat step without a complete answer can report `incomplete` and an expired
+Compaction budget `limit`. For exceptions, `_failures.py::classify_failure`
+examines up to eight linked errors. It keeps the first HTTP status in
+400-599 independently of the class. The first valid declared class wins.
+Otherwise 401/403 mean `auth`, 408/504 `timeout`, 429 `rate_limit`, other
+5xx `server` and remaining 4xx `rejected`. Without a status, a `TimeoutError`
+takes priority over the `provider` fallback for errors with a boolean
+`retryable` flag. Remaining errors are `internal`.
+
+## Revision paging
+
+`read_since(revision, page_size=1000)` yields `UsagePage(revision, records)`
+from separate short read transactions, without holding a transaction open
+while the consumer works. Even an empty read returns the first page with
+its observed high watermark. A call changed between pages reappears with a
+later revision. Replace earlier contributions and checkpoint only the final
+watermark after exhausting the stream.
 
 ## Oversized measurements
 

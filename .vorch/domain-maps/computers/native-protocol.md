@@ -4,6 +4,10 @@ Socket-level bounds of `/ws/computers`, native capability ids and catalogs, and 
 
 ## Connection and writes
 
+Protocol 1 opens with native `hello`, installation ownership validation (`computers/registration.md`) and server `welcome`. `call` and `result` correlate by request id on that connection, while `event` carries capability-owned changes. A newer connection of the same installation replaces the old link with a normal close (1000).
+
+Both peers negotiate binary results per connection. The server socket restores one opaque bytes field before registry correlation. For framing and text fallback see `desktop/computer-sharing.md` -> Connection and execution.
+
 Only the currently connected instance for an id receives requests. Both peers bound individual socket writes to 15 seconds. A stalled writer loses its connection, just as on disconnect: pending requests fail and late results belong only to the original connection. Replacing a connection cancels its I/O before closing it. Native capability events must name a capability that connection advertised; the registry supplies the trusted Computer and instance identity, and reserves `connected`/`disconnected`/`removed` for its own lifecycle.
 
 The registry queues a call's compact JSON text together with its request id. Unpaired UTF-16 code units travel as JSON escapes so the text frame remains valid UTF-8. Admission still enforces the limit on the spaced, ASCII-escaped form. Cancellation, timeout and phone access withdrawal free queued frames even while an earlier write is blocked. Remaining calls keep their order. The socket checks the id again before sending.

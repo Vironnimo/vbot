@@ -12,6 +12,12 @@ Read when changing how the boundary decides a path: normalization and unsafe for
 
 The base directory's lexical components use a bounded cache keyed by the directory text and platform. A restricted check still probes the filesystem for 8.3 expansion, existence and link resolution, while `build` resolves every folder and pattern prefix once.
 
+## Protected locations and data access
+
+Chat supplies `BoundaryContext.credential_paths` as absolute patterns (`*` matches one name). Neither grants nor approvals override these protections or the Agent's own config. Protect `rule_files` even when inherited through a ceiling (`chat/run-execution.md` -> Permission Boundary).
+
+Inside the data directory a restricted Run can write only its own Workspace within the Agent folder and its Scratch Area. Its `readable_dirs` grant reads of artifact and Skill folders, subject to explicit denies and scoped checks such as raw Terminal log provenance. Other reads need a grant naming a path inside the data directory in every Layer. A broad base or a grant on an ancestor cannot open it. Reading into it from outside by a recursive or wildcard access also refuses (`not_permitted`, `location=data_dir`, `below` identifies the directory). See `permissions/approvals.md` -> User decisions.
+
 ## Patterns and subtrees
 
 - The compiled regular expressions for normalized pattern strings use a 4,096-entry LRU. Filesystem resolution and short-name expansion still run at each restricted check.
