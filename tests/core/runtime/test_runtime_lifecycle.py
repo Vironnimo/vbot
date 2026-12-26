@@ -23,6 +23,7 @@ import core.runtime._bootstrap_services as bootstrap_services
 import core.runtime._shutdown as shutdown_module
 from core.automation import CronService
 from core.automation import _cron_claims as cron_claims
+from core.automation.cron import CronStorageError
 from core.chat import ChatMessage
 from core.database import DatabaseUnavailableError, canonical_database_path, create_data_snapshot
 from core.debug import DebugTraceStore
@@ -734,6 +735,13 @@ async def test_loop_started_runtime_leaves_a_corrupt_cron_store_untouched(
         assert [agent.id for agent in runtime.agents.list()] == ["main"]
         await runtime.cron_service.start()
         assert runtime.cron_service.list_jobs() == []
+        async with runtime.automation_references.lock:
+            with pytest.raises(CronStorageError):
+                await runtime.archive.archive_agent("main")
+            with pytest.raises(CronStorageError):
+                await runtime.rename_agent("main", "other")
+        assert [agent.id for agent in runtime.agents.list()] == ["main"]
+        assert not (config.data_dir / "agents" / "rename-pending.json").exists()
     finally:
         await runtime.aclose()
     assert jobs_path.read_text(encoding="utf-8") == "{"

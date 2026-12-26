@@ -81,6 +81,8 @@ class _Harness:
         # Raised by the next Skill use read, when set.
         self.usage_error: Exception | None = None
         self.usage_reads = 0
+        self.usage_read = asyncio.Event()
+        self.reference_lock = asyncio.Lock()
         self.scheduled: dict[str, frozenset[str]] = {}
         # The Skills each Agent shares, mapped to the Agents it shares them with.
         self.shared: dict[str, dict[str, frozenset[str]]] = {}
@@ -103,6 +105,7 @@ class _Harness:
             return self.agents[agent_id]
 
         runtime = SimpleNamespace(
+            automation_references=SimpleNamespace(lock=self.reference_lock),
             skills_for=lambda project, agent: SkillRegistry.load(
                 self.home(agent),
                 extra_dirs=[self.home("shared")],
@@ -146,6 +149,7 @@ class _Harness:
 
         async def skill_usage() -> tuple[SkillActivationUse, ...]:
             self.usage_reads += 1
+            self.usage_read.set()
             if self.usage_error is not None:
                 raise self.usage_error
             legacy = [
@@ -301,7 +305,6 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
         # ...unless this Agent shares the Skill with it.
         ("two", "shared-used"): SkillUse(last_activated=recent, count=1),
     }
-    harness.scheduled = {"main": frozenset({"scheduled"})}
     harness.shared = {
         "main": {"shared-idle": frozenset({"two"}), "shared-used": frozenset({"two"})}
     }
@@ -330,7 +333,13 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     ]
     harness.settings["consolidate"] = False
 
-    status = await harness.run_pass()
+    # A concurrent Automation edit commits after the usage read but before aging.
+    async with harness.reference_lock:
+        await harness.service.run("main")
+        await asyncio.wait_for(harness.usage_read.wait(), timeout=2)
+        harness.scheduled["main"] = frozenset({"scheduled"})
+    await harness.service.wait_for_pass("main")
+    status = await harness.service.status("main")
 
     # Who created a Skill does not matter; a pin, recent use (also by the Agents
     # it is shared with), an attended change or an automation keeps it.
@@ -456,6 +465,7 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
     harness.now = datetime.now(UTC)
 
     def merge(started: dict[str, Any], run_id: str) -> None:
+        assert not harness.reference_lock.locked()
         writer = SkillWriter(
             actor="librarian", session_id=started["session_id"], run_id=run_id, run_kind="librarian"
         )
@@ -1246,12 +1256,15 @@ async def test_a_stopped_pass_keeps_aging_changes(
         await archived.wait()
         if outcome == "interrupted":
             harness.service.stop()
+            await asyncio.sleep(0)
+        assert harness.reference_lock.locked()
     finally:
         release.set()
     if outcome == "interrupted":
         await harness.service.aclose()
     await pending
     await harness.service.wait_for_pass("main")
+    assert not harness.reference_lock.locked()
 
     status = await harness.service.status("main")
     assert not (root / "old").exists()

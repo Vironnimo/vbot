@@ -508,6 +508,21 @@ async def test_a_rename_killed_at_any_step_ends_on_the_next_start(
             finally:
                 await retry.aclose()
 
+    if kill is _kill_reverting_owed_replies:
+        # An unreadable catalog keeps the rollback pending until the next healthy start.
+        jobs = config.data_dir / "cron" / "jobs.json"
+        saved = jobs.read_bytes()
+        pending = record.read_bytes()
+        jobs.write_bytes(b"{")
+        retry = _started(config)
+        try:
+            assert retry.agents.get("coder").id == "coder"
+            assert record.read_bytes() == pending
+            assert jobs.read_bytes() == b"{"
+        finally:
+            await retry.aclose()
+        jobs.write_bytes(saved)
+
     restarted = _started(config)
     try:
         _assert_agent_is(restarted, expected, current_session_id)
