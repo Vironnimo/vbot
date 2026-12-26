@@ -266,8 +266,17 @@ class StubAgents:
             },
         )
 
-    def create(self, agent_id: str, name: str | None = None, **changes: Any) -> StubAgent:
+    def create(
+        self,
+        agent_id: str,
+        name: str | None = None,
+        *,
+        seed_custom_prompt: Callable[[str], None] | None = None,
+        **changes: Any,
+    ) -> StubAgent:
         agent = StubAgent(id=agent_id, name=name or agent_id, **changes)
+        if agent.custom_system_prompt_enabled and seed_custom_prompt is not None:
+            seed_custom_prompt(agent_id)
         self._agents[agent_id] = agent
         self._order.append(agent_id)
         self._order_revision += 1

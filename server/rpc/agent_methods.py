@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from core.agents import AgentPlacement, AgentStore, SoulFile
@@ -266,9 +267,9 @@ def _create_agent_record(state: Any, params: JsonObject) -> JsonObject:
             check_reviewed_rules(params, {"value": permission_rules_to_dict(rules)})
         name = changes.pop("name", None)
         _ensure_agent_model_connections(state, changes)
-        state.runtime.agents.create(agent_id, name, **changes)
-        if changes.get("custom_system_prompt_enabled") is True:
-            _seed_agent_custom_prompt(state, agent_id)
+        state.runtime.agents.create(
+            agent_id, name, seed_custom_prompt=partial(_seed_agent_custom_prompt, state), **changes
+        )
         agent = state.runtime.agents.get(agent_id)
         observe_configuration(state)
     except Exception as exc:
