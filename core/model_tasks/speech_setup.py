@@ -103,7 +103,7 @@ class LocalSpeechSetup(LocalSetup):
     @override
     async def _perform(self) -> None:
         async with self._using_environment(self.directory or Path(sys.prefix)):
-            if await self._environment_workers.run(self._environment_error):
+            if await self._environment_needs_repair():
                 if self.engine:
                     installed = await self._install_tts()
                 elif self._server_stack is None:
@@ -112,7 +112,7 @@ class LocalSpeechSetup(LocalSetup):
                     installed = await self._install_server_stack()
                 if not installed:
                     return
-        if self.model is not None and (await self._model_workers.run(self._model_error)) != "":
+        if self.model is not None and await self._model_needs_repair():
             if not await self._fetch_model():
                 return
             await self._publish_model()

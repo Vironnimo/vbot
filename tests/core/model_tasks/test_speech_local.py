@@ -895,7 +895,14 @@ def test_managed_speech_never_runs_during_incomplete_setup(tmp_path: Path, state
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("engine", "denied"),
-    [("", "base"), ("qwen3-tts", "base"), ("", "receipt"), ("qwen3-tts", "model")],
+    [
+        ("", "base"),
+        ("qwen3-tts", "base"),
+        ("", "receipt"),
+        ("qwen3-tts", "model"),
+        ("qwen3-tts", "recipe"),
+        ("qwen3-tts", "recipe_and_base"),
+    ],
 )
 async def test_managed_speech_reports_filesystem_access_failure(
     tmp_path: Path,
@@ -928,20 +935,77 @@ async def test_managed_speech_reports_filesystem_access_failure(
         # Even a genuinely missing interpreter cannot authorize deleting an
         # environment whose completion receipt cannot be inspected.
         setup.python.unlink()
-    deny_access({"base": home.parent, "receipt": marker, "model": model_marker}[denied])
+    if denied in {"recipe", "recipe_and_base"}:
+        monkeypatch.setattr(setup, "_config", MagicMock(side_effect=PermissionError))
+        if denied == "recipe_and_base":
+            deny_access(directory / "pyvenv.cfg")
+    else:
+        deny_access({"base": home.parent, "receipt": marker, "model": model_marker}[denied])
 
-    assert setup.status()["error"] == "environment_unreadable"
+    error = "setup_unavailable" if denied == "recipe" else "environment_unreadable"
+    assert setup.status()["error"] == error
     assert not setup.available()
     await setup.install()
     assert setup._task is not None
     await setup._task
     assert setup.status()["state"] == "failed"
-    assert setup.status()["error"] == "environment_unreadable"
+    assert setup.status()["error"] == error
     command.assert_not_called()
     fetch.assert_not_called()
     monkeypatch.undo()
     assert marker.read_text(encoding="utf-8") == "existing environment"
     assert model_marker.read_text(encoding="utf-8") == "existing model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["environment", "model"])
+async def test_setup_stops_on_a_single_failed_inspection_while_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    from core.model_tasks import local_setup
+
+    directory = tmp_path / "stt"
+    setup = LocalSpeechSetup(
+        directory=directory,
+        model=PinnedModel("owner/model", "revision", ()),
+        models_dir=tmp_path / "models",
+    )
+    _environment(setup, home=tmp_path, version=_SERVER_PYTHON)
+    assert setup.model_directory is not None
+    setup.model_directory.mkdir(parents=True)
+    marker = setup.model_directory / "verified.json"
+    config = directory / "pyvenv.cfg"
+    denied = config if blocked == "environment" else marker
+    command, fetch = AsyncMock(return_value=0), MagicMock()
+    monkeypatch.setattr(setup, "_command", command)
+    monkeypatch.setattr(local_setup, "fetch_model_files", fetch)
+
+    checking_environment = failed = False
+    inspect = local_setup.is_file_strict
+
+    def fail_once(path: Path) -> bool:
+        nonlocal checking_environment, failed
+        if path == config:
+            checking_environment = True
+        if checking_environment and path == denied and not failed:
+            failed = True
+            raise PermissionError
+        return inspect(path)
+
+    # Supply the missing receipt after admission. Only the checks under the
+    # installation locks see the transient failure.
+    async with setup._using_environment(directory):
+        await setup.install()
+        marker.write_text("existing model", encoding="utf-8")
+        monkeypatch.setattr(local_setup, "is_file_strict", fail_once)
+    assert setup._task is not None
+    await setup._task
+    assert failed
+    assert setup.status()["error"] == "environment_unreadable"
+    command.assert_not_called()
+    fetch.assert_not_called()
+    assert (directory / "verified.json").is_file()
+    assert marker.read_text(encoding="utf-8") == "existing model"
 
 
 @pytest.mark.asyncio

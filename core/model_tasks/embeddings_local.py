@@ -264,10 +264,7 @@ class LocalEmbeddingSetup(LocalSetup):
     async def _perform(self) -> None:
         assert self.directory is not None and self.model_directory is not None
         model = self.embedding_model
-        if (
-            await self._environment_workers.run(self._environment_error)
-            and not await self._ensure_environment()
-        ):
+        if await self._environment_needs_repair() and not await self._ensure_environment():
             return
         if not await self._fetch_model():
             return
@@ -302,7 +299,7 @@ class LocalEmbeddingSetup(LocalSetup):
         assert self.directory is not None
         async with self._using_environment(self.directory):
             workers = self._environment_workers
-            if await workers.run(self._environment_error):
+            if await self._environment_needs_repair():
                 if await self._install_recipe() is None:
                     return False
                 if (
