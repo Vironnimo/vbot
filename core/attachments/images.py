@@ -657,7 +657,7 @@ class ImageConverter:
             prepared = _encode_compact_image(png or source, read_image=True)
             if prepared is None:
                 return EncodedImage(png, "image/png", None, False, False) if png else None
-            return EncodedImage.from_prepared(prepared, url=bool(start))
+            return EncodedImage._from_prepared(prepared, url=bool(start))
 
         # Full input keys would evict all 32 MiB on each large history replay.
         result = self._inline.prepare(encoded.payload_digest, ("read", start, repack_png), compact)
@@ -710,7 +710,7 @@ class ImageConverter:
                 image = self._prepare(base64.b64decode(data, validate=True), media_type, target)
             except ImportError as exc:
                 raise ImageConversionError("decoder_unavailable") from exc
-            return EncodedImage.from_prepared(image, url=bool(start))
+            return EncodedImage._from_prepared(image, url=bool(start))
 
         result = self._inline.prepare(encoded, (media_type, target, start, only_oversized), prepare)
         assert result is None or isinstance(result, EncodedImage)

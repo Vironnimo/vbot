@@ -28,7 +28,7 @@ class EncodedImage:
     resized: bool
 
     @classmethod
-    def from_prepared(cls, image: PreparedImage, *, url: bool) -> EncodedImage:
+    def _from_prepared(cls, image: PreparedImage, *, url: bool) -> EncodedImage:
         data = encode_inline(image, url=url)
         return cls(
             data, image.media_type, image.note, image.lossy, image.original_size != image.size
