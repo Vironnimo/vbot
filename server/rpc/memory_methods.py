@@ -42,6 +42,7 @@ from server.rpc.errors import (
 from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.validation import (
     _reject_unsupported,
+    _required_revision_ids,
     _required_string,
     rpc_request_fields,
 )
@@ -369,19 +370,7 @@ async def _memory_diff(state: Any, params: JsonObject) -> JsonObject:
 @_guard_memory_mutation
 async def _memory_revert(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.revert"), "memory.revert")
-    revision_ids = params.get("revisions")
-    if (
-        not isinstance(revision_ids, list)
-        or not revision_ids
-        or any(
-            isinstance(item, bool) or not isinstance(item, int) or item <= 0
-            for item in revision_ids
-        )
-    ):
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            "params.revisions must be a non-empty list of positive integers",
-        )
+    revision_ids = _required_revision_ids(params)
     owner = await _memory_owner(state, params)
     changed = False
 

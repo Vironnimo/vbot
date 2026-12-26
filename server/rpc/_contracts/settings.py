@@ -16,7 +16,18 @@ from core.search_config import FIRST_PARTY_WEB_SEARCH_PROVIDERS
 from core.settings.agent_defaults import AGENT_DEFAULT_FIELDS
 from core.settings.settings import NOTIFICATION_FIELDS, SUBAGENT_SETTING_FIELDS
 
-from .common import JsonObject, array, boolean, enum, integer, nullable, obj, params, string
+from .common import (
+    JsonObject,
+    array,
+    boolean,
+    enum,
+    integer,
+    nonempty,
+    nullable,
+    obj,
+    params,
+    string,
+)
 from .conversation import AGENT_FIELDS, OPERATOR_AGENT_FIELDS
 
 TASK_OPTIONS = {
@@ -41,7 +52,7 @@ TASK_BINDING = {
 }
 MODEL_TASKS = obj(dict.fromkeys(sorted(SUPPORTED_TASK_TYPES), TASK_BINDING))
 
-_LAYOUT_ID = {**string(), "minLength": 1, "maxLength": 512}
+_LAYOUT_ID = {**nonempty(), "maxLength": 512}
 UI_LAYOUT = nullable(
     {
         **obj(
@@ -186,7 +197,7 @@ SETTINGS_SECTIONS: JsonObject = {
     "extensions": {
         **obj(
             {
-                "disabled": array({**string(), "minLength": 1}),
+                "disabled": array(nonempty()),
                 "config": obj(
                     additional={
                         **obj(additional=True),

@@ -79,6 +79,8 @@ from server.rpc.validation import (
     _optional_positive_integer,
     _optional_string,
     _reject_unsupported,
+    _required_bool,
+    _required_revision_ids,
     _required_string,
     rpc_request_fields,
 )
@@ -497,19 +499,7 @@ async def _skill_revert(state: Any, params: JsonObject) -> JsonObject:
     """Undo or resume the named revisions of one home."""
     _reject_unsupported(params, rpc_request_fields("skill.revert"), "skill.revert")
     scope = await _SKILL_READ_WORKERS.run(_validated_scope, state, params)
-    revision_ids = params.get("revisions")
-    if (
-        not isinstance(revision_ids, list)
-        or not revision_ids
-        or any(
-            isinstance(item, bool) or not isinstance(item, int) or item <= 0
-            for item in revision_ids
-        )
-    ):
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            "params.revisions must be a non-empty list of positive integers",
-        )
+    revision_ids = _required_revision_ids(params)
     if "expected_incarnation" in params and scope == _GLOBAL_SCOPE:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "An Agent incarnation requires a private Skill scope."
@@ -809,13 +799,6 @@ def _reused_by_another_session(
         else:
             ambiguous = True
     return None if ambiguous else False
-
-
-def _required_bool(params: JsonObject, key: str) -> bool:
-    value = params.get(key)
-    if not isinstance(value, bool):
-        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{key} must be a boolean")
-    return value
 
 
 async def _skill_set_disabled(state: Any, params: JsonObject) -> JsonObject:

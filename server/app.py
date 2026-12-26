@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
-import re
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast, override
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from core.access import AGENT_CLI_HEADER
 from core.access.config import AccessConfig, access_config, inferred_access_mode
-from core.extensions.extensions import ExtensionUnavailableError
 from core.extensions.oauth_redirects import CALLBACK_PATH as OAUTH_CALLBACK_PATH
-from core.runs import RunNotFoundError
 from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.tools.terminal_manager import TerminalNotFoundError
 from core.utils.config import Config
@@ -28,7 +23,6 @@ from core.utils.server_control import (
     normalize_stop_initiator,
 )
 from core.utils.surrogates import without_lone_surrogates
-from core.utils.version import is_packaged_app
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
@@ -49,18 +43,15 @@ from server._bind import ServerBindState, _resolve_server_bind, _runtime_config
 from server._computer_socket import serve_computer_socket
 from server._cron_webhooks import register_webhook_routes, webhook_base_url
 from server._direct_inputs import register_input_routes
-from server._file_routes import register_file_routes
+from server._file_routes import _file_actor, register_file_routes
 from server._http_dependencies import (
     _FASTAPI_IMPORT_ERROR,
     FastAPI,
     FastAPIType,
-    FileResponse,
     HTTPException,
     PydanticSerializationError,
     Request,
     Response,
-    StaticFiles,
-    StreamingResponse,
     TypeAdapter,
     WebSocket,
     WebSocketDisconnect,
@@ -77,6 +68,7 @@ from server._response_encoding import (
     encoding_refused,
     negotiate_encoding,
 )
+from server._run_routes import register_run_routes
 from server._speech_routes import register_speech_routes
 from server._streams import (
     REPLAY_STATUS_RESUMED,
@@ -90,17 +82,16 @@ from server._streams import (
     _parse_query_string,
     _queues_snapshot,
     _register_ws_client,
-    _replay_after_sequence,
-    _RunStreamingResponse,
     _server_identity,
     _session_activity_snapshot,
     _shared_socket_frames,
-    _sse_run_events,
     _stream_websocket_events,
     _unregister_ws_client,
 )
 from server._terminal_socket import serve_terminal_socket
 from server._upload_routes import register_upload_routes
+from server._webui import WEBUI_DOCUMENT_CACHE_HEADERS as WEBUI_DOCUMENT_CACHE_HEADERS
+from server._webui import mount_webui
 from server._widget_routes import register_widget_routes
 from server.access import (
     AccessGuard,
@@ -109,7 +100,7 @@ from server.access import (
     register_access_routes,
     scope_principal,
 )
-from server.access._rules import host_policy, is_server_path
+from server.access._rules import host_policy
 from server.events import (
     RESOURCE_KIND_AGENT_SECRETS,
     RESOURCE_KIND_DEVICES,
@@ -124,19 +115,11 @@ from server.rpc.managed_service_methods import close_services, start_services
 from server.rpc.methods import dispatch_rpc
 
 if TYPE_CHECKING:
-    from starlette.types import Scope
-
     from server.access.tls import TlsContextHolder
 
 JsonObject = dict[str, Any]
 
 WEBUI_DIST_DIR = Path(__file__).resolve().parents[1] / "webui" / "dist"
-
-WEBUI_DOCUMENT_CACHE_HEADERS = {
-    "Cache-Control": "no-cache, no-store, must-revalidate",
-    "Pragma": "no-cache",
-    "Expires": "0",
-}
 
 
 class _VerificationOnlyGuardMiddleware:
@@ -503,149 +486,7 @@ def create_app(
     register_widget_routes(app)
 
     register_file_routes(app)
-
-    @app.get("/api/runs/{run_id}/events")
-    async def run_events(
-        request: Request, run_id: str, compact_deltas: bool = False
-    ) -> StreamingResponse:
-        chat_runs = _app_chat_runs(request.app.state)
-        try:
-            run = chat_runs.get(run_id)
-        except RunNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        after_sequence = _replay_after_sequence(request)
-        return _RunStreamingResponse(
-            _sse_run_events(
-                run,
-                after_sequence=after_sequence,
-                shutdown_event=request.app.state.shutdown_event,
-                file_delivery=request.app.state.file_delivery,
-                file_actor=_file_actor(request.scope),
-                compact_deltas=compact_deltas,
-            ),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                # Prevent reverse proxies (e.g. nginx) from buffering the
-                # incremental Run timeline into one late flush.
-                "X-Accel-Buffering": "no",
-            },
-        )
-
-    @app.get("/api/runs/{run_id}/timeline")
-    async def run_timeline(
-        request: Request, run_id: str, child_limit: int = 0
-    ) -> StreamingResponse:
-        from server.timeline import TimelineStreamingResponse, sse_timeline
-
-        if not 0 <= child_limit <= 200:
-            raise HTTPException(status_code=400, detail="child_limit must be between 0 and 200")
-
-        try:
-            run = _app_chat_runs(request.app.state).get(run_id)
-        except RunNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return TimelineStreamingResponse(
-            sse_timeline(
-                request.app.state,
-                run,
-                shutdown_event=request.app.state.shutdown_event,
-                child_limit=child_limit,
-                file_actor=_file_actor(request.scope),
-            ),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-
-    @app.get("/api/extension-runs/{token}/events")
-    @app.get("/api/extension-runs/{token}/timeline")
-    async def extension_run_events(
-        request: Request, token: str, child_limit: int = 0
-    ) -> StreamingResponse:
-        """Stream only a Run still owned by the page identity in its capability."""
-        if not 0 <= child_limit <= 200:
-            raise HTTPException(status_code=400, detail="child_limit must be between 0 and 200")
-        delivery = request.app.state.file_delivery
-        try:
-            claims = delivery.extension_run_claims(token)
-            registry = request.app.state.runtime.extensions
-            if registry is None:
-                raise ValueError("Extension Run is unavailable")
-            identity, page = _current_extension_page(registry, claims)
-            if identity is None or page is None:
-                raise ValueError("Extension Run is unavailable")
-            host = registry.host_for(identity)
-            temporary_agents = host.temporary_agents
-            if temporary_agents is None:
-                raise ValueError("Extension Run is unavailable")
-            inspection = await temporary_agents.owned_run(claims["group_id"], claims["run_id"])
-            # The checked host may be retired while awaiting durable ownership.
-            # Re-resolve page and owner before exposing the SSE iterator; the
-            # durable inspection stays valid while that registration still owns it.
-            if request.app.state.runtime.extensions is not registry:
-                raise ValueError("Extension Run is unavailable")
-            verified_identity, page = _current_extension_page(registry, claims)
-            if (
-                verified_identity != identity
-                or page is None
-                or registry.host_for(identity).temporary_agents is None
-            ):
-                raise ValueError("Extension Run is unavailable")
-            if inspection.run is None:
-                raise ValueError("Extension Run is not live")
-        except KeyError, ValueError, ExtensionUnavailableError:
-            raise HTTPException(status_code=404, detail="Extension Run is unavailable") from None
-
-        async def current_events(events: AsyncGenerator[str]) -> AsyncGenerator[str]:
-            async with aclosing(events) as stream:
-                async for chunk in stream:
-                    # Both projections may await History or file capabilities.
-                    # Retire their stream before exposing any subsequent chunk.
-                    try:
-                        current = (
-                            request.app.state.runtime.extensions is registry
-                            and registry.current_page(identity, claims["page"]) is not None
-                            and registry.host_for(identity).temporary_agents is not None
-                        )
-                    except KeyError, ValueError, ExtensionUnavailableError:
-                        break
-                    if not current:
-                        break
-                    yield chunk
-
-        if request.url.path.endswith("/timeline"):
-            from server.timeline import TimelineStreamingResponse, sse_timeline
-
-            return TimelineStreamingResponse(
-                current_events(
-                    sse_timeline(
-                        request.app.state,
-                        inspection.run,
-                        shutdown_event=request.app.state.shutdown_event,
-                        include_file_urls=True,
-                        child_limit=child_limit,
-                        file_actor=_file_actor(request.scope),
-                        file_expires_at=request.scope.get("vbot.capability_expires_at"),
-                    )
-                ),
-                media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-            )
-        return _RunStreamingResponse(
-            current_events(
-                _sse_run_events(
-                    inspection.run,
-                    after_sequence=claims["after_sequence"],
-                    shutdown_event=request.app.state.shutdown_event,
-                    file_delivery=delivery,
-                    include_file_urls=True,
-                    file_actor=_file_actor(request.scope),
-                    file_expires_at=request.scope.get("vbot.capability_expires_at"),
-                )
-            ),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+    register_run_routes(app)
 
     @app.websocket("/ws")
     async def websocket_events(websocket: WebSocket) -> None:
@@ -786,7 +627,7 @@ def create_app(
         finally:
             owner.detach()
 
-    _mount_webui(app)
+    mount_webui(app, WEBUI_DIST_DIR)
 
     return app
 
@@ -837,11 +678,6 @@ def _render_rpc_response(
     )
 
 
-def _file_actor(scope: Mapping[str, Any]) -> str | None:
-    principal = scope_principal(scope)
-    return principal.actor if principal is not None else None
-
-
 def _build_default_runtime(
     config: Config | None,
     *,
@@ -853,41 +689,6 @@ def _build_default_runtime(
     return Runtime(
         config or Config(), cli_launchers=cli_launchers, safe_startup_mode=safe_startup_mode
     )
-
-
-def _mount_webui(app: FastAPIType) -> None:
-    app.state.webui_build_id = None
-    webui_dist_dir = WEBUI_DIST_DIR
-    webui_index_file = webui_dist_dir / "index.html"
-    if not webui_dist_dir.is_dir() or not webui_index_file.is_file():
-        return
-
-    # Packaged assets live in this process's immutable version directory.
-    # A checkout can rebuild dist while serving, so its clients read build.json live.
-    if webui_dist_dir == webui_dist_dir.resolve() and is_packaged_app(webui_dist_dir.parent.parent):
-        try:
-            build = json.loads((webui_dist_dir / "build.json").read_text(encoding="utf-8"))
-            if isinstance(build, dict) and isinstance(build.get("build_id"), str):
-                app.state.webui_build_id = build["build_id"]
-        except OSError, ValueError:
-            pass  # The independent client-side build check remains available.
-
-    webui_assets_dir = webui_dist_dir / "assets"
-    if webui_assets_dir.is_dir():
-        app.mount("/assets", _WebUIAssetFiles(directory=webui_assets_dir), name="webui-assets")
-
-    @app.get("/", include_in_schema=False)
-    async def webui_index() -> FileResponse:
-        return FileResponse(webui_index_file, headers=WEBUI_DOCUMENT_CACHE_HEADERS)
-
-    @app.get("/{path:path}", include_in_schema=False)
-    async def webui_fallback(path: str) -> FileResponse:
-        if is_server_path(f"/{path}"):
-            raise HTTPException(status_code=404, detail="Not Found")
-        requested_file = _safe_webui_file_path(webui_dist_dir, path)
-        if requested_file is not None:
-            return FileResponse(requested_file)
-        return FileResponse(webui_index_file, headers=WEBUI_DOCUMENT_CACHE_HEADERS)
 
 
 def _public_browser_origins(access: AccessConfig) -> frozenset[tuple[str, str, int]]:
@@ -925,101 +726,3 @@ def _oauth_callback_url(access: AccessConfig, server_bind: ServerBindState) -> s
     if access.public_url is not None:
         return f"{access.public_url}{OAUTH_CALLBACK_PATH}"
     return oauth_callback_url(server_bind)
-
-
-def _current_extension_page(registry: Any, claims: JsonObject) -> tuple[Any | None, Any | None]:
-    """Resolve the exact current page identity carried by a Run capability.
-
-    Reads only registry memory, so it runs on the Event Loop.
-    """
-    from core.extensions import ExtensionRegistrationIdentity
-
-    extension = claims.get("extension")
-    page = claims.get("page")
-    epoch = claims.get("epoch")
-    if not all(isinstance(value, str) and value for value in (extension, page, epoch)):
-        return None, None
-    identity = ExtensionRegistrationIdentity(cast(str, extension), cast(str, epoch))
-    current = registry.current_page(identity, cast(str, page))
-    if current is None:
-        return None, None
-    return identity, current[0]
-
-
-class _WebUIAssetFiles(StaticFiles):
-    """The build's assets; a path that could name a place outside them is missing.
-
-    ``StaticFiles`` resolves the requested path before it confines it, so it is checked first.
-    """
-
-    @override
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        from starlette.exceptions import HTTPException as StaticFileError
-
-        # Only content-addressed Vite assets can outlive a deployment.
-        if not re.search(r"-[A-Za-z0-9_-]{8}\.[a-zA-Z0-9]+$", path):
-            return await super().get_response(path, scope)
-        media_type = {".js": "text/javascript", ".css": "text/css"}.get(Path(path).suffix)
-        response = None
-        encoding = negotiate_encoding(Request(scope), ("gzip",)) if media_type else None
-        if media_type and encoding is not None and encoding.coding == "gzip":
-            try:
-                response = await super().get_response(path + ".gz", scope)
-            except StaticFileError as error:
-                if error.status_code != 404:
-                    raise
-            else:
-                response.headers["Content-Type"] = media_type
-                response.headers["Content-Encoding"] = "gzip"
-        if response is None:
-            response = await super().get_response(path, scope)
-            if media_type and (encoding is None or not encoding.accepts_identity):
-                return encoding_refused()
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        if path.replace(os.sep, "/").startswith("widgets/") and path.endswith(".woff2"):
-            # Fonts load in CORS mode; an Agent widget's opaque origin sends Origin: null.
-            # The typeface is a public build asset (`tools/show_widget.md`).
-            response.headers["Access-Control-Allow-Origin"] = "*"
-        if media_type:
-            response.headers.add_vary_header("Accept-Encoding")
-        return response
-
-    @override
-    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
-        # ``get_path`` passes the request path normalized with the platform's separators.
-        if _webui_relative_parts(path.replace(os.sep, "/")) is None:
-            return "", None
-        return super().lookup_path(path)
-
-
-def _webui_relative_parts(requested_path: str) -> tuple[str, ...] | None:
-    """The segments of a path below the WebUI build, or None for a shape that could leave it.
-
-    Decided from the text alone, before any filesystem call: on Windows a backslash, a colon,
-    a leading or doubled slash or a dot segment can make it a UNC, device, drive or parent
-    path, and already resolving a UNC path contacts its host and offers the server user's
-    Windows credentials.
-    """
-    parts = requested_path.split("/")
-    if any(character in requested_path for character in ("\\", ":", "\0")) or any(
-        part in {"", ".", ".."} for part in parts
-    ):
-        return None
-    return tuple(parts)
-
-
-def _safe_webui_file_path(webui_dist_dir: Path, requested_path: str) -> Path | None:
-    parts = _webui_relative_parts(requested_path)
-    if parts is None:
-        return None
-    file_path = webui_dist_dir.joinpath(*parts)
-    try:
-        resolved_file_path = file_path.resolve()
-        resolved_dist_dir = webui_dist_dir.resolve()
-        resolved_file_path.relative_to(resolved_dist_dir)
-    except ValueError:
-        return None
-
-    if resolved_file_path.is_file():
-        return resolved_file_path
-    return None

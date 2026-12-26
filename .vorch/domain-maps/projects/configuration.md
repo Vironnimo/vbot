@@ -82,7 +82,7 @@ Startup restore recovery additionally requires the target's raw persisted creati
 
 ## Mutation RPCs
 
-`server/rpc/project_methods.py` exposes `project.add`, `project.list`, `project.show`, `project.set`, `project.set_override`, `project.clear_override`, `project.rm`, `project.reorder`, and `project.detect`.
+`server/rpc/project_methods.py` coordinates Project mutations. Repository selection and detection live in `_project_sources.py`, Team override writes in `_project_overrides.py` and scan projections for reads and committed writes in `_project_reads.py`.
 
 - `project.list` answers the Projects in the user's order plus `order_revision`. If an Anchor I/O failure leaves a partial listing, `incomplete: true` flags the omission without naming any unreadable Project. `project.reorder {project_ids, expected_revision}` stores a new complete order (Project order above), answers like `project.list` without scans and publishes a `projects` invalidation when the order changed (`test_project_methods.py`).
 - For a local `cwd`, `project.detect`, `project.add` and re-pointing with `project.set` use the same normalized server path for directory checks and Source discovery. Relative paths start at the server's working directory and `~/` starts at the server account's home. Windows rejects `.`, `..` and reserved folder names as the username in `~user`. Detection reports `cwd_exists: false` for an absent directory or unresolved home. The mutations require an existing directory. The Store itself allows a missing repository so the user can re-point it.

@@ -299,7 +299,7 @@ def resolve_server_bind(
     if environment_port:
         return {
             "listen_host": host,
-            "listen_port": _coerce_port(environment_port, source="VBOT_SERVER_PORT"),
+            "listen_port": coerce_server_port(environment_port, source="VBOT_SERVER_PORT"),
             "port_source": "VBOT_SERVER_PORT",
         }
 
@@ -309,7 +309,7 @@ def resolve_server_bind(
         if value is not None:
             return {
                 "listen_host": host,
-                "listen_port": _coerce_port(value, source=f"settings.{key}"),
+                "listen_port": coerce_server_port(value, source=f"settings.{key}"),
                 "port_source": f"settings.{key}",
             }
 
@@ -351,7 +351,8 @@ def _load_settings_for_port(config: Config) -> dict[str, Any]:
     return settings
 
 
-def _coerce_port(value: Any, *, source: str) -> int:
+def coerce_server_port(value: Any, *, source: str) -> int:
+    """Parse a server port, reporting the origin of an invalid value."""
     try:
         port = int(value)
     except (TypeError, ValueError) as exc:
