@@ -893,22 +893,55 @@ def test_managed_speech_never_runs_during_incomplete_setup(tmp_path: Path, state
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("engine", "denied"),
+    [("", "base"), ("qwen3-tts", "base"), ("", "receipt"), ("qwen3-tts", "model")],
+)
 async def test_managed_speech_reports_filesystem_access_failure(
-    tmp_path: Path, deny_access: Callable[[Path], None]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    engine: str,
+    denied: str,
 ) -> None:
-    setup = LocalSpeechSetup(directory=tmp_path / "stt")
-    current = f"{sys.version_info.major}.{sys.version_info.minor}.0"
+    directory = tmp_path / (engine or "stt")
+    setup = LocalSpeechSetup(
+        engine=engine,
+        directory=directory,
+        model=PinnedModel("owner/model", "revision", ()),
+        models_dir=tmp_path / "models",
+    )
     home = tmp_path / "base" / "python"
     home.mkdir(parents=True)
-    _environment(setup, home=home, version=current)
-    # The base Python cannot be checked, which is not the same as gone.
-    deny_access(home.parent)
+    _environment(setup, home=home, version=f"{_SERVER_PYTHON}.0")
+    marker = directory / "verified.json"
+    marker.write_text("existing environment", encoding="utf-8")
+    assert setup.model_directory is not None
+    setup.model_directory.mkdir(parents=True)
+    model_marker = setup.model_directory / "verified.json"
+    model_marker.write_text("existing model", encoding="utf-8")
+    command = AsyncMock(return_value=0)
+    fetch = MagicMock()
+    monkeypatch.setattr(setup, "_command", command)
+    monkeypatch.setattr("core.model_tasks.local_setup.fetch_model_files", fetch)
+    if denied == "receipt":
+        # Even a genuinely missing interpreter cannot authorize deleting an
+        # environment whose completion receipt cannot be inspected.
+        setup.python.unlink()
+    deny_access({"base": home.parent, "receipt": marker, "model": model_marker}[denied])
 
     assert setup.status()["error"] == "environment_unreadable"
     assert not setup.available()
-    # Setup keeps an environment it cannot check instead of deleting it to start over.
-    assert not await setup._environment_needed()
-    assert (tmp_path / "stt" / "verified.json").is_file()
+    await setup.install()
+    assert setup._task is not None
+    await setup._task
+    assert setup.status()["state"] == "failed"
+    assert setup.status()["error"] == "environment_unreadable"
+    command.assert_not_called()
+    fetch.assert_not_called()
+    monkeypatch.undo()
+    assert marker.read_text(encoding="utf-8") == "existing environment"
+    assert model_marker.read_text(encoding="utf-8") == "existing model"
 
 
 @pytest.mark.asyncio
