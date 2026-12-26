@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from core.automation import _cron_schedule as _schedule
 from core.automation import _cron_timing as _timing
 from core.automation._cron_execution import _count_consecutive_failure, end_failure_alert
 from core.automation._cron_jobs import (
@@ -35,7 +36,6 @@ from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import BoundedWorkerPool, cancel_and_wait
 
 if TYPE_CHECKING:
-    from core.automation import _cron_schedule as _schedule
     from core.automation.cron import CronService
 
 # Normalizing, hashing and diffing up to 200,000 characters of output per check.
@@ -95,9 +95,7 @@ class CronWatcher:
             watch = latest.watch if latest is not None else None
             if latest is None or watch is None or change is None:
                 return
-            if not change.watch.same_check(watch) or (
-                change.execution_target != watch_execution_target(latest)
-            ):
+            if self._superseded(job.id) or not change.applies_to(latest):
                 return
             # The mode at the start of the Run decides, also when an edit switched it meanwhile.
             change = replace(change, watch=watch)
@@ -142,11 +140,15 @@ class CronWatcher:
 
         A caller that stops waiting leaves the check running.
         """
-        task = self._first_checks.get(job_id)
-        if task is None:
-            return True
-        await asyncio.wait({task}, timeout=timeout)
-        return task.done()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        # A watch replacement can install another first check while we wait.
+        while (task := self._first_checks.get(job_id)) is not None and not task.done():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            await asyncio.wait({task}, timeout=remaining)
+        return True
 
     def forget(self, job_id: str) -> None:
         """Drop what the watcher keeps for a deleted job."""
@@ -160,11 +162,25 @@ class CronWatcher:
         await cancel_and_wait(*self._tasks)
 
     async def _first_check(self, job_id: str) -> None:
+        # An edit during an admitted Run defers the scheduler restart. Its
+        # completion callback clears the hold after the Run releases our lock.
+        if job_id in self._owner._pending_restarts:
+            await self._owner._scheduler.wait_for_resumes(job_id)
+            previous = self._owner._job_tasks.get(job_id)
+            if previous is not None and job_id in self._owner._pending_restarts:
+                await asyncio.wait({previous})
         async with self._lock(job_id):
-            await self._check(job_id, first=True)
+            if self._first_checks.get(job_id) is asyncio.current_task():
+                await self._check(job_id, first=True)
 
     def _lock(self, job_id: str) -> asyncio.Lock:
         return self._job_locks.setdefault(job_id, asyncio.Lock())
+
+    def _superseded(self, job_id: str) -> bool:
+        # The per-job lock keeps a replacement's first check pending until we
+        # finish, even when two edits have restored the original watch.
+        first = self._first_checks.get(job_id)
+        return first is not None and not first.done() and first is not asyncio.current_task()
 
     async def _check(
         self,
@@ -189,9 +205,11 @@ class CronWatcher:
                 return None
             watch = job.watch
             now = _timing._utc_now()
-            # The check itself consumes the tick, even if it starts no Run.
+            # An edit or another check can cover the tick while we wait for a slot.
             if owed is not None and (
-                now < owed.due_at or (zone_changed is not None and zone_changed.is_set())
+                now < owed.due_at
+                or owed.due_at <= _schedule.covered_until(job)
+                or (zone_changed is not None and zone_changed.is_set())
             ):
                 return None
             if job.watch_retry_at and now < _parse_utc_timestamp(
@@ -204,10 +222,12 @@ class CronWatcher:
                 partial(read_baseline, self.state_dir, job_id, watch, target)
             )
             if baseline is not None:
-                protected = replace(
-                    baseline, output=self._owner._secret_masker().mask(baseline.output)
+                protected = await _COMPARE_WORKERS.run(
+                    baseline.protected, self._owner._secret_masker()
                 )
                 if protected.output != baseline.output:
+                    if self._watching_job(job_id, watch, target) is None:
+                        return None
                     try:
                         await self._owner._writer.call_async(
                             partial(write_baseline, self.state_dir, job_id, protected)
@@ -225,8 +245,11 @@ class CronWatcher:
                 baseline = protected
             if first and baseline is not None:
                 return None
+            latest = self._watching_job(job_id, watch, target)
+            if latest is None:
+                return None
             try:
-                output = await self._run(job, watch)
+                output = await self._run(latest, watch, target)
             except WatchCheckError as error:
                 await self._record_failure(
                     job_id,
@@ -239,10 +262,12 @@ class CronWatcher:
                     target=target,
                 )
                 return None
+            if output is None:
+                return None
             comparison = await _COMPARE_WORKERS.run(
                 compare, output, baseline, self._owner._secret_masker()
             )
-            if not self._still_watching(job_id, watch, target):
+            if self._watching_job(job_id, watch, target) is None:
                 # An edit replaced or stopped what was checked.
                 return None
             if baseline is None:
@@ -265,49 +290,27 @@ class CronWatcher:
                         job_id,
                         len(comparison.output),
                     )
-                await self._record_success(job_id, watch, checked_at, target)
-                if first or not watch.always:
-                    return None
-                return WatchChange(
-                    watch,
-                    since=None,
-                    output=comparison.output,
-                    digest=comparison.digest,
-                    diff="",
-                    diff_cut=False,
-                    checked_at=checked_at,
-                    changed=False,
-                    execution_target=target,
-                )
-            await self._record_success(job_id, watch, checked_at, target)
-            if comparison.digest == baseline.digest:
+            elif comparison.digest == baseline.digest:
                 _LOGGER.debug("Cron watch output unchanged (job=%s)", job_id)
-                if not watch.always:
-                    return None
-                return WatchChange(
-                    watch,
-                    since=baseline.checked_at,
-                    output=comparison.output,
-                    digest=comparison.digest,
-                    diff="",
-                    diff_cut=False,
-                    checked_at=checked_at,
-                    changed=False,
-                    execution_target=target,
-                )
-            _LOGGER.info("Cron watch output changed (job=%s)", job_id)
+            else:
+                _LOGGER.info("Cron watch output changed (job=%s)", job_id)
+            await self._record_success(job_id, watch, checked_at, target)
+            if first:
+                return None
+            # Only fire() decides whether the current mode needs an unchanged output.
             return WatchChange(
                 watch,
-                since=baseline.checked_at,
+                since=baseline.checked_at if baseline is not None else None,
                 output=comparison.output,
                 digest=comparison.digest,
                 diff=comparison.diff,
                 diff_cut=comparison.diff_cut,
                 checked_at=checked_at,
+                changed=baseline is not None and comparison.digest != baseline.digest,
                 execution_target=target,
             )
 
-    async def _run(self, job: CronJob, watch: CronWatch) -> str:
+    async def _run(self, job: CronJob, watch: CronWatch, target: str | None) -> str | None:
         checks = self._owner._watch_checks
         if checks is None:
             raise WatchCheckError("vBot cannot run watch checks in this process")
@@ -321,6 +324,13 @@ class CronWatcher:
             if watch.kind == "command":
                 with ssh_work_scope(job.ssh_target or False):
                     await self._owner.verify_run_directory(job, job.session_id)
+                    latest = self._watching_job(job.id, watch, target)
+                    if (
+                        latest is None
+                        or latest.ssh_target != job.ssh_target
+                        or latest.permission_ceiling != job.permission_ceiling
+                    ):
+                        return None
                     return await checks.run_command(
                         watch.target,
                         agent_id=job.agent_id,
@@ -340,15 +350,18 @@ class CronWatcher:
             )
             raise WatchCheckError(f"The check could not run: {error}") from error
 
-    def _still_watching(self, job_id: str, watch: CronWatch, target: str | None) -> bool:
+    def _watching_job(self, job_id: str, watch: CronWatch, target: str | None) -> CronJob | None:
         job = self._owner._jobs.get(job_id)
-        return (
+        if (
             job is not None
             and watch.same_check(job.watch)
             and target == watch_execution_target(job)
             and job.status == "active"
             and job_id not in self._owner._pending_restarts
-        )
+            and not self._superseded(job_id)
+        ):
+            return job
+        return None
 
     async def _record_success(
         self,
@@ -357,8 +370,8 @@ class CronWatcher:
         checked_at: str,
         target: str | None,
     ) -> None:
-        job = self._owner._jobs.get(job_id)
-        if job is None or not self._still_watching(job_id, watch, target):
+        job = self._watching_job(job_id, watch, target)
+        if job is None:
             return
         job.last_checked_at = checked_at
         if job.last_check_error is not None:
@@ -381,8 +394,8 @@ class CronWatcher:
         transient: bool = False,
         retry_after: float | None = None,
     ) -> None:
-        job = self._owner._jobs.get(job_id)
-        if job is None or not self._still_watching(job_id, watch, target):
+        job = self._watching_job(job_id, watch, target)
+        if job is None:
             return
         if (job.watch_retry_at is not None) != transient:
             job.consecutive_failures = 0
@@ -409,16 +422,16 @@ class CronWatcher:
 
     async def _commit(self, job_id: str, change: WatchChange) -> None:
         """Make the changed output the baseline once its Run succeeded."""
+        # The Run may have introduced new concealed values since the check.
+        baseline = await _COMPARE_WORKERS.run(
+            change.baseline().protected, self._owner._secret_masker()
+        )
         job = self._owner._jobs.get(job_id)
-        if (
-            job is None
-            or not change.watch.same_check(job.watch)
-            or change.execution_target != watch_execution_target(job)
-        ):
+        if job is None or self._superseded(job_id) or not change.applies_to(job):
             return
         try:
             await self._owner._writer.call_async(
-                partial(write_baseline, self.state_dir, job_id, change.baseline())
+                partial(write_baseline, self.state_dir, job_id, baseline)
             )
         except CronStorageError as error:
             _LOGGER.error(
@@ -429,11 +442,7 @@ class CronWatcher:
             )
             return
         latest = self._owner._jobs.get(job_id)
-        if (
-            latest is None
-            or not change.watch.same_check(latest.watch)
-            or change.execution_target != watch_execution_target(latest)
-        ):
+        if latest is None or self._superseded(job_id) or not change.applies_to(latest):
             return
         latest.last_changed_at = change.checked_at
         await self._owner._execution._save_jobs_after_fire(job_id)

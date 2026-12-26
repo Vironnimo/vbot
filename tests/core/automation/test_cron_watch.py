@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from core.automation import _cron_schedule as cron_schedule
 from core.automation import _cron_timing as cron_timing
 from core.automation import _cron_watcher as cron_watcher
 from core.automation._cron_watch import WATCH_STATE_DIR_NAME, baseline_path
@@ -275,7 +276,7 @@ async def test_a_transient_url_outage_keeps_the_schedule_and_baseline_across_res
 
 @pytest.mark.asyncio
 async def test_an_always_watch_starts_every_run_with_the_output_and_any_change(
-    tmp_path: Path, clock: _Clock
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service, trigger_service = make_service(tmp_path, tz="Europe/Berlin")
     checks = FakeChecks(["v1", "v1", "v2", "v2"])
@@ -326,6 +327,17 @@ async def test_an_always_watch_starts_every_run_with_the_output_and_any_change(
     assert switched.last_checked_at is not None
     assert _baseline(service, job_id)["output"] == "v2"
     assert _baseline(service, job_id)["watch"] == {"command": "Get-Content status.txt"}
+
+    # When the mode changes during a check the new mode decides even for unchanged output.
+    async def switch_back(*args: Any, **kwargs: Any) -> str:
+        await service.update_job(job_id, watch=watch)
+        return "v2"
+
+    monkeypatch.setattr(checks, "run_command", switch_back)
+    scripted_runs(trigger_service, (RunStatus.COMPLETED, ""))
+    _, record = await fire()
+    assert trigger_service.trigger_run.await_count == 5
+    assert record == {"command": watch.target, "current": "v2"}
 
 
 @pytest.mark.asyncio
@@ -423,19 +435,34 @@ async def test_a_new_watch_is_checked_at_once_and_its_failure_counts_toward_no_s
 
 
 @pytest.mark.asyncio
-async def test_pausing_discards_a_failed_first_check_still_in_progress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("phase", ["baseline", "directory", "command"])
+async def test_pausing_withdraws_a_pending_first_check_or_discards_its_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
     service, trigger = make_service(tmp_path)
-    checks = FakeChecks([])
+    checks = FakeChecks(["unexpected"])
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def late_failure(*args: Any, **kwargs: Any) -> str:
+    async def hold(*args: Any, **kwargs: Any) -> None:
         entered.set()
         await release.wait()
-        raise WatchCheckError("Temporary failure")
+        if phase == "command":
+            raise WatchCheckError("Temporary failure")
 
-    monkeypatch.setattr(checks, "run_command", late_failure)
+    if phase == "baseline":
+        call_async = service._writer.call_async
+
+        async def hold_read(operation: Any) -> Any:
+            value = await call_async(operation)
+            if getattr(operation, "func", None) is cron_watcher.read_baseline:
+                await hold()
+            return value
+
+        monkeypatch.setattr(service._writer, "call_async", hold_read)
+    elif phase == "directory":
+        monkeypatch.setattr(service, "verify_run_directory", hold)
+    else:
+        monkeypatch.setattr(checks, "run_command", hold)
     service.start()
     try:
         job_id = await _watching_job(service, checks)
@@ -447,22 +474,102 @@ async def test_pausing_discards_a_failed_first_check_still_in_progress(
         assert job.status == "paused"
         assert job.last_checked_at is None
         assert job.last_check_error is None
+        assert checks.calls == []
         trigger.trigger_run.assert_not_awaited()
     finally:
         await service.aclose()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["check", "admission"])
+async def test_await_first_check_waits_for_a_replacement_watch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = make_service(tmp_path)
+    checks = FakeChecks()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def command(name: str, **kwargs: Any) -> str:
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+            return "obsolete"
+        return name
+
+    monkeypatch.setattr(checks, "run_command", command)
+    await service.start()
+    try:
+        job_id = await _watching_job(service, checks)
+        await entered.wait()
+
+        async def checked_at_return() -> str | None:
+            assert await service.await_first_check(job_id)
+            return service.get_job(job_id).last_checked_at
+
+        waiter = asyncio.create_task(checked_at_return(), eager_start=True)
+        replacement = CronWatch("command", "git status")
+        await service.update_job(job_id, watch=replacement)
+        await service.update_job(job_id, watch=_COMMAND)
+        release.set()
+        assert await waiter is not None
+        assert _baseline(service, job_id)["output"] == _COMMAND.target
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_watch_replaced_during_a_run_gets_its_first_check_after_that_run(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    service, trigger = make_service(tmp_path)
+    checks = FakeChecks(["before", "changed", "new baseline"])
+    job_id = await _watching_job(service, checks)
+    await service._watcher.fire(service.get_job(job_id))
+    replacement = CronWatch("command", "git status")
+    scripted_runs(trigger, (RunStatus.COMPLETED, ""))
+    trigger_run = trigger.trigger_run.side_effect
+    edited = asyncio.Event()
+
+    async def replace_watch(*args: Any, **kwargs: Any) -> Any:
+        await service.update_job(job_id, watch=replacement)
+        # Changing back still needs a new baseline, not the previous Run's output.
+        await service.update_job(job_id, watch=_COMMAND)
+        edited.set()
+        return await trigger_run(*args, **kwargs)
+
+    trigger.trigger_run.side_effect = replace_watch
+    clock.now += timedelta(hours=1)
+    try:
+        await service.start()
+        await edited.wait()
+        assert await service.await_first_check(job_id)
+        assert service.get_job(job_id).last_checked_at == clock.now.isoformat()
+        assert _baseline(service, job_id)["output"] == "new baseline"
+        trigger.trigger_run.assert_awaited_once()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["waiting", "check", "admission"])
 async def test_retargeting_a_watch_discards_output_from_its_earlier_project(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, clock: _Clock
 ) -> None:
     service, trigger_service = make_service(tmp_path)
-    checks = FakeChecks(["before", "changed", "new project"])
+    checks = FakeChecks(
+        ["before", "new project"] if phase == "waiting" else ["before", "changed", "new project"]
+    )
     job_id = await _watching_job(service, checks, working_project_id=None)
     await service._watcher.fire(service.get_job(job_id))
     entered, release = asyncio.Event(), asyncio.Event()
-    if phase == "check":
+    if phase == "waiting":
+        # A due time of the old job can still be waiting for a check slot.
+        clock.now += timedelta(hours=1)
+        previous = service.get_job(job_id)
+        owed = cron_schedule.owed_fire(UTC, clock.now, previous)
+        assert owed is not None
+        await service.update_job(job_id, working_project_id="project-a")
+        await service._watcher.fire(previous, owed)
+    elif phase == "check":
         run_command = checks.run_command
 
         async def blocked_check(*args: Any, **kwargs: Any) -> str:
@@ -481,11 +588,12 @@ async def test_retargeting_a_watch_discards_output_from_its_earlier_project(
 
         monkeypatch.setattr(service._execution, "_trigger_job_run", blocked_admission)
 
-    fire = asyncio.create_task(service._watcher.fire(service.get_job(job_id)))
-    await entered.wait()
-    await service.update_job(job_id, working_project_id="project-a")
-    release.set()
-    await fire
+    if phase != "waiting":
+        fire = asyncio.create_task(service._watcher.fire(service.get_job(job_id)))
+        await entered.wait()
+        await service.update_job(job_id, working_project_id="project-a")
+        release.set()
+        await fire
     trigger_service.trigger_run.assert_not_awaited()
     assert service.get_job(job_id).last_checked_at is None
     assert not baseline_path(service._cron_dir / WATCH_STATE_DIR_NAME, job_id).exists()
@@ -497,7 +605,9 @@ async def test_retargeting_a_watch_discards_output_from_its_earlier_project(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["unreadable", "target_changed", "target_missing"])
+@pytest.mark.parametrize(
+    "damage", ["unreadable", "comparison_hash", "target_changed", "target_missing"]
+)
 async def test_the_baseline_is_replaced_when_unusable_and_removed_with_its_watch(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, damage: str
 ) -> None:
@@ -509,7 +619,9 @@ async def test_the_baseline_is_replaced_when_unusable_and_removed_with_its_watch
         path.write_text("{broken", encoding="utf-8")
     else:
         payload = _baseline(service, job_id)
-        if damage == "target_changed":
+        if damage == "comparison_hash":
+            payload["comparison_hash"] = "?" * 64
+        elif damage == "target_changed":
             payload["execution_target"] = "0" * 64
         else:
             payload.pop("execution_target")
@@ -595,14 +707,17 @@ async def test_watch_redacts_before_storage_and_still_detects_secret_changes(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    old, new = "synthetic-old-credential", "synthetic-new-credential"
+    old, new = "synthetic-old\ncredential", "synthetic-new-credential"
     reference = "{{secret:API}}"
     masker = SecretMasker({old: reference, new: reference})
     service, trigger = make_service(tmp_path, secret_masker=lambda: masker)
-    checks = FakeChecks([old, old, new, WatchCheckError(f"Failed: {new}")])
+    # Dropping trailing spaces on each line recreates the known multiline Secret.
+    checks = FakeChecks([old.replace("\n", "  \r\n"), old, new, WatchCheckError(f"Failed: {new}")])
     job_id = await _watching_job(service, checks)
     scripted_runs(trigger, (RunStatus.COMPLETED, "Updated."))
-    for _ in range(4):
+    await service._watcher.fire(service.get_job(job_id))
+    assert _baseline(service, job_id)["output"] == reference
+    for _ in range(3):
         await service._watcher.fire(service.get_job(job_id))
     assert trigger.trigger_run.await_count == 1
     assert _baseline(service, job_id)["output"] == reference
@@ -615,3 +730,27 @@ async def test_watch_redacts_before_storage_and_still_detects_secret_changes(
         assert value not in stored
         assert value not in note
         assert value not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_secret_learned_during_the_run_is_masked_before_saving_its_baseline(
+    tmp_path: Path,
+) -> None:
+    value, reference = "synthetic-credential", "{{secret:API}}"
+    masker = SecretMasker({})
+    service, trigger = make_service(tmp_path, secret_masker=lambda: masker)
+    job_id = await _watching_job(service, FakeChecks(["before", value, value]))
+    scripted_runs(trigger, (RunStatus.COMPLETED, ""))
+    trigger_run = trigger.trigger_run.side_effect
+
+    async def learn_secret(*args: Any, **kwargs: Any) -> Any:
+        nonlocal masker
+        masker = SecretMasker({value: reference})
+        return await trigger_run(*args, **kwargs)
+
+    trigger.trigger_run.side_effect = learn_secret
+    await service._watcher.fire(service.get_job(job_id))
+    await service._watcher.fire(service.get_job(job_id))
+    assert _baseline(service, job_id)["output"] == reference
+    await service._watcher.fire(service.get_job(job_id))
+    trigger.trigger_run.assert_awaited_once()
