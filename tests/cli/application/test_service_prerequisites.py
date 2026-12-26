@@ -75,6 +75,9 @@ def test_runtime_discovery_only_uses_local_container_endpoints(monkeypatch, endp
         ("[]", 0, "saved"),
         ('[{"Name":"saved","URI":"ssh://another.example"}]', 0, "saved"),
         ('[{"Name":"saved","URI":"ssh://["}]', 0, "saved"),
+        ('[{"Name":"saved","URI":"ssh://user:password@localhost"}]', 0, "saved"),
+        ('[{"Name":"saved","URI":"ssh://localhost?token=credential"}]', 0, "saved"),
+        ('[{"Name":"saved","URI":"ssh://localhost","Identity":{}}]', 0, "saved"),
     ],
 )
 def test_windows_podman_requires_verified_connection_before_probe(
@@ -127,8 +130,8 @@ def test_windows_podman_selects_an_explicit_local_connection(monkeypatch):
     )
     assert saved is not None and saved.options == ("--connection", "saved")
     assert [call[1:3] for call in commands.calls if "info" in call] == [
-        ["--connection", "other"],
-        ["--connection", "saved"],
+        ["--url", "ssh://localhost"],
+        ["--url", "ssh://user@[::1]:1234"],
     ]
     commands.calls.clear()
     with pytest.raises(ActionRequiredError):
@@ -149,7 +152,7 @@ def test_windows_machine_setup_preserves_default_connection(monkeypatch):
     assert runtime.options == ("--connection", "vbot-test")
     assert commands.calls[-2:] == [
         ["podman", "system", "connection", "list", "--format", "json"],
-        ["podman", "--connection", "vbot-test", "info", "--format", "json"],
+        ["podman", "--url", "ssh://user@127.0.0.1:1234", "info", "--format", "json"],
     ]
     init = next(call for call in commands.calls if call[1:3] == ["machine", "init"])
     start = next(call for call in commands.calls if call[1:3] == ["machine", "start"])
@@ -176,7 +179,7 @@ def test_existing_windows_docker_is_started_with_a_bounded_desktop_command(monke
     assert commands.calls == [
         ["docker", "desktop", "start", "--timeout", "120"],
         ["docker", "context", "inspect", "local"],
-        ["docker", "--context", "local", "info", "--format", "json"],
+        ["docker", "--host", commands.endpoint, "info", "--format", "json"],
     ]
 
 
@@ -192,5 +195,5 @@ def test_windows_install_does_not_adopt_an_unreviewed_podman_connection(monkeypa
     assert commands.calls == [
         ["winget", "install", "Podman.CLI"],
         ["podman", "system", "connection", "list", "--format", "json"],
-        ["podman", "--connection", "other", "info", "--format", "json"],
+        ["podman", "--url", "ssh://localhost", "info", "--format", "json"],
     ]

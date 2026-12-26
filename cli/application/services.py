@@ -59,6 +59,7 @@ class _InstallationPlan:
                 "executable": runtime.executable if runtime else None,
                 "options": runtime.options if runtime else None,
                 "endpoint": runtime.endpoint if runtime else None,
+                "identity": runtime.identity if runtime else None,
                 "ready": runtime.ready if runtime else False,
                 "installed": self.installed,
                 "image": IMAGE,

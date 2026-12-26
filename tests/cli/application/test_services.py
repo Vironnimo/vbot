@@ -30,8 +30,10 @@ class ContainerCommands(Commands):
         del timeout
         self.calls.append(args)
         command = args[1:]
-        if command[0] in {"--context", "--connection"}:
+        if command[0] in {"--host", "--url"}:
             command = command[2:]
+            if command[0] == "--identity":
+                command = command[2:]
         output = ""
         if command[:2] == ["context", "inspect"]:
             context = {"Name": self.context, "Endpoints": {"docker": {"Host": self.endpoint}}}
@@ -82,7 +84,9 @@ def managed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     install.root.mkdir()
     commands = ContainerCommands()
     service = ManagedService(install, commands=commands)
-    runtime = ContainerRuntime("docker", "docker", ready=True)
+    runtime = ContainerRuntime(
+        "docker", "docker", ("--context", commands.context), ready=True, endpoint=commands.endpoint
+    )
     monkeypatch.setattr(services, "discover_runtime", lambda *args, **kwargs: runtime)
     monkeypatch.setattr(
         services, "package_command", lambda: ["package-manager", "install", "podman"]
@@ -103,14 +107,14 @@ def install_service(service: ManagedService) -> str:
 def test_service_install_is_local_owned_repeatable_and_status_observes_container(managed):
     service, commands = managed
     url = install_service(service)
-    creation = next(call for call in commands.calls if call[1] == "create")
+    creation = next(call for call in commands.calls if call[3] == "create")
     assert creation[creation.index("--publish") + 1] == f"127.0.0.1:{url.rsplit(':', 1)[1]}:8080"
     assert creation[-1] == commands.image
     assert service.status()["running"] is True
     commands.containers[service.name]["State"]["Running"] = False
     assert service.status()["running"] is False
     install_service(service)
-    assert len([call for call in commands.calls if call[1] == "create"]) == 1
+    assert len([call for call in commands.calls if call[3] == "create"]) == 1
     configuration = (service.directory / "settings.yml").read_text()
     assert "formats: [html, json]" in configuration
     assert "limiter: false" in configuration
@@ -127,7 +131,7 @@ def test_service_requires_reviewed_plan_and_explicit_prerequisite_consent(manage
     with pytest.raises(ActionRequiredError):
         service.admit("install", plan_id=current["id"], allow_prerequisites=False)
     assert not service.record_path.exists()
-    assert all(call[1] == "container" for call in commands.calls)
+    assert all(call[3] == "container" for call in commands.calls)
 
 
 @pytest.mark.parametrize(
@@ -168,6 +172,57 @@ def test_service_execution_rechecks_the_docker_target_before_mutation(
         assert service.status()["plan"]["id"] != plan_id
 
 
+@pytest.mark.parametrize("kind", ["docker", "podman"])
+def test_service_pins_the_reviewed_endpoint_when_the_name_moves_before_pull(
+    managed, monkeypatch, kind
+):
+    service, commands = managed
+    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "executable", lambda name: name if name == kind else None)
+    monkeypatch.setattr(services, "discover_runtime", prerequisites.discover_runtime)
+    if kind == "docker":
+        target = ["--host", commands.endpoint]
+        saved = ["--context", commands.context]
+    else:
+        connection = {
+            "Name": "local",
+            "URI": "ssh://user@localhost:1234",
+            "Identity": "C:/local key",
+        }
+        commands.connections = [connection]
+        target = ["--url", connection["URI"], "--identity", connection["Identity"]]
+        saved = ["--connection", connection["Name"]]
+    service.save(service.read(), runtime=kind, runtime_options=saved, port=18888)
+    plan_id = service.status()["plan"]["id"]
+    service.admit("install", plan_id=plan_id, allow_prerequisites=False)
+    commands.calls.clear()
+    run = commands.run
+
+    def retarget(args, **kwargs):
+        result = run(args, **kwargs)
+        if "ls" in args:
+            if kind == "docker":
+                commands.endpoint = "unix:///second.sock"
+            else:
+                commands.connections[0].update(
+                    URI="ssh://user@localhost:5678", Identity="C:/other key"
+                )
+        return result
+
+    monkeypatch.setattr(commands, "run", retarget)
+    service.execute("install", plan_id=plan_id, allow_prerequisites=False)
+    assert any("pull" in call for call in commands.calls)
+    assert all(call[1 : 1 + len(target)] == target for call in commands.calls[1:])
+    assert service.read()["runtime_options"] == saved
+    if kind == "podman":
+        # Changing just the identity also requires a fresh plan.
+        commands.connections[0]["URI"] = target[1]
+    status = service.status()
+    assert status["plan"]["id"] != plan_id
+    public = service.record_path.read_text() + json.dumps(status)
+    assert all(value not in public for value in target[1::2])
+
+
 def test_service_executes_only_the_reviewed_package_command(managed, monkeypatch):
     service, commands = managed
     monkeypatch.setattr(services, "discover_runtime", lambda *args, **kwargs: None)
@@ -193,7 +248,7 @@ def test_service_never_mutates_foreign_container(managed, action):
     with pytest.raises(ApplicationError):
         service.execute(action, plan_id=plan_id, allow_prerequisites=False)
     assert commands.containers[service.name]["State"]["Running"] is True
-    assert all(call[1] == "container" for call in commands.calls)
+    assert all(call[3] == "container" for call in commands.calls)
 
 
 def test_service_failed_update_restores_working_container(managed, monkeypatch):
@@ -240,7 +295,7 @@ def test_service_remove_only_removes_owned_containers_and_keeps_runtime(managed)
     assert service.read()["installed"] is False
     assert service.read()["desired_running"] is False
     assert all(
-        not (call[1:3] == ["image", "rm"] or call[1] == "machine") for call in commands.calls
+        not (call[3:5] == ["image", "rm"] or call[1] == "machine") for call in commands.calls
     )
     assert (service.directory / "settings.yml").is_file()
 

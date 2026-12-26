@@ -8,7 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -47,12 +47,13 @@ class Commands:
                 creationflags=subprocess_creation_flags(),
                 check=False,
             )
-        except subprocess.TimeoutExpired as exc:
+        except subprocess.TimeoutExpired:
+            # TimeoutExpired includes argv, which can contain a local key path.
             raise ActionRequiredError(
                 "The host command timed out. A system installer can still be running. "
                 "Wait for it and any system authorization dialog to finish, "
                 "then check the container runtime and resume setup."
-            ) from exc
+            ) from None
         except OSError as exc:
             raise ActionRequiredError(
                 "The container command could not start. Resume after repairing the runtime."
@@ -81,10 +82,20 @@ class ContainerRuntime:
     executable: str
     options: tuple[str, ...] = ()
     ready: bool = False
-    endpoint: str = ""
+    endpoint: str = field(default="", repr=False)
+    identity: str = field(default="", repr=False)
 
     def command(self, *args: str) -> list[str]:
-        return [self.executable, *self.options, *args]
+        # Keep names for discovery on the next operation. Within this operation
+        # they can be repointed between inspecting a container and changing it.
+        if self.options == ("--remote=false",):
+            return [self.executable, *self.options, *args]
+        if not self.endpoint:
+            raise ApplicationError("The managed service runtime target is invalid")
+        if self.kind == "docker":
+            return [self.executable, "--host", self.endpoint, *args]
+        identity = ["--identity", self.identity] if self.identity else []
+        return [self.executable, "--url", self.endpoint, *identity, *args]
 
 
 def executable(name: str) -> str | None:
@@ -135,20 +146,32 @@ def _windows_podman(
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     name = matches[0].get("Name")
     uri = matches[0].get("URI")
+    identity = matches[0].get("Identity", "")
     if not isinstance(name, str) or not name.strip() or not isinstance(uri, str):
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     try:
         endpoint = urlsplit(uri)
         port = endpoint.port
-    except ValueError as exc:
-        raise ActionRequiredError(_PODMAN_UNAVAILABLE) from exc
-    if not endpoint.scheme or not endpoint.hostname or port == 0:
+    except ValueError:
+        raise ActionRequiredError(_PODMAN_UNAVAILABLE) from None
+    # Pass only a credential-free URL and an optional key path to Podman.
+    if (
+        endpoint.scheme not in {"ssh", "tcp"}
+        or not endpoint.hostname
+        or port == 0
+        or endpoint.password is not None
+        or endpoint.query
+        or endpoint.fragment
+        or not isinstance(identity, str)
+        or "\x00" in identity
+        or "\x00" in uri
+    ):
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
     if endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
         if saved_options is None and matches[0].get("Default") is True:
             return None
         raise ActionRequiredError(_PODMAN_UNAVAILABLE)
-    return ContainerRuntime("podman", path, ("--connection", name), endpoint=uri)
+    return ContainerRuntime("podman", path, ("--connection", name), endpoint=uri, identity=identity)
 
 
 def _valid_target(kind: str, options: tuple[str, ...]) -> bool:
