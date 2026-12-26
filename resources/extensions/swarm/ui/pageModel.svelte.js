@@ -606,12 +606,18 @@ export function createSwarmPageModel(host) {
       let loadedProfiles = mergeProfiles([], page(result));
       const missing = (id) =>
         id && !loadedProfiles.some((item) => item.id === id);
-      // A direct route can be waiting for its catalog before it is selected.
+      // After the initial list, a direct route stays pending through both
+      // profiles.get and the catalog read, before it becomes the selection.
+      const routeNeedsProfile = () => {
+        if (!lastProfilesRead || routeSettled === routeRequest) return false;
+        const id = routeTarget(route)?.profile;
+        return id !== 'new' && missing(id);
+      };
       while (
         result.cursor &&
         (loadedProfiles.length < wanted ||
           missing(start.selectedProfile?.id) ||
-          (pending === 'profile' && missing(routeTarget(route)?.profile)))
+          routeNeedsProfile())
       ) {
         if (disposed || request !== profilesRequest) return;
         result = await call('profiles.list', {
