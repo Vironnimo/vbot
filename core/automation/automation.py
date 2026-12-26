@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from core.chat import ChatError, ChatLoop, ChatMessage, MessageSender, ReplySurface
 from core.chat.content_blocks import ContentBlock
@@ -47,12 +47,16 @@ _RETRY_REMINDER = (
     "If an action’s outcome is unknown, check what happened before repeating it."
 )
 
-# Opens a follow-up Run for results a request already carried that the Model never answered.
-# Backoff for a failed reminder append and for blocked follow-up Run admission.
 
-# Tests patch this seam instead of the process-wide ``asyncio.sleep``.
+class _TriggerInput(TypedDict, total=False):
+    """Internal input omits sender. Ordinary input keeps its sender, including None."""
 
-"""Raise ``RunAdmissionBlockedError`` when an execution owner can no longer receive work."""
+    internal: bool
+    sender: MessageSender | None
+
+
+class _QueueReservation(TypedDict, total=False):
+    waiting_work_admission: WaitingWorkAdmission
 
 
 def _optional_run_kwargs(
@@ -441,6 +445,7 @@ class TriggerService:
         if retry_of is not None and (session_id is None or not internal):
             self.release_waiting_work(waiting_work_admission)
             raise RunAdmissionBlockedError("A retry needs an existing Session and internal input")
+        origin: _TriggerInput = {"internal": True} if internal else {"sender": sender}
         tool_kwargs = _optional_tool_kwargs(
             tool_restriction,
             tool_denial_resolver,
@@ -475,23 +480,12 @@ class TriggerService:
             if actor is not None:
                 session_kwargs["actor"] = actor
             try:
-                if internal:
-                    return await self._chat_loop.start_run_in_new_session(
-                        agent_id,
-                        message,
-                        internal=True,
-                        reply_surface=reply_surface,
-                        project_id=project_id,
-                        **session_kwargs,
-                        **tool_kwargs,
-                        **run_kwargs,
-                    )
                 return await self._chat_loop.start_run_in_new_session(
                     agent_id,
                     message,
-                    sender=sender,
                     reply_surface=reply_surface,
                     project_id=project_id,
+                    **origin,
                     **session_kwargs,
                     **tool_kwargs,
                     **run_kwargs,
@@ -510,28 +504,16 @@ class TriggerService:
         if prepare_guard is not None:
             run_kwargs["prepare_guard"] = prepare_guard
         try:
-            if internal:
-                run = await self._chat_loop.start_run(
-                    agent_id,
-                    message,
-                    session_id=target_session_id,
-                    internal=True,
-                    reply_surface=reply_surface,
-                    project_id=project_id,
-                    **tool_kwargs,
-                    **run_kwargs,
-                )
-            else:
-                run = await self._chat_loop.start_run(
-                    agent_id,
-                    message,
-                    session_id=target_session_id,
-                    sender=sender,
-                    reply_surface=reply_surface,
-                    project_id=project_id,
-                    **tool_kwargs,
-                    **run_kwargs,
-                )
+            run = await self._chat_loop.start_run(
+                agent_id,
+                message,
+                session_id=target_session_id,
+                reply_surface=reply_surface,
+                project_id=project_id,
+                **origin,
+                **tool_kwargs,
+                **run_kwargs,
+            )
         except RunAdmissionBlockedError:
             self.release_waiting_work(waiting_work_admission)
             raise
@@ -541,54 +523,20 @@ class TriggerService:
                 self.release_waiting_work(waiting_work_admission)
                 raise
             try:
-                if internal:
-                    if waiting_work_admission is None:
-                        queued_item = await self._chat_loop.queue_run(
-                            agent_id,
-                            message,
-                            session_id=target_session_id,
-                            internal=True,
-                            reply_surface=reply_surface,
-                            project_id=project_id,
-                            **tool_kwargs,
-                            **run_kwargs,
-                        )
-                    else:
-                        queued_item = await self._chat_loop.queue_run(
-                            agent_id,
-                            message,
-                            session_id=target_session_id,
-                            internal=True,
-                            reply_surface=reply_surface,
-                            project_id=project_id,
-                            **tool_kwargs,
-                            waiting_work_admission=waiting_work_admission,
-                            **run_kwargs,
-                        )
-                else:
-                    if waiting_work_admission is None:
-                        queued_item = await self._chat_loop.queue_run(
-                            agent_id,
-                            message,
-                            session_id=target_session_id,
-                            sender=sender,
-                            reply_surface=reply_surface,
-                            project_id=project_id,
-                            **tool_kwargs,
-                            **run_kwargs,
-                        )
-                    else:
-                        queued_item = await self._chat_loop.queue_run(
-                            agent_id,
-                            message,
-                            session_id=target_session_id,
-                            sender=sender,
-                            reply_surface=reply_surface,
-                            project_id=project_id,
-                            **tool_kwargs,
-                            waiting_work_admission=waiting_work_admission,
-                            **run_kwargs,
-                        )
+                reservation: _QueueReservation = {}
+                if waiting_work_admission is not None:
+                    reservation["waiting_work_admission"] = waiting_work_admission
+                queued_item = await self._chat_loop.queue_run(
+                    agent_id,
+                    message,
+                    session_id=target_session_id,
+                    reply_surface=reply_surface,
+                    project_id=project_id,
+                    **origin,
+                    **tool_kwargs,
+                    **reservation,
+                    **run_kwargs,
+                )
                 try:
                     return await queued_item.future
                 except asyncio.CancelledError:

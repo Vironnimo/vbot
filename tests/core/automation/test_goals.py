@@ -23,7 +23,7 @@ from core.chat.messages import ChatMessage
 from core.database import DatabaseUnavailableError
 from core.projects import AgentResolutionError
 from core.runs import ChatRunManager, Run, RunAdmission, RunKind
-from core.sessions import SESSION_GOAL_META_KEY, SessionAddress, _store_mutations
+from core.sessions import SESSION_GOAL_META_KEY, SessionAddress, SessionTakeover, _store_mutations
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
 
@@ -127,18 +127,18 @@ class _Harness:
     def goal(self) -> dict[str, Any]:
         return cast(dict[str, Any], self.sessions.metadata_value(_ADDRESS, SESSION_GOAL_META_KEY))
 
-    def notes(self) -> list[str]:
+    def notes(self, address: SessionAddress = _ADDRESS) -> list[str]:
         return [
             cast(str, message.content)
-            for message in self.sessions.get(_ADDRESS).load()
+            for message in self.sessions.get(address).load()
             if message.role == "note" and message.content
         ]
 
-    def rows(self) -> list[dict[str, Any]]:
+    def rows(self, address: SessionAddress = _ADDRESS) -> list[dict[str, Any]]:
         """The goal rows of the History, in order."""
         return [
             message.goal_event.to_dict()
-            for message in self.sessions.get(_ADDRESS).load()
+            for message in self.sessions.get(address).load()
             if message.goal_event is not None
         ]
 
@@ -711,10 +711,17 @@ async def test_stop_takeover_and_restart_pause_an_open_goal(
         _ADDRESS, lambda metadata: metadata[SESSION_GOAL_META_KEY].update(status="active")
     )
 
+    address = _ADDRESS
     if pause == "stop":
         assert await harness.goals.pause_for_stop(_ADDRESS)
     elif pause == "takeover":
-        assert await harness.goals.pause_for_takeover(_ADDRESS)
+        address = SessionAddress(None, "planner", _ADDRESS.session_id)
+        takeover = SessionTakeover("move", _ADDRESS, address, None, None, None, "webui")
+        await harness.sessions.move_for_takeover(
+            takeover, (), finalize_metadata=harness.goals.stage_takeover_pause
+        )
+        harness.goals.takeover_committed(_ADDRESS, address, paused=True)
+        assert harness.changes[-1] == (address, True)
     elif pause.startswith("restart-"):
 
         def unavailable(*_args: Any, **_kwargs: Any) -> Any:
@@ -741,13 +748,14 @@ async def test_stop_takeover_and_restart_pause_an_open_goal(
     else:
         assert harness.goals.pause_after_restart() == 1
 
-    assert harness.goal()["status"] == "paused"
-    assert harness.goal()["pause_reason"] == pause
-    assert [row for row in harness.rows() if row["event"] == "paused"] == [
+    goal = await harness.goals.goal(address)
+    assert goal is not None and goal["status"] == "paused"
+    assert goal["pause_reason"] == pause
+    assert [row for row in harness.rows(address) if row["event"] == "paused"] == [
         {"event": "paused", "reason": pause}
     ]
-    assert harness.notes()[-1].startswith("The goal was paused because ")
-    assert await harness.goals.pause_for_stop(_ADDRESS) is False
+    assert harness.notes(address)[-1].startswith("The goal was paused because ")
+    assert await harness.goals.pause_for_stop(address) is False
 
 
 @pytest.mark.parametrize(

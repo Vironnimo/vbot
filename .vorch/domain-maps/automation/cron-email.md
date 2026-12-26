@@ -6,7 +6,7 @@ Read when changing Cron jobs of schedule type `email`: the trigger and its filte
 
 - `core/automation/_cron_email.py`: `CronEmails` (the service's `_emails`) accepts mails and keeps those waiting; `WaitingMail` is one stored mail; `email_note` builds the Run's note.
 - `core/automation/_cron_inbox.py`: `CronInbox`, the storage, caps, dedupe window and batch hand-over email and webhook jobs share (`cron-webhooks.md` -> Waiting requests).
-- `core/automation/_cron_jobs.py`: `CronEmailTrigger` (`channel_id`, `senders`, `subject`) and the job field `email`; `_cron_delivery.check_email_channel` checks the Channel.
+- `core/automation/_cron_values.py`: `CronEmailTrigger` (`channel_id`, `senders`, `subject`) for the job field `email`; `_cron_delivery.check_email_channel` checks the Channel.
 - `CronService` interface: `accept_mail(mail)` (the `InboundMailSink` of `core/channels/mail.py`; Runtime binds it with `ChannelService.set_mail_sink` in `core/runtime/_bootstrap.py`), `email_status(job)` (`InboxCounts`, None for other schedules).
 
 ## Trigger and validation

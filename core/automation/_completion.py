@@ -1,26 +1,47 @@
-"""completion."""
+"""Background result submission, request-boundary delivery and fallback persistence."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from core.automation._cron_jobs import CronJobValidationError, CronServiceError
-from core.chat import ChatLoop, ChatMessage, ChatSessionError, ReplySurface, reply_surface_from_note
+from core.automation._completion_followup import (
+    _COMPLETION_RETRY_INITIAL_SECONDS,
+    _schedule_options,
+    _wait_for_terminal_run,
+    deliver_follow_ups,
+)
+from core.automation._completion_receipts import (
+    AUTOMATIC_COMPLETION_GUIDANCE as AUTOMATIC_COMPLETION_GUIDANCE,
+)
+from core.automation._completion_receipts import (
+    SILENT_COMPLETION_TEXT as SILENT_COMPLETION_TEXT,
+)
+from core.automation._completion_receipts import (
+    UNREAD_COMPLETION_TEXT as UNREAD_COMPLETION_TEXT,
+)
+from core.automation._completion_receipts import (
+    CompletionChangedCallback,
+    _claim,
+    _completion_message,
+    _completion_receipts,
+    _CompletionBucket,
+    _CompletionNotice,
+    _join_run,
+    _subagent_messages,
+)
+from core.chat import ChatLoop, ChatMessage, ReplySurface, reply_surface_from_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, SubAgentMessage
 from core.runs import (
-    SILENT_ANSWER,
-    ActiveRunError,
     ChatRunManager,
     Run,
     RunAdmissionBlockedError,
     RunContinuationSource,
     RunExecutionOwner,
-    RunKind,
     RunNotFoundError,
     RunStatus,
 )
@@ -37,114 +58,18 @@ if TYPE_CHECKING:
 
 _LOGGER = get_logger("automation")
 
-AUTOMATIC_COMPLETION_GUIDANCE = (
-    "Background work reported results; this is not a new request from the user. Use them "
-    "for the task the work was started for, as the user's later messages define it now; do "
-    "not restart or repeat work only because results arrived."
-)
-
-
-UNREAD_COMPLETION_TEXT = "Your previous turn ended before you read the results reported above."
-
-# Only a Run vBot starts to deliver results may end silently; a note joined to
-# a running turn or an owned Run's input would end someone else's turn.
-SILENT_COMPLETION_TEXT = (
-    "If these results give you nothing to do and nothing new to report, answer exactly "
-    f"{SILENT_ANSWER} instead of a status: no one sees that answer."
-)
-
-
 _SUPPRESSED_ORIGIN_LIMIT = 256
-
-
-_COMPLETION_RETRY_INITIAL_SECONDS = 0.25
 
 
 _COMPLETION_RETRY_MAX_SECONDS = 30.0
 
 
+# Tests patch this seam instead of the process-wide asyncio.sleep.
 _sleep = asyncio.sleep
 
 
+# Raise RunAdmissionBlockedError when an execution owner can no longer receive work.
 OwnedCompletionValidator = Callable[[SessionAddress, RunExecutionOwner], None]
-# Called with a Session address whose held notices changed: one was added,
-# consumed, withdrawn or failed, or stopped waking it.
-CompletionChangedCallback = Callable[[SessionAddress], None]
-
-
-def _schedule_options(
-    source: RunContinuationSource | None, *, delegated: bool = False
-) -> dict[str, Any]:
-    options: dict[str, Any] = {}
-    if source is None:
-        return options
-    if delegated or source.parent_source is not None or source.schedule_id is not None:
-        options["continuation_source"] = source
-    if source.schedule_id is not None:
-        options.update(
-            schedule_id=source.schedule_id,
-            notification_policy=source.notification_policy,
-            completion_activity=source.completion_activity,
-            contributes_to_agent_activity=False,
-        )
-        if source.schedule_scope is not None:
-            options["schedule_scope"] = source.schedule_scope
-        if source.run_overrides is not None and not source.run_overrides.is_empty:
-            options["run_overrides"] = source.run_overrides
-    return options
-
-
-@dataclass
-class _CompletionNotice:
-    id: str
-    origin_run_id: str
-    body: str
-    delivered: asyncio.Future[None]
-    boundary_run: Run | None
-    submitted_address: SessionAddress
-    suppress_run: bool = False
-    execution_owner: RunExecutionOwner | None = None
-    # False: reach an active Run at its next boundary, but never start one.
-    wake: bool = True
-    # Set when a request of ``boundary_run`` carried the notice: that Run's
-    # ``iteration_count`` then. The Model has read it once the count grew;
-    # until then a waking notice stays pending, so a Run that ends first
-    # still wakes the Session.
-    read_after: int | None = None
-    # Set while a delivery builds and hands over a message carrying the
-    # notice: it is being delivered and can no longer be withdrawn.
-    claimed: bool = False
-    # Display record of a ``message_parent`` message; the delivering note carries it.
-    subagent_message: SubAgentMessage | None = None
-    schedule_options: dict[str, Any] = field(default_factory=dict)
-    expected_session_generation_id: str | None = None
-    restore_command_source: bool = False
-    # Retain producer input until durable delivery. A relocated retry must
-    # protect against its current scope, rather than reuse an earlier mask.
-    original_body: str | None = None
-    original_subagent_message: SubAgentMessage | None = None
-    filter_body: Callable[[SessionAddress, str], Awaitable[str]] | None = None
-
-    @property
-    def read(self) -> bool:
-        """Whether the Model answered a request that carried this notice."""
-        run, count = self.boundary_run, self.read_after
-        return run is not None and count is not None and run.iteration_count > count
-
-    @property
-    def wakes(self) -> bool:
-        """Whether the notice will still wake its Session: waking, not
-        suppressed and not yet answered by the Model."""
-        return self.wake and not self.suppress_run and not self.read
-
-
-@dataclass
-class _CompletionBucket:
-    address: SessionAddress
-    notices: dict[str, _CompletionNotice] = field(default_factory=dict)
-    delivery_task: asyncio.Task[None] | None = None
-    start_task: asyncio.Future[Run] | None = None
-    start_stop: tuple[str, str] | None = None
 
 
 class _CompletionDeliveryCoordinator:
@@ -305,7 +230,7 @@ class _CompletionDeliveryCoordinator:
                 return existing.delivered
         bucket = self._buckets.get(address)
         if bucket is None:
-            bucket = self._buckets[address] = _CompletionBucket(address)
+            bucket = self._buckets[address] = _CompletionBucket(address, self._changed)
         existing = bucket.notices.get(notice_id)
         if existing is not None:
             return existing.delivered
@@ -387,10 +312,16 @@ class _CompletionDeliveryCoordinator:
         self._changed(bucket.address)
         return True
 
+    @staticmethod
+    async def _retry_delay(delay: float) -> float:
+        """Back off failed persistence, source lookups and blocked follow-up admission."""
+        await _sleep(delay)
+        return min(delay * 2, _COMPLETION_RETRY_MAX_SECONDS)
+
     def _start_delivery(self, bucket: _CompletionBucket) -> None:
         if not self._stopping and (bucket.delivery_task is None or bucket.delivery_task.done()):
             bucket.delivery_task = asyncio.create_task(
-                self._deliver(bucket.address, bucket),
+                deliver_follow_ups(self, bucket),
                 name=f"completion-delivery:{bucket.address.agent_id}",
             )
 
@@ -421,11 +352,11 @@ class _CompletionDeliveryCoordinator:
             )
         except Exception as error:
             return error
-        for notice in self._still_pending(bucket, notices):
+        for notice in bucket.still_pending(notices):
             target = addresses.get(notice.expected_session_generation_id or "")
             if target is None or target == bucket.address:
                 continue
-            destination = self._buckets.setdefault(target, _CompletionBucket(target))
+            destination = self._buckets.setdefault(target, _CompletionBucket(target, self._changed))
             bucket.notices.pop(notice.id)
             source = notice.schedule_options.get("continuation_source")
             if source is not None:
@@ -473,7 +404,7 @@ class _CompletionDeliveryCoordinator:
         ):
             if await self._follow_moved_sessions(bucket, pending) is not None:
                 return None
-            pending = self._still_pending(bucket, pending)
+            pending = bucket.still_pending(pending)
         pending = self._reject_stale_generation(bucket, pending, session.generation_id)
         if not pending:
             return None
@@ -485,7 +416,7 @@ class _CompletionDeliveryCoordinator:
                 error := await self._follow_moved_sessions(bucket, pending)
             ):
                 raise error
-            remaining = self._still_pending(bucket, pending)
+            remaining = bucket.still_pending(pending)
             if self._stopping or any(notice.suppress_run for notice in remaining):
                 _claim(pending, False)
                 return None
@@ -520,429 +451,12 @@ class _CompletionDeliveryCoordinator:
             raise
         for notice in pending:
             notice.read_after = run.iteration_count
-        self._acknowledge(address, bucket, [notice for notice in pending if not notice.wake])
+        bucket.acknowledge([notice for notice in pending if not notice.wake])
         # Waking notices stay pending until the Model answered this request.
         for notice in pending:
             if notice.wake:
-                self._confirm(notice)
+                notice.confirm()
         return message
-
-    async def _restore_command_source(
-        self, bucket: _CompletionBucket, first: _CompletionNotice, pending: list[_CompletionNotice]
-    ) -> None:
-        """Recover an evicted command origin before deciding whether or where to wake."""
-        from core.automation.auto_resume import restore_continuation_source
-
-        generation_id = first.expected_session_generation_id
-        assert generation_id is not None
-
-        def same_origin(notice: _CompletionNotice) -> bool:
-            return (
-                notice.origin_run_id == first.origin_run_id
-                and notice.expected_session_generation_id == generation_id
-            )
-
-        # A sibling may already be bound while we looked up another origin.
-        # Rebinding would give the same Schedule distinct delivery callbacks.
-        options = next(
-            (
-                n.schedule_options
-                for n in pending
-                if not n.restore_command_source
-                and n.execution_owner is None
-                and n.id.startswith("command:")
-                and same_origin(n)
-            ),
-            None,
-        )
-        if options is None and self._sessions is not None:
-            with suppress(ChatSessionError, CronServiceError):
-                source = await restore_continuation_source(
-                    self._sessions, self._cron(), bucket.address, generation_id, first.origin_run_id
-                )
-                # Older Schedules can still lack a configuration digest after
-                # binding. They cannot prove this command belongs to today's job.
-                self._check_command_source(source)
-                options = _schedule_options(source)
-
-        # Collect after the await: siblings may have arrived or been withdrawn.
-        notices = [
-            notice
-            for notice in bucket.notices.values()
-            if notice.restore_command_source and same_origin(notice)
-        ]
-        if options is None:
-            # A move can invalidate the address during lookup. Retry in the
-            # destination bucket before treating the origin as unverifiable.
-            if error := await self._follow_moved_sessions(bucket, notices):
-                raise error from None
-            for notice in self._still_pending(bucket, notices):
-                notice.suppress_run = True
-            self._changed(bucket.address)
-        else:
-            for notice in notices:
-                notice.schedule_options = options.copy()
-                notice.restore_command_source = False
-
-    def _check_command_source(self, source: RunContinuationSource | None) -> None:
-        """Check the original configuration again at admission, after Chat preflight."""
-        while source is not None:
-            if source.schedule_id is not None:
-                cron = self._cron()
-                if cron is None or not cron.can_retry_run(
-                    SessionAddress(source.project_id, source.agent_id, source.session_id),
-                    source.schedule_id,
-                    source.schedule_scope,
-                ):
-                    raise CronJobValidationError("The original Automation has changed.")
-            source = source.parent_source
-
-    async def _deliver(
-        self,
-        address: SessionAddress,
-        bucket: _CompletionBucket,
-    ) -> None:
-        admission_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-        lookup_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-        try:
-            while bucket.notices:
-                boundary_run = next(iter(bucket.notices.values())).boundary_run
-                if boundary_run is not None:
-                    await _wait_for_terminal_run(boundary_run)
-                    await asyncio.sleep(0)
-                    if (
-                        boundary_run.status == RunStatus.CANCELLED
-                        and boundary_run.cancel_reason == "user"
-                    ):
-                        self._suppress_origin(address, boundary_run.id)
-                        for notice in bucket.notices.values():
-                            if notice.boundary_run is not boundary_run:
-                                continue
-                            notice.suppress_run = True
-                        self._changed(address)
-                    pending = self._drop_read(
-                        bucket,
-                        [
-                            notice
-                            for notice in bucket.notices.values()
-                            if notice.boundary_run is boundary_run
-                        ],
-                    )
-                else:
-                    # One event-loop turn collects sibling completions that become
-                    # ready together while the Session is already idle.
-                    await asyncio.sleep(0)
-                    active_run = self._active_run(address)
-                    if active_run is not None:
-                        self._move_idle_notices_to_run(bucket, active_run)
-                        continue
-                    pending = [
-                        notice for notice in bucket.notices.values() if notice.boundary_run is None
-                    ]
-
-                if not pending:
-                    continue
-                suppressed = [
-                    notice for notice in pending if notice.suppress_run or not notice.wake
-                ]
-                if suppressed:
-                    await self._persist_without_run(address, bucket, suppressed)
-                    continue
-
-                active_run = self._active_run(address)
-                if active_run is not None:
-                    _join_run(pending, active_run)
-                    continue
-
-                hold = self._held_wakes.get(address)
-                if hold is not None and not hold.is_set():
-                    await hold.wait()
-                    continue
-
-                first = pending[0]
-                try:
-                    # Live commands and checkpoints pin the original Run and
-                    # generation. Keep notices withdrawable during lookup, then
-                    # reconsider the boundary before grouping by source.
-                    unresolved = next((n for n in pending if n.restore_command_source), None)
-                    if unresolved is not None:
-                        await self._restore_command_source(bucket, unresolved, pending)
-                        lookup_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-                        continue
-                    # A Schedule owns its destination. A Channel used elsewhere in
-                    # this Session cannot take delivery of its background results.
-                    reply_surface = (
-                        await self._latest_reply_surface(address)
-                        if self._run_relay is not None
-                        and first.schedule_options.get("schedule_id") is None
-                        else None
-                    )
-                except Exception:
-                    if lookup_retry_delay == _COMPLETION_RETRY_INITIAL_SECONDS:
-                        _LOGGER.warning(
-                            "Cannot read completion source or reply surface; retrying "
-                            "(agent=%s session=%s)",
-                            address.agent_id,
-                            address.session_id,
-                            exc_info=True,
-                        )
-                    await _sleep(lookup_retry_delay)
-                    lookup_retry_delay = min(lookup_retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS)
-                    continue
-                lookup_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-                # Reconsider the next source if the first notice was withdrawn
-                # during lookup, since it may have a different destination.
-                pending = self._still_pending(bucket, pending)
-                if not pending or pending[0] is not first:
-                    continue
-                if any(notice.suppress_run for notice in pending):
-                    # Stop all can cross the reply-surface lookup above.
-                    continue
-                owner = pending[0].execution_owner
-                pending = [notice for notice in pending if notice.execution_owner == owner]
-                settings = pending[0].schedule_options.get("run_overrides")
-                schedule_id = pending[0].schedule_options.get("schedule_id")
-                continuation_source = pending[0].schedule_options.get("continuation_source")
-                expected_generation = pending[0].expected_session_generation_id
-                # Neither direct settings nor a Sub-Agent's captured Parent
-                # ancestry may be borrowed by a different completion source.
-                pending = [
-                    notice
-                    for notice in pending
-                    if notice.schedule_options.get("run_overrides") == settings
-                    and notice.schedule_options.get("continuation_source") == continuation_source
-                    and notice.expected_session_generation_id == expected_generation
-                    and (
-                        settings is None
-                        or notice.schedule_options.get("schedule_id") == schedule_id
-                    )
-                ]
-                _claim(pending, True)
-                try:
-                    await self._protect_notices(address, pending)
-                    if self._secrets is not None and (
-                        error := await self._follow_moved_sessions(bucket, pending)
-                    ):
-                        raise error
-                    _claim(pending, False)
-                    if self._stopping:
-                        return
-                    pending = self._reject_inadmissible_owned(
-                        address, bucket, self._still_pending(bucket, pending)
-                    )
-                    if not pending or any(notice.suppress_run for notice in pending):
-                        continue
-                    _claim(pending, True)
-                    expected_generation = pending[0].expected_session_generation_id
-                    message = _completion_message(pending, follow_up=owner is None)
-                    if owner is not None:
-                        # Each origin keeps its exact lifetime owner even if a target
-                        # Session is later reused by unrelated work.
-                        if self._owned_run_starter is None:
-                            raise RuntimeError("owned completion starter is unavailable")
-                        start = self._owned_run_starter(
-                            address,
-                            owner,
-                            message,
-                            tuple(notice.id for notice in pending),
-                            self._acknowledgement_callback(address, bucket, pending),
-                            **(
-                                {"expected_session_generation_id": expected_generation}
-                                if expected_generation is not None
-                                else {}
-                            ),
-                        )
-                    else:
-                        subagent_messages = _subagent_messages(pending)
-                        receipts = _completion_receipts(pending)
-                        schedule_options = pending[0].schedule_options
-                        if any(
-                            notice.schedule_options.get("schedule_id")
-                            != schedule_options.get("schedule_id")
-                            for notice in pending
-                        ):
-                            schedule_options = {}
-                        if (
-                            expected_generation is not None
-                            and continuation_source is not None
-                            and any(n.id.startswith("command:") for n in pending)
-                        ):
-                            schedule_options = dict(
-                                schedule_options,
-                                start_guard=partial(
-                                    self._check_command_source, continuation_source
-                                ),
-                            )
-                        start = self._chat_loop.start_run(
-                            address.agent_id,
-                            message,
-                            session_id=address.session_id,
-                            internal=True,
-                            reply_surface=reply_surface,
-                            project_id=address.project_id,
-                            input_persisted_hook=self._acknowledgement_callback(
-                                address, bucket, pending
-                            ),
-                            run_kind=RunKind.SYSTEM,
-                            expected_session_generation_id=expected_generation,
-                            **schedule_options,
-                            # An empty note never reaches the Model; it carries
-                            # the display record ahead of the input note.
-                            context_note=(
-                                replace(
-                                    ChatMessage.note("", subagent_messages=subagent_messages),
-                                    completion_receipts=receipts,
-                                )
-                                if subagent_messages or receipts
-                                else None
-                            ),
-                        )
-                    run = await self._start_follow_up(bucket, start)
-                    if run is None:
-                        _claim(pending, False)
-                        continue
-                except RunAdmissionBlockedError as error:
-                    _claim(pending, False)
-                    if owner is not None:
-                        # A stale owner (closed group, retired Extension) never
-                        # becomes admissible again: fail its results terminally,
-                        # as submission and the Session-write fallback do.
-                        pending = self._reject_inadmissible_owned(
-                            address, bucket, self._still_pending(bucket, pending)
-                        )
-                        if not pending:
-                            continue
-                    active_run = self._active_run(address)
-                    if active_run is not None:
-                        # A draining Run can still take the results at its next
-                        # request boundary while new admission stays blocked.
-                        _join_run(pending, active_run)
-                        continue
-                    # A lifecycle guard holds admission and does not announce its
-                    # end, so retry with a bounded backoff.
-                    _LOGGER.debug(
-                        "Completion Run admission blocked (agent=%s session=%s reason=%s); "
-                        "retrying in %.2f seconds",
-                        address.agent_id,
-                        address.session_id,
-                        error,
-                        admission_retry_delay,
-                    )
-                    await _sleep(admission_retry_delay)
-                    admission_retry_delay = min(
-                        admission_retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS
-                    )
-                    continue
-                except ActiveRunError:
-                    _claim(pending, False)
-                    # Another ingress won the idle-session race. Keep the exact
-                    # notices pending and collect everything that finishes while
-                    # that Run is active.
-                    active_run = self._active_run(address)
-                    if active_run is not None:
-                        _join_run(pending, active_run)
-                    else:
-                        await asyncio.sleep(0)
-                    continue
-                except Exception as error:
-                    _claim(pending, False)
-                    if await self._follow_moved_sessions(bucket, pending) is not None:
-                        await _sleep(admission_retry_delay)
-                        admission_retry_delay = min(
-                            admission_retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS
-                        )
-                        continue
-                    pending = self._still_pending(bucket, pending)
-                    if not pending:
-                        continue
-                    if owner is not None:
-                        # An owned delivery must never bypass closed admission by
-                        # falling back to an arbitrary Session write.
-                        self._fail(bucket, self._still_pending(bucket, pending), error)
-                        continue
-                    # Starting a follow-up Run is only the wake-up mechanism.
-                    # The durable delivery boundary is the Session note, so a
-                    # start failure degrades to a non-waking System Reminder.
-                    _LOGGER.warning(
-                        "Completion Run start failed (agent=%s session=%s); "
-                        "persisting without a Run",
-                        address.agent_id,
-                        address.session_id,
-                        exc_info=True,
-                    )
-                    for notice in pending:
-                        if bucket.notices.get(notice.id) is notice:
-                            notice.boundary_run = None
-                    await self._persist_without_run(address, bucket, pending)
-                    continue
-
-                admission_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-                if (
-                    reply_surface is not None
-                    and reply_surface.kind == "channel"
-                    and self._run_relay is not None
-                ):
-                    try:
-                        await self._run_relay(run, reply_surface)
-                    except Exception:
-                        _LOGGER.error(
-                            "Completion Run relay failed (agent=%s session=%s surface=%s)",
-                            address.agent_id,
-                            address.session_id,
-                            reply_surface.kind,
-                            exc_info=True,
-                        )
-                        await _wait_for_terminal_run(run)
-                else:
-                    await _wait_for_terminal_run(run)
-                # If execution failed before the initiating note reached disk,
-                # retain the evidence without recursively starting another Run.
-                # Results already in the Session need nothing more.
-                self._acknowledge(
-                    address, bucket, [notice for notice in pending if notice.read_after is not None]
-                )
-                # The producer can cancel its waiter without withdrawing the
-                # result. Only acknowledgement removes a persisted notice;
-                # a finished Future alone does not prove its input committed.
-                undelivered = self._still_pending(bucket, pending)
-                # The Run ended before its message reached the Session.
-                _claim(undelivered, False)
-                if undelivered:
-                    for notice in undelivered:
-                        notice.suppress_run = True
-                    self._changed(address)
-                    await self._persist_without_run(address, bucket, undelivered)
-        except BaseException as error:
-            closing = self._stopping and isinstance(error, asyncio.CancelledError)
-            if not closing:
-                # Closing settles the remaining notices itself (see ``aclose``).
-                self._fail(bucket, list(bucket.notices.values()), error)
-            if isinstance(error, asyncio.CancelledError):
-                raise
-        finally:
-            if not bucket.notices and self._buckets.get(address) is bucket:
-                self._buckets.pop(address, None)
-
-    async def _start_follow_up(
-        self, bucket: _CompletionBucket, start: Awaitable[Run]
-    ) -> Run | None:
-        bucket.start_stop = None
-        task = bucket.start_task = asyncio.ensure_future(start)
-        try:
-            run = await task
-        except asyncio.CancelledError:
-            current = asyncio.current_task()
-            if bucket.start_stop is not None and current is not None and not current.cancelling():
-                return None
-            raise
-        finally:
-            bucket.start_task = None
-        if bucket.start_stop is not None:
-            reason, initiator = bucket.start_stop
-            run.request_cancel(reason=reason, initiator=initiator)
-            await _wait_for_terminal_run(run)
-            return None
-        return run
 
     def _active_run(self, address: SessionAddress) -> Run | None:
         return self._run_manager.active_run(
@@ -1006,8 +520,7 @@ class _CompletionDeliveryCoordinator:
             and not self._owner_admits(address, notice.execution_owner)
         ]
         if rejected:
-            self._fail(
-                bucket,
+            bucket.fail(
                 rejected,
                 RunAdmissionBlockedError("completion owner can no longer receive work"),
             )
@@ -1039,8 +552,7 @@ class _CompletionDeliveryCoordinator:
                 retry_delay,
                 exc_info=error,
             )
-            await _sleep(retry_delay)
-            retry_delay = min(retry_delay * 2, _COMPLETION_RETRY_MAX_SECONDS)
+            retry_delay = await self._retry_delay(retry_delay)
 
     async def _persist_once(
         self,
@@ -1055,30 +567,25 @@ class _CompletionDeliveryCoordinator:
         """
         sessions = self._sessions
         if sessions is None:
-            self._fail(
-                bucket,
+            bucket.fail(
                 notices,
                 RuntimeError("completion delivery Session service is unavailable"),
             )
             return None
         # This write bypasses Run admission, so an owned notice is checked
         # again: its owner may have gone stale since submission.
-        pending = self._reject_inadmissible_owned(
-            address, bucket, self._still_pending(bucket, notices)
-        )
+        pending = self._reject_inadmissible_owned(address, bucket, bucket.still_pending(notices))
         if error := await self._follow_moved_sessions(bucket, pending):
             return error
-        pending = self._still_pending(bucket, pending)
+        pending = bucket.still_pending(pending)
         if not pending:
             return None
 
         async with sessions.write_lock(address):
-            pending = self._still_pending(bucket, notices)
+            pending = bucket.still_pending(notices)
             # A request already carried these; the Session holds them.
-            self._acknowledge(
-                address, bucket, [notice for notice in pending if notice.read_after is not None]
-            )
-            pending = self._still_pending(bucket, pending)
+            bucket.acknowledge([notice for notice in pending if notice.read_after is not None])
+            pending = bucket.still_pending(pending)
             if not pending:
                 return None
             try:
@@ -1086,22 +593,22 @@ class _CompletionDeliveryCoordinator:
             except SessionNotFoundError as error:
                 if relocation_error := await self._follow_moved_sessions(bucket, pending):
                     return relocation_error
-                pending = self._still_pending(bucket, pending)
+                pending = bucket.still_pending(pending)
                 # There is no durable target left. A terminal delivery
                 # failure lets producers release their process-local state.
-                self._fail(bucket, pending, error)
+                bucket.fail(pending, error)
                 return None
             except Exception as error:
                 return error
             # Results withdrawn meanwhile stay out of the note.
-            pending = self._still_pending(bucket, pending)
+            pending = bucket.still_pending(pending)
             if any(
                 notice.expected_session_generation_id not in (None, session.generation_id)
                 for notice in pending
             ):
                 if relocation_error := await self._follow_moved_sessions(bucket, pending):
                     return relocation_error
-                pending = self._still_pending(bucket, pending)
+                pending = bucket.still_pending(pending)
             pending = self._reject_stale_generation(bucket, pending, session.generation_id)
             if not pending:
                 return None
@@ -1113,7 +620,7 @@ class _CompletionDeliveryCoordinator:
                 ):
                     raise relocation_error
                 remaining = self._reject_inadmissible_owned(
-                    address, bucket, self._still_pending(bucket, pending)
+                    address, bucket, bucket.still_pending(pending)
                 )
                 _claim([notice for notice in pending if notice not in remaining], False)
                 pending = remaining
@@ -1124,7 +631,7 @@ class _CompletionDeliveryCoordinator:
                 if isinstance(error, SessionNotFoundError):
                     if relocation_error := await self._follow_moved_sessions(bucket, pending):
                         return relocation_error
-                    self._fail(bucket, self._still_pending(bucket, pending), error)
+                    bucket.fail(bucket.still_pending(pending), error)
                     return None
                 if isinstance(error, Exception):
                     return error
@@ -1151,7 +658,7 @@ class _CompletionDeliveryCoordinator:
                 # never persists the same results twice.
                 await asyncio.wait((append,))
                 if not append.cancelled() and append.exception() is None:
-                    self._acknowledge(address, bucket, pending)
+                    bucket.acknowledge(pending)
                 else:
                     _claim(pending, False)
                 raise
@@ -1160,10 +667,10 @@ class _CompletionDeliveryCoordinator:
                 if isinstance(error, SessionNotFoundError):
                     if relocation_error := await self._follow_moved_sessions(bucket, pending):
                         return relocation_error
-                    self._fail(bucket, self._still_pending(bucket, pending), error)
+                    bucket.fail(bucket.still_pending(pending), error)
                     return None
                 return error
-            self._acknowledge(address, bucket, pending)
+            bucket.acknowledge(pending)
             return None
 
     async def _protect_notices(
@@ -1225,7 +732,7 @@ class _CompletionDeliveryCoordinator:
                 source is not None and source.generation_id not in (None, generation_id)
             ):
                 stale.append(notice)
-        self._fail(bucket, stale, SessionNotFoundError("The completion's Session was replaced"))
+        bucket.fail(stale, SessionNotFoundError("The completion's Session was replaced"))
         return [notice for notice in notices if notice not in stale]
 
     async def close_execution_group(self, extension: str, group_id: str, epoch: str) -> None:
@@ -1242,84 +749,6 @@ class _CompletionDeliveryCoordinator:
                         notice.delivered.cancel()
             if withdrawn:
                 self._changed(bucket.address)
-
-    @staticmethod
-    def _still_pending(
-        bucket: _CompletionBucket,
-        notices: list[_CompletionNotice],
-    ) -> list[_CompletionNotice]:
-        """Return only notices that still belong to this delivery attempt."""
-        return [notice for notice in notices if bucket.notices.get(notice.id) is notice]
-
-    def _acknowledge(
-        self,
-        address: SessionAddress,
-        bucket: _CompletionBucket,
-        notices: list[_CompletionNotice],
-    ) -> None:
-        """Resolve exact notices only after their combined note is persisted."""
-        removed = False
-        for notice in notices:
-            if bucket.notices.get(notice.id) is not notice:
-                continue
-            bucket.notices.pop(notice.id, None)
-            removed = True
-            self._confirm(notice)
-        if removed:
-            self._changed(address)
-
-    @staticmethod
-    def _confirm(notice: _CompletionNotice) -> None:
-        """Tell the producer, once, that the notice is persisted."""
-        if not notice.delivered.done():
-            notice.delivered.set_result(None)
-
-    def _drop_read(
-        self, bucket: _CompletionBucket, notices: list[_CompletionNotice]
-    ) -> list[_CompletionNotice]:
-        """Drop the notices the Model read; return the others."""
-        unread: list[_CompletionNotice] = []
-        removed = False
-        for notice in notices:
-            if not notice.read:
-                unread.append(notice)
-            elif bucket.notices.get(notice.id) is notice:
-                bucket.notices.pop(notice.id, None)
-                removed = True
-        if removed:
-            self._changed(bucket.address)
-        return unread
-
-    def _acknowledgement_callback(
-        self,
-        address: SessionAddress,
-        bucket: _CompletionBucket,
-        notices: list[_CompletionNotice],
-    ) -> Callable[[], None]:
-        def acknowledge() -> None:
-            self._acknowledge(address, bucket, notices)
-
-        return acknowledge
-
-    def _fail(
-        self,
-        bucket: _CompletionBucket,
-        notices: list[_CompletionNotice],
-        error: BaseException,
-    ) -> None:
-        removed = False
-        for notice in notices:
-            if bucket.notices.get(notice.id) is not notice:
-                continue
-            bucket.notices.pop(notice.id, None)
-            removed = True
-            if not notice.delivered.done():
-                if isinstance(error, asyncio.CancelledError):
-                    notice.delivered.cancel()
-                else:
-                    notice.delivered.set_exception(error)
-        if removed:
-            self._changed(bucket.address)
 
     def _suppress_origin(self, address: SessionAddress, run_id: str) -> None:
         origins = self._suppressed_origins.setdefault(address, [])
@@ -1370,7 +799,7 @@ class _CompletionDeliveryCoordinator:
                         "results=%d); results dropped",
                         address.agent_id,
                         address.session_id,
-                        len(self._still_pending(bucket, pending)),
+                        len(bucket.still_pending(pending)),
                         exc_info=error,
                     )
             for notice in bucket.notices.values():
@@ -1379,71 +808,3 @@ class _CompletionDeliveryCoordinator:
             self._buckets.pop(address, None)
         self._buckets.clear()
         self._suppressed_origins.clear()
-
-
-async def _wait_for_terminal_run(run: Run) -> None:
-    try:
-        await run.wait()
-    except Exception:
-        # Status and cancel_reason on the Run are the authoritative facts here;
-        # completion delivery must continue after failed or cancelled work.
-        return
-
-
-def _claim(notices: list[_CompletionNotice], claimed: bool) -> None:
-    """Claim *notices* for the message about to carry them, or release the
-    claim when that message did not reach the Session."""
-    for notice in notices:
-        notice.claimed = claimed
-
-
-def _join_run(notices: list[_CompletionNotice], run: Run) -> None:
-    """Hand *notices* to the active *run*'s next request boundary.
-
-    A notice already in the Session is in every request of a later Run, so
-    any answer of *run* counts as reading it.
-    """
-    for notice in notices:
-        notice.boundary_run = run
-        if notice.read_after is not None:
-            notice.read_after = 0
-
-
-def _completion_receipts(notices: Sequence[_CompletionNotice]) -> tuple[str, ...]:
-    return tuple(
-        notice.id
-        for notice in notices
-        if notice.read_after is None
-        and (
-            notice.id.startswith("video:")
-            or (notice.execution_owner is None and notice.id == f"subagent:{notice.origin_run_id}")
-        )
-    )
-
-
-def _subagent_messages(notices: list[_CompletionNotice]) -> tuple[SubAgentMessage, ...]:
-    """The display records of the messages *notices* deliver for the first time."""
-    return tuple(
-        notice.subagent_message
-        for notice in notices
-        if notice.subagent_message is not None and notice.read_after is None
-    )
-
-
-def _completion_message(notices: list[_CompletionNotice], *, follow_up: bool = False) -> str:
-    """The message delivering *notices*; those already in the Session are referred to.
-
-    ``follow_up`` marks the input of a Run started only for this delivery,
-    which may end with the silent answer.
-    """
-    sections = [AUTOMATIC_COMPLETION_GUIDANCE]
-    if follow_up:
-        sections.append(SILENT_COMPLETION_TEXT)
-    if any(notice.read_after is not None for notice in notices):
-        sections.extend(("", UNREAD_COMPLETION_TEXT))
-    unsent = [notice for notice in notices if notice.read_after is None]
-    if unsent:
-        sections.extend(("", "Results:"))
-        for notice in unsent:
-            sections.extend(("", notice.body))
-    return "\n".join(sections)

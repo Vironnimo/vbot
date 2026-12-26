@@ -12,15 +12,34 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.prompts.briefs import LibrarianCandidate
-from core.skills import SkillAuthoringService, SkillMetadata, SkillRecord, SkillRegistry
+from core.runs import RunKind
+from core.skills import (
+    SkillAuthoringError,
+    SkillAuthoringService,
+    SkillMetadata,
+    SkillRecord,
+    SkillRegistry,
+    SkillWriter,
+)
 from core.skills.authoring import is_revertible_name
 from core.skills.skill_validator import SKILL_NAME_TRIGGER_PATTERN
 from core.skills.skills import scan_skill_resources
 from core.statistics.skills import SkillActivationUse, SkillUse
+from core.utils.logging import get_logger
 from core.utils.timestamps import parse_timestamp
 
 if TYPE_CHECKING:
+    from core.automation.librarian import LibrarianService
     from core.skills import SkillRevision
+
+
+_LOGGER = get_logger("automation.librarian")
+
+_LIBRARIAN_WRITER = SkillWriter(actor="librarian", run_kind=RunKind.LIBRARIAN.value)
+
+
+# A history limit that reads every revision of a home.
+_ALL_REVISIONS = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -233,3 +252,129 @@ def _date(timestamp: str) -> str:
         return parse_timestamp(timestamp).date().isoformat()
     except ValueError:
         return timestamp[:10]
+
+
+def _scheduled_skills(
+    owner: LibrarianService,
+    agent_id: str,
+    skills: Mapping[str, SkillMetadata],
+    receivers: Mapping[str, frozenset[str]],
+    scheduled: Mapping[str, frozenset[str]],
+) -> set[str]:
+    """Keep owner triggers and shared packages selected by a receiver's trigger."""
+    protected = set(scheduled[agent_id])
+    by_name = {skill.name: skill for skill in skills.values()}
+    for target, triggers in scheduled.items():
+        if target == agent_id:
+            continue
+        names = {name for name in triggers if name in by_name and target in receivers.get(name, ())}
+        if not names:
+            continue
+        receiver = owner._runtime.agents.get(target)
+        registry = owner._runtime.skills_for(None, target)
+        for name in names:
+            if not registry.is_allowed(name, receiver.allowed_skills):
+                continue
+            selected = registry.get(name)
+            if (
+                selected.package_ref == by_name[name].package_ref
+                and selected.path == by_name[name].path
+            ):
+                protected.add(name)
+    return protected
+
+
+def _age_library(
+    owner: LibrarianService,
+    agent_id: str,
+    activations: Sequence[SkillActivationUse],
+    receivers: Mapping[str, frozenset[str]],
+    scheduled: Mapping[str, frozenset[str]],
+    cutoff: datetime,
+    *,
+    agent_created_at: str,
+    archived: list[int | None],
+) -> _Library:
+    """Archive the inactive Skills, then describe what consolidation may change."""
+    # Holding off other Skill writes keeps the activity read below true for
+    # the archives: a person's change lands before it, which keeps the
+    # Skill, or after the archive, never unseen in between.
+    with owner._runtime.agents.lifecycle_guard(), owner._authoring.exclusive():
+        owner._require_original_agent(agent_id, agent_created_at)
+        root = owner._skills_dir(agent_id)
+        if not root.is_dir():
+            return _Library((), _fingerprint({}))
+        history = owner._authoring.history(root, limit=_ALL_REVISIONS)
+        records = owner._authoring.records(root)
+        skills = _library_skills(root, records, agent_id)
+        protected = _scheduled_skills(owner, agent_id, skills, receivers, scheduled)
+        usage = _library_usage(activations, agent_id, receivers, skills)
+        changed = _attended_changes(history)
+        visible = owner._runtime.skills_for(None, agent_id)
+        before = _candidates(skills, records, usage, visible)
+        before_revisions = _latest_revisions(before, history, skills)
+        for folder, skill in skills.items():
+            name = skill.name
+            if name in protected:
+                continue
+            if not _inactive(records[folder], usage.get(name), changed.get(folder), cutoff):
+                continue
+            try:
+                result = owner._authoring.delete(
+                    root, name, writer=_LIBRARIAN_WRITER, reason="inactive"
+                )
+            except (SkillAuthoringError, OSError) as error:
+                # One Skill that cannot move never stops the rest of the pass.
+                _LOGGER.warning(
+                    "Librarian kept an inactive Skill (agent=%s skill=%s): %s",
+                    agent_id,
+                    name,
+                    error,
+                )
+                continue
+            archived.append(result.revision)
+        history = owner._authoring.history(root, limit=_ALL_REVISIONS)
+        records = owner._authoring.records(root)
+        skills = _library_skills(root, records, agent_id)
+        candidates = _candidates(skills, records, usage, visible)
+        latest = _latest_revisions(candidates, history, skills)
+        # Removing already-reviewed candidates creates no new instructions
+        # to consolidate. An outside edit to a retained candidate still does.
+        only_aged = bool(archived) and latest == {
+            name: revision for name, revision in before_revisions.items() if name in latest
+        }
+        return _Library(
+            candidates,
+            _fingerprint(latest),
+            max((revision.id for revision in history), default=0),
+            _fingerprint(before_revisions) if only_aged else None,
+        )
+
+
+def _fingerprint_now(
+    owner: LibrarianService,
+    agent_id: str,
+    latest_revision: int,
+    run_id: str | None,
+    *,
+    agent_created_at: str,
+) -> str | None:
+    """Fingerprint the result only if no outside writer changed the library.
+
+    A concurrent change may never have reached the Librarian. Leave the
+    fingerprint unset in that case so the next pass reviews it.
+    """
+    with owner._runtime.agents.lifecycle_guard(), owner._authoring.exclusive():
+        owner._require_original_agent(agent_id, agent_created_at)
+        root = owner._skills_dir(agent_id)
+        if not root.is_dir():
+            return _fingerprint({})
+        history = owner._authoring.history(root, limit=_ALL_REVISIONS)
+        if any(
+            revision.id > latest_revision and not _by_run(revision, run_id) for revision in history
+        ):
+            return None
+        records = owner._authoring.records(root)
+        skills = _library_skills(root, records, agent_id)
+        candidates = _candidates(skills, records, {}, owner._runtime.skills_for(None, agent_id))
+        return _fingerprint(_latest_revisions(candidates, history, skills))
