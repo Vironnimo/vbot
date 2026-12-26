@@ -17,6 +17,13 @@ from ._repair import OUTLIER_INDEX_SQL
 
 DATABASE_NAME = "model_usage"
 HISTORY_IMPORT = "session-history-v5"
+_COLUMNS = (
+    "id,revision,timestamp,model,kind,status,usage_json,agent_id,project_id,"
+    "session_id,run_id,connection_id,session_title,owner_name,group_id,session_generation_id,"
+    "duration_ms,failure_class,http_status,chat_origin,session_owner_name"
+)
+_PLACEHOLDERS = ",".join("?" for _ in _COLUMNS.split(","))
+_INSERT_USAGE = f"INSERT INTO usage_calls ({_COLUMNS}) VALUES ({_PLACEHOLDERS})"
 
 SCHEMA_SQL = """
 CREATE TABLE usage_revision (

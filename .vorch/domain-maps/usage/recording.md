@@ -31,6 +31,10 @@ A failed stream with no reported evidence leaves counters unknown.
 
 ## Settlement and enrichment
 
+`_usage_values.py` merges counters and costs. Live updates replace cumulative
+measurements. Historical imports fill gaps or replace estimates with stronger
+evidence (`usage/history-import.md`).
+
 - A physical request can report 0 through 1,000,000,000 tokens per counter.
   A missing or invalid counter preserves its prior value and estimate flag.
   Valid siblings and Provider charges survive. The same bound applies to
