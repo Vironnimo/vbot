@@ -248,6 +248,10 @@ def test_a_late_approval_preserves_the_current_sign_in_and_pairing(
 
     assert result.ok is (during_poll == "same_approval")
     assert ORIGIN in result.message and "dev7" in result.message
+    if not result.ok:
+        assert "vbot devices list" in result.message
+        assert "vbot devices revoke" in result.message
+        assert "vbot devices revoke dev7" not in result.message
     assert TOKEN not in result.message and POLL_SECRET not in result.message
     assert store.entry(ORIGIN) == saved
     assert "/api/rpc" not in server.paths

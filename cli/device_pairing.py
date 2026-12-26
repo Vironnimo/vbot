@@ -282,8 +282,8 @@ class _Pairing:
             return self._done(
                 f"The server at {self.origin} approved device {device_id}. "
                 "This computer discarded the sign-in because the pairing was removed or replaced. "
-                "If the device is still listed in the WebUI (Settings > Access & devices), "
-                "revoke it there.",
+                "On the server's computer, run vbot devices list. "
+                "If that device ID is still listed, use vbot devices revoke with that exact ID.",
                 ok=False,
             )
         return self._done(

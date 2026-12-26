@@ -703,7 +703,8 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `Could not finish pairing at ...` | A store error can follow a server-side decision. |
 | `The server at ... approved device ...` | A late approval can create a Device on the server after local logout. Identify its origin and id. |
 | `This computer discarded the sign-in because the pairing was removed or replaced.` | A successful server claim does not establish that this CLI saved its credential. |
-| `If the device is still listed in the WebUI ...` | The operator can revoke that Device without logging out a newer sign-in on this computer. |
+| `On the server's computer, run vbot devices list.` | The CLI lists Device ids. The WebUI can show several Devices with the same name and no visible id. |
+| `If that device ID is still listed, use vbot devices revoke with that exact ID.` | The operator can revoke just the late approval. Keep the server-supplied id out of executable commands. |
 | `The server at ... revoked ...` / `The server at ... no longer accepted ...` | Distinguishes explicit remote revocation from an already unusable token. |
 | `Deleted this computer's sign-in for ...` | Local sign-out succeeds even when the server's outcome is unknown. |
 | `Revocation of ... is unconfirmed ...` / `server-side revocation is unconfirmed` | An unanswered request cannot show whether the server revoked the Device. |
