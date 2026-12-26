@@ -121,7 +121,7 @@ def tool_failure_for_exception(
     """
     name = model_name or model_tool_name(tool_name)
     if isinstance(error, ToolSecretCommitError):
-        return tool_failure("secret_unavailable", f"{name} was not run: {error}")
+        return tool_failure("secret_unavailable", f"{name} was not run: {_error_text(error)}")
     if isinstance(error, ToolAuthorityUnavailableError):
         return error.result
     if isinstance(error, ToolApprovalCancelledError):
@@ -129,17 +129,21 @@ def tool_failure_for_exception(
     if isinstance(error, ToolContractError):
         return tool_failure(
             "invalid_arguments",
-            _error_text(error) or f"{name} was not run: its arguments are invalid.",
+            _error_text(error).strip() or f"{name} was not run: its arguments are invalid.",
         )
     if isinstance(error, ToolNotFoundError):
-        return tool_failure("tool_not_found", _error_text(error) or f"Unknown Tool: {name}.")
+        return tool_failure(
+            "tool_not_found", _error_text(error).strip() or f"Unknown Tool: {name}."
+        )
     if isinstance(error, SessionToolUnavailableError):
         return tool_failure(
             f"{tool_name}_unavailable",
-            _error_text(error) or f"Session tool unavailable: {name}.",
+            _error_text(error).strip() or f"Session tool unavailable: {name}.",
         )
     if isinstance(error, ToolNotAllowedError):
-        return tool_failure("tool_not_allowed", _error_text(error) or f"Tool not allowed: {name}.")
+        return tool_failure(
+            "tool_not_allowed", _error_text(error).strip() or f"Tool not allowed: {name}."
+        )
     if isinstance(error, PermissionDenied):
         return tool_failure(
             "permission_denied",
@@ -149,7 +153,7 @@ def tool_failure_for_exception(
     if isinstance(error, InvalidToolResultError):
         return tool_failure(
             "invalid_tool_result",
-            _error_text(error) or f"Tool handler returned an invalid result: {name}.",
+            _error_text(error).strip() or f"Tool handler returned an invalid result: {name}.",
         )
     _LOGGER.error("Tool %s crashed unexpectedly", tool_name, exc_info=error)
     return tool_failure(
@@ -159,12 +163,17 @@ def tool_failure_for_exception(
 
 
 def _error_text(error: BaseException) -> str:
-    return str(error).strip()
+    """Treat a failed conversion like a missing message, preserving the failure phase."""
+    try:
+        return str(error)
+    except Exception:
+        # Even a plain ValueError can contain an integer past the decimal digit limit.
+        return ""
 
 
 def _cause_text(error: BaseException) -> str:
     """Return the exception's message, or its type name when it has none."""
-    return _error_text(error) or type(error).__name__
+    return _error_text(error).strip() or type(error).__name__
 
 
 def _sentence(text: str) -> str:

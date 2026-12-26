@@ -24,6 +24,7 @@ from core.tools import (
     ToolRegistry,
     model_names,
     tool_failure,
+    tool_failure_for_exception,
     tool_success,
 )
 from core.tools.tools import offload_tool_handler
@@ -531,6 +532,12 @@ _REFUSAL = PermissionRefusal(
 )
 
 
+class _UnreadableDetail:
+    @override
+    def __str__(self) -> str:
+        raise ValueError("Cannot represent this value as text")
+
+
 def _unknown_state(cause: str) -> str:
     return (
         f"probe failed while running: {cause} It is unknown how much of the call took effect. "
@@ -559,6 +566,20 @@ def _unknown_state(cause: str) -> str:
             ),
             True,
             id="argument-repair-defect",
+        ),
+        pytest.param(
+            "normalizer",
+            ValueError(_UnreadableDetail()),
+            tool_failure_for_exception("probe", ToolContractError()),
+            False,
+            id="unprintable-argument-refusal",
+        ),
+        pytest.param(
+            "normalizer",
+            TypeError(_UnreadableDetail()),
+            tool_failure("invalid_arguments", "probe was not run: TypeError"),
+            True,
+            id="unprintable-argument-defect",
         ),
         pytest.param(
             "extension-normalizer",
@@ -638,6 +659,13 @@ def _unknown_state(cause: str) -> str:
         ),
         pytest.param(
             "handler",
+            RuntimeError(_UnreadableDetail()),
+            tool_failure("tool_execution_error", _unknown_state("RuntimeError.")),
+            True,
+            id="unprintable-handler-error",
+        ),
+        pytest.param(
+            "handler",
             TimeoutError(),
             tool_failure("tool_execution_error", _unknown_state("TimeoutError.")),
             True,
@@ -684,16 +712,24 @@ async def test_failure_code_follows_the_phase_that_raised(
         argument_normalizer=normalizer,
     )
 
+    register_read_file(registry)
     unfinished = asyncio.get_running_loop().create_future()
     if raised_by == "extension-admission":
         detach_extension_task(unfinished, extension_name="owner", description="test callback")
     try:
         with caplog.at_level(logging.ERROR, logger="vbot.tools"):
-            result = await _run_one(registry, "probe", {"files": ["a.txt", "b.txt"]})
+            result, sibling = await ToolExecutor(registry).execute_many(
+                [
+                    ToolCall(id="probe", name="probe", arguments={"files": ["a.txt", "b.txt"]}),
+                    ToolCall(id="other", name="read_file", arguments={"path": "ok.txt"}),
+                ],
+                make_execution_config(allowed_tools=["*"]),
+            )
     finally:
         unfinished.set_result(None)
 
     assert result == failure
+    assert sibling == tool_success({"content": "read ok.txt", "tool_call_id": "other"})
     assert effects == (
         []
         if raised_by in {"normalizer", "extension-normalizer", "extension-admission"}
