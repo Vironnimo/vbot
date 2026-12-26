@@ -607,16 +607,32 @@ async def test_get_adapter_reads_the_live_token_store_and_routing_settings(
         Account("github-copilot", "oauth", "work"),
         OAuthToken(access_token="work-token", extra=extra),
     )
+    assert runtime.get_connection_token_extra(copilot) == extra
 
-    # Without an Account part, the first usable Account is bound, and its token
-    # extra routes the adapter to the Account-specific exchange endpoint.
-    adapter = runtime.get_adapter(copilot)
+    # A default login arriving after selection must not redirect the work token.
+    resolve = runtime.provider_credentials.resolve_account_id
+    personal = {"copilot_api_endpoint": "https://api.individual.githubcopilot.com"}
+
+    def resolve_then_sign_in(
+        provider_id: str, local_connection_id: str, account_id: str | None = None
+    ) -> str:
+        selected = resolve(provider_id, local_connection_id, account_id=account_id)
+        runtime.token_store.save(
+            Account("github-copilot", "oauth"),
+            OAuthToken(access_token="personal-token", extra=personal),
+        )
+        return selected
+
+    with monkeypatch.context() as race:
+        race.setattr(runtime.provider_credentials, "resolve_account_id", resolve_then_sign_in)
+        adapter = runtime.get_adapter(copilot)
     assert isinstance(adapter, GitHubCopilotAdapter)
     assert await adapter._token_getter() == "work-token"  # type: ignore[attr-defined]
     assert str(adapter._client.base_url) == extra["copilot_api_endpoint"]  # type: ignore[attr-defined]
-    assert runtime.get_connection_token_extra(copilot) == extra
+    assert runtime.get_connection_token_extra(copilot) == personal
     pinned = runtime.get_adapter(ConnectionRef("github-copilot", "github-copilot:oauth:work"))
     assert await pinned._token_getter() == "work-token"  # type: ignore[attr-defined]
+    assert str(pinned._client.base_url) == extra["copilot_api_endpoint"]  # type: ignore[attr-defined]
     # An explicitly pinned Account is used as-is so mid-flight logins work; the
     # missing token surfaces at call time.
     pending = runtime.get_adapter(ConnectionRef("github-copilot", "github-copilot:oauth:pending"))

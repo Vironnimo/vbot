@@ -29,6 +29,7 @@ from core.providers.accounts import (
     Account,
     ConnectionRef,
     account_id_from_credential_key,
+    compose_connection_id,
     split_connection_id,
 )
 from core.providers.adapter import ModelLookup, ProviderAdapter, is_local_provider_base_url
@@ -559,7 +560,10 @@ class ProviderRuntime:
 
         base_url = connection_config.base_url
         if adapter_class is GitHubCopilotAdapter:
-            copilot_endpoint = self.get_connection_token_extra(connection).get(
+            selected = ConnectionRef(
+                provider_id, compose_connection_id(provider_id, connection_config.id, account_id)
+            )
+            copilot_endpoint = self.get_connection_token_extra(selected).get(
                 COPILOT_API_ENDPOINT_EXTRA_KEY
             )
             if copilot_endpoint:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,7 +23,7 @@ from core.providers.accounts import Account
 from core.providers.credentials import ProviderCredentialResolver
 from core.providers.providers import AuthConfig, ConnectionConfig, OAuthConfig, ProviderRegistry
 from core.providers.runtime import ProviderRuntime
-from core.providers.token_store import TokenStore
+from core.providers.token_store import OAuthToken, TokenStore
 from core.storage import StorageManager
 
 
@@ -97,6 +98,68 @@ async def test_oauth_credential_honors_explicit_account_suffix(
     assert [getter.account for getter in _RecordingTokenGetter.instances] == [
         Account("openai", "subscription", expected_account)
     ]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_copilot_discovery_uses_the_selected_accounts_refreshed_endpoint(
+    tmp_path: Path,
+) -> None:
+    resources = Path(__file__).resolve().parents[3] / "resources"
+    registry = ProviderRegistry.load(resources)
+    storage = StorageManager(tmp_path)
+    tokens = TokenStore(storage.secrets)
+    runtime = ProviderRuntime(
+        providers=registry,
+        models=ModelRegistry({}),
+        credentials=ProviderCredentialResolver(registry, token_store=tokens),
+        token_store=tokens,
+        storage=storage,
+        resources_path=resources,
+        logger=logging.getLogger("vbot.providers.runtime"),
+    )
+    provider = "github-copilot"
+    connection = registry.get(provider).get_connection("oauth")
+    assert connection.oauth is not None and connection.oauth.token_exchange_url
+    work_endpoint = "https://api.enterprise.githubcopilot.com"
+    personal_endpoint = "https://api.individual.githubcopilot.com"
+    tokens.save(
+        Account(provider, connection.id, "work"),
+        OAuthToken(
+            access_token="expired-work-token",
+            expires_at=datetime(2000, 1, 1, tzinfo=UTC),
+            extra={"github_oauth_token": "work-login"},
+        ),
+    )
+
+    async def exchange(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer work-login"
+        await tokens.save_async(
+            Account(provider, connection.id),
+            OAuthToken("personal-token", extra={"copilot_api_endpoint": personal_endpoint}),
+        )
+        return httpx.Response(
+            200, json={"token": "work-token", "endpoints": {"api": work_endpoint}}
+        )
+
+    respx.get(connection.oauth.token_exchange_url).mock(side_effect=exchange)
+    try:
+        for target, expected_token, expected_endpoint in (
+            ("github-copilot:oauth", "work-token", work_endpoint),
+            ("github-copilot:oauth", "personal-token", personal_endpoint),
+            ("github-copilot:oauth:work", "work-token", work_endpoint),
+        ):
+            async with runtime.discovery_credential(provider, target, connection) as (
+                route,
+                getter,
+            ):
+                assert not isinstance(getter, str)
+                assert await getter() == expected_token
+                assert route.base_url == expected_endpoint
+    finally:
+        await runtime.aclose_transports()
+        runtime.close_wire_observations()
+        tokens.close()
 
 
 @pytest.mark.asyncio
