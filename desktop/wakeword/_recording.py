@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from desktop.wakeword.listener import ListenerSession
 
 logger = logging.getLogger("vbot.desktop.wakeword.controller")
-_STAGE_TRANSCRIBING = "transcribing"
 
 
 class RecordingStart:
@@ -82,6 +81,7 @@ def finish_recording(
         OUTCOME_AUDIO,
         OUTCOME_FAILED,
         OUTCOME_NO_SPEECH,
+        STAGE_TRANSCRIBING,
         Command,
     )
 
@@ -121,7 +121,7 @@ def finish_recording(
             return {
                 "command_id": command.command_id,
                 "model_id": command.model_id,
-                "stage": _STAGE_TRANSCRIBING,
+                "stage": STAGE_TRANSCRIBING,
             }
         else:
             output.emit(
