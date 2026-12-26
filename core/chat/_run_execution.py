@@ -1,13 +1,11 @@
-"""Admitted Run execution, fallback and terminal cleanup."""
+"""Start admitted Chat Runs and build their first Provider request."""
 
 from __future__ import annotations
 
 import asyncio
 import time
 from collections import OrderedDict
-from contextlib import AsyncExitStack
 from dataclasses import replace
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,10 +23,15 @@ from core.chat._message_history import (
     _append_input_origin_note,
     _append_reply_surface_note,
 )
-from core.chat._plan_followup import settle_plan
 from core.chat._request_history import _assign_session_image_references
-from core.chat._request_targets import _ChainRoute
 from core.chat._run_context import create_run_execution_context
+from core.chat._run_fallback import serve_with_fallback
+from core.chat._run_finalization import (
+    completion_outcome,
+    finish_run,
+    persist_terminal_error,
+    register_run_end,
+)
 from core.chat._run_permissions import permission_scratch_root
 from core.chat._run_state import (
     RequestBuildInputs,
@@ -52,37 +55,25 @@ from core.chat._tool_context import _agent_workspace
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import masked_content
 from core.chat.errors import ChatError
-from core.chat.events import (
-    _close_adapter,
-    _emit_display_records,
-    _emit_message_event,
-    _persist_run_error,
-)
+from core.chat.events import _emit_display_records, _emit_message_event
 from core.chat.imported_history import import_transition_note
 from core.chat.messages import (
     PARENT_AGENT_INPUT_SYSTEM_REMINDER,
     SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER,
     ChatMessage,
-    ModelFallback,
 )
 from core.chat.model_resolution import parse_bare_model
-from core.chat.recovery import RoutePatience
-from core.chat.streaming import model_fallback_scope
-from core.chat.usage import latest_session_context_usage
 from core.chat.wire_shaping import extend_request_with_notes
 from core.computers.policy import delegated_ssh_authority
 from core.extensions import HookContext, SessionRequestContext
 from core.performance import measure, session_track
 from core.projects import ProjectError
 from core.providers.adapter import cache_tool_result_text
-from core.providers.errors import ProviderUsageLimitError
 from core.runs import (
     COMPACTION_ABORTED_EVENT,
-    MODEL_FALLBACK_ACTIVATED_EVENT,
     USER_MESSAGE_EVENT,
     Run,
     RunInterruptedError,
-    RunKind,
     RunStatus,
 )
 from core.sessions import (
@@ -92,11 +83,9 @@ from core.sessions import (
     editable_session_message_index,
 )
 from core.tools.scratch_areas import ScratchUnavailableError
-from core.utils.errors import ConfigError, ProviderError, VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import admitted_ssh_scope, captured_ssh_target
-from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -106,7 +95,6 @@ if TYPE_CHECKING:
         ChatLoopDependencies,
         ReflectionNotifier,
         SessionTitleNotifier,
-        _ModelTarget,
         _RunExecutionContext,
         _RunRequest,
     )
@@ -192,11 +180,7 @@ class RunExecution:
                         session_id=run.session_id,
                         execution_owner=run.execution_owner,
                     ),
-                    "success"
-                    if status == RunStatus.COMPLETED
-                    else "cancelled"
-                    if status == RunStatus.CANCELLED
-                    else "error",
+                    completion_outcome(status),
                 )
 
             run.add_completion_observer(notify_owner)
@@ -234,15 +218,7 @@ class RunExecution:
                     )
                 run.set_compaction_state("unavailable")
         except BaseException as exc:
-            if (
-                isinstance(exc, Exception)
-                and not isinstance(exc, RunInterruptedError)
-                and not run.cancel_requested
-            ):
-                try:
-                    await _persist_run_error(run, session, exc)
-                except Exception:
-                    _LOGGER.warning("Failed to persist error for run %s", run.id, exc_info=True)
+            await persist_terminal_error(run, session, exc)
             raise
 
     async def _load_snapshot(
@@ -583,159 +559,26 @@ class RunExecution:
 
             context.request_build_started = request_build_started
 
-            return await self._serve_with_fallback(context, run, session)
-
+            return await serve_with_fallback(
+                context, self._requests, self._progression, OUTPUT_INTEGRITY_RECOVERY_NOTE
+            )
         except BaseException as exc:
-            # Preparation can fail before Provider progression installs its own
-            # handlers. Completion hooks and durable summaries need that failure too.
-            if (
-                isinstance(exc, Exception)
-                and not isinstance(exc, RunInterruptedError)
-                and not run.cancel_requested
-            ):
-                try:
-                    await _persist_run_error(run, session, exc)
-                except Exception:
-                    _LOGGER.warning("Failed to persist error for run %s", run.id, exc_info=True)
+            await persist_terminal_error(run, session, exc)
             raise
         finally:
             if context_commands is not None:
                 # Ends the commands still running; their processes end with them.
                 context_commands.cancel()
                 await asyncio.gather(context_commands, return_exceptions=True)
-            self._register_run_end(context)
-            await settle_before_cancelling(self._finish_run(context))
 
-    async def _finish_run(self, context: _RunExecutionContext) -> None:
-        run, session = context.run, context.session
-        try:
-            # Detach and compute final statistics once, off the Event Loop. Run
-            # cancellation must not skip worker admission or lose the result:
-            # reverted edits still need their explicit zero terminal totals.
-            try:
-                change_stats = await _CHAT_TRANSFORM_WORKERS.run(
-                    self._dependencies.change_tracker.take_run_stats, (session.address, run.id)
-                )
-                if change_stats is not None:
-                    run.terminal_payload_extras["change_stats"] = change_stats
-            except Exception:
-                _LOGGER.warning(
-                    "Failed to compute change statistics for run %s", run.id, exc_info=True
-                )
-            # The Run's completion deletes the stored draft; no write may follow it.
-            await context.stream_draft.settle()
-            # Session usage totals ride every terminal event so accessors can
-            # keep their session-level token/cache display current without
-            # re-fetching history. Diagnostics only — never mask the outcome.
-            try:
-                await context.session_snapshot.refresh(session)
-                terminal_context_usage = await _CHAT_TRANSFORM_WORKERS.run(
-                    latest_session_context_usage,
-                    context.session_snapshot.active_messages.copy(),
-                )
-                run.terminal_payload_extras["session_usage"] = (
-                    context.session_snapshot.session_usage
-                )
-                # A first request can fail before it leaves a durable Context anchor.
-                # Clear its in-flight projection for reconnect and terminal events.
-                if (
-                    terminal_context_usage is not None
-                    or "context_usage" in run.terminal_payload_extras
-                ):
-                    run.terminal_payload_extras["context_usage"] = terminal_context_usage
-            except Exception:
-                _LOGGER.warning(
-                    "Failed to aggregate Session Usage for run %s", run.id, exc_info=True
-                )
-
-        finally:
-            await _close_adapter(context.primary_target.adapter)
+            register_run_end(self._dependencies, self._reflection_service, context)
+            await settle_before_cancelling(finish_run(self._dependencies, context))
 
     async def _close_plan(self, address: SessionAddress) -> None:
         plans = self._dependencies.plans
         plan = None if plans is None else await plans.get(address)
         if plans is not None and plan is not None:
             await plans.close(address, plan)
-
-    def _register_run_end(self, context: _RunExecutionContext) -> None:
-        """Register both lifecycle notifications before asynchronous cleanup can suspend."""
-        run, request, session = context.run, context.request, context.session
-        plans = self._dependencies.plans
-        if plans is not None:
-
-            async def settle(status: RunStatus) -> None:
-                try:
-                    await settle_plan(
-                        plans,
-                        session.address,
-                        run_id=run.id,
-                        status=status,
-                        continues_work=run.run_kind == RunKind.SYSTEM,
-                        work_pending=lambda: self._dependencies.background_work_pending(
-                            session.address
-                        ),
-                    )
-                except Exception:
-                    _LOGGER.warning("Failed to settle the plan of run %s", run.id, exc_info=True)
-
-            run.add_completion_finalizer(settle)
-        extension_registry = self._dependencies.get_extension_registry()
-        if extension_registry is not None:
-
-            async def notify_extensions(status: RunStatus) -> None:
-                session.begin_defer_notes()
-                extension_ctx = HookContext(
-                    session_id=run.session_id,
-                    agent_id=run.agent_id,
-                    run_id=run.id,
-                    add_note=session.add_note,
-                )
-                try:
-                    await extension_registry.dispatch_run_end(
-                        extension_ctx,
-                        session_id=run.session_id,
-                        agent_id=run.agent_id,
-                        outcome="success"
-                        if status == RunStatus.COMPLETED
-                        else "cancelled"
-                        if status == RunStatus.CANCELLED
-                        else "error",
-                    )
-                finally:
-                    async with self._dependencies.sessions.write_lock(session.address):
-                        await context.session_snapshot.flush_deferred_notes(session)
-
-            run.add_completion_finalizer(notify_extensions)
-
-        # A review forks only after the manager commits this Run. Forking
-        # during executor cleanup would exclude the still-running turn,
-        # including any Compaction checkpoints it just created.
-        if (
-            self._reflection_service is not None
-            and request.temporary_binding is None
-            and request.temporary_parent_binding is None
-            and run.execution_owner is None
-        ):
-            reflection_service = self._reflection_service
-
-            async def notify_reflection(status: RunStatus) -> None:
-                try:
-                    reflection_service.notify_run_end(
-                        run,
-                        context.agent,
-                        internal=request.internal,
-                        outcome="success"
-                        if status == RunStatus.COMPLETED
-                        else "cancelled"
-                        if status == RunStatus.CANCELLED
-                        else "error",
-                    )
-                except Exception:
-                    _LOGGER.warning(
-                        "Reflection run-end notification failed (run=%s)", run.id, exc_info=True
-                    )
-
-            run.add_completion_observer(notify_reflection)
 
     async def _start_context_commands(
         self, context: _RunExecutionContext
@@ -930,252 +773,3 @@ class RunExecution:
             live_messages=state.messages,
         )
         return True
-
-    async def _serve_with_fallback(
-        self,
-        context: _RunExecutionContext,
-        run: Run,
-        session: ChatSession,
-    ) -> ChatMessage:
-        """Serve the Run on the primary route, then on the Model fallback chain.
-
-        A route gives up once its recovery budget is spent; the next route then
-        serves the rest of the Run. Routes that recently gave up in any Run of
-        this Chat Loop (:class:`RouteHealth`) go last, so a new Run starts on
-        the first route expected to answer. A failure scoped to an account
-        skips later routes on the same Connection and account; a failure no
-        other route can fix ends the Run. When no route completes, the last
-        failure determines the outcome. Candidate construction failures only
-        log a warning and skip that candidate: one broken binding must never
-        take down the whole escape route.
-        """
-        agent = context.agent
-        primary = context.primary_target
-        health = self._requests.targets.health
-        primary_route = _ChainRoute(
-            binding=primary.public_model,
-            provider_id=primary.provider_id,
-            connection_id=primary.connection_id,
-            model_id=primary.model_id,
-            reference=primary.model_reference,
-        )
-        credential_revisions = health.credential_revisions()
-        chain = context.fallback_routes
-        served: set[str] = set()
-        excluded_scopes: set[str] = set()
-        context.excluded_accounts = lambda: health.exhausted_accounts() | excluded_scopes
-        acquired: dict[str, _ModelTarget] = {}
-
-        def remaining() -> list[_ChainRoute]:
-            candidates = [
-                route
-                for route in (primary_route, *chain)
-                if route.reference not in served and route.connection_scope not in excluded_scopes
-            ]
-            return sorted(
-                candidates, key=lambda route: health.retry_at(route.reference) is not None
-            )
-
-        async def close_candidate(reference: str) -> None:
-            # Cancellation callbacks and normal cleanup share ownership, so a
-            # prefetched Adapter closes once even when both paths reach it.
-            candidate = acquired.pop(reference, None)
-            if candidate is not None:
-                await settle_before_cancelling(_close_adapter(candidate.adapter))
-
-        known_reset: float | None = None
-
-        async def next_target() -> tuple[_ChainRoute, _ModelTarget] | None:
-            nonlocal known_reset
-            # Look ahead only as far as the next constructable route. An unusable
-            # escape route must not shorten the route that can actually serve.
-            for candidate in remaining():
-                if (reset := health.account_reset(candidate.connection_scope)) is not None:
-                    known_reset = min(known_reset, reset) if known_reset is not None else reset
-                    continue
-                if candidate is primary_route:
-                    return candidate, primary
-                if candidate.reference in acquired:
-                    return candidate, acquired[candidate.reference]
-                target = await self._requests.targets.acquire_fallback(candidate, agent)
-                if target is None:
-                    served.add(candidate.reference)
-                    continue
-                acquired[candidate.reference] = target
-                adapters.push_async_callback(close_candidate, candidate.reference)
-
-                def close_on_cancel(reference: str = candidate.reference) -> Any:
-                    return close_candidate(reference)
-
-                run.add_cancel_callback(close_on_cancel)
-                return candidate, target
-            return None
-
-        previous_inputs = context.configured_model_inputs
-        previous: _ChainRoute | None = None
-        first_failure: ProviderError | RunInterruptedError | None = None
-        last_failure: ProviderError | RunInterruptedError | None = None
-        async with AsyncExitStack() as adapters:
-            while selected := await next_target():
-                route, target = selected
-                served.add(route.reference)
-                try:
-                    fallback_follows = await next_target() is not None
-                    context.recovery.serve(
-                        route.reference,
-                        RoutePatience.for_route(
-                            fallback_follows=fallback_follows,
-                            failed_recently=health.failed_recently(route.reference),
-                        ),
-                    )
-                    if previous is not None or route.binding != agent.model:
-                        await self._switch_route(
-                            context,
-                            run,
-                            session,
-                            from_route=previous
-                            or (primary_route if primary.public_model == agent.model else None),
-                            to_route=route,
-                            previous_inputs=previous_inputs,
-                            target=target,
-                            failure=last_failure,
-                        )
-                    previous = route
-                    previous_inputs = target.direct_inputs
-                    if (reset := health.account_reset(route.connection_scope)) is not None:
-                        known_reset = min(known_reset, reset) if known_reset is not None else reset
-                        continue
-                    try:
-                        completed = await self._progression._send_until_final(context, target)
-                    except (ProviderError, RunInterruptedError) as failure:
-                        if context.recovery.completed(route.reference):
-                            health.recovered(route.reference)
-                        first_failure = first_failure or failure
-                        last_failure = failure
-                        scope = model_fallback_scope(failure)
-                        if scope is None:
-                            break
-                        if scope == "connection":
-                            excluded_scopes.add(route.connection_scope)
-                            if (
-                                isinstance(failure, ProviderUsageLimitError)
-                                and failure.resets_at is not None
-                            ):
-                                health.account_exhausted(
-                                    route.connection_scope,
-                                    failure.resets_at,
-                                    credential_revisions=credential_revisions,
-                                )
-                        elif fallback_follows and (
-                            isinstance(failure, RunInterruptedError) or failure.retryable
-                        ):
-                            health.failed(route.reference)
-                        continue
-                    except (ChatError, ConfigError, VBotError) as failure:
-                        await _persist_run_error(run, session, failure)
-                        raise
-                    health.recovered(route.reference)
-                    return completed
-                finally:
-                    if target is not primary:
-                        await close_candidate(route.reference)
-        if last_failure is None and known_reset is not None:
-            reset_time = datetime.fromtimestamp(known_reset, UTC)
-            cached_limit = ProviderUsageLimitError(
-                "Subscription usage limit reached; it resets at "
-                f"{reset_time.astimezone(primary.adapter.display_timezone):%Y-%m-%d %H:%M %Z}.",
-                resets_at=reset_time,
-            )
-            await _persist_run_error(run, session, cached_limit)
-            raise cached_limit
-        assert first_failure is not None and last_failure is not None
-        if not isinstance(last_failure, RunInterruptedError):
-            await _persist_run_error(run, session, last_failure)
-        if last_failure is first_failure:
-            raise last_failure
-        raise last_failure from first_failure
-
-    async def _switch_route(
-        self,
-        context: _RunExecutionContext,
-        run: Run,
-        session: ChatSession,
-        *,
-        from_route: _ChainRoute | None,
-        to_route: _ChainRoute,
-        previous_inputs: str,
-        target: _ModelTarget,
-        failure: ProviderError | RunInterruptedError | None,
-    ) -> None:
-        """Record the switch to ``to_route`` and rebuild the request for ``target``."""
-        from_model = from_route.binding if from_route else context.agent.model
-        retry_at = None
-        if from_route is not None:
-            health = self._requests.targets.health
-            retry_at = health.account_reset(from_route.connection_scope) or health.retry_at(
-                from_route.reference
-            )
-        retry_at_text = (
-            format_canonical_timestamp(datetime.fromtimestamp(retry_at, UTC))
-            if retry_at is not None
-            else None
-        )
-        run.model = parse_bare_model(to_route.binding)
-        run.model_reference = target.model_reference
-        # The next request resolves the effort for the new Model.
-        run.thinking_effort = None
-        if failure is None and retry_at is not None:
-            _LOGGER.info(
-                "Model route cooling down; Run starts on fallback (run=%s from=%s to=%s until=%s)",
-                run.id,
-                from_model,
-                to_route.binding,
-                retry_at_text,
-            )
-        else:
-            _LOGGER.warning(
-                "Model fallback activated (run=%s from=%s to=%s)",
-                run.id,
-                from_model,
-                to_route.binding,
-            )
-        run.emit(
-            MODEL_FALLBACK_ACTIVATED_EVENT,
-            {
-                "from_model": from_model,
-                "to_model": to_route.binding,
-                **({"retry_at": retry_at_text} if retry_at_text is not None else {}),
-            },
-        )
-        direct_inputs = target.direct_inputs
-        suffix = direct_inputs if direct_inputs != previous_inputs else ""
-        # A Provider failure (e.g. an account limit) can end a stream with
-        # a saved partial without raising RunInterruptedError. Check the tail
-        # before adding the switch note: a prior retry or switch already
-        # left its reminder after any earlier partial.
-        needs_continuation = isinstance(failure, RunInterruptedError) and failure.result is not None
-        if isinstance(failure, ProviderError) and context.interruption_chain:
-            history = context.session_snapshot.active_messages
-            needs_continuation = (
-                bool(history) and history[-1].id == context.interruption_chain[-1].id
-            )
-        await session.add_note_async(
-            f"Model {from_model} unavailable. Switched to {to_route.binding} for this run{suffix}.",
-            model_fallback=ModelFallback(
-                from_model=from_model,
-                to_model=to_route.binding,
-                retry_at=retry_at_text,
-            ),
-        )
-        if needs_continuation:
-            await session.add_note_async(OUTPUT_INTEGRITY_RECOVERY_NOTE)
-        await context.session_snapshot.refresh(session)
-        context.request_state = await self._requests.rebuild_live_request_state(
-            context.agent,
-            session,
-            inputs=RequestBuildInputs.from_context(context, target).with_session_messages(
-                context.session_snapshot.active_messages
-            ),
-            live_messages=context.request_state.messages if context.request_state else [],
-            route_changed=True,
-        )
