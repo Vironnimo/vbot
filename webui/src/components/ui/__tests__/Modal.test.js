@@ -308,6 +308,55 @@ describe('Modal', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('lets Tab reach a searchable dropdown action and Escape close only the picker', async () => {
+    const onClose = vi.fn();
+    const onFooterAction = vi.fn();
+    render({ onClose });
+    const dialog = document.querySelector('.modal');
+    mountedDropdown = mount(SearchableDropdown, {
+      target: dialog.querySelector('.modal-body'),
+      props: {
+        options: ['alpha', 'beta'],
+        footerActionLabel: 'Show more',
+        onFooterAction,
+      },
+    });
+    flushSync();
+    await mountedDropdown.open();
+    const input = document.activeElement;
+    const footer = document.querySelector('.searchable-dropdown__footer');
+    const trigger = dialog.querySelector('[aria-haspopup="listbox"]');
+    const press = (key, shiftKey = false) => {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(event);
+      flushSync();
+      expect(event.defaultPrevented).toBe(true);
+    };
+    press('Tab');
+    expect(document.activeElement).toBe(footer);
+    press('Tab', true);
+    expect(document.activeElement).toBe(input);
+    press('Tab');
+    footer.click();
+    expect(onFooterAction).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(input);
+    press('Tab');
+    press('Escape');
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(onClose).not.toHaveBeenCalled();
+
+    await mountedDropdown.open();
+    press('Tab');
+    press('Tab');
+    expect(document.activeElement).toBe(dialog.querySelector('.modal-close'));
+  });
+
   it('blocks every close path while closeDisabled', () => {
     const onClose = vi.fn();
     render({ onClose, closeDisabled: true });

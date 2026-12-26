@@ -93,7 +93,7 @@ export function activateModalFocus({
       return;
     }
 
-    if (event.key !== 'Tab' || !dialog) {
+    if (event.key !== 'Tab' || event.defaultPrevented || !dialog) {
       return;
     }
 

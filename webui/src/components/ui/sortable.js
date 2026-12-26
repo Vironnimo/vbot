@@ -90,7 +90,13 @@ export function keepDragFeedbackVisible(element) {
  * An out-of-range target is returned as is; the caller treats it as a no-op.
  */
 export function keyboardMoveTarget(event, index) {
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+  if (
+    event.defaultPrevented ||
+    !event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  ) {
     return null;
   }
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {

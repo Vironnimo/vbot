@@ -79,8 +79,10 @@
   let panelElement = $state();
   let optionsElement = $state();
   let searchInputElement = $state();
+  let footerElement = $state();
   const panel = createDropdownPanel({
     root: () => rootElement,
+    disabled: () => disabled,
     element: () => panelElement,
     reposition: updatePanelPosition,
     keydown: handleDocumentKeyDown,
@@ -462,8 +464,8 @@
       activeKey = '';
       return;
     }
-    if (focus === 'last') {
-      activeKey = rows.at(-1).key;
+    if (focus === 'first' || focus === 'last') {
+      activeKey = rows.at(focus === 'first' ? 0 : -1).key;
       return;
     }
     const selectedRow = rows.find(
@@ -488,7 +490,7 @@
     let nextIndex;
     if (direction === 'first') {
       nextIndex = 0;
-    } else if (direction === 'last') {
+    } else if (direction === 'last' || (direction === -1 && currentIndex < 0)) {
       nextIndex = rows.length - 1;
     } else if (direction === 1) {
       nextIndex = (currentIndex + 1 + rows.length) % rows.length;
@@ -512,7 +514,7 @@
   // Tree keys: Right opens a closed group or moves into an open one; Left
   // closes an open group or moves from an option to its group. Returns
   // whether the key acted.
-  async function handleTreeArrow(key) {
+  function handleTreeArrow(key) {
     const row = activeRow;
     if (!row || searching) {
       return false;
@@ -521,7 +523,7 @@
       if (key === 'ArrowRight' && row.expanded) {
         const child = navigableRows[navigableRows.indexOf(row) + 1];
         if (child?.groupId === row.group.id) {
-          await activateKey(child.key);
+          void activateKey(child.key);
         }
       } else if ((key === 'ArrowRight') !== row.expanded) {
         toggleGroup(row.group.id);
@@ -529,7 +531,7 @@
       return true;
     }
     if (key === 'ArrowLeft' && row.groupId) {
-      await activateKey(groupKey(row.groupId));
+      void activateKey(groupKey(row.groupId));
       return true;
     }
     return false;
@@ -540,10 +542,13 @@
       return;
     }
     event.preventDefault();
-    open({
-      focus:
-        event.key === 'ArrowUp' || event.key === 'End' ? 'last' : 'selected',
-    });
+    const focus =
+      event.key === 'ArrowDown'
+        ? 'selected'
+        : event.key === 'Home'
+          ? 'first'
+          : 'last';
+    open({ focus });
   }
 
   async function handleSearchInput(event) {
@@ -553,23 +558,29 @@
     scrollToActiveRow();
   }
 
-  async function handleSearchKeyDown(event) {
-    if (isImeComposing(event)) {
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      panel.close();
-      triggerElement?.focus();
-      return;
-    }
+  // The portaled panel belongs in the trigger's Tab order. Move between
+  // search and the optional action before resuming at the trigger.
+  function handlePanelKeyDown(event) {
+    if (isImeComposing(event)) return true;
     if (event.key === 'Tab') {
-      panel.close();
-      // Resume native Tab order at the trigger before the portaled panel
-      // disappears or an enclosing Modal checks its focus boundary.
-      triggerElement?.focus();
-      return;
+      const next = event.shiftKey ? searchInputElement : footerElement;
+      if (next && event.currentTarget !== next) {
+        event.preventDefault();
+        next.focus();
+        return true;
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+    } else {
+      return false;
     }
+    panel.close();
+    triggerElement?.focus();
+    return true;
+  }
+
+  async function handleSearchKeyDown(event) {
+    if (handlePanelKeyDown(event)) return;
     if (event.key === 'Enter') {
       const row = activeRow;
       if (event.shiftKey && row?.option?.favorite) {
@@ -593,7 +604,7 @@
       collapsibleGroups &&
       !event.altKey &&
       (event.key === 'ArrowRight' || event.key === 'ArrowLeft') &&
-      (await handleTreeArrow(event.key))
+      handleTreeArrow(event.key)
     ) {
       event.preventDefault();
       return;
@@ -683,7 +694,7 @@
     aria-label={option.ariaLabel || undefined}
     aria-selected={option.value === value}
     use:tooltip={option.tooltip || clippedLabelHint(option, 'right')}
-    class:active={optionKey(option.value) === activeKey}
+    class:active={optionKey(option.value) === activeRow?.key}
     onclick={() => selectOption(option)}
   >
     {#if option.statusDot}
@@ -1005,7 +1016,12 @@
         <button
           class="s-dropdown-footer searchable-dropdown__footer"
           type="button"
-          onclick={() => onFooterAction()}
+          bind:this={footerElement}
+          onkeydown={handlePanelKeyDown}
+          onclick={() => {
+            searchInputElement?.focus();
+            onFooterAction();
+          }}
         >
           {footerActionLabel}
         </button>

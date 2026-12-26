@@ -96,9 +96,13 @@ describe('SearchableDropdown', () => {
           }),
         );
         expect(onGroupToggle).not.toHaveBeenCalled();
-        input.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
-        );
+        const collapse = new KeyboardEvent('keydown', {
+          key: 'ArrowLeft',
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(collapse);
+        expect(collapse.defaultPrevented).toBe(true);
         expect(onGroupToggle).toHaveBeenCalledWith('example', false);
       }
       input.dispatchEvent(
@@ -364,12 +368,12 @@ describe('SearchableDropdown', () => {
   );
 
   it('toggles a favorite by its star or Shift+Enter without choosing the option', async () => {
-    const onChange = vi.fn();
+    const onValueChange = vi.fn();
     const toggle = vi.fn();
     mountedComponent = mount(SearchableDropdown, {
       target: document.body,
       props: {
-        onChange,
+        onValueChange,
         options: [
           {
             value: 'beta',
@@ -405,7 +409,7 @@ describe('SearchableDropdown', () => {
     );
     flushSync();
     expect(toggle).toHaveBeenCalledTimes(2);
-    expect(onChange).not.toHaveBeenCalled();
+    expect(onValueChange).not.toHaveBeenCalled();
     expect(
       document.querySelector('.searchable-dropdown__favorite'),
     ).not.toBeNull();

@@ -1,9 +1,10 @@
-import { onDestroy } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 
 // Both pickers share a panel lifetime. A catalog may defer updates until
 // every open picker has closed, including one removed with its dialog.
 export function createDropdownPanel({
   root,
+  disabled,
   element,
   reposition,
   keydown,
@@ -37,6 +38,10 @@ export function createDropdownPanel({
 
   $effect(() => {
     if (!isOpen) return;
+    if (disabled()) {
+      untrack(close);
+      return;
+    }
 
     document.addEventListener('mousedown', outsidePress);
     document.addEventListener('keydown', keydown);

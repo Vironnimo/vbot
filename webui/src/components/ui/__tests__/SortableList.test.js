@@ -67,7 +67,15 @@ describe('SortableList', () => {
     const onReorder = vi.fn();
     render({ onReorder });
 
-    press(document.querySelector('[data-row="bravo"]'), 'ArrowUp');
+    const control = document.querySelector('[data-row="bravo"]');
+    // A nested control can claim Alt+Down to open its own picker.
+    control.addEventListener('keydown', (event) => event.preventDefault(), {
+      once: true,
+    });
+    press(control, 'ArrowDown');
+    expect(onReorder).not.toHaveBeenCalled();
+
+    press(control, 'ArrowUp');
     await tick();
     await tick();
 

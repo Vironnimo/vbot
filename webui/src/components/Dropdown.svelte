@@ -47,6 +47,7 @@
   let listElement = $state();
   const panel = createDropdownPanel({
     root: () => rootElement,
+    disabled: () => disabled,
     element: () => listElement,
     reposition: updateListPosition,
     keydown: handleDocumentKeyDown,
@@ -81,10 +82,13 @@
     whenTruncated: true,
   });
   let listboxId = $derived(id ? `${id}-listbox` : `${componentId}-listbox`);
+  let activeIndex = $derived(
+    normalizedOptions.findIndex(
+      (option) => !option.disabled && option.value === activeOptionValue,
+    ),
+  );
   let activeOptionId = $derived(
-    activeOptionValue !== null
-      ? `${listboxId}-option-${normalizedOptions.findIndex((option) => option.value === activeOptionValue)}`
-      : undefined,
+    activeIndex < 0 ? undefined : `${listboxId}-option-${activeIndex}`,
   );
 
   function normalizeOptions(items) {
@@ -195,8 +199,10 @@
       activeOptionValue = null;
       return;
     }
-    if (target === 'last') {
-      activeOptionValue = availableOptions.at(-1).value;
+    if (target === 'first' || target === 'last') {
+      activeOptionValue = availableOptions.at(
+        target === 'first' ? 0 : -1,
+      ).value;
       return;
     }
     const selectedEnabled = availableOptions.find(
@@ -210,10 +216,13 @@
       return;
     }
     event.preventDefault();
-    open({
-      focus:
-        event.key === 'ArrowUp' || event.key === 'End' ? 'last' : 'selected',
-    });
+    const focus =
+      event.key === 'ArrowDown'
+        ? 'selected'
+        : event.key === 'Home'
+          ? 'first'
+          : 'last';
+    open({ focus });
   }
 
   function isTypeaheadKey(event) {
@@ -316,7 +325,10 @@
     let nextIndex;
     if (event.key === 'Home') {
       nextIndex = 0;
-    } else if (event.key === 'End') {
+    } else if (
+      event.key === 'End' ||
+      (event.key === 'ArrowUp' && currentIndex < 0)
+    ) {
       nextIndex = availableOptions.length - 1;
     } else if (event.key === 'ArrowDown') {
       nextIndex =
@@ -342,7 +354,7 @@
   <button
     class="dropdown-option dropdown-primitive__option"
     class:selected={option.value === value}
-    class:active={option.value === activeOptionValue}
+    class:active={optionIndex === activeIndex}
     id={`${listboxId}-option-${optionIndex}`}
     type="button"
     role="option"
