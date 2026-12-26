@@ -133,18 +133,29 @@ def read_settings(path: Path | None = None) -> dict[str, Any]:
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         try:
-            return _read_settings_unlocked(resolved_path)
+            return _read_settings_unlocked(resolved_path, for_update=False)
         except OSError, ValueError:
             return {}
 
 
-def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
+def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> dict[str, Any]:
     """Read under the file lock, retaining read failures for mutation callers."""
+
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError(
+                    f"Remove duplicate JSON key {key!r} in {resolved_path} before saving."
+                )
+            fields[key] = value
+        return fields
 
     def signature(status: os.stat_result) -> tuple[int, ...]:
         return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
-    cached = _SETTINGS_CACHE.get(resolved_path)
+    # A cached read contains only the last value for each key.
+    cached = None if for_update else _SETTINGS_CACHE.get(resolved_path)
     for attempt in range(_IO_RETRY_ATTEMPTS):
         try:
             # A lock or ACL can deny reads while leaving file metadata unchanged.
@@ -152,7 +163,7 @@ def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
                 opened = signature(os.fstat(stream.fileno()))
                 if cached and cached[0] == opened:
                     return copy.deepcopy(cached[1])
-                data = json.load(stream)
+                data = json.load(stream, object_pairs_hook=unique_fields if for_update else None)
                 stable = opened == signature(os.fstat(stream.fileno()))
         except RecursionError as error:
             raise ValueError("Desktop settings exceed the JSON decoder's nesting limit") from error
@@ -162,7 +173,13 @@ def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
                 continue
             raise
         except FileNotFoundError:
-            return {}
+            # A dangling link is still an existing entry. Replacing it would
+            # silently detach these preferences from the user's chosen file.
+            try:
+                resolved_path.lstat()
+            except FileNotFoundError:
+                return {}
+            raise
         else:
             break
     if not isinstance(data, dict):
