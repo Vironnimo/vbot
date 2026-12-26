@@ -844,7 +844,10 @@ def _tts_binding(**options: str) -> JsonObject:
         pytest.param(
             "settings.update",
             {"debug": {"enabled": False, "trace_limit": 80}},
-            {"debug": {"enabled": True, "trace_limit": 50}},
+            {
+                "debug": {"enabled": True, "trace_limit": 50},
+                "defaults": {"agent": {"permission_rules": {"write": "scratch"}}},
+            },
             {"debug": {"enabled": False, "trace_limit": 50}},
             {"debug": {"enabled": False, "trace_limit": 80}},
             "debug.trace_limit",
@@ -875,6 +878,9 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
     storage = state.runtime.storage
     storage.save_settings(stored)
     original = storage.settings_path.read_bytes()
+    if "defaults" in update:
+        state.runtime.agents.create("legacy")
+        legacy = state.runtime.chat_sessions.create("legacy").address
 
     with caplog.at_level(logging.DEBUG, logger="vbot"):
         error = await rpc_error(state, method, **update, base=stale_base)
@@ -883,6 +889,9 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
     assert stale_path in error["message"]
     assert storage.settings_path.read_bytes() == original
     assert resource_changes(state) == []
+    if "defaults" in update:
+        # A conflict in another section must not capture inherited access.
+        assert state.runtime.agent_resolver.session_overrides(legacy).is_empty
     # An expected refusal the writer resolves by reading again: logged once, quietly.
     refusals = [record for record in caplog.records if "refused" in record.getMessage()]
     assert [record.levelno for record in refusals] == [logging.DEBUG]
@@ -890,9 +899,43 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
 
     await rpc_result(state, method, **update, base=fresh_base)
 
+    if "defaults" in update:
+        assert not state.runtime.agent_resolver.session_overrides(legacy).is_empty
     section = next(iter(update))
     saved = storage.load_settings()[section]
     assert {key: saved[key] for key in update[section]} == update[section]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "fields"),
+    [
+        ("settings.update", '"future":1,"future":2'),
+        ("settings.patch", '"future":1e1000'),
+    ],
+)
+async def test_unwritable_settings_leave_inherited_session_access_alone(
+    tmp_path: Path, method: str, fields: str
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    runtime = state.runtime
+    runtime.agents.create("legacy")
+    legacy = runtime.chat_sessions.create("legacy").address
+    original = ('{"format_version":1,' + fields + "}").encode()
+    runtime.storage.settings_path.write_bytes(original)
+    rules = {"write": "scratch"}
+    params = (
+        {"defaults": {"agent": {"permission_rules": rules}}}
+        if method == "settings.update"
+        else _patch(_set("defaults.agent.permission_rules", rules))
+    )
+
+    error = await rpc_error(state, method, **params)
+
+    assert error["code"] == "domain_error"
+    assert runtime.storage.settings_path.read_bytes() == original
+    assert runtime.agent_resolver.session_overrides(legacy).is_empty
+    assert resource_changes(state) == []
 
 
 @pytest.mark.asyncio

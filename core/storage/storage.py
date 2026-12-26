@@ -28,6 +28,7 @@ from core.json_documents import (
     JsonDocumentWriteError,
     check_json_document_writable,
     document_change,
+    prepare_json_document,
     render_json_document,
     strip_unknown_fields,
     write_json_document,
@@ -106,6 +107,9 @@ _LOGGER = get_logger("storage")
 
 DEFAULT_DATA_DIR = Path.home() / ".vbot"
 ENV_KEY_PATTERN = CREDENTIAL_NAME_PATTERN
+
+type _Settings = dict[str, Any]
+type _BeforeSettingsWrite = Callable[[_Settings, _Settings], None]
 
 
 class ConfigProtocol(Protocol):
@@ -460,39 +464,73 @@ class StorageManager:
             self.save_settings(merged_settings)
             return result
 
+    def _write_settings_change[Result](
+        self,
+        prepare: Callable[[_Settings, _Settings], tuple[_Settings, Result]],
+        before_write: _BeforeSettingsWrite | None,
+    ) -> tuple[_Settings, _Settings, Result]:
+        """Check the full change before a side effect, then repeat it on the latest file."""
+        if before_write is not None:
+            with self._settings_lock:
+                previous, document = self._load_settings_for_update()
+            candidate, _ = prepare(previous, document)
+            try:
+                prepare_json_document(
+                    self.settings_path, candidate, SETTINGS_FORMAT, previous=document
+                )
+            except JsonDocumentWriteError as exc:
+                raise StorageError(str(exc)) from exc
+            except (TypeError, ValueError) as exc:
+                raise StorageError(
+                    f"Settings contain a value that cannot be serialized: {exc}"
+                ) from exc
+            # Resolving inherited access can itself need Settings and other store locks.
+            before_write(previous, candidate)
+
+        with document_change(self.settings_path), self._settings_lock:
+            previous, document = self._load_settings_for_update()
+            candidate, result = prepare(previous, document)
+            self.save_settings(candidate)
+            return previous, candidate, result
+
     def patch_settings(
         self,
         operations: list[SettingsPatchOperation],
         *,
         validate_candidate: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
+        before_write: _BeforeSettingsWrite | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any], tuple[str, ...]]:
         """Patch known Settings while pruning against a strict raw snapshot.
 
-        The optional runtime validator sees only known fields and runs before
-        the write. Unknown fields stay within the persistence boundary, where
-        their presence prevents a leaf reset from pruning their parent object.
+        The runtime validator sees only known fields. With ``before_write`` it
+        runs on both the preview and the final candidate. The hook runs once
+        outside the lock. Unknown fields stay within the persistence boundary
+        and prevent a leaf reset from pruning their parent object.
         """
-        with document_change(self.settings_path), self._settings_lock:
-            previous, document = self._load_settings_for_update()
+
+        def prepare(previous: _Settings, document: _Settings) -> tuple[_Settings, tuple[str, ...]]:
             candidate, changed_paths = apply_settings_patch(
                 previous, operations, preservation_source=document
             )
             if validate_candidate is not None:
                 validate_candidate(previous, candidate)
-            self.save_settings(candidate)
-            return previous, candidate, changed_paths
+            return candidate, changed_paths
+
+        return self._write_settings_change(prepare, before_write)
 
     def update_settings_sections(
         self,
         settings_update: Mapping[str, Any],
         *,
         base: Mapping[str, Any] | None = None,
+        before_write: _BeforeSettingsWrite | None = None,
     ) -> dict[str, Any]:
         """Persist a parsed public Settings update in one settings transaction.
 
         With ``base`` (the caller's view of the edited sections, in the update's
         shape), the write is refused with :class:`SettingsConflictError` when it
-        would change a value that no longer matches that view.
+        would change a value that no longer matches that view. ``before_write``
+        receives a checked preview outside the lock before the write transaction.
         """
 
         if not isinstance(settings_update, Mapping):
@@ -502,16 +540,17 @@ class StorageManager:
         if unsupported_sections:
             raise StorageError(f"Unsupported settings sections: {', '.join(unsupported_sections)}")
 
-        def apply_update(settings: dict[str, Any]) -> dict[str, Any]:
+        def prepare(settings: _Settings, _document: _Settings) -> tuple[_Settings, _Settings]:
             if base is not None:
                 stale_paths = settings_updates.stale_setting_paths(settings, settings_update, base)
                 if stale_paths:
                     # An expected outcome: the writer re-reads and reapplies its change.
                     _LOGGER.debug("Stale settings update refused (paths=%s)", ",".join(stale_paths))
                     raise SettingsConflictError(stale_paths)
-            return settings_updates.apply_settings_update(settings, settings_update)
+            candidate = copy.deepcopy(settings)
+            return candidate, settings_updates.apply_settings_update(candidate, settings_update)
 
-        return self.update_settings(apply_update)
+        return self._write_settings_change(prepare, before_write)[2]
 
     def update_permission_profiles(
         self,
