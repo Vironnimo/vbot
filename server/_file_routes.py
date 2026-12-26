@@ -50,6 +50,11 @@ _COMPRESSION_CHUNK_SIZE = 256 * 1024
 _BUILT_ASSET_CACHE = "private, max-age=31536000, immutable"
 
 
+def _file_actor(scope: Mapping[str, Any]) -> str | None:
+    principal = scope_principal(scope)
+    return principal.actor if principal is not None else None
+
+
 class _CapabilityResponse(Response):  # type: ignore[misc]
     """Keep a file owned from worker admission until the ASGI response settles."""
 
@@ -319,10 +324,9 @@ def register_file_routes(app: FastAPIType) -> None:
             if delivered.media_type == "text/html" and not download and not single_file:
                 try:
                     preview = await resource.workers.run(delivery.preview_for_html, delivered.path)
-                    principal = scope_principal(request.scope)
                     preview = delivery.bind_payload(
                         preview,
-                        principal.actor if principal else None,
+                        _file_actor(request.scope),
                         expires_at=request.scope.get("vbot.capability_expires_at"),
                     )
                 except (ValueError, OSError) as exc:

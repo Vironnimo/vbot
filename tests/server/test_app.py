@@ -668,7 +668,7 @@ def test_extension_run_events_streams_only_the_current_owned_page_run(
             finally:
                 closed.append(True)
 
-        monkeypatch.setattr("server.app._sse_run_events", raw_events)
+        monkeypatch.setattr("server._run_routes._sse_run_events", raw_events)
 
     with TestClient(app) as client:
         url = app.state.file_delivery.open_extension_run(

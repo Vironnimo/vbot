@@ -10,7 +10,7 @@ Original text and SVG files, text/SVG/JSON website assets, and rendered website 
 
 `server/_origins.py` accepts a concrete bind's configured origin and the configured public origin in `authenticated` mode. On any bind a known server name also works, and on wildcard binds an IP literal works, when Origin matches the request scheme, Host authority and configured port. Access checks Host separately against DNS rebinding. Missing Origin is valid. See Opaque-origin exceptions below for the narrow `Origin: null` cases.
 
-`server/app.py` mounts the WebUI only with `webui/dist/index.html` present. The SPA document uses `no-store` so Desktop WebView profiles refresh. Other files keep their own delivery policy. Reject reserved server paths in the fallback using `is_server_path` from Access. Validate path text before touching the filesystem (`_webui_relative_parts` rejects backslash, colon, NUL, empty and dot segments). On Windows resolving a UNC path can contact its host (`tests/server/test_app_http.py`).
+`server/_webui.py` mounts the WebUI only with `webui/dist/index.html` present. The SPA document uses `no-store` so Desktop WebView profiles refresh. Other files keep their own delivery policy. Reject reserved server paths in the fallback using `is_server_path` from Access. Validate path text before touching the filesystem (`_webui_relative_parts` rejects backslash, colon, NUL, empty and dot segments). On Windows resolving a UNC path can contact its host (`tests/server/test_app_http.py`).
 
 ## Recipient authority
 
