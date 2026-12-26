@@ -33,8 +33,10 @@ from core.sessions import (
     ChatSessionManager,
     _store_archive,
     _store_archive_backfill,
+    _store_catalog,
     _store_fts,
     _store_history,
+    _store_links,
     _store_mutations,
     _store_owned,
     _store_queries,
@@ -354,7 +356,7 @@ def _session_reads(address: SessionAddress, anchor: str) -> dict[str, Callable[[
             r, address, "run-two", "assistant-run-run-two-tool_call-0"
         )(),
         "run_records": lambda r: _store_history.run_records(r, address, None),
-        "descriptor_sources": lambda r: _store_queries.descriptor_sources(r, [address])(),
+        "descriptor_sources": lambda r: _store_catalog.descriptor_sources(r, [address])(),
         "reflection_runs": lambda r: _store_history.reflection_runs(r, address),
         "review_forks": lambda r: _store_mutations.review_fork_addresses(r, address),
     }
@@ -431,7 +433,7 @@ def test_existing_addresses_probe_the_live_address_index_in_one_statement(histor
     other = SessionAddress("project", "agent", "one")
     missing = SessionAddress(None, "agent", "two")
     recorder, statements = _recording(connection)
-    found = _store_queries.existing_addresses(recorder, [address, other, missing, address])
+    found = _store_catalog.existing_addresses(recorder, [address, other, missing, address])
     assert found == {address, other}
     assert len(statements) == 1
     _assert_indexed(connection, statements)
@@ -442,8 +444,8 @@ def test_existing_addresses_probe_the_live_address_index_in_one_statement(histor
 def test_subagent_link_reads_probe_their_partial_indexes(history, project_id) -> None:
     _address, _anchor, connection = history
     recorder, statements = _recording(connection)
-    assert _store_queries.subagent_children(recorder, SessionAddress(project_id, "a", "s")) == []
-    assert _store_queries.subagent_session(recorder, "sa_missing") is None
+    assert _store_links.subagent_children(recorder, SessionAddress(project_id, "a", "s")) == []
+    assert _store_links.subagent_session(recorder, "sa_missing") is None
     _assert_indexed(connection, statements)
     children_plan, session_plan = (
         " ".join(_plan(connection, sql, params)) for sql, params in statements
@@ -453,9 +455,9 @@ def test_subagent_link_reads_probe_their_partial_indexes(history, project_id) ->
 
     recorder, statements = _recording(connection)
     addresses = [SessionAddress(project_id, "a", f"session-{index}") for index in range(32)]
-    assert _store_queries.subagent_child_links(recorder, addresses, strict=True) == {}
-    assert _store_queries.subagent_links_metadata(recorder, addresses) == {}
-    assert _store_queries.subagent_parents(recorder, addresses) == {}
+    assert _store_links.subagent_child_links(recorder, addresses, strict=True) == {}
+    assert _store_links.subagent_links_metadata(recorder, addresses) == {}
+    assert _store_links.subagent_parents(recorder, addresses) == {}
     assert len(statements) == 3  # One statement per batch, not per Session.
     _assert_indexed(connection, statements)
     child_plan, busy_plan, parent_plan = (
@@ -469,7 +471,7 @@ def test_subagent_link_reads_probe_their_partial_indexes(history, project_id) ->
 def test_ephemeral_expiry_reads_its_partial_index(history) -> None:
     _address, _anchor, connection = history
     recorder, statements = _recording(connection)
-    assert _store_queries.expired_ephemeral_addresses(recorder, utc_now_timestamp(), 100) == []
+    assert _store_catalog.expired_ephemeral_addresses(recorder, utc_now_timestamp(), 100) == []
     _assert_indexed(connection, statements)
     assert any(
         "sessions_ephemeral_by_activity" in detail for detail in _plans(connection, statements)
@@ -480,8 +482,8 @@ def test_session_point_reads_probe_the_live_address_index(history) -> None:
     address, _anchor, connection = history
     missing = SessionAddress("project", "agent", "missing")
     recorder, statements = _recording(connection)
-    assert _store_queries.exists(recorder, address) is True
-    assert _store_queries.exists(recorder, missing) is False
+    assert _store_catalog.exists(recorder, address) is True
+    assert _store_catalog.exists(recorder, missing) is False
     assert _store_values._require_live(recorder, address)["session_id"] == address.session_id
     with pytest.raises(SessionNotFoundError):
         _store_values._require_live(recorder, missing)
@@ -500,7 +502,7 @@ def test_session_point_reads_probe_the_live_address_index(history) -> None:
 def test_session_owning_agents_read_distinct_ids_from_the_live_address_index(history) -> None:
     _address, _anchor, connection = history
     recorder, statements = _recording(connection)
-    agent_ids = _store_queries.list_agent_ids(recorder, "project", exclude_owner_managed=True)
+    agent_ids = _store_catalog.list_agent_ids(recorder, "project", exclude_owner_managed=True)
     assert agent_ids == ["agent"]
     details = _plans(connection, statements)
     assert not [detail for detail in details if detail.startswith("SCAN sessions")], details
@@ -511,7 +513,7 @@ def test_all_scope_revision_read_walks_only_the_live_address_index(history) -> N
     """The background Recall indexer reads every live Session without archived rows or a sort."""
     _address, _anchor, connection = history
     recorder, statements = _recording(connection)
-    assert _store_queries.list_all_history_revisions(recorder)()
+    assert _store_catalog.list_all_history_revisions(recorder)()
     assert _plans(connection, statements) == ["SCAN s USING INDEX sessions_one_live_address"]
 
 

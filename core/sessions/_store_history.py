@@ -20,7 +20,14 @@ from itertools import chain, groupby
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_codec, _store_conversation, _store_lineage, _store_values
+from core.sessions import (
+    _store_codec,
+    _store_conversation,
+    _store_lineage,
+    _store_metadata,
+    _store_values,
+    _store_visibility,
+)
 from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
     SKILL_CONTEXT_NOTE_PREFIX,
@@ -348,7 +355,7 @@ def title_user_rows(
         columns=columns,
         where="e.role = 'user' AND NOT EXISTS (SELECT 1 FROM user_entry_senders s "
         "WHERE s.entry_key = e.entry_key AND s.source_kind = 'session')",
-        lower=_store_values.title_source_floor(state),
+        lower=_store_metadata.title_source_floor(state),
         upper=upper,
         limit=limit,
         role_index=True,
@@ -964,7 +971,7 @@ def reflection_runs(connection: sqlite3.Connection, address: SessionAddress) -> 
         JOIN runs AS r ON r.session_key = s.session_key
         WHERE p.session_key = ? AND s.state = 'live'
           AND r.status <> 'running' AND r.inherited = 0
-          AND r.run_kind IN {_store_values._REFLECTION_RUN_KINDS_SQL}
+          AND r.run_kind IN {_store_visibility._REFLECTION_RUN_KINDS_SQL}
         ORDER BY r.started_at, r.run_id
         """,
         (source["session_key"],),

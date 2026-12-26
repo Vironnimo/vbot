@@ -18,8 +18,10 @@ from core.sessions import (
     _store_copies,
     _store_history,
     _store_lineage,
+    _store_metadata,
     _store_prompts,
     _store_values,
+    _store_visibility,
     _takeovers,
 )
 from core.sessions._archive_types import ARCHIVE_KIND_AGENT, ARCHIVE_KIND_SESSION
@@ -207,19 +209,19 @@ def ensure_live(
 
 def _storage_change(
     state: sqlite3.Row, metadata: JsonObject
-) -> _store_values._MetadataStorage | None:
+) -> _store_metadata._MetadataStorage | None:
     """Return the storage *metadata* needs, or ``None`` when the row already holds it."""
-    side_chat = _store_values.is_side_chat(state)
+    side_chat = _store_metadata.is_side_chat(state)
     if SESSION_SIDE_CHAT_META_KEY in metadata and (
         not side_chat or metadata[SESSION_SIDE_CHAT_META_KEY] is not True
     ):
         raise ChatSessionError("Session metadata side_chat is managed by Sessions")
     if side_chat:
         metadata = {**metadata, SESSION_SIDE_CHAT_META_KEY: True}
-    storage = _store_values._session_metadata_storage(
-        metadata, _store_values._derived_metadata_from_state(state)
+    storage = _store_metadata._session_metadata_storage(
+        metadata, _store_metadata._derived_metadata_from_state(state)
     )
-    if storage == _store_values._metadata_storage_of(state):
+    if storage == _store_metadata._metadata_storage_of(state):
         return None
     return storage
 
@@ -230,18 +232,18 @@ def replace_metadata(
     state = _store_values._live_metadata_row(connection, address)
     storage = _storage_change(state, metadata)
     if storage is not None:
-        _store_values._write_metadata_storage(connection, int(state["session_key"]), storage)
+        _store_metadata._write_metadata_storage(connection, int(state["session_key"]), storage)
 
 
 def metadata_change(
     state: sqlite3.Row, mutation: Callable[[JsonObject], None]
-) -> tuple[JsonObject, JsonObject, _store_values._MetadataStorage | None]:
+) -> tuple[JsonObject, JsonObject, _store_metadata._MetadataStorage | None]:
     """Apply *mutation* to one metadata row's facade without writing it.
 
     Returns the previous and updated metadata plus the storage to persist, or
     ``None`` when the persisted form is unchanged and no write is needed.
     """
-    previous = _store_values._session_metadata_from_state(state)
+    previous = _store_metadata._session_metadata_from_state(state)
     updated = deepcopy(previous)
     mutation(updated)
     if SESSION_SIDE_CHAT_META_KEY in previous:
@@ -276,7 +278,7 @@ def mutate_metadata(
             raise SessionNotFoundError(f"session title source changed: {address.session_id}")
     previous, updated, storage = metadata_change(state, mutation)
     if storage is not None:
-        _store_values._write_metadata_storage(connection, int(state["session_key"]), storage)
+        _store_metadata._write_metadata_storage(connection, int(state["session_key"]), storage)
     return previous, updated
 
 
@@ -348,10 +350,10 @@ def record_run_kind_by_key(connection: sqlite3.Connection, session_key: int, run
             "SELECT s.session_key, p.session_key FROM sessions s "
             "JOIN sessions p ON p.session_key = s.fork_parent_key "
             "AND p.project_id = s.project_id AND p.agent_id = s.agent_id "
-            f"WHERE s.session_key = ? AND ? IN {_store_values._REFLECTION_RUN_KINDS_SQL}",
+            f"WHERE s.session_key = ? AND ? IN {_store_visibility._REFLECTION_RUN_KINDS_SQL}",
             (session_key, run_kind),
         )
-        _store_values._refresh_visibility(connection, session_key)
+        _store_metadata._refresh_visibility(connection, session_key)
         _store_values._touch_state(connection, session_key)
 
 
@@ -468,7 +470,7 @@ def _carried_working_project(state: sqlite3.Row, target: SessionAddress) -> str 
     """
     if target.project_id is not None:
         return None
-    return _store_values._working_project_from_state(state)
+    return _store_metadata._working_project_from_state(state)
 
 
 def _ssh_execution(metadata: JsonObject) -> bool:
@@ -560,7 +562,7 @@ def move(
     )
     if (
         target.project_id is not None
-        and target.project_id != _store_values._working_project_from_state(state)
+        and target.project_id != _store_metadata._working_project_from_state(state)
     ):
 
         def clear_old_ssh(metadata: JsonObject) -> None:
@@ -680,15 +682,15 @@ def fork(
     target = _store_values._allocate_address(connection, target_scope)
     point = int(state["next_seq"]) if side_chat else settled
     now = utc_now_timestamp()
-    metadata = _store_values._session_metadata_from_state(state)
+    metadata = _store_metadata._session_metadata_from_state(state)
     if _ssh_execution(metadata):
         # The fork is independent of its source's Parent and uses its own selected directory.
         del metadata["execution"]
     for key in (
         *SESSION_FORK_ALWAYS_STRIP_META_KEYS,
-        _store_values._FORK_SOURCE_KEY,
-        _store_values._WORKING_PROJECT_KEY,
-        _store_values._SSH_DIRECTORY_KEY,
+        _store_metadata._FORK_SOURCE_KEY,
+        _store_metadata._WORKING_PROJECT_KEY,
+        _store_metadata._SSH_DIRECTORY_KEY,
     ):
         metadata.pop(key, None)
     if side_chat:
@@ -706,7 +708,7 @@ def fork(
             metadata[SESSION_TITLE_KEY] = title
         else:
             metadata.pop(SESSION_TITLE_KEY, None)
-    storage = _store_values._session_metadata_storage(metadata, {})
+    storage = _store_metadata._session_metadata_storage(metadata, {})
     ranges = _store_lineage.view_ranges(connection, source_key)
     last_entry_id = (
         None if point == 0 else _store_lineage.entry_id_at(connection, ranges, point - 1)
@@ -716,9 +718,9 @@ def fork(
         "INSERT INTO sessions (generation_id, project_id, agent_id, session_id, state, "
         "created_at, next_seq, last_activity_at, last_entry_id, fork_parent_key, forked_at, "
         "fork_point_seq, working_project_id, ssh_directory_json, full_access_attachment_scope, "
-        + ", ".join(_store_values._METADATA_WRITE_COLUMNS)
+        + ", ".join(_store_metadata._METADATA_WRITE_COLUMNS)
         + ") VALUES (?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-        + ", ".join("?" for _ in _store_values._METADATA_WRITE_COLUMNS)
+        + ", ".join("?" for _ in _store_metadata._METADATA_WRITE_COLUMNS)
         + ")",
         (
             generation_id,
@@ -1093,7 +1095,7 @@ def _bind_metadata(
         row = _store_values._metadata_row(connection, session_key)
         _, _, storage = metadata_change(row, bind)
         if storage is not None:
-            _store_values._write_metadata_storage(connection, session_key, storage)
+            _store_metadata._write_metadata_storage(connection, session_key, storage)
 
 
 def retarget_metadata_value(
@@ -1113,7 +1115,7 @@ def retarget_metadata_value(
     """
     conditions = {key: old_value, **(matching or {})}
     for name in conditions:
-        if not name.isidentifier() or _store_values._is_reserved_prompt_key(name):
+        if not name.isidentifier() or _store_metadata._is_reserved_prompt_key(name):
             raise ChatSessionError(f"Session metadata {name} cannot be retargeted")
     cursor = connection.execute(
         "UPDATE sessions SET metadata_json = json_set(metadata_json, ?, ?), "

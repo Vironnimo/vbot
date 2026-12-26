@@ -16,6 +16,7 @@ from core.sessions import (
     _store_history,
     _store_lineage,
     _store_values,
+    _store_visibility,
 )
 from core.sessions._io import _encode_chat_history_cursor
 from core.sessions._store_compression import decode_payload
@@ -351,8 +352,8 @@ def _page_runs(
         "WHERE a.run_key = i.run_key AND a.programmatic = 1 AND c.result_entry_key IS NULL "
         "AND c.call_id = i.call_id AND c.name = i.name) END) "
         "END AS tool_call_count, "
-        f"{_store_values.RUN_HISTORY_SCHEDULE_ID} AS schedule_id, "
-        f"{_store_values.RUN_HISTORY_TASK_INPUT_ID} AS task_input_id "
+        f"{_store_visibility.RUN_HISTORY_SCHEDULE_ID} AS schedule_id, "
+        f"{_store_visibility.RUN_HISTORY_TASK_INPUT_ID} AS task_input_id "
         "FROM runs AS r LEFT JOIN entries AS t ON t.entry_key = r.end_entry_key "
         f"AND ({visible_terminal}) "
         "WHERE r.run_key IN (SELECT value FROM json_each(?)) ORDER BY r.start_seq, r.run_key",

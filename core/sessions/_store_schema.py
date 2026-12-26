@@ -20,7 +20,7 @@ from core.sessions import (
     _store_fts,
     _store_notifications,
     _store_tool_invocations,
-    _store_values,
+    _store_visibility,
     _store_working_projects,
 )
 from core.sessions._search_events import reconcile_pending
@@ -146,7 +146,7 @@ def session_database_spec(
             Migration(
                 "sessions.0032_temporary_session_origins",
                 breaks_older=True,
-                apply=_store_values.capture_temporary_origins,
+                apply=_store_visibility.capture_temporary_origins,
             ),
         ),
         connection_setup=register_session_text,
@@ -254,5 +254,5 @@ def _adopt_review_forks(connection: sqlite3.Connection) -> None:
         "JOIN sessions p ON p.session_key = s.fork_parent_key "
         "AND p.project_id = s.project_id AND p.agent_id = s.agent_id "
         "WHERE EXISTS (SELECT 1 FROM session_run_kinds k WHERE k.session_key = s.session_key "
-        f"AND k.run_kind IN {_store_values._REFLECTION_RUN_KINDS_SQL})"
+        f"AND k.run_kind IN {_store_visibility._REFLECTION_RUN_KINDS_SQL})"
     )

@@ -18,12 +18,16 @@ from core.sessions import (
     _store_accessor_inputs,
     _store_archive,
     _store_attachments,
+    _store_catalog,
+    _store_change_stats,
     _store_continuation,
     _store_conversation,
     _store_external_notes,
     _store_fts,
     _store_history,
     _store_inspection,
+    _store_links,
+    _store_metadata,
     _store_mutations,
     _store_operations,
     _store_prompts,
@@ -212,7 +216,7 @@ class SessionStore:
         finally:
             # After the transaction ended, so a reader that sees the new
             # revision also reads the committed metadata.
-            if _store_values.take_metadata_storage_written():
+            if _store_metadata.take_metadata_storage_written():
                 with self._metadata_revision_lock:
                     self._metadata_revision += 1
 
@@ -288,7 +292,7 @@ class SessionStore:
                     "SELECT session_id, generation_id FROM sessions AS s "
                     "WHERE state = 'live' AND forked_at IS NULL "
                     "AND project_id = ? AND agent_id = ? AND working_project_id IS ? "
-                    f"AND NOT {_store_queries.ARCHIVED_WORKING_PROJECT} "
+                    f"AND NOT {_store_catalog.ARCHIVED_WORKING_PROJECT} "
                     "AND json_extract(metadata_json, '$.external_import.source') = ? "
                     "AND json_extract(metadata_json, '$.external_import.session_id') = ? "
                     "AND json_extract(metadata_json, '$.external_import.digest') = ? "
@@ -351,7 +355,7 @@ class SessionStore:
         )
 
     def exists(self, address: SessionAddress) -> bool:
-        return self._read(lambda connection: _store_queries.exists(connection, address))
+        return self._read(lambda connection: _store_catalog.exists(connection, address))
 
     def generation_address(self, generation_id: str) -> SessionAddress | None:
         return self._read(
@@ -365,7 +369,7 @@ class SessionStore:
             address = _store_external_notes.generation_address(connection, generation_id)
             if address is None:
                 return None
-            parent = _store_queries.metadata_value(connection, address, SUBAGENT_PARENT_META_KEY)
+            parent = _store_catalog.metadata_value(connection, address, SUBAGENT_PARENT_META_KEY)
             return address, isinstance(parent, dict)
 
         return self._read(read)
@@ -374,52 +378,48 @@ class SessionStore:
         self, addresses: Sequence[SessionAddress], *, personal_only: bool = False
     ) -> set[SessionAddress]:
         return self._read(
-            lambda connection: _store_queries.existing_addresses(
+            lambda connection: _store_catalog.existing_addresses(
                 connection, addresses, personal_only=personal_only
             )
         )
 
     def subagent_children(self, parent: SessionAddress) -> list[SessionAddress]:
-        return self._read(lambda connection: _store_queries.subagent_children(connection, parent))
+        return self._read(lambda connection: _store_links.subagent_children(connection, parent))
 
     def subagent_child_links(
         self, parents: Sequence[SessionAddress], *, strict: bool
     ) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
         return self._read(
-            lambda connection: _store_queries.subagent_child_links(
-                connection, parents, strict=strict
-            )
+            lambda connection: _store_links.subagent_child_links(connection, parents, strict=strict)
         )
 
     def subagent_parents(
         self, addresses: Sequence[SessionAddress]
     ) -> dict[SessionAddress, SessionAddress]:
-        return self._read(lambda connection: _store_queries.subagent_parents(connection, addresses))
+        return self._read(lambda connection: _store_links.subagent_parents(connection, addresses))
 
     def subagent_links_metadata(
         self, addresses: Sequence[SessionAddress], *, strict: bool = False
     ) -> dict[SessionAddress, SubagentLinkSnapshot]:
         return self._read(
-            lambda connection: _store_queries.subagent_links_metadata(
+            lambda connection: _store_links.subagent_links_metadata(
                 connection, addresses, strict=strict
             )
         )
 
     def subagent_session(self, subagent_id: str) -> SessionAddress | None:
-        return self._read(
-            lambda connection: _store_queries.subagent_session(connection, subagent_id)
-        )
+        return self._read(lambda connection: _store_links.subagent_session(connection, subagent_id))
 
     def subagent_link_metadata(self, address: SessionAddress) -> SubagentLinkSnapshot | None:
         return self._read(
-            lambda connection: _store_queries.subagent_link_metadata(connection, address)
+            lambda connection: _store_links.subagent_link_metadata(connection, address)
         )
 
     def live_addresses_with_metadata_field(
         self, key: str, field: str, value: str
     ) -> dict[SessionAddress, str]:
         return self._read(
-            lambda connection: _store_queries.live_addresses_with_metadata_field(
+            lambda connection: _store_catalog.live_addresses_with_metadata_field(
                 connection, key, field, value
             )
         )
@@ -518,7 +518,7 @@ class SessionStore:
         self._execute_write(lambda connection: _takeovers.complete(connection, operation_id))
 
     def latest_side_chat(self, source: SessionAddress) -> tuple[str, SessionAddress | None]:
-        return self._read(lambda connection: _store_queries.latest_side_chat(connection, source))
+        return self._read(lambda connection: _store_catalog.latest_side_chat(connection, source))
 
     def fork(
         self,
@@ -643,25 +643,25 @@ class SessionStore:
             generation = str(state["generation_id"])
             if expected_generation_id is not None and generation != expected_generation_id:
                 raise SessionNotFoundError(f"session generation changed: {address.session_id}")
-            return generation, _store_values._session_metadata_from_state(state)
+            return generation, _store_metadata._session_metadata_from_state(state)
 
         return self._read(read)
 
     def working_project(self, address: SessionAddress) -> SessionWorkingProject:
         """Read the Working Project and whether its original incarnation was archived."""
-        return self._read(lambda connection: _store_queries.working_project(connection, address))
+        return self._read(lambda connection: _store_catalog.working_project(connection, address))
 
     def metadata_value(self, address: SessionAddress, key: str) -> Any:
         """Return one metadata value, or ``None`` when the Session has none."""
         return self._read(
-            lambda connection: _store_queries.metadata_value(connection, address, key)
+            lambda connection: _store_catalog.metadata_value(connection, address, key)
         )
 
     def descriptor_sources(
         self, addresses: Sequence[SessionAddress]
     ) -> dict[SessionAddress, SessionDescriptorSource]:
         return self._read_decoded(
-            lambda connection: _store_queries.descriptor_sources(connection, addresses)
+            lambda connection: _store_catalog.descriptor_sources(connection, addresses)
         )
 
     def replace_metadata(self, address: SessionAddress, metadata: JsonObject) -> None:
@@ -731,7 +731,7 @@ class SessionStore:
             ) -> tuple[JsonObject, JsonObject] | None:
                 # An archive can win between the read and the write. Leave the
                 # transaction before resolving the Agent's Default Project.
-                if create_missing and not _store_queries.exists(connection, address):
+                if create_missing and not _store_catalog.exists(connection, address):
                     return None
                 return _store_mutations.mutate_metadata(connection, address, mutation)
 
@@ -1293,7 +1293,7 @@ class SessionStore:
         exclude_owner_managed: bool = False,
     ) -> list[SessionAddress]:
         return self._read(
-            lambda connection: _store_queries.list_addresses(
+            lambda connection: _store_catalog.list_addresses(
                 connection,
                 project_id=project_id,
                 agent_id=agent_id,
@@ -1306,7 +1306,7 @@ class SessionStore:
         self, before: str, limit: int, offset: int = 0
     ) -> list[SessionAddress]:
         return self._read(
-            lambda connection: _store_queries.expired_ephemeral_addresses(
+            lambda connection: _store_catalog.expired_ephemeral_addresses(
                 connection, before, limit, offset
             )
         )
@@ -1315,7 +1315,7 @@ class SessionStore:
         self, project_id: str | None, *, exclude_owner_managed: bool = False
     ) -> list[str]:
         return self._read(
-            lambda connection: _store_queries.list_agent_ids(
+            lambda connection: _store_catalog.list_agent_ids(
                 connection, project_id, exclude_owner_managed=exclude_owner_managed
             )
         )
@@ -1399,7 +1399,7 @@ class SessionStore:
     ) -> JsonObject | None:
         """Return the Session's change statistics with its changed files, or ``None``."""
         return self._read(
-            lambda connection: _store_queries.session_change_stats(connection, address, merged)
+            lambda connection: _store_change_stats.session_change_stats(connection, address, merged)
         )
 
     def list_completion_activity(
@@ -1413,19 +1413,19 @@ class SessionStore:
         self, project_id: str | None, agent_id: str
     ) -> list[SessionHistoryRevision]:
         return self._read(
-            lambda connection: _store_queries.list_history_revisions(
+            lambda connection: _store_catalog.list_history_revisions(
                 connection, project_id, agent_id
             )
         )
 
     def list_all_history_revisions(self) -> list[SessionHistoryRevision]:
-        return self._read_decoded(_store_queries.list_all_history_revisions)
+        return self._read_decoded(_store_catalog.list_all_history_revisions)
 
     def list_history_versions(
         self, addresses: Sequence[SessionAddress]
     ) -> dict[SessionAddress, tuple[str, int]]:
         return self._read(
-            lambda connection: _store_queries.list_history_versions(connection, addresses)
+            lambda connection: _store_catalog.list_history_versions(connection, addresses)
         )
 
     # -- Search -------------------------------------------------------------------------
@@ -1584,7 +1584,7 @@ class SessionStore:
                 if not request.with_agent_revisions:
                     return result
                 assert request.agent_id is not None
-                revisions = _store_queries.list_history_revisions(
+                revisions = _store_catalog.list_history_revisions(
                     connection, request.project_id, request.agent_id
                 )
                 return replace(result, agent_revisions=tuple(revisions))

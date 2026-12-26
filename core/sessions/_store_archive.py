@@ -17,7 +17,13 @@ from typing import Any, cast
 
 from core.chat.errors import ChatSessionError
 from core.computers.ssh import SshDirectory
-from core.sessions import _store_mutations, _store_prompts, _store_values
+from core.sessions import (
+    _store_metadata,
+    _store_mutations,
+    _store_prompts,
+    _store_values,
+    _store_visibility,
+)
 from core.sessions._archive_types import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_OWNER_GROUP,
@@ -447,7 +453,7 @@ def archive_session(
     state = _store_values._require_live(connection, address)
     _store_values._reject_owner_managed_mutation(connection, state)
     if ephemeral_idle_before is not None and (
-        not state["list_visibility_mask"] & _store_values._LIST_VISIBILITY_EPHEMERAL
+        not state["list_visibility_mask"] & _store_visibility._LIST_VISIBILITY_EPHEMERAL
         or state["last_activity_at"] >= ephemeral_idle_before
     ):
         raise EphemeralSessionNotExpiredError
@@ -602,15 +608,15 @@ def _member_rows(connection: sqlite3.Connection, entry_key: int) -> list[sqlite3
 
 def _strip_channel_routing(connection: sqlite3.Connection, session_key: int) -> None:
     row = _store_values._metadata_row(connection, session_key)
-    metadata = _store_values._session_metadata_from_state(row)
+    metadata = _store_metadata._session_metadata_from_state(row)
     if not any(key in metadata for key in _CHANNEL_ROUTING_KEYS):
         return
     for key in _CHANNEL_ROUTING_KEYS:
         metadata.pop(key, None)
-    storage = _store_values._session_metadata_storage(
-        metadata, _store_values._derived_metadata_from_state(row)
+    storage = _store_metadata._session_metadata_storage(
+        metadata, _store_metadata._derived_metadata_from_state(row)
     )
-    _store_values._write_metadata_storage(connection, session_key, storage)
+    _store_metadata._write_metadata_storage(connection, session_key, storage)
 
 
 def _restore_targets(

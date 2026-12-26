@@ -6,7 +6,7 @@ import sqlite3
 
 from core.chat.errors import ChatSessionError
 from core.runs import RunContinuationSource
-from core.sessions import _store_values
+from core.sessions import _store_values, _store_visibility
 from core.sessions._types import SessionAddress, SessionRunAdmission
 from core.sessions.errors import SessionNotFoundError
 
@@ -72,10 +72,11 @@ def ambiguous_origin(connection: sqlite3.Connection, session_key: int) -> bool:
     return (
         connection.execute(
             "SELECT 1 FROM sessions s WHERE s.session_key = ? AND ("
-            f"{_store_values._SUBAGENT_SQL} OR "
-            f"(({_store_values._AUTOMATION_SQL} OR EXISTS (SELECT 1 FROM session_review_forks f "
+            f"{_store_visibility._SUBAGENT_SQL} OR "
+            f"(({_store_visibility._AUTOMATION_SQL} OR EXISTS (SELECT 1 "
+            "FROM session_review_forks f "
             "WHERE f.session_key = s.session_key)) "
-            f"AND NOT {_store_values._HAS_PERSONAL_INPUT}))",
+            f"AND NOT {_store_visibility._HAS_PERSONAL_INPUT}))",
             (session_key,),
         ).fetchone()
         is not None

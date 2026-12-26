@@ -56,7 +56,7 @@ from core.sessions import (
     ChatSessionError,
     SessionAddress,
     SubagentLinkSnapshot,
-    _store_queries,
+    _store_links,
 )
 from core.sessions.errors import SessionNotFoundError
 from core.subagents._constants import (
@@ -1356,14 +1356,14 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
     tests = await _background_command(commands, outer_session, "Run the tests")
 
     with monkeypatch.context() as patch:
-        snapshot = _store_queries._subagent_link_snapshot
+        snapshot = _store_links._subagent_link_snapshot
 
         def unreadable_parent(row: sqlite3.Row) -> SubagentLinkSnapshot:
             if row["session_id"] == outer_session.session_id:
                 raise DatabaseUnavailableError("unavailable metadata")
             return snapshot(row)
 
-        patch.setattr(_store_queries, "_subagent_link_snapshot", unreadable_parent)
+        patch.setattr(_store_links, "_subagent_link_snapshot", unreadable_parent)
         for request in (
             {"action": "list"},
             {"action": "status", "id": inner["id"]},
@@ -1400,7 +1400,7 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
 
     own = await _background_command(commands, harness.parent, "Serve files")
     with monkeypatch.context() as patch:
-        patch.setattr(_store_queries, "_subagent_link_snapshot", unreadable_parent)
+        patch.setattr(_store_links, "_subagent_link_snapshot", unreadable_parent)
         checked = await harness.background_tasks({"action": "status", "id": own})
         assert checked["data"]["command_id"] == own
 
@@ -1987,14 +1987,14 @@ async def test_work_snapshot_refuses_unreadable_tree_instead_of_reporting_idle(
     child = await harness.spawn("child")
     await harness.settle()
     child_session = harness.subagent_session(child["id"])
-    original = _store_queries._subagent_link_snapshot
+    original = _store_links._subagent_link_snapshot
 
     def read_metadata(row: sqlite3.Row) -> SubagentLinkSnapshot:
         if row["session_id"] == child_session.session_id:
             raise DatabaseUnavailableError("injected busy read")
         return original(row)
 
-    monkeypatch.setattr(_store_queries, "_subagent_link_snapshot", read_metadata)
+    monkeypatch.setattr(_store_links, "_subagent_link_snapshot", read_metadata)
     assert await harness.coordinator.subagents(harness.parent) == []
     with pytest.raises(DatabaseUnavailableError):
         await harness.coordinator.work_snapshot(harness.parent)
@@ -2215,14 +2215,14 @@ async def test_limits_refuse_another_subagent(
     with monkeypatch.context() as patch:
         # A display metadata failure must neither free a slot nor block work
         # that still fits. The projected Parent addresses remain readable.
-        snapshot = _store_queries._subagent_link_snapshot
+        snapshot = _store_links._subagent_link_snapshot
 
         def unavailable_child(row: sqlite3.Row) -> SubagentLinkSnapshot:
             if row["session_id"] == first["session_id"]:
                 raise DatabaseUnavailableError("unavailable metadata")
             return snapshot(row)
 
-        patch.setattr(_store_queries, "_subagent_link_snapshot", unavailable_child)
+        patch.setattr(_store_links, "_subagent_link_snapshot", unavailable_child)
         result = await harness.call({"description": "Do second", "content": "second"}, caller)
 
     if code is None:

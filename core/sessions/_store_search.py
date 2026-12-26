@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from core.sessions import _store_lineage, _store_values
+from core.sessions import _store_lineage, _store_values, _store_visibility
 from core.sessions._search_request import SessionSearchRequest
 from core.sessions._store_compression import decode_payload
 from core.sessions._types import SessionSearchHit, SessionSearchOrder, SessionSearchResult
@@ -212,7 +212,7 @@ def _search_filter(request: SessionSearchRequest) -> _Filter:
         "WHERE s.state = 'live' AND s.project_id = ?"
     )
     if not request.timeline_only:
-        eligible += " AND " + _store_values._recall_visibility_sql(
+        eligible += " AND " + _store_visibility._recall_visibility_sql(
             include_subagents=request.include_subagents
         )
     eligible_params: list[Any] = [request.project_id if request.project_id is not None else ""]

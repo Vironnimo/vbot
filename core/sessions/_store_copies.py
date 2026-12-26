@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
 from core.database import quote_identifier
-from core.sessions import _store_lineage, _store_values
+from core.sessions import _store_lineage, _store_values, _store_visibility
 from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
@@ -127,8 +127,8 @@ def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now
         "end_entry_key": "NULL",
         "status": "CASE WHEN status = 'running' THEN 'interrupted' ELSE status END",
         "completed_at": "CASE WHEN status = 'running' THEN ? ELSE completed_at END",
-        "history_schedule_id": _store_values.RUN_HISTORY_SCHEDULE_ID,
-        "history_task_input_id": _store_values.RUN_HISTORY_TASK_INPUT_ID,
+        "history_schedule_id": _store_visibility.RUN_HISTORY_SCHEDULE_ID,
+        "history_task_input_id": _store_visibility.RUN_HISTORY_TASK_INPUT_ID,
     }
     columns = [column for column in _table_columns(connection, "runs") if column != "run_key"]
     expressions = [replaced.get(column, quote_identifier(column)) for column in columns]

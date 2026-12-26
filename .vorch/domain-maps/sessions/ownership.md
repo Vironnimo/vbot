@@ -1,6 +1,6 @@
 # Session ownership and provenance
 
-Task-gated detail for `sessions.md`: the Working Project binding, Identity-rename retargeting, Sub-Agent parent links, the Session side of archive scope membership and restore provenance, and the `sessions.0004` compatibility fence. Source: `core/sessions/sessions.py`, `_store_working_projects.py`, `_store_mutations.py`, `_store_values.py`, `_store_archive.py`, `archive_ledger.py`.
+Task-gated detail for `sessions.md`: the Working Project binding, Identity-rename retargeting, Sub-Agent parent links, the Session side of archive scope membership and restore provenance, and the `sessions.0004` compatibility fence. Source: `core/sessions/sessions.py`, `_store_working_projects.py`, `_store_mutations.py`, `_store_links.py`, `_store_metadata.py`, `_store_archive.py`, `archive_ledger.py`.
 
 ## Working Project
 

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_values
+from core.sessions import _store_metadata, _store_values
 from core.sessions._metadata import (
     _default_prompt_cache_affinity_id,
     _is_prompt_cache_affinity_id,
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def _require_slot(slot: str) -> None:
-    if not isinstance(slot, str) or not slot.startswith(_store_values._PROMPT_PIN_KEY_PREFIX):
+    if not isinstance(slot, str) or not slot.startswith(_store_metadata._PROMPT_PIN_KEY_PREFIX):
         raise ChatSessionError(f"invalid prompt pin slot: {slot!r}")
 
 
