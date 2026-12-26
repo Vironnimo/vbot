@@ -8,7 +8,7 @@ Read when changing Cron jobs of schedule type `webhook`: the route `POST /api/ho
 - `core/automation/_cron_webhook_events.py`: the secret format, `verify`, header selection, body rendering, `WEBHOOK_INBOX` and the webhook note. Pure.
 - `core/automation/_cron_inbox.py`: `CronInbox`, shared with email jobs (`cron-email.md`), owns the waiting arrivals in memory and on disk, the caps, the dedupe window, the batch each Run takes and `InboxCounts`. `_cron_scheduler._run_inbox_job` is the job task; `_cron_execution._trigger_job_run(inbox=True)` takes and consumes the batch through `CronService._inbox_of(job)`.
 - `server/_cron_webhooks.py`: the route and `webhook_base_url`. The access guard exempts the route from credentials and `AccessService` rate-limits it (`server/access/`).
-- `CronService` interface: `set_webhook_secrets(store)` (Runtime wires `storage.secrets` in `core/runtime/_bootstrap.py`), `bind_webhook_url(base_url, reach)` (the server, at lifespan start), `webhook_status(job)`, `webhook_secret(id)`, `rotate_webhook_secret(id, actor=)`, `receive_webhook(id, headers, body)`. The status, reveal and rotation methods also cover program tasks (`triggers.md`).
+- `CronService` interface: `set_webhook_secrets(store)` (Runtime wires `storage.secrets` in `core/runtime/_bootstrap_producers.py`), `bind_webhook_url(base_url, reach)` (the server, at lifespan start), `webhook_status(job)`, `webhook_secret(id)`, `rotate_webhook_secret(id, actor=)`, `receive_webhook(id, headers, body)`. The status, reveal and rotation methods also cover program tasks (`triggers.md`).
 
 ## Route and authentication
 
