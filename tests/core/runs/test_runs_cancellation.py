@@ -419,7 +419,7 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
 
     run = await manager.start(SESSION, execute)
     await committing.wait()
-    run.add_completion_observer(observe)
+    assert run.add_completion_observer(observe)
     run.add_cancel_callback(cleanup)
     assert not callbacks
     release.set()
@@ -428,6 +428,8 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
     if cancelled:
         await asyncio.wait_for(observed.wait(), timeout=1)
         assert run.status == RunStatus.RUNNING
+        # The notification pass ended before cancellation cleanup finished.
+        assert not run.add_completion_observer(observe)
         cleanup_release.set()
         with pytest.raises(RunCancelledError):
             await run.wait()
@@ -435,6 +437,7 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
         cleanup_release.set()
         assert await run.wait() == "done"
     assert run.events[-1].payload["history_persisted"] is True
+    assert not run.add_completion_observer(observe)
     assert callbacks == [expected]
     assert cleanup_calls == ([True] if cancelled else [])
     await manager.aclose()
