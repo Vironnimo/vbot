@@ -6,7 +6,7 @@ import json
 import marshal
 import math
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
@@ -32,6 +32,7 @@ from core.providers.adapter import (
     TERMINAL_OUTCOME_TOOL_CALLS,
     TERMINAL_OUTCOME_UNKNOWN,
     TerminalOutcome,
+    neutralize_system_reminder_tags,
     normalize_tool_call_candidates,
     tool_result_content_blocks,
     tool_result_text,
@@ -41,10 +42,14 @@ from core.providers.errors import (
     ProviderError,
 )
 from core.providers.reasoning import (
+    REASONING_REPLAY_FIDELITY_META_ONLY,
+    REASONING_REPLAY_FIDELITY_READABLE_ONLY,
+    ReasoningReplayFidelity,
     normalize_thinking_effort,
     reasoning_token_count,
 )
 from core.providers.tool_schema import ToolSchemaProfile, render_tool_definitions
+from core.providers.wire_profile import WireProfile
 from core.usage import request_token_count
 
 
@@ -136,10 +141,12 @@ def _extract_openai_terminal_outcome(
     )
 
 
-def _to_openai_message(message: dict[str, Any]) -> dict[str, Any]:
+def _to_openai_input_message(
+    message: dict[str, Any],
+    format_user_part: Callable[[Any], dict[str, Any]],
+) -> dict[str, Any]:
+    """Encode a non-Assistant message with the selected Adapter's media codec."""
     role = message.get("role")
-    if role == "assistant":
-        return _to_openai_assistant_message(message)
     if role == "tool":
         return {
             "role": "tool",
@@ -148,22 +155,10 @@ def _to_openai_message(message: dict[str, Any]) -> dict[str, Any]:
                 message["content"], content_blocks=tool_result_content_blocks(message)
             ),
         }
-    if role == "user":
-        return {
-            "role": "user",
-            "content": _to_openai_user_content(message.get("content", "")),
-        }
-
-    return {
-        "role": role,
-        "content": message.get("content", ""),
-    }
-
-
-def _to_openai_user_content(content: Any) -> Any:
-    if not isinstance(content, list):
-        return content
-    return [_to_openai_user_content_part(part) for part in content]
+    content = message.get("content", "")
+    if role == "user" and isinstance(content, list):
+        content = [format_user_part(part) for part in content]
+    return {"role": role, "content": content}
 
 
 def _to_openai_user_content_part(part: Any) -> dict[str, Any]:
@@ -323,6 +318,63 @@ def _to_openai_assistant_message(
         openai_message["content"] = ""
     _apply_openai_reasoning_meta(openai_message, message.get("reasoning_meta"))
     return openai_message
+
+
+def apply_assistant_replay(
+    wire: dict[str, Any],
+    message: Mapping[str, Any],
+    *,
+    profile: WireProfile,
+    fidelity: ReasoningReplayFidelity,
+) -> dict[str, Any]:
+    """Convert an internal assistant message to its wire representation.
+
+    Serialization carries exactly one reasoning class per the adapter's
+    declared :meth:`reasoning_replay_fidelity`: opaque meta when the turn
+    captured it and the declaration allows meta, otherwise the readable
+    text — never both. The readable text rides in the wire profile's
+    ``replay.history_field``; a wire without one never receives readable
+    reasoning. With ``replay.echo_empty_on_tool_calls`` a Tool-call turn
+    that carries no readable reasoning gets an empty carrier.
+    """
+    reasoning_meta = message.get("reasoning_meta")
+    if fidelity != REASONING_REPLAY_FIDELITY_READABLE_ONLY and isinstance(reasoning_meta, Mapping):
+        chunks = reasoning_meta.get("content_chunks")
+        if isinstance(chunks, list) and all(isinstance(item, Mapping) for item in chunks):
+            wire["content"] = [
+                {
+                    **item,
+                    "refusal": neutralize_system_reminder_tags(item["refusal"]),
+                }
+                if item.get("type") == "refusal" and isinstance(item.get("refusal"), str)
+                else dict(item)
+                for item in chunks
+            ]
+            return wire
+    replay = profile.replay
+    carrier = replay.history_field
+    if fidelity == REASONING_REPLAY_FIDELITY_META_ONLY or carrier is None:
+        # Strict/block-shaped wires never take a top-level readable field.
+        return wire
+
+    reasoning = message.get("reasoning")
+    readable = isinstance(reasoning, str) and bool(reasoning)
+    if fidelity == REASONING_REPLAY_FIDELITY_READABLE_ONLY:
+        # Wires with no meta class; stray meta keys are stripped defensively.
+        for key in OPENAI_REASONING_META_KEYS:
+            wire.pop(key, None)
+        if readable:
+            wire[carrier] = reasoning
+    elif readable and not any(key in wire for key in OPENAI_REASONING_META_KEYS):
+        # ``meta_preferred``: meta supersedes duplicated plaintext
+        # (OpenRouter's documented contract); readable text stays the
+        # lossless fallback only when no meta was captured.
+        wire[carrier] = reasoning
+    if replay.echo_empty_on_tool_calls and wire.get("tool_calls"):
+        # Some backends reject a historical Tool Call without the carrier,
+        # also when the Model produced no reasoning for it.
+        wire.setdefault(carrier, "")
+    return wire
 
 
 def _escape_rfl_parameter_end(value: Any) -> Any:

@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from core.models.models import Capabilities, Model, ReasoningCapabilities
 from core.providers._chat_completions_constants import (
+    CONTEXT_WINDOW_KEYS,
     JSON_MODE_PARAMETER_NAMES,
+    MAX_OUTPUT_TOKEN_KEYS,
     REASONING_PARAMETER_NAMES,
 )
-
-if TYPE_CHECKING:
-    from core.models.models import Model
 
 INPUT_MODALITY_KEYS = ("input_modalities", "inputModalities", "modalities")
 OUTPUT_MODALITY_KEYS = ("output_modalities", "outputModalities")
@@ -97,12 +97,6 @@ def _parse_optional_int(value: Any) -> int | None:
     return None
 
 
-def _positive_int(value: Any) -> int | None:
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        return None
-    return value
-
-
 def _has_image_modality(raw: Mapping[str, Any], architecture: Mapping[str, Any]) -> bool:
     return _modalities_include_image(raw) or _modalities_include_image(architecture)
 
@@ -149,31 +143,71 @@ def _read_json_flag(
     )
 
 
+class _ChatListing:
+    """The same optional facts drive normalization and sparse-catalog carry-forward."""
+
+    def __init__(self, raw: Mapping[str, Any]) -> None:
+        architecture = self.architecture = _read_optional_mapping(raw, "architecture")
+        top_provider = self.top_provider = _read_optional_mapping(raw, "top_provider")
+        self.name = _read_optional_non_empty_string(raw, "name")
+        self.parameters = _read_optional_string_set(raw, "supported_parameters")
+        self.tools = _read_tools_flag(raw, top_provider, architecture)
+        self.json_mode = _read_json_flag(raw, top_provider, architecture, self.parameters)
+        self.inputs = _read_first_optional_string_tuple((architecture, raw), INPUT_MODALITY_KEYS)
+        self.outputs = _read_first_optional_string_tuple((architecture, raw), OUTPUT_MODALITY_KEYS)
+        self.vision = _has_image_modality(raw, architecture)
+
+
+def normalize_chat_model(raw: Mapping[str, Any]) -> Model:
+    listing = _ChatListing(raw)
+    model_id = _read_non_empty_string(raw, "id")
+    return Model(
+        model_id=model_id,
+        name=listing.name or model_id,
+        capabilities=Capabilities(
+            vision=listing.vision,
+            tools=listing.tools is not False,
+            json_mode=listing.json_mode is True,
+            reasoning=ReasoningCapabilities(
+                supported=_supports_reasoning(
+                    raw, listing.top_provider, listing.architecture, listing.parameters
+                ),
+            ),
+            input_modalities=listing.inputs,
+            output_modalities=listing.outputs or ("text",),
+            supported_parameters=tuple(listing.parameters),
+        ),
+        # A window-less endpoint leaves the fact unknown. The read-side
+        # default chain (resolve_context_window) fills the gap at use time.
+        context_window=_read_first_optional_int(raw, CONTEXT_WINDOW_KEYS)
+        or _read_first_optional_int(listing.architecture, CONTEXT_WINDOW_KEYS),
+        max_output_tokens=_read_first_optional_int(listing.top_provider, MAX_OUTPUT_TOKEN_KEYS)
+        or _read_first_optional_int(raw, MAX_OUTPUT_TOKEN_KEYS)
+        or _read_first_optional_int(listing.architecture, MAX_OUTPUT_TOKEN_KEYS),
+    )
+
+
 def reported_chat_fields(raw: Mapping[str, Any], model: Model) -> frozenset[str]:
     """Distinguish reported facts from the compatible normalizer's defaults."""
-    architecture = _read_optional_mapping(raw, "architecture")
-    top_provider = _read_optional_mapping(raw, "top_provider")
-    parameters = _read_optional_string_set(raw, "supported_parameters")
+    listing = _ChatListing(raw)
     fields = set()
-    if _read_optional_non_empty_string(raw, "name"):
+    if listing.name:
         fields.add("name")
     if model.context_window is not None:
         fields.add("context_window")
     if model.max_output_tokens is not None:
         fields.add("max_output_tokens")
-    if _read_tools_flag(raw, top_provider, architecture) is not None:
+    if listing.tools is not None:
         fields.add("tools")
-    if _read_json_flag(raw, top_provider, architecture, parameters) is not None:
+    if listing.json_mode is not None:
         fields.add("json_mode")
     if model.capabilities.reasoning.supported is not None:
         fields.add("reasoning")
     if isinstance(raw.get("supported_parameters"), list):
         fields.add("supported_parameters")
-    if _read_first_optional_string_tuple(
-        (architecture, raw), INPUT_MODALITY_KEYS
-    ) or _has_image_modality(raw, architecture):
+    if listing.inputs or listing.vision:
         fields.update(("input_modalities", "vision", "task_types"))
-    if _read_first_optional_string_tuple((architecture, raw), OUTPUT_MODALITY_KEYS):
+    if listing.outputs:
         fields.update(("output_modalities", "task_types"))
     return frozenset(fields)
 
