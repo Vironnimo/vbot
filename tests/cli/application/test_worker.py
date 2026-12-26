@@ -905,42 +905,54 @@ def test_recovery_after_an_interrupted_data_restore_never_starts_a_version(
 
 
 @pytest.mark.parametrize(
-    ("candidate", "previous", "calls", "phase"),
+    ("server", "state", "was_running", "calls", "phase"),
     [
-        pytest.param("absent", "running", [], "rolled_back", id="old-survived"),
+        pytest.param("normal", "running", True, [], "rolled_back", id="old-survived"),
         # A busy old server keeps running like an answering one, never duplicated.
-        pytest.param("absent", "unresponsive", [], "rolled_back", id="old-busy"),
-        pytest.param("absent", "absent", ["restart"], "rolled_back", id="old-stopped"),
+        pytest.param("normal", "unresponsive", True, [], "rolled_back", id="old-busy"),
+        pytest.param("normal", "absent", True, ["restart"], "rolled_back", id="old-stopped"),
         pytest.param(
-            "running", "absent", ["stop", "restart"], "rolled_back", id="candidate-verifying"
+            "candidate",
+            "running",
+            True,
+            ["stop", "restart"],
+            "rolled_back",
+            id="candidate-verifying",
         ),
-        pytest.param("unresponsive", "foreign", [], "needs_attention", id="candidate-busy"),
+        pytest.param("candidate", "unresponsive", True, [], "needs_attention", id="candidate-busy"),
+        pytest.param(
+            "fallback", "running", True, ["stop", "restart"], "rolled_back", id="fallback-verifying"
+        ),
+        pytest.param("fallback", "running", False, ["stop"], "rolled_back", id="keep-stopped"),
+        pytest.param("fallback", "unresponsive", False, [], "needs_attention", id="fallback-busy"),
     ],
 )
 def test_interrupted_stop_recovers_old_server_lifetime(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    candidate: str,
-    previous: str,
+    server: str,
+    state: str,
+    was_running: bool,
     calls: list[str],
     phase: str,
 ):
     install = _install(tmp_path)
     operation = Operation(
         id="upd_interrupted_stop",
-        phase="stopping",
+        phase="stopping" if server == "normal" else "activating",
         previous_version="rel_old",
         candidate_version="rel_new",
-        server_was_running=True,
+        server_was_running=was_running,
     )
     recorded: list[str] = []
-    monkeypatch.setattr(
-        worker.processes,
-        "server_state",
-        lambda _install, *, version_id=None, verification=False: (
-            candidate if (version_id, verification) == ("rel_new", True) else previous
-        ),
-    )
+    mode = ("rel_new" if server == "candidate" else "rel_old", server != "normal")
+
+    def server_state(_install, *, version_id=None, verification=False):
+        if state == "absent":
+            return "absent"
+        return state if (version_id, verification) == mode else "foreign"
+
+    monkeypatch.setattr(worker.processes, "server_state", server_state)
 
     def record_control(_install, method, _operation, **_extra):
         recorded.append(method)
@@ -949,6 +961,8 @@ def test_interrupted_stop_recovers_old_server_lifetime(
     monkeypatch.setattr(worker, "control", record_control)
 
     def stop(_install, **_kwargs):
+        nonlocal state
+        state = "absent"
         recorded.append("stop")
         return _ok()
 
