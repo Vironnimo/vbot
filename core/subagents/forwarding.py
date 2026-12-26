@@ -58,6 +58,7 @@ from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.retry import sleep_for_retry
+from core.utils.surrogates import without_lone_surrogates
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
@@ -842,7 +843,11 @@ async def _turn_outcome(
     )
     # Normal Runs persist their return value. Keep the returned text as a
     # fallback for executors that return an answer without persisting it.
-    if result is not None and not any(m.id == result.id for m in messages):
+    if (
+        result is not None
+        and getattr(result, "role", None) == "assistant"
+        and not _answer_was_saved(result, messages)
+    ):
         if _message_text(result):
             latest = replace(result, subagent_reply_target=final_target)
         elif _is_silent_answer(result):
@@ -874,6 +879,21 @@ async def _turn_outcome(
         continuation,
         "\n\n".join(sections) or FORWARDED_NO_ANSWER_TEXT,
         tuple(m.id for m in answers),
+    )
+
+
+def _answer_was_saved(result: ChatMessage, messages: list[ChatMessage]) -> bool:
+    # Sessions stamps the Run and recipient on a copy. Match the answer itself,
+    # including user-directed entries: a later target switch cannot redirect one.
+    content = without_lone_surrogates(result.content)
+    return any(
+        m.id == result.id
+        and m.role == "assistant"
+        and m.content == content
+        and m.phase == result.phase
+        and m.interrupted == result.interrupted
+        and bool(m.tool_calls) == bool(result.tool_calls)
+        for m in reversed(messages)
     )
 
 
