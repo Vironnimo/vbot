@@ -132,10 +132,7 @@ class NousAdapter(OpenAICompatibleAdapter):
         response_headers: httpx.Headers,
     ) -> None:
         if status_code == 402:
-            raise ProviderError(
-                f"Nous Portal payment or subscription entitlement required: {detail}",
-                retryable=False,
-            )
+            detail = f"Nous Portal payment or subscription entitlement required: {detail}"
         super()._classify_http_status(
             status_code,
             detail=detail,

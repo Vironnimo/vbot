@@ -322,19 +322,22 @@ async def test_plan_stream_uses_plan_endpoint_without_undocumented_stream_option
 
 @respx.mock
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status_code", "detail"),
-    [(402, "entitlement"), (451, "content safety")],
-)
+@pytest.mark.parametrize("status_code", [402, 451])
+@pytest.mark.parametrize("stream", [False, True], ids=["direct", "plan-stream"])
 async def test_stepfun_fatal_account_and_safety_errors_are_not_retried(
-    status_code: int, detail: str
+    status_code: int, stream: bool
 ) -> None:
-    route = respx.post(STEPFUN_DIRECT_CHAT_URL).mock(
+    route = respx.post(STEPFUN_PLAN_CHAT_URL if stream else STEPFUN_DIRECT_CHAT_URL).mock(
         return_value=httpx.Response(status_code, json={"error": "rejected"})
     )
 
-    with pytest.raises(ProviderError, match=detail) as exc_info:
-        await _adapter("direct-api").send(HELLO, model_id="step-3.7-flash")
+    with pytest.raises(ProviderError) as exc_info:
+        if stream:
+            async for _ in _adapter("step-plan").stream(HELLO, model_id="step-3.7-flash"):
+                pytest.fail("Unexpected output before HTTP failure")
+        else:
+            await _adapter("direct-api").send(HELLO, model_id="step-3.7-flash")
 
     assert route.call_count == 1
     assert exc_info.value.retryable is False
+    assert exc_info.value.status_code == status_code
