@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Any, cast, override
 
 from core.chat import ChatLoop, ChatMessage
+from core.chat._run_context import create_run_execution_context
 from core.chat._run_state import (
     RequestBuildInputs,
     _RequestState,
     _RunRequest,
-    create_run_execution_context,
 )
 from core.runs import Run
 from core.sessions import SessionAddress

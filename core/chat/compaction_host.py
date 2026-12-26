@@ -16,6 +16,7 @@ from core.chat._request_builder import (
 )
 from core.chat._request_epoch import ActiveWorkSnapshot, _finalize_compaction_checkpoint
 from core.chat._request_images import PINNED_IMAGE_DELIVERY_SLOT, retain_delivery_pin
+from core.chat._request_inputs import _CompactionPromptRefresh
 from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
@@ -26,7 +27,6 @@ from core.chat._run_state import (
     ChatLoopDependencies,
     RequestBuildInputs,
     RequestState,
-    _CompactionPromptRefresh,
     _ModelTarget,
     has_open_goal,
     is_subagent_session,

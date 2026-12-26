@@ -28,11 +28,11 @@ from core.chat._message_history import (
 from core.chat._plan_followup import settle_plan
 from core.chat._request_history import _assign_session_image_references
 from core.chat._request_targets import _ChainRoute
+from core.chat._run_context import create_run_execution_context
 from core.chat._run_permissions import permission_scratch_root
 from core.chat._run_state import (
     RequestBuildInputs,
     _SessionSnapshot,
-    create_run_execution_context,
     joined_input_authority,
     report_peer_message,
     report_subagent_reply_target,
