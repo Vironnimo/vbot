@@ -337,10 +337,20 @@ describe('public UI contribution composition', () => {
       appearance: { ui_layout: { [surface]: { hidden: [] } } },
     };
     const oldRead = Promise.withResolvers();
+    const recovery = Promise.withResolvers();
+    const otherEditor = {
+      general: { timezone: 'UTC' },
+      appearance: { ...initial.appearance, language: 'en' },
+    };
+    const commits = [];
     let saved = initial;
     settingsApi.getSettings
       .mockReturnValueOnce(oldRead.promise)
-      .mockImplementation(async () => saved);
+      .mockReturnValueOnce(recovery.promise)
+      .mockImplementation(async () => ({
+        ...otherEditor,
+        appearance: { ...otherEditor.appearance, ...saved.appearance },
+      }));
     const writeSettings = vi.fn(async ({ appearance }) => {
       saved = { appearance };
       if (writeSettings.mock.calls.length === 1)
@@ -352,19 +362,36 @@ describe('public UI contribution composition', () => {
         settings: initial,
         writeSettings,
         readSettings: setup.readSettings,
-        onSettingsCommit: setup.acceptEditorSettings,
+        reloadSettings: settingsApi.getSettings,
+        onSettingsCommit(settings) {
+          setup.acceptLayoutSettings(settings);
+          commits.push(setup.settings);
+        },
       });
       const startup = setup.readSettings();
       const refreshing = registry.refresh();
       const hide = registry.save(surface, { hidden: ['core:send'] });
       const undo = registry.save(surface, { hidden: [] });
       await expect(hide).resolves.toBe(false);
+      setup.acceptEditorSettings(otherEditor);
+      recovery.resolve(saved);
       oldRead.resolve(initial);
       await Promise.all([startup, refreshing, undo]);
       expect(writeSettings).toHaveBeenCalledTimes(2);
       expect(registry.pending).toBe(false);
       expect(registry.layout(surface).hidden).toEqual([]);
       expect(saved).toEqual(initial);
+      expect(commits).toEqual([
+        {
+          ...otherEditor,
+          appearance: {
+            ...otherEditor.appearance,
+            ui_layout: { [surface]: { hidden: ['core:send'] } },
+          },
+        },
+        otherEditor,
+      ]);
+      expect(setup.settings).toEqual(otherEditor);
     } finally {
       dispose();
     }

@@ -94,7 +94,7 @@ export function createContributions(source) {
     layouts === null &&
     Object.keys(legacy).length > 0;
 
-  const readSettings = source.readSettings ?? (() => getSettings());
+  const readSettings = source.readSettings ?? getSettings;
   const draft = createSettingsDraft({
     settings: null,
     fromSettings,
@@ -104,8 +104,9 @@ export function createContributions(source) {
     },
     toPayload,
     submit: source.writeSettings ?? updateSettings,
-    // App may still be loading a snapshot from before the write.
-    reload: () => readSettings({ fresh: true }),
+    // App's shared refresh can return another editor's partial projection.
+    // Only a direct Settings read can confirm an interrupted write.
+    reload: source.reloadSettings ?? readSettings,
     recoverOnReconnect: true,
   });
 

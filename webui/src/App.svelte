@@ -83,6 +83,7 @@
 
 <script>
   import {
+    getSettings,
     listServerDirectory,
     createServerDirectory,
     listProjects,
@@ -314,7 +315,8 @@
       },
       subscribe: extensions.subscribeInvalidations,
       readSettings: setup.readSettings,
-      onSettingsCommit: setup.acceptEditorSettings,
+      reloadSettings: getSettings,
+      onSettingsCommit: setup.acceptLayoutSettings,
       notifyError: (error) =>
         desktop.showToast({ title: error.message, variant: 'error' }),
       toast: (message, variant) =>

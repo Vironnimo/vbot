@@ -34,9 +34,9 @@ export function createAppSetup(context) {
     }
   }
 
-  function readSettings({ fresh = false } = {}) {
+  function readSettings() {
     const token = context.modelsRefreshToken;
-    if (!fresh && pendingSettings && pendingSettings.token === token)
+    if (pendingSettings && pendingSettings.token === token)
       return pendingSettings.read;
     const request = ++settingsRequest;
     const read = fetchSettings(request).finally(() => {
@@ -44,6 +44,15 @@ export function createAppSetup(context) {
     });
     pendingSettings = { token, read };
     return read;
+  }
+
+  function acceptEditorSettings(value) {
+    // Settings editors can publish a newer snapshot while this owner is
+    // still loading. Its earlier reply must not restore global preferences.
+    if (disposed) return;
+    settingsRequest += 1;
+    pendingSettings = null;
+    settings = value;
   }
 
   async function fetchSettings(request) {
@@ -106,16 +115,21 @@ export function createAppSetup(context) {
     get settings() {
       return settings;
     },
-    acceptEditorSettings(value) {
-      // Settings editors can publish a newer snapshot while this owner is
-      // still loading. Its earlier reply must not restore global preferences.
-      if (disposed) return;
-      settingsRequest += 1;
-      pendingSettings = null;
-      settings = value;
+    acceptEditorSettings,
+    acceptLayoutSettings(value) {
+      // Layout recovery reads can predate saves by other editors.
+      const current = settings ?? value;
+      acceptEditorSettings({
+        ...current,
+        appearance: {
+          ...current.appearance,
+          ui_layout: value.appearance.ui_layout,
+        },
+      });
     },
     refreshSettings() {
-      return readSettings({ fresh: true }).catch(() => {});
+      pendingSettings = null;
+      return readSettings().catch(() => {});
     },
     readSettings,
     get state() {
