@@ -1,6 +1,6 @@
 # Skill History, Archive and Pins
 
-Task-gated reference for the revision log, archive and pins of the writable Skill homes: `core/skills/_history.py` (`SkillHistory`, the file format), `core/skills/_revert.py` (revert planning), the history methods of `SkillAuthoringService` (`core/skills/authoring.py`), their RPC and CLI surfaces, and the `skill` Tool's answer for an archived name. Read it when changing how Skill writes are recorded, reverted, archived, restored, purged or pinned, or a client of those operations. Vocabulary: `skills.md` -> Terms (Skill History, Skill Archive, Pinned Skill) and GLOSSARY -> Background Writer.
+Task-gated reference for the revision log, archive and pins of the writable Skill homes: `core/skills/_history.py` (`SkillHistory`, observation and storage), `_history_codec.py` (revision records and JSON Lines), `_history_lineage.py` (replay, pins and archive links), `core/skills/_revert.py` (revert planning), the history methods of `SkillAuthoringService` (`core/skills/authoring.py`), their RPC and CLI surfaces, and the `skill` Tool's answer for an archived name. Read it when changing how Skill writes are recorded, reverted, archived, restored, purged or pinned, or a client of those operations. Vocabulary: `skills.md` -> Terms (Skill History, Skill Archive, Pinned Skill) and GLOSSARY -> Background Writer.
 
 ## Files
 

@@ -26,16 +26,45 @@ modification time; stored texts stay on disk and are read back by line offset.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import stat
 import threading
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar
 
+from core.skills._history_codec import (
+    ARCHIVE_REASONS as ARCHIVE_REASONS,
+)
+from core.skills._history_codec import (
+    BACKGROUND_ACTORS as BACKGROUND_ACTORS,
+)
+from core.skills._history_codec import (
+    EXTERNAL_ACTOR,
+    SkillFileChangeKind,
+    SkillFileRecord,
+    SkillReference,
+    SkillRevision,
+    SkillRevisionKind,
+    _parse_revision,
+    encode_revision,
+    stored_text,
+)
+from core.skills._history_codec import (
+    SKILL_ACTORS as SKILL_ACTORS,
+)
+from core.skills._history_codec import (
+    SkillActor as SkillActor,
+)
+from core.skills._history_codec import (
+    SkillArchiveReason as SkillArchiveReason,
+)
+from core.skills._history_codec import (
+    SkillReferenceKind as SkillReferenceKind,
+)
+from core.skills._history_lineage import RevisionLog, SkillArchiveInfo, SkillRecord
 from core.skills._packages import excluded
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
 from core.skills.skill_validator import (
@@ -54,219 +83,12 @@ SKILL_DOCUMENT = "SKILL.md"
 # ``metadata.vbot.author`` of a written ``SKILL.md``: ``human`` or ``agent``.
 PROVENANCE_AUTHOR_KEY = "author"
 ARCHIVE_DIR_NAME = "skill-archive"
-_FORMAT_VERSION = 1
 # Text larger than this (or not UTF-8) is recorded by hash only.
 MAX_STORED_TEXT_BYTES = 1024 * 1024
-
-SkillActor = Literal["human", "agent", "reflection", "librarian", "extension"]
-SkillRevisionKind = Literal[
-    "baseline", "create", "change", "external", "archive", "restore", "revert", "pin", "unpin"
-]
-SkillFileChangeKind = Literal["created", "updated", "deleted"]
-# ``published``: the Skill moved into another home, such as a private Skill made global.
-SkillArchiveReason = Literal["deleted", "absorbed", "inactive", "published"]
-
-SKILL_ACTORS: tuple[SkillActor, ...] = ("human", "agent", "reflection", "librarian", "extension")
-# Actors that write without a person attending: they never change a Skill the
-# user pinned.
-BACKGROUND_ACTORS: frozenset[str] = frozenset({"reflection", "librarian"})
-ARCHIVE_REASONS: tuple[SkillArchiveReason, ...] = ("deleted", "absorbed", "inactive", "published")
-# ``baseline`` and ``external`` revisions are written by nobody vBot knows.
-EXTERNAL_ACTOR = "external"
-
-_KINDS = frozenset(
-    {"baseline", "create", "change", "external", "archive", "restore", "revert", "pin", "unpin"}
-)
-SkillReferenceKind = Literal["shared", "automation", "bootstrap", "cron", "calendar", "agent"]
-# Agent-access failures are response-only references, never stored in ``followed``.
-_REFERENCE_KINDS = frozenset({"shared", "automation", "bootstrap", "cron", "calendar"})
-_ACTORS = frozenset({*SKILL_ACTORS, EXTERNAL_ACTOR})
-_CHANGES = frozenset({"created", "updated", "deleted"})
-_REASONS = frozenset(ARCHIVE_REASONS)
 
 
 class SkillHistoryError(OSError):
     """The history file cannot be read or written."""
-
-
-@dataclass(frozen=True)
-class SkillFileRecord:
-    """One package file a revision changed.
-
-    ``before``/``after`` are SHA-256 digests of the bytes (``None`` for an absent
-    side); ``stored`` says the line holds the text after the change.
-    """
-
-    path: str
-    change: SkillFileChangeKind
-    before: str | None
-    after: str | None
-    stored: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"path": self.path, "change": self.change}
-
-
-@dataclass(frozen=True)
-class SkillReference:
-    """Something outside a Skill's package that names the Skill.
-
-    ``shared`` is the share with one receiver Agent (``id`` its Agent id,
-    ``name`` its name). ``automation`` names an Automation that triggers the Skill
-    (``id`` the job id, ``name`` the job name). Older records use ``bootstrap``
-    or ``cron``. ``calendar`` is the Calendar action of earlier vBot versions
-    (``id`` the action id, ``name`` the event title), kept readable as history.
-    ``agent`` names an Agent whose access could not follow a merge; it is only
-    a failure result, never a persisted ``followed`` entry.
-    """
-
-    kind: SkillReferenceKind
-    id: str
-    name: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {"kind": self.kind, "id": self.id, "name": self.name}
-
-
-@dataclass(frozen=True)
-class SkillRevision:
-    """One recorded change of one Skill in one home.
-
-    ``actor`` is ``human``, ``agent``, ``reflection``, ``librarian``, ``extension`` or
-    ``external`` (baseline and external revisions). ``live`` is set when the
-    revision moved the Skill into or out of the home; ``archive_id`` names the
-    archived package involved. ``origin``/``created_at``/``pinned`` carry a
-    Skill's provenance where a revision starts or restores it. ``followed``
-    lists, on the archive revision of a Skill merged into ``absorbed_into``,
-    what was planned to move with it. The merge's Tool result reports failures;
-    the history does not confirm those moves.
-    """
-
-    id: int
-    at: str
-    skill: str
-    kind: SkillRevisionKind
-    actor: str
-    files: tuple[SkillFileRecord, ...] = ()
-    session_id: str | None = None
-    run_id: str | None = None
-    run_kind: str | None = None
-    subject_created_at: str | None = None
-    session_generation_id: str | None = None
-    origin: str | None = None
-    created_at: str | None = None
-    pinned: bool | None = None
-    live: bool | None = None
-    reason: str | None = None
-    absorbed_into: str | None = None
-    archive_id: str | None = None
-    reverts: tuple[int, ...] = ()
-    followed: tuple[SkillReference, ...] = ()
-    restore_transaction: str | None = None
-    revert_transaction: str | None = None
-    package: str | None = None
-    absorbed_into_package: str | None = None
-
-    @property
-    def package_name(self) -> str:
-        """The package directory, which stays stable across frontmatter edits."""
-        return self.package if self.package is not None else self.skill
-
-    @property
-    def attended(self) -> bool:
-        """Whether a person, attended Agent, or outside edit made this revision."""
-        return self.actor in {"human", "agent", EXTERNAL_ACTOR}
-
-    @property
-    def moves(self) -> bool:
-        """Whether the revision started, ended or moved the Skill's live package."""
-        return self.kind in ("baseline", "create") or self.live is not None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the public projection: no file texts or hashes.
-
-        ``live`` appears only on a revision that moved the Skill into (true) or
-        out of (false) the home.
-        """
-        data: dict[str, Any] = {
-            "id": self.id,
-            "at": self.at,
-            "skill": self.skill,
-            "kind": self.kind,
-            "actor": self.actor,
-            "files": [record.to_dict() for record in self.files],
-        }
-        for key in (
-            "session_id",
-            "run_id",
-            "run_kind",
-            "origin",
-            "pinned",
-            "live",
-            "reason",
-            "absorbed_into",
-            "archive_id",
-        ):
-            value = getattr(self, key)
-            if value is not None:
-                data[key] = value
-        if self.reverts:
-            data["reverts"] = list(self.reverts)
-        if self.followed:
-            data["followed"] = [reference.to_dict() for reference in self.followed]
-        return data
-
-
-@dataclass(frozen=True)
-class SkillRecord:
-    """Provenance and state of one live Skill in a writable home.
-
-    ``origin`` is who created it (``human``, ``agent``, ``reflection`` or
-    ``librarian``); ``created_at`` is its first revision; ``changed_at`` and
-    ``changed_by`` name its last change of package files, if any.
-    """
-
-    name: str
-    origin: str
-    pinned: bool
-    created_at: str
-    changed_at: str | None
-    changed_by: str | None
-    # Internal evidence for the manager. A baseline can also have an Agent
-    # origin and a timestamp, but it does not prove when a Skill was created.
-    recorded_creation: bool = False
-    creation_session_id: str | None = None
-    creation_session_generation_id: str | None = None
-    archived_periods: tuple[tuple[str, str], ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "origin": self.origin,
-            "pinned": self.pinned,
-            "created_at": self.created_at,
-            "changed_at": self.changed_at,
-            "changed_by": self.changed_by,
-        }
-
-
-@dataclass(frozen=True)
-class SkillArchiveInfo:
-    """What the history knows about one archived package."""
-
-    archive_id: str
-    skill: str
-    revision: int
-    at: str
-    actor: str
-    reason: str | None
-    absorbed_into: str | None
-    origin: str
-    created_at: str
-    pinned: bool
-    package_name: str
-    lineage_id: int
-    absorbed_into_lineage_id: int | None
-    restored: bool = False
 
 
 @dataclass(frozen=True)
@@ -277,37 +99,12 @@ class FileState:
     text: str | None
 
 
-@dataclass
-class _Lineage:
-    id: int
-    live: bool
-    origin: str
-    created_at: str
-    pinned: bool = False
-    changed_at: str | None = None
-    changed_by: str | None = None
-    files: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class _Log:
-    signature: tuple[int, int, int, int] | None
-    skipped: int = 0
-    revisions: list[SkillRevision] = field(default_factory=list)
-    by_id: dict[int, SkillRevision] = field(default_factory=dict)
-    # Byte span of each revision's line, for reading its stored texts back.
-    spans: dict[int, tuple[int, int]] = field(default_factory=dict)
-    lineages: dict[str, _Lineage] = field(default_factory=dict)
-    archives: dict[str, SkillArchiveInfo] = field(default_factory=dict)
-    archived_periods: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
-
-
 class SkillHistory:
     """The revision history of one writable Skill home (``<home>/../skill-history.jsonl``)."""
 
     _locks: ClassVar[dict[str, threading.RLock]] = {}
     _locks_guard: ClassVar[threading.Lock] = threading.Lock()
-    _logs: ClassVar[dict[str, _Log]] = {}
+    _logs: ClassVar[dict[str, RevisionLog]] = {}
 
     def __init__(self, home: Path) -> None:
         self.home = Path(home)
@@ -364,13 +161,13 @@ class SkillHistory:
         with self._lock():
             log = self._load()
             lineage = log.lineages.get(skill)
-            return _record(log, skill, lineage) if lineage is not None and lineage.live else None
+            return log.record(skill, lineage) if lineage is not None and lineage.live else None
 
     def records(self) -> dict[str, SkillRecord]:
         with self._lock():
             log = self._load()
             return {
-                name: _record(log, name, lineage)
+                name: log.record(name, lineage)
                 for name, lineage in log.lineages.items()
                 if lineage.live
             }
@@ -480,7 +277,7 @@ class SkillHistory:
                         at=_modified_at(package),
                     )
             lineage = log.lineages[package_name]
-            return _record(log, package_name, lineage)
+            return log.record(package_name, lineage)
 
     def append(
         self,
@@ -582,12 +379,12 @@ class SkillHistory:
         with self._locks_guard:
             return self._locks.setdefault(self._key, threading.RLock())
 
-    def _load(self) -> _Log:
+    def _load(self) -> RevisionLog:
         signature = _signature(self.path)
         cached = self._logs.get(self._key)
         if cached is not None and cached.signature == signature:
             return cached
-        log = _Log(signature=signature)
+        log = RevisionLog(signature=signature)
         if signature is not None:
             try:
                 content = self.path.read_bytes()
@@ -601,7 +398,7 @@ class SkillHistory:
                     if revision is None or revision.id in log.by_id:
                         log.skipped += 1
                     else:
-                        _advance(log, revision, (start, end))
+                        log.advance(revision, (start, end))
                 start = end + 1
             if log.skipped:
                 _LOGGER.warning(
@@ -612,7 +409,7 @@ class SkillHistory:
 
     def _append(
         self,
-        log: _Log,
+        log: RevisionLog,
         *,
         skill: str,
         kind: SkillRevisionKind,
@@ -677,8 +474,8 @@ class SkillHistory:
             revert_transaction=revert_transaction,
             package=package if package != skill else None,
         )
-        line = json.dumps(_line(revision, texts), ensure_ascii=False, separators=(",", ":"))
-        data = (line + "\n").encode("utf-8")
+        line = encode_revision(revision, texts)
+        data = line + b"\n"
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a+b") as handle:
@@ -695,11 +492,11 @@ class SkillHistory:
                 os.fsync(handle.fileno())
         except OSError as exc:
             raise SkillHistoryError(f"failed to write Skill history {self.path}: {exc}") from exc
-        _advance(log, revision, (end, end + len(line.encode("utf-8"))))
+        log.advance(revision, (end, end + len(line)))
         log.signature = _signature(self.path)
         return revision
 
-    def _stored_text(self, log: _Log, revision_id: int, path: str) -> str | None:
+    def _stored_text(self, log: RevisionLog, revision_id: int, path: str) -> str | None:
         span = log.spans.get(revision_id)
         if span is None:
             return None
@@ -708,14 +505,9 @@ class SkillHistory:
             with self.path.open("rb") as handle:
                 handle.seek(start)
                 line = handle.read(end - start)
-            data = json.loads(line.decode("utf-8"))
         except OSError, ValueError, RecursionError:
             return None
-        for item in data.get("files", []) if isinstance(data, dict) else []:
-            if isinstance(item, dict) and item.get("path") == path:
-                text = item.get("text")
-                return text if isinstance(text, str) else None
-        return None
+        return stored_text(line, path)
 
 
 def existing_package(package: Path) -> Path | None:
@@ -820,252 +612,6 @@ def diff_states(
         if current is not None and current.text is not None:
             texts[path] = current.text
     return records, texts
-
-
-def _record(log: _Log, name: str, lineage: _Lineage) -> SkillRecord:
-    start = log.by_id[lineage.id]
-    return SkillRecord(
-        name=name,
-        origin=lineage.origin,
-        pinned=lineage.pinned,
-        created_at=lineage.created_at,
-        changed_at=lineage.changed_at,
-        changed_by=lineage.changed_by,
-        recorded_creation=start.kind == "create",
-        creation_session_generation_id=start.session_generation_id
-        if start.kind == "create"
-        else None,
-        creation_session_id=start.session_id if start.kind == "create" else None,
-        archived_periods=tuple(log.archived_periods.get(lineage.id, ())),
-    )
-
-
-def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
-    """Apply one revision to the replayed state."""
-    log.revisions.append(revision)
-    log.by_id[revision.id] = revision
-    log.spans[revision.id] = span
-    package_name = revision.package_name
-    lineage = log.lineages.get(package_name)
-    if revision.kind in ("baseline", "create") or lineage is None:
-        lineage = _Lineage(
-            id=revision.id,
-            live=revision.live is not False,
-            origin=revision.origin or "human",
-            created_at=revision.created_at or revision.at,
-        )
-        log.lineages[package_name] = lineage
-    for record in revision.files:
-        if record.after is None:
-            lineage.files.pop(record.path, None)
-        else:
-            lineage.files[record.path] = record.after
-    if revision.files and revision.kind != "baseline":
-        lineage.changed_at = revision.at
-        lineage.changed_by = revision.actor
-    if revision.live is True:
-        lineage.live = True
-        archived = log.archives.get(revision.archive_id or "")
-        if archived is not None:
-            lineage.id = archived.lineage_id
-            # A different package may have occupied this folder in between.
-            log.archived_periods.setdefault(lineage.id, []).append((archived.at, revision.at))
-            log.archives[archived.archive_id] = replace(archived, restored=True)
-        else:
-            lineage.id = revision.id
-        if revision.origin is not None and revision.kind != "create":
-            lineage.origin = revision.origin
-            lineage.created_at = revision.created_at or lineage.created_at
-    if revision.pinned is not None:
-        lineage.pinned = revision.pinned
-    if revision.live is False:
-        if revision.archive_id is not None:
-            previous_archive = log.archives.get(revision.archive_id)
-            holder = log.lineages.get(
-                revision.absorbed_into_package or revision.absorbed_into or ""
-            )
-            if (
-                previous_archive is not None
-                and previous_archive.absorbed_into == revision.absorbed_into
-            ):
-                holder_id = previous_archive.absorbed_into_lineage_id
-            else:
-                holder_id = holder.id if holder is not None and holder.live else None
-            log.archives[revision.archive_id] = SkillArchiveInfo(
-                archive_id=revision.archive_id,
-                skill=revision.skill,
-                revision=revision.id,
-                at=revision.at,
-                actor=revision.actor,
-                reason=revision.reason,
-                absorbed_into=revision.absorbed_into,
-                origin=lineage.origin,
-                created_at=lineage.created_at,
-                pinned=lineage.pinned,
-                package_name=package_name,
-                lineage_id=lineage.id,
-                absorbed_into_lineage_id=holder_id,
-            )
-        lineage.live = False
-        lineage.files = {}
-
-
-def _line(revision: SkillRevision, texts: Mapping[str, str]) -> dict[str, Any]:
-    files: list[dict[str, Any]] = []
-    for record in revision.files:
-        item: dict[str, Any] = {
-            "path": record.path,
-            "change": record.change,
-            "before": record.before,
-            "after": record.after,
-        }
-        if record.stored:
-            item["text"] = texts[record.path]
-        files.append(item)
-    data: dict[str, Any] = {
-        "v": _FORMAT_VERSION,
-        "id": revision.id,
-        "at": revision.at,
-        "skill": revision.skill,
-        "kind": revision.kind,
-        "actor": revision.actor,
-        "files": files,
-    }
-    for key in (
-        "session_id",
-        "run_id",
-        "run_kind",
-        "subject_created_at",
-        "session_generation_id",
-        "restore_transaction",
-        "revert_transaction",
-        "origin",
-        "created_at",
-        "pinned",
-        "live",
-        "reason",
-        "absorbed_into",
-        "archive_id",
-        "package",
-        "absorbed_into_package",
-    ):
-        value = getattr(revision, key)
-        if value is not None:
-            data[key] = value
-    if revision.reverts:
-        data["reverts"] = list(revision.reverts)
-    if revision.followed:
-        data["followed"] = [reference.to_dict() for reference in revision.followed]
-    return data
-
-
-def _parse_revision(line: bytes) -> SkillRevision | None:
-    """Parse one history line, or ``None`` when it is not a readable revision.
-
-    Bytes that are not UTF-8, invalid JSON, another format version, an unknown
-    kind or actor, or a missing or mistyped field all make a line unreadable.
-    """
-    try:
-        data = json.loads(line.decode("utf-8"))
-        if not isinstance(data, dict) or data.get("v") != _FORMAT_VERSION:
-            return None
-        # A new archive reason must not hide the package's lineage or pin.
-        reason = _optional_text(data.get("reason"))
-        return SkillRevision(
-            id=_integer(data["id"]),
-            at=_text(data["at"]),
-            skill=_text(data["skill"]),
-            kind=_member(data["kind"], _KINDS),
-            actor=_member(data["actor"], _ACTORS),
-            files=tuple(_parse_file(item) for item in _array(data.get("files", []))),
-            session_id=_optional_text(data.get("session_id")),
-            run_id=_optional_text(data.get("run_id")),
-            run_kind=_optional_text(data.get("run_kind")),
-            session_generation_id=_optional_text(data.get("session_generation_id")),
-            subject_created_at=_optional_text(data.get("subject_created_at")),
-            restore_transaction=_optional_text(data.get("restore_transaction")),
-            revert_transaction=_optional_text(data.get("revert_transaction")),
-            origin=_optional_member(data.get("origin"), frozenset(SKILL_ACTORS)),
-            created_at=_optional_text(data.get("created_at")),
-            pinned=_optional_bool(data.get("pinned")),
-            live=_optional_bool(data.get("live")),
-            reason=reason if reason in _REASONS else None,
-            absorbed_into=_optional_text(data.get("absorbed_into")),
-            absorbed_into_package=_optional_text(data.get("absorbed_into_package")),
-            archive_id=_optional_text(data.get("archive_id")),
-            reverts=tuple(_integer(item) for item in _array(data.get("reverts", []))),
-            followed=tuple(_parse_reference(item) for item in _array(data.get("followed", []))),
-            package=_optional_text(data.get("package")),
-        )
-    # ValueError includes undecodable bytes and invalid JSON; RecursionError is
-    # deeply nested JSON.
-    except KeyError, TypeError, ValueError, RecursionError:
-        return None
-
-
-def _parse_reference(data: Any) -> SkillReference:
-    if not isinstance(data, dict):
-        raise ValueError("malformed Skill reference")
-    return SkillReference(
-        kind=_member(data["kind"], _REFERENCE_KINDS),
-        id=_text(data["id"]),
-        name=_text(data["name"]),
-    )
-
-
-def _parse_file(data: Any) -> SkillFileRecord:
-    if not isinstance(data, dict):
-        raise ValueError("malformed Skill file change")
-    text = data.get("text")
-    if text is not None and not isinstance(text, str):
-        raise ValueError("malformed Skill file text")
-    return SkillFileRecord(
-        path=_text(data["path"]),
-        change=_member(data["change"], _CHANGES),
-        before=_optional_text(data.get("before")),
-        after=_optional_text(data.get("after")),
-        stored=text is not None,
-    )
-
-
-def _member(value: Any, allowed: frozenset[str]) -> Any:
-    if not isinstance(value, str) or value not in allowed:
-        raise ValueError("unexpected value")
-    return value
-
-
-def _optional_member(value: Any, allowed: frozenset[str]) -> Any:
-    return None if value is None else _member(value, allowed)
-
-
-def _array(value: Any) -> list[Any]:
-    if not isinstance(value, list):
-        raise ValueError("expected a list")
-    return value
-
-
-def _integer(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError("expected an integer")
-    return value
-
-
-def _text(value: Any) -> str:
-    if not isinstance(value, str):
-        raise ValueError("expected a string")
-    return value
-
-
-def _optional_text(value: Any) -> str | None:
-    return None if value is None else _text(value)
-
-
-def _optional_bool(value: Any) -> bool | None:
-    if value is None:
-        return None
-    if not isinstance(value, bool):
-        raise ValueError("expected a boolean")
-    return value
 
 
 def _digest(data: bytes) -> str:
