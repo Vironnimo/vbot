@@ -62,7 +62,7 @@ describe('connect()', () => {
     });
   });
 
-  it('reports open and close, and reconnects with a backoff that resets after an open', () => {
+  it('reports recovery and resets the reconnect backoff only after a server hello', () => {
     const onStatusChange = vi.fn();
     const state = start({}, { onStatusChange });
     expect(state.status).toBe(CONNECTION_STATUS_RECONNECTING);
@@ -70,6 +70,8 @@ describe('connect()', () => {
     latestSocket().emit('open', {});
     const connectionId = queryParam(latestSocket(), 'connection_id');
     expect(connectionId).toBeTruthy();
+    expect(state.status).toBe(CONNECTION_STATUS_RECONNECTING);
+    receive(latestSocket(), { type: 'connection_ready' });
     expect(state.status).toBe(CONNECTION_STATUS_CONNECTED);
     latestSocket().emit('close', {});
     expect(state.status).toBe(CONNECTION_STATUS_DISCONNECTED);
@@ -81,15 +83,18 @@ describe('connect()', () => {
     expect(sockets).toHaveLength(2);
     expect(queryParam(latestSocket(), 'connection_id')).toBe(connectionId);
 
-    // A second failure without an open waits twice as long.
+    // A socket that opens but fails before its hello waits twice as long.
+    latestSocket().emit('open', {});
+    expect(state.status).toBe(CONNECTION_STATUS_DISCONNECTED);
     latestSocket().emit('close', {});
     vi.advanceTimersByTime(2 * FIRST_RECONNECT_MS - 1);
     expect(sockets).toHaveLength(2);
     vi.advanceTimersByTime(1);
     expect(sockets).toHaveLength(3);
 
-    // An open resets the backoff.
+    // A successful hello resets the backoff.
     latestSocket().emit('open', {});
+    receive(latestSocket(), { type: 'connection_ready' });
     latestSocket().emit('close', {});
     vi.advanceTimersByTime(FIRST_RECONNECT_MS);
     expect(sockets).toHaveLength(4);
@@ -98,6 +103,7 @@ describe('connect()', () => {
   it.each([
     [4401, 'auth_required'],
     [4403, 'access_denied'],
+    [4503, 'devices_unavailable'],
   ])(
     'reports an access loss and stops reconnecting on close code %i',
     (code, reason) => {
@@ -105,6 +111,7 @@ describe('connect()', () => {
       const stopListening = onAccessLoss((loss) => losses.push(loss));
       const state = start();
       latestSocket().emit('open', {});
+      expect(state.status).toBe(CONNECTION_STATUS_RECONNECTING);
 
       latestSocket().emit('close', { code });
       vi.advanceTimersByTime(60 * FIRST_RECONNECT_MS);
@@ -198,10 +205,17 @@ describe('disconnect()', () => {
     expect(state.status).toBe(CONNECTION_STATUS_DISCONNECTED);
     expect(latestSocket().closeCalls).toHaveLength(1);
 
-    connect(state, handlersWith());
+    connect(
+      state,
+      handlersWith({
+        onStatusChange: () => {
+          if (state.status === CONNECTION_STATUS_DISCONNECTED)
+            disconnect(state);
+        },
+      }),
+    );
     latestSocket().emit('open', {});
     latestSocket().emit('close', {});
-    disconnect(state);
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS);
     expect(sockets).toHaveLength(2);
   });
@@ -237,6 +251,7 @@ describe('stalled connections', () => {
       vi.stubGlobal('document', { visibilityState });
       const state = start();
       latestSocket().emit('open', {});
+      receive(latestSocket(), { type: 'connection_ready' });
 
       vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS / 2 + 1);
       handleVisibilityChange(state);
