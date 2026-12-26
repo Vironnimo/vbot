@@ -58,6 +58,7 @@ from ._command_types import (
     StopReason,
     command_status,
 )
+from ._process_wait import wait_or_sleep
 from .process_tree import (
     IDLE_CPU_SECONDS,
     TREE_POLL_SECONDS,
@@ -298,13 +299,13 @@ class CommandRecord:
         if seconds <= 0:
             return "ended" if self.ended else "deadline"
         if not check_idle:
-            await self._wait_or_sleep(self._ended, seconds)
+            await wait_or_sleep(self._ended, seconds, self._services.sleep)
             return "ended" if self.ended else "deadline"
         deadline = self._services.monotonic() + seconds
         # Only the end of the wait follows the processes.
         lead = seconds - COMMAND_IDLE_WINDOW_SECONDS
         if lead > 0:
-            await self._wait_or_sleep(self._ended, lead)
+            await wait_or_sleep(self._ended, lead, self._services.sleep)
         idle = False if self.ended else await self._quiet_until(deadline)
         if self.ended:
             return "ended"
@@ -323,14 +324,16 @@ class CommandRecord:
                 remaining = deadline - self._services.monotonic()
                 if remaining <= 0:
                     return True
-                await self._wait_or_sleep(self._ended, min(TREE_POLL_SECONDS, remaining))
+                await wait_or_sleep(
+                    self._ended, min(TREE_POLL_SECONDS, remaining), self._services.sleep
+                )
                 facts = None if self.ended else await self._tree_facts()
                 if facts is None:
                     break
                 self._quiet_for(quiet, facts)
         remaining = deadline - self._services.monotonic()
         if remaining > 0:
-            await self._wait_or_sleep(self._ended, remaining)
+            await wait_or_sleep(self._ended, remaining, self._services.sleep)
         return False
 
     async def wait_finished(self) -> None:
@@ -388,7 +391,9 @@ class CommandRecord:
                     if not self._interrupted:
                         self._interrupted = True
                         if self._process.interrupt():
-                            await self._wait_or_sleep(self._finished, COMMAND_STOP_GRACE_SECONDS)
+                            await wait_or_sleep(
+                                self._finished, COMMAND_STOP_GRACE_SECONDS, self._services.sleep
+                            )
                     if not self.finished and not self._draining and not self._killed.is_set():
                         kill_sent = True
                         failure = await self._kill()
@@ -643,7 +648,7 @@ class CommandRecord:
                         or self._quiet_for(quiet, facts) >= COMMAND_LEFTOVER_QUIET_SECONDS
                     ):
                         self._record_end(facts)
-                await self._wait_or_sleep(self._killed, TREE_POLL_SECONDS)
+                await wait_or_sleep(self._killed, TREE_POLL_SECONDS, self._services.sleep)
                 if self._killed.is_set():
                     break
                 facts = await self._tree_facts()
@@ -686,7 +691,7 @@ class CommandRecord:
         while not self._killed.is_set():
             if await self._services.run_blocking(self._running_now) == ():
                 break
-            await self._wait_or_sleep(self._killed, TREE_POLL_SECONDS)
+            await wait_or_sleep(self._killed, TREE_POLL_SECONDS, self._services.sleep)
         self._draining = True
         try:
             await self._finish_output()
@@ -816,7 +821,7 @@ class CommandRecord:
         return replace(facts, running=running)
 
     async def _drain(self) -> None:
-        await self._wait_or_sleep(self._eof, COMMAND_DRAIN_SECONDS)
+        await wait_or_sleep(self._eof, COMMAND_DRAIN_SECONDS, self._services.sleep)
 
     async def _finish_output(self) -> None:
         # A writer outside the tracked tree can keep writing indefinitely.
@@ -916,19 +921,6 @@ class CommandRecord:
     def _announce(self) -> None:
         if self._background:
             self._services.announce(self.command_id)
-
-    async def _wait_or_sleep(self, event: asyncio.Event, seconds: float) -> None:
-        """Wait until *event* is set or *seconds* pass on the manager's clock."""
-        if event.is_set():
-            return
-        happened = asyncio.ensure_future(event.wait())
-        pause = asyncio.ensure_future(self._services.sleep(seconds))
-        try:
-            await asyncio.wait({happened, pause}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for waiter in (happened, pause):
-                waiter.cancel()
-            await asyncio.gather(happened, pause, return_exceptions=True)
 
     def start_task(self, coroutine: Coroutine[Any, Any, None], label: str) -> asyncio.Task[None]:
         task = asyncio.create_task(coroutine, name=f"command-{label}:{self.command_id}")

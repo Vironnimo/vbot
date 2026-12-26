@@ -24,6 +24,7 @@ from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
+from ._process_wait import wait_or_sleep
 from ._terminal_activity import (
     PROCESS_SAMPLE_SECONDS,
     ProcessSample,
@@ -402,7 +403,7 @@ class TerminalSession:
         while not self._tree_killed.is_set():
             if await self._processes_ended():
                 return
-            await self._waits.wait_or_sleep(self._tree_killed, TREE_POLL_SECONDS)
+            await wait_or_sleep(self._tree_killed, TREE_POLL_SECONDS, self._services.sleep)
 
     async def _processes_ended(self) -> bool:
         """Whether the Session's process has ended; False while that is unknown."""
@@ -585,7 +586,9 @@ class TerminalSession:
             silent = self._shown_outputs == shown
             if now >= deadline or (silent and now >= silent_until):
                 break
-            await self._waits.wait_or_sleep(change, (silent_until if silent else deadline) - now)
+            await wait_or_sleep(
+                change, (silent_until if silent else deadline) - now, self._services.sleep
+            )
         return True
 
     async def _resize_screen(self, columns: int, rows: int, *, restart_quiet: bool = False) -> None:

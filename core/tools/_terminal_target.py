@@ -24,6 +24,10 @@ REMOTE_RESTRICTED = (
 )
 
 
+def _owner(context: ToolContext) -> TerminalOwner:
+    return TerminalOwner(context.project_id, context.agent_id, context.session_id)
+
+
 def allowed_computers(context: ToolContext) -> set[str]:
     if context.ssh_directory is not None:
         return {context.ssh_directory.computer_id}
