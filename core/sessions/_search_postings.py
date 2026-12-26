@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import sqlite3
 import struct
 from collections.abc import Iterable
@@ -13,27 +12,24 @@ from itertools import zip_longest
 from core.database.disposable import projection_failure
 from core.database.errors import DatabaseCorruptError, DatabaseUnavailableError
 from core.sessions.schema import FTS_TABLE, FTS_TRIGRAM_TABLE
+from core.sessions.search_content import index_spellings
 
-INDEX_TOKENIZERS = ((FTS_TABLE, "unicode61"), (FTS_TRIGRAM_TABLE, "trigram"))
-_NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
+INDEX_TOKENIZERS = ((FTS_TABLE, "ascii"), (FTS_TRIGRAM_TABLE, "trigram"))
 _COLUMN_NUMBER = {"content": 0, "search_text": 1}
 _POSITION = struct.Struct("!qBq")
 _CHECKSUM_MASK = (1 << 256) - 1
 
 type SearchDocument = tuple[int, str | None, str | None, bool]
+type _Payload = tuple[int, str | None, str | None]
 
 
-def index_text(text: str | None) -> str | None:
-    """Fold Unicode runs only where SQLite's own tokenizer needs the override."""
-    if (
-        text is not None
-        and not text.isascii()
-        and any(
-            (part := match.group()).casefold() != part for match in _NON_ASCII_RUN.finditer(text)
-        )
-    ):
-        return text.casefold()
-    return text
+def index_payloads(
+    key: int, content: str | None, search_text: str | None
+) -> tuple[_Payload, _Payload]:
+    """Keep production and verification inputs identical for both indexes."""
+    body, words = index_spellings(content) if content is not None else (None, None)
+    blocks, block_words = index_spellings(search_text) if search_text is not None else (None, None)
+    return (key, words, block_words), (key, body, blocks)
 
 
 def _postings(connection: sqlite3.Connection, vocabulary: str) -> tuple[int, int] | None:
@@ -114,16 +110,16 @@ def verify_postings(
             f"USING fts5vocab(main, {table}, instance)"
         )
     for key, content, search_text, trigram in documents:
-        payload = key, index_text(content), index_text(search_text)
+        tokens, trigrams = index_payloads(key, content, search_text)
         connection.execute(
             f"INSERT INTO temp.expected_{FTS_TABLE} (rowid, content, search_text) VALUES (?, ?, ?)",
-            payload,
+            tokens,
         )
         if has_trigram and trigram:
             connection.execute(
                 f"INSERT INTO temp.expected_{FTS_TRIGRAM_TABLE} (rowid, content, search_text) "
                 "VALUES (?, ?, ?)",
-                payload,
+                trigrams,
             )
     for table, _tokenizer in tables:
         if not _same_document_sizes(connection, table):

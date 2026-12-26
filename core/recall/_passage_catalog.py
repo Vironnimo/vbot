@@ -52,7 +52,7 @@ from core.sessions import (
     SessionReadCursor,
     SessionStoreCorruptError,
 )
-from core.sessions.search_content import folded_index_override
+from core.sessions.search_content import index_spellings
 from core.utils.file_status import exists_strict
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -91,6 +91,7 @@ CREATE TABLE passages (
   text_hash TEXT NOT NULL,
   text TEXT NOT NULL,
   fts_text TEXT,
+  fts_token_text TEXT,
   start_message_id TEXT NOT NULL,
   end_message_id TEXT NOT NULL,
   start_timestamp TEXT NOT NULL,
@@ -107,6 +108,7 @@ CREATE TABLE passages (
 
 CREATE INDEX passages_by_text_hash ON passages (text_hash);
 CREATE INDEX passages_needing_fts_text ON passages (passage_ref) WHERE fts_text IS NULL;
+CREATE INDEX passages_needing_fts_tokens ON passages (passage_ref) WHERE fts_token_text IS NULL;
 CREATE INDEX passages_by_ref_hash_length ON passages (passage_ref, text_hash, length(text));
 CREATE INDEX passages_with_nul ON passages (text_hash) WHERE instr(text, char(0)) > 0;
 
@@ -578,6 +580,12 @@ def _apply_change(
     return added
 
 
+def fts_overrides(text: str) -> tuple[str, str]:
+    """Store only differences from the source and its folded spelling."""
+    folded, tokens = index_spellings(text)
+    return folded if folded != text else "", tokens if tokens != folded else ""
+
+
 def _insert_passage(
     connection: sqlite3.Connection,
     plan: CatalogPlan,
@@ -589,11 +597,11 @@ def _insert_passage(
     inserted = connection.execute(
         """
         INSERT INTO passages (
-          project_id, agent_id, passage_key, passage_id, text_hash, text, fts_text,
+          project_id, agent_id, passage_key, passage_id, text_hash, text, fts_text, fts_token_text,
           start_message_id, end_message_id, start_timestamp, end_timestamp,
           start_role, end_role, start_offset, source_length, message_index,
           starts_inside_word, ends_inside_word
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (project_id, agent_id, passage_key) DO NOTHING
         RETURNING passage_ref
         """,
@@ -604,7 +612,7 @@ def _insert_passage(
             passage.passage_id,
             text_hash(passage.text),
             passage.text,
-            folded_index_override(passage.text) or "",
+            *fts_overrides(passage.text),
             passage.start_message_id,
             passage.end_message_id,
             passage.start_timestamp,

@@ -6,7 +6,7 @@ the kernel (``core/database``). It holds:
 - the Passage catalog (:mod:`core.recall._passage_catalog`): which Passages every
   indexed Session's current view shows, with a freshness stamp per Session;
 - two FTS5 tables over Passage text for literal search, a trigram table for
-  substring matches and a ``unicode61`` token table for one- and two-character
+  substring matches and a word index for one- and two-character
   terms;
 - a singleton header pinning the embedding space, one vector per Passage in a
   sqlite-vec ``vec0`` table, and ``pending_vectors``, the Passages still waiting
@@ -52,6 +52,7 @@ from core.recall._passage_catalog import (
     StoredPassage,
     candidate_refs,
     delete_sessions,
+    fts_overrides,
     passage_columns,
     projection_version,
     refs_parameter,
@@ -67,7 +68,7 @@ from core.recall.passages import (
 )
 from core.recall.recall import RecallSearchRequest
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
-from core.sessions.search_content import LiteralSearchQuery, folded_index_override
+from core.sessions.search_content import LiteralSearchQuery
 from core.utils.timestamps import format_canonical_timestamp, parse_canonical_timestamp
 
 INDEX_DIR_NAME = "recall"
@@ -180,7 +181,7 @@ _FTS_TABLES = {
     ),
     _TOKEN_TABLE: (
         f"CREATE VIRTUAL TABLE {_TOKEN_TABLE} USING fts5("
-        "text, content='passages_fts_source', content_rowid='passage_ref')"
+        "text, content='passages_fts_token_source', content_rowid='passage_ref', tokenize='ascii')"
     ),
 }
 _FTS_TRIGGERS = {
@@ -189,7 +190,8 @@ _FTS_TRIGGERS = {
           INSERT INTO {_TRIGRAM_TABLE}(rowid, text)
             VALUES (new.passage_ref, COALESCE(NULLIF(new.fts_text,''),new.text));
           INSERT INTO {_TOKEN_TABLE}(rowid, text)
-            VALUES (new.passage_ref, COALESCE(NULLIF(new.fts_text,''),new.text));
+            VALUES (new.passage_ref,
+              COALESCE(NULLIF(new.fts_token_text,''),NULLIF(new.fts_text,''),new.text));
         END
     """,
     "passages_fts_delete": f"""
@@ -197,7 +199,8 @@ _FTS_TRIGGERS = {
           INSERT INTO {_TRIGRAM_TABLE}({_TRIGRAM_TABLE}, rowid, text)
             VALUES ('delete', old.passage_ref, COALESCE(NULLIF(old.fts_text,''),old.text));
           INSERT INTO {_TOKEN_TABLE}({_TOKEN_TABLE}, rowid, text)
-            VALUES ('delete', old.passage_ref, COALESCE(NULLIF(old.fts_text,''),old.text));
+            VALUES ('delete', old.passage_ref,
+              COALESCE(NULLIF(old.fts_token_text,''),NULLIF(old.fts_text,''),old.text));
         END
     """,
 }
@@ -354,8 +357,8 @@ def _load_sqlite_vec(connection: sqlite3.Connection) -> None:
 
 def _prepare_indexes(connection: sqlite3.Connection) -> None:
     """Repair missing FTS and vector objects without discarding valid embeddings."""
-    source = "passages_fts_source"
-    fts_names = [source, *_FTS_TABLES, *_FTS_TRIGGERS, *_RANK_TRIGGERS]
+    sources = {"passages_fts_source", "passages_fts_token_source"}
+    fts_names = [*sources, *_FTS_TABLES, *_FTS_TRIGGERS, *_RANK_TRIGGERS]
     names = [*fts_names, _VECTOR_TABLE, _VECTOR_TRIGGER, *_QUEUE_SCHEMA]
     present = {
         str(row[0])
@@ -366,7 +369,10 @@ def _prepare_indexes(connection: sqlite3.Connection) -> None:
     }
     # Old writers can still insert Passages. Their NULL marker makes this
     # upgrade idempotent after a downgrade; it never invalidates existing vectors.
-    pending = connection.execute("SELECT 1 FROM passages WHERE fts_text IS NULL LIMIT 1").fetchone()
+    pending = connection.execute(
+        "SELECT 1 FROM passages WHERE fts_text IS NULL "
+        "UNION ALL SELECT 1 FROM passages WHERE fts_token_text IS NULL LIMIT 1"
+    ).fetchone()
     has_revision = connection.execute(
         "SELECT 1 FROM passage_rank_revision WHERE singleton = 1"
     ).fetchone()
@@ -412,7 +418,7 @@ def _prepare_indexes(connection: sqlite3.Connection) -> None:
             )
         # A missing trigger leaves both tables with unknown gaps or stale
         # postings. Recreating the trigger alone would only fix future writes.
-        if source not in present or pending or not _FTS_TRIGGERS.keys() <= present:
+        if not sources <= present or pending or not _FTS_TRIGGERS.keys() <= present:
             for trigger in _FTS_TRIGGERS:
                 connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
             for table in _FTS_TABLES:
@@ -421,13 +427,19 @@ def _prepare_indexes(connection: sqlite3.Connection) -> None:
                 "CREATE VIEW IF NOT EXISTS passages_fts_source AS SELECT passage_ref, "
                 "COALESCE(NULLIF(fts_text,''),text) AS text FROM passages"
             )
-            while rows := connection.execute(
-                "SELECT passage_ref,text FROM passages WHERE fts_text IS NULL LIMIT 512"
-            ).fetchall():
-                connection.executemany(
-                    "UPDATE passages SET fts_text = ? WHERE passage_ref = ?",
-                    ((folded_index_override(text) or "", ref) for ref, text in rows),
-                )
+            connection.execute(
+                "CREATE VIEW IF NOT EXISTS passages_fts_token_source AS SELECT passage_ref, "
+                "COALESCE(NULLIF(fts_token_text,''),NULLIF(fts_text,''),text) AS text FROM passages"
+            )
+            for field in ("fts_text", "fts_token_text"):
+                while rows := connection.execute(
+                    f"SELECT passage_ref,text FROM passages WHERE {field} IS NULL LIMIT 512"
+                ).fetchall():
+                    connection.executemany(
+                        "UPDATE passages SET fts_text = ?, fts_token_text = ? "
+                        "WHERE passage_ref = ?",
+                        ((*fts_overrides(text), ref) for ref, text in rows),
+                    )
             present.difference_update((*_FTS_TABLES, *_FTS_TRIGGERS))
         for name, sql in _FTS_TABLES.items():
             if name not in present:

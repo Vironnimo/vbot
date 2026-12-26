@@ -60,12 +60,27 @@ def inside_word(text: str, offset: int) -> bool:
     )
 
 
-def folded_index_override(text: str | None) -> str | None:
-    """SQLite already folds ASCII. Store an override only for changed non-ASCII text."""
-    if text is None or text.isascii():
-        return None
-    folded = text.casefold()
-    return None if folded == text else folded
+_NON_ASCII_SEPARATORS = re.compile(r"[^\w\x00-\x7f]+")
+_NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
+
+
+def _token_index_text(folded: str) -> str:
+    """Give the FTS5 ascii tokenizer exactly the source matcher's word boundaries.
+
+    It splits ASCII punctuation (including underscores) and keeps every non-ASCII
+    character in a word. Split the rest here, using Python's Unicode version for
+    both postings and queries. SQLite's unicode61 can join words across newer emoji.
+    """
+    return folded if folded.isascii() else _NON_ASCII_SEPARATORS.sub(" ", folded)
+
+
+def index_spellings(text: str) -> tuple[str, str]:
+    """Return the trigram and token spellings, letting SQLite fold ASCII."""
+    if not text.isascii() and any(
+        (part := match.group()).casefold() != part for match in _NON_ASCII_RUN.finditer(text)
+    ):
+        text = text.casefold()
+    return text, _token_index_text(text)
 
 
 @dataclass(frozen=True)
@@ -91,7 +106,7 @@ class LiteralSearchQuery:
 
     @cached_property
     def short_patterns(self) -> dict[str, re.Pattern[str]]:
-        # unicode61 splits at underscores. Punctuation in e.g. C# still has
+        # The token index splits at underscores. Punctuation in e.g. C# still has
         # to occur literally; only the word edges of the term need boundaries.
         word = r"[^\W_]"
         return {
@@ -154,11 +169,16 @@ class LiteralSearchQuery:
         substrings = []
         tokens = []
         for word in self.compact.casefold().split():
+            # FTS5 truncates a MATCH expression at a NUL, even in quotes.
+            if "\0" in word:
+                if self.match_mode == "any_term" or not trigram_table:
+                    return ()
+                continue
             if trigram_table and len(word) >= 3:
                 substrings.append(word)
             elif token_table and self.match_mode != "phrase" and any(c.isalnum() for c in word):
-                # unicode61 can supply candidates for C# but has no token for #.
-                tokens.append(word)
+                # The index can supply candidates for C# but has no token for #.
+                tokens.append(_token_index_text(word))
             elif self.match_mode == "any_term" or not trigram_table:
                 # No other term is required for OR. Token-only searches have
                 # no substring anchors to narrow a scan either.

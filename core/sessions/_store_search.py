@@ -151,7 +151,10 @@ def search(
         return empty
     search_filter = _search_filter(request)
     literal = request.literal_query
-    conversation = request.roles is not None and set(request.roles).issubset(FTS_TRIGRAM_ROLES)
+    # A timeline admits User and Assistant text only, even without a roles filter.
+    conversation = request.timeline_only or (
+        request.roles is not None and set(request.roles).issubset(FTS_TRIGRAM_ROLES)
+    )
     check = _Check(
         connection,
         search_filter,

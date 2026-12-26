@@ -1054,6 +1054,9 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         ("migration #", "any_term", {"term", "short", "substring"}),
         ("abc\0def", "all_terms", {"nul"}),
         ("abc\0def gamma AI", "any_term", {"nul", "term", "short", "unicode"}),
+        ("DB", "all_terms", {"emoji", "combining"}),
+        ("🤖D", "all_terms", {"punctuated"}),
+        ("🤖DB", "all_terms", {"emoji"}),
     ],
     ids=[
         "phrase",
@@ -1072,6 +1075,9 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         "symbol-or-substring",
         "embedded-nul",
         "embedded-nul-and-both-indexes",
+        "unicode-boundaries",
+        "punctuated-short-token",
+        "symbol-in-trigram",
     ],
 )
 async def test_literal_search_honours_the_match_mode(
@@ -1091,6 +1097,9 @@ async def test_literal_search_honours_the_match_mode(
         ("short", "AI migrations first"),
         ("substring", "said premigrations"),
         ("nul", "abc\0def text"),
+        ("emoji", "Plan🤖DB🧠"),
+        ("combining", "e\u0301DB"),
+        ("punctuated", "🤖D"),
     ):
         sessions.create("coder", session_id=session_id).append(
             ChatMessage.user(text, timestamp=timestamp(1))
@@ -1137,7 +1146,7 @@ async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repai
     await index.use_space(HEADER)
     if repair == "missing-trigger":
         await index.write(lambda connection: connection.execute("DROP TRIGGER passages_fts_insert"))
-    text = "Straße AI"
+    text = "Straße🤖AI"
     await _apply(index, _change("one", [_passage(text)]))
     await index.store_vectors(HEADER, {text_hash(text): VECTORS["alpha"]})
     query = request("STRASSE AI")
@@ -1155,9 +1164,12 @@ async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repai
             connection.execute(f"DROP TRIGGER passages_{repair}")
         elif repair == "upgrade":
             connection.execute("DROP VIEW passages_fts_source")
+            connection.execute("DROP VIEW passages_fts_token_source")
             connection.execute("DROP TRIGGER passages_fts_insert")
             connection.execute("DROP TRIGGER passages_fts_delete")
             connection.execute("DROP INDEX passages_needing_fts_text")
+            connection.execute("DROP INDEX passages_needing_fts_tokens")
+            connection.execute("ALTER TABLE passages DROP COLUMN fts_token_text")
             connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
             connection.execute("ALTER TABLE passages DROP COLUMN starts_inside_word")
             connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
