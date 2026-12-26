@@ -3,14 +3,37 @@ backups and Secret Store."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cli._pagination import list_result
-from cli._server_target import is_loopback_target
+from cli._data_store_backups import (
+    _describe_restore,
+    _restore_config_backup,
+    _snapshot_path,
+    _specs_by_name,
+    _verify_restored,
+)
+from cli._data_store_backups import data_store_config_backup_list as data_store_config_backup_list
+from cli._data_store_backups import data_store_config_backup_show as data_store_config_backup_show
+from cli._data_store_local import (
+    _LOCAL_ONLY_MESSAGE,
+    _dump,
+    _is_local_data_target,
+    _json_list,
+    _json_result,
+)
+from cli._data_store_local import data_store_compact as data_store_compact
+from cli._data_store_secrets import (
+    _change_credential_locally,
+    _convert_credentials,
+    _credential_name_problem,
+    _credential_value_problem,
+    _local_credentials,
+    _reset_store,
+)
+from cli._data_store_secrets import data_store_secrets_status as data_store_secrets_status
 from cli.rpc_client import RpcPayload, public_fields, rpc_call
 from cli.server_management import (
     CommandResult,
@@ -22,49 +45,26 @@ from cli.server_management import (
     start_server,
     stop_server,
 )
-from core.access.config import is_loopback_host
 from core.database import (
-    ConfigRestore,
     DatabaseError,
     SnapshotRestore,
     UnregisteredDatabase,
     canonical_database_path,
-    describe_config_backup,
-    open_database,
     read_marker,
     read_verified_manifest,
-    reserve_config_backup,
-    restore_config_backup,
     restore_data_snapshot,
-    scan_config_backups,
-    snapshot_root,
     snapshot_summaries,
     snapshot_summary,
     unregister_database,
 )
 from core.utils.errors import StorageError
-from core.utils.file_status import is_dir_strict
 from core.utils.server_control import live_server_ports, offline_data_change
 
 if TYPE_CHECKING:
-    from core.database import DatabaseSpec
     from core.storage import StorageManager
 
-_LOCAL_ONLY_MESSAGE = (
-    "This data-store command reads the local data directory. Run it on the "
-    "server machine with a loopback target and the matching --data-dir."
-)
+
 _FAILED_STATES = frozenset({"unavailable", "maintenance"})
-
-
-def _is_local_data_target(instance: ServerInstance) -> bool:
-    """Allow explicit loopback hosts and wildcard binds probed on loopback, never DNS aliases."""
-
-    # A wildcard bind (--host) connects on loopback. A wildcard in a
-    # server URL names that origin directly and cannot select local data.
-    return is_loopback_target(instance) and (
-        is_loopback_host(instance.host) or instance.host in {"0.0.0.0", "::", "[::]"}
-    )
 
 
 def data_store_status(instance: ServerInstance, *, verify_search: bool = False) -> CommandResult:
@@ -95,45 +95,6 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
         data=projection,
         instance=instance,
         health=health,
-    )
-
-
-def data_store_compact(instance: ServerInstance, name: str, confirm: bool) -> CommandResult:
-    """Enable ongoing reclamation on the local, stopped Session database."""
-    if not _is_local_data_target(instance):
-        return CommandResult(
-            ok=False,
-            message="Run compaction on the server computer with the matching --data-dir.",
-            instance=instance,
-            refused=True,
-        )
-    if name != "sessions" or not confirm:
-        return CommandResult(
-            ok=False,
-            message=(
-                "To compact the offline Session database, run "
-                "vbot data-store compact sessions --yes"
-            ),
-            instance=instance,
-            refused=True,
-        )
-    from core.sessions import compact_session_database
-    from core.sessions._space_reclaim import clear_update_compaction
-
-    try:
-        compacted = compact_session_database(instance.data_dir)
-    except (OSError, ValueError, DatabaseError, StorageError) as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
-    clear_update_compaction(instance.data_dir)
-    if compacted.compacted:
-        message = (
-            f"Compacted sessions.db from {compacted.bytes_before:,} to "
-            f"{compacted.bytes_after:,} bytes. Ongoing space reclamation is enabled."
-        )
-    else:
-        message = "sessions.db has ongoing space reclamation enabled and no whole pages to reclaim."
-    return CommandResult(
-        ok=True, message=message, data={"database": name, **asdict(compacted)}, instance=instance
     )
 
 
@@ -208,6 +169,14 @@ def _stopped_server_health(
     health = probe_health(instance)
     if health.reachable:
         return payload.to_command_result()
+    refusal = _server_claim_refusal(instance, health)
+    return refusal if refusal is not None else health
+
+
+def _server_claim_refusal(
+    instance: ServerInstance, health: HealthProbeResult
+) -> CommandResult | None:
+    """A failed probe is inconclusive while another port may serve this data directory."""
     try:
         ports = live_server_ports(instance.data_dir)
     except OSError as exc:
@@ -229,7 +198,7 @@ def _stopped_server_health(
             health=health,
             refused=True,
         )
-    return health
+    return None
 
 
 def _released_projection(released: UnregisteredDatabase) -> dict[str, Any]:
@@ -328,11 +297,6 @@ def data_store_snapshot_restore(
             check_only=check_only,
         )
 
-    def restore_and_verify(snapshot: Path) -> SnapshotRestore:
-        restored = restore(snapshot, check_only=False)
-        _verify_restored(restored.databases, specs)
-        return restored
-
     try:
         snapshot = _snapshot_path(instance, snapshot_id)
         # Check before stopping the server: nothing changes yet.
@@ -345,7 +309,8 @@ def data_store_snapshot_restore(
         )
 
     def apply() -> tuple[str, dict[str, Any]]:
-        restored = restore_and_verify(snapshot)
+        restored = restore(snapshot, check_only=False)
+        _verify_restored(restored.databases, specs)
         details = asdict(restored)
         if restored.documents and restored.documents.quarantine is not None:
             details["documents"]["quarantine"] = restored.documents.quarantine.as_posix()
@@ -358,43 +323,6 @@ def data_store_snapshot_restore(
         subject=f"data snapshot {snapshot_id}",
         done=f"restored data snapshot {snapshot_id}",
     )
-
-
-def data_store_config_backup_list(instance: ServerInstance) -> CommandResult:
-    """List the configuration backups, newest first, from the local data directory."""
-    if not _is_local_data_target(instance):
-        return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
-    try:
-        backups, unreadable = scan_config_backups(instance.data_dir)
-    except DatabaseError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
-    items = []
-    for index, backup in enumerate(backups):
-        older = backups[index + 1] if index + 1 < len(backups) else None
-        item = backup.summary()
-        item["compared_to"] = older.backup_id if older else None
-        item["changed"] = (
-            sorted(
-                path
-                for path in backup.files.keys() | older.files.keys()
-                if backup.files.get(path) != older.files.get(path)
-            )
-            if older
-            else []
-        )
-        items.append(item)
-    return _json_list(instance, "config_backups", items, {"unreadable_backup_ids": unreadable})
-
-
-def data_store_config_backup_show(instance: ServerInstance, backup_id: str) -> CommandResult:
-    """Show one configuration backup's files against the current ones."""
-    if not _is_local_data_target(instance):
-        return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
-    try:
-        described = describe_config_backup(instance.data_dir, backup_id)
-    except (ValueError, DatabaseError) as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
-    return _json_result(instance, described)
 
 
 def data_store_config_backup_restore(
@@ -429,99 +357,7 @@ def data_store_config_backup_restore(
             refused=True,
         )
     paths = None if complete else selected
-
-    def restore(*, check_only: bool) -> ConfigRestore:
-        return restore_config_backup(
-            instance.data_dir, backup_id, paths=paths, check_only=check_only
-        )
-
-    def refused(exc: Exception) -> CommandResult:
-        return CommandResult(
-            ok=False,
-            message=f"configuration backup cannot be restored: {backup_id}: {exc}",
-            instance=instance,
-        )
-
-    try:
-        # The server backs up once more when it stops, and the retention after that
-        # backup must not remove this one before it is restored.
-        reservation = reserve_config_backup(instance.data_dir, backup_id)
-    except (OSError, ValueError, DatabaseError) as exc:
-        return refused(exc)
-    with reservation:
-        try:
-            # Check before stopping the server: nothing changes yet.
-            plan = restore(check_only=True)
-        except (OSError, ValueError, DatabaseError) as exc:
-            return refused(exc)
-        # An unfinished restore, of this backup or of the one a restore of every file
-        # replaces, still has to end, even with every file equal.
-        if not (plan.restored or plan.interrupted or plan.replaced):
-            return CommandResult(
-                ok=True,
-                message=f"nothing to restore from configuration backup {backup_id} ("
-                + _describe_config_restore(plan)
-                + ")",
-                instance=instance,
-                data=asdict(plan),
-            )
-
-        def apply() -> tuple[str, dict[str, Any]]:
-            restored = restore(check_only=False)
-            return _describe_config_restore(restored), asdict(restored)
-
-        return _change_while_stopped(
-            instance,
-            apply,
-            action="restore",
-            subject=f"configuration backup {backup_id}",
-            done=f"restored configuration backup {backup_id}",
-        )
-
-
-def _describe_config_restore(restored: ConfigRestore) -> str:
-    parts = [
-        f"{len(restored.restored)} restored"
-        + (": " + ", ".join(restored.restored) if restored.restored else "")
-    ]
-    if restored.unchanged:
-        parts.append(f"{len(restored.unchanged)} already equal")
-    parts.extend(f"{path} left alone: {reason}" for path, reason in restored.skipped.items())
-    if restored.created_after:
-        parts.append("created after the backup and kept: " + ", ".join(restored.created_after))
-    if restored.interrupted:
-        parts.append("the interrupted restore of this backup is finished")
-    if restored.replaced is not None:
-        parts.append(
-            f"it replaces the unfinished restore of configuration backup {restored.replaced}"
-        )
-    if restored.before_restore is not None:
-        parts.append(f"configuration backup before this restore: {restored.before_restore}")
-    if restored.created:
-        parts.append(
-            "new files that restoring the previous backup will keep: " + ", ".join(restored.created)
-        )
-    if restored.interrupted:
-        parts.append(
-            "restoring the previous backup keeps any files created by the interrupted restore"
-        )
-    return "; ".join(parts)
-
-
-def data_store_secrets_status(instance: ServerInstance) -> CommandResult:
-    """Show the Secret Store's state and ignored plaintext credential files; never a value."""
-    if not _is_local_data_target(instance):
-        return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
-    from core.secrets import SecretStore, secret_store_health
-
-    projection = secret_store_health(SecretStore(instance.data_dir))
-    projection["data_dir"] = instance.data_dir.as_posix()
-    return CommandResult(
-        ok=projection["state"] != "unavailable",
-        message=_dump(projection),
-        data=projection,
-        instance=instance,
-    )
+    return _restore_config_backup(instance, backup_id, paths, _change_while_stopped)
 
 
 def data_store_secrets_list(instance: ServerInstance) -> CommandResult:
@@ -548,41 +384,7 @@ def data_store_secrets_list(instance: ServerInstance) -> CommandResult:
     health = _stopped_server_health(instance, payload)
     if isinstance(health, CommandResult):
         return health
-    from core.secrets import CREDENTIALS, SecretStore
-
-    store = SecretStore(instance.data_dir)
-    status = store.status()
-    values = store.entries(CREDENTIALS)
-    damaged = {
-        entry.partition("/")[2] for entry in status.damaged if entry.startswith(f"{CREDENTIALS}/")
-    }
-    credentials = [
-        {
-            "name": name,
-            "configured": bool(values.get(name, "").strip()),
-            "source": "data_dir" if name in values else None,
-            "damaged": name in damaged,
-        }
-        for name in store.entry_names(CREDENTIALS)
-    ]
-    result = _json_list(
-        instance,
-        "credentials",
-        credentials,
-        {"state": status.state, "reason": status.reason, "local": True},
-    )
-    return replace(result, ok=result.ok and status.state != "unavailable", health=health)
-
-
-def _json_list(
-    instance: ServerInstance, key: str, items: list[Any], context: Mapping[str, Any] | None = None
-) -> CommandResult:
-    def project(page: list[Any]) -> dict[str, Any]:
-        return {**(context or {}), key: page}
-
-    return list_result(
-        instance, items, lambda page: _dump(project(page)), project=project, json_text=True
-    )
+    return _local_credentials(instance, health)
 
 
 def data_store_secrets_set(instance: ServerInstance, name: str, value: str) -> CommandResult:
@@ -637,51 +439,6 @@ def data_store_secrets_unset(instance: ServerInstance, name: str) -> CommandResu
     return _change_credential_locally(instance, health, remove)
 
 
-def _change_credential_locally(
-    instance: ServerInstance,
-    health: HealthProbeResult,
-    change: Callable[[StorageManager], dict[str, Any]],
-) -> CommandResult:
-    from core.storage import StorageManager
-
-    try:
-        if not is_dir_strict(instance.data_dir):
-            return CommandResult(
-                ok=False,
-                message=f"data directory not found at {instance.data_dir.as_posix()}",
-                instance=instance,
-                health=health,
-            )
-        with offline_data_change(instance.data_dir):
-            result = change(StorageManager(instance.data_dir))
-    except (OSError, StorageError) as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance, health=health)
-    result["local"] = True
-    return CommandResult(
-        ok=True, message=_dump(result), data=result, instance=instance, health=health
-    )
-
-
-def _credential_name_problem(name: str) -> str | None:
-    """Why ``name`` is no credential name; never repeats it (it may be a pasted value)."""
-    from core.storage.storage import ENV_KEY_PATTERN
-
-    if len(name) > 200 or ENV_KEY_PATTERN.fullmatch(name) is None:
-        return (
-            "a credential name is an environment variable name: letters, digits and "
-            "underscores, not starting with a digit, at most 200 characters"
-        )
-    return None
-
-
-def _credential_value_problem(value: str) -> str | None:
-    if not value:
-        return "no value was given"
-    if "\n" in value or "\r" in value:
-        return "the value must be a single line"
-    return None
-
-
 def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> CommandResult:
     """Import the plaintext credential files into the Secret Store, then delete them.
 
@@ -701,100 +458,7 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
             instance=instance,
             refused=True,
         )
-    from core.secrets import (
-        SecretStore,
-        import_plaintext_credentials,
-        plaintext_credential_files,
-        retire_plaintext_credentials,
-    )
-
-    store = SecretStore(instance.data_dir)
-    try:
-        # Check before stopping the server: nothing changes yet.
-        files = plaintext_credential_files(instance.data_dir)
-        status = store.status()
-        record = store.import_record()
-    except (OSError, StorageError) as exc:
-        return CommandResult(
-            ok=False, message=f"the credentials cannot be converted: {exc}", instance=instance
-        )
-    if not files and record is None:
-        return CommandResult(
-            ok=True,
-            message="no plaintext credential files; nothing to convert",
-            data={"changed": False},
-            instance=instance,
-        )
-    if status.state == "unavailable":
-        return CommandResult(
-            ok=False,
-            message=(
-                f"the Secret Store is unavailable ({status.reason}); restore its key, or start "
-                "a new store with `vbot data-store secrets reset --yes` and convert again"
-            ),
-            instance=instance,
-        )
-
-    def convert() -> tuple[str, dict[str, Any]]:
-        # An explicit import never removes an entry; only a pending update's does.
-        imported = import_plaintext_credentials(store, remove_missing=False)
-        retired = retire_plaintext_credentials(store)
-        parts: list[str] = []
-        if imported is not None:
-            parts.append(
-                f"imported {len(imported.credentials)} credentials and "
-                f"{len(imported.oauth_tokens)} OAuth logins"
-            )
-            # Line numbers only: the text of such a line may be a pasted secret.
-            parts.extend(
-                f"{item} left out: {reason}" for item, reason in sorted(imported.skipped.items())
-            )
-            if imported.conflicts:
-                parts.append(
-                    "kept the Secret Store's own values of "
-                    + ", ".join(imported.conflicts)
-                    + " (the files hold others)"
-                )
-        if retired is not None:
-            if retired.deleted:
-                parts.append("deleted " + ", ".join(retired.deleted))
-            parts.extend(f"{path} kept: {reason}" for path, reason in sorted(retired.kept.items()))
-            counts = (
-                (
-                    retired.backup_entries,
-                    "configuration-backup entry",
-                    "configuration-backup entries",
-                ),
-                (retired.snapshot_copies, "data-snapshot copy", "data-snapshot copies"),
-                (retired.quarantine_copies, "quarantined copy", "quarantined copies"),
-            )
-            purged = [
-                f"{count} {singular if count == 1 else plural}"
-                for count, singular, plural in counts
-                if count
-            ]
-            if purged:
-                parts.append("purged " + ", ".join(purged))
-            if retired.incomplete_purge_sources:
-                sources = ", ".join(
-                    source.replace("_", " ") for source in retired.incomplete_purge_sources
-                )
-                parts.append(
-                    f"plaintext credential copy cleanup was incomplete for {sources}. "
-                    "vBot retries on normal server startup"
-                )
-        return "; ".join(parts) or "nothing changed", {
-            "imported": asdict(imported) if imported is not None else None,
-            "retired": asdict(retired) if retired is not None else None,
-        }
-
-    return _change_while_stopped(
-        instance,
-        convert,
-        action="conversion",
-        subject="plaintext credential",
-        done="converted the plaintext credentials",
-    )
+    return _convert_credentials(instance, _change_while_stopped)
 
 
 def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult:
@@ -928,80 +592,7 @@ def data_store_secrets_reset(instance: ServerInstance, confirm: bool) -> Command
             instance=instance,
             refused=True,
         )
-    from core.secrets import SecretStore
-
-    store = SecretStore(instance.data_dir)
-    status = store.status()
-    searched = _key_lookup(status.key_locations, status.new_key_location)
-    if status.state != "unavailable":
-        return CommandResult(
-            ok=False,
-            message=(
-                f"the Secret Store is {status.state}; reset only replaces a store whose key "
-                f"is lost or wrong (this command {searched})"
-            ),
-            instance=instance,
-        )
-    server = _server_secret_store(instance)
-    if isinstance(server, CommandResult):
-        return server
-    if server is not None:
-        server_searched = _key_lookup(
-            server.get("key_locations") or (), server.get("new_key_location")
-        )
-        if server.get("state") != "unavailable":
-            return CommandResult(
-                ok=False,
-                message=(
-                    f"the running server reports the Secret Store {server.get('state')}, but "
-                    f"this command cannot open it ({status.reason}); nothing was changed. "
-                    f"The server {server_searched}; this command {searched}. Run the command "
-                    "with the server's environment and account (VBOT_SECRET_KEY_FILE, HOME)"
-                ),
-                instance=instance,
-            )
-        if server.get("new_key_location") != status.new_key_location:
-            return CommandResult(
-                ok=False,
-                message=(
-                    "the running server would not find the key this command creates; nothing "
-                    f"was changed. The server {server_searched}; this command {searched}. "
-                    "Run the command with the server's environment and account "
-                    "(VBOT_SECRET_KEY_FILE, HOME)"
-                ),
-                instance=instance,
-            )
-
-    def reset() -> tuple[str, dict[str, Any]]:
-        replaced = store.reset()
-        kept = (
-            "the old store was already gone"
-            if replaced.quarantine is None
-            else f"the old store is kept at {replaced.quarantine.as_posix()} and opens "
-            f"again with its key (searched: {', '.join(status.key_locations)})"
-        )
-        return (
-            f"{kept}; the new key is at {replaced.status.key_location}; enter the "
-            "credentials and OAuth logins again",
-            {
-                "quarantine": replaced.quarantine.as_posix() if replaced.quarantine else None,
-                "key_location": replaced.status.key_location,
-            },
-        )
-
-    return _change_while_stopped(
-        instance,
-        reset,
-        action="reset",
-        subject="Secret Store",
-        done="started a new empty Secret Store",
-    )
-
-
-def _key_lookup(locations: Iterable[str], new_location: object) -> str:
-    """Where a process searches a store's key and creates a new one, for refusals."""
-    searched = ", ".join(str(location) for location in locations) or "nothing"
-    return f"searches {searched} and creates a new key at {new_location}"
+    return _reset_store(instance, _server_secret_store, _change_while_stopped)
 
 
 def _server_secret_store(instance: ServerInstance) -> dict[str, Any] | CommandResult | None:
@@ -1029,28 +620,7 @@ def _server_secret_store(instance: ServerInstance) -> dict[str, Any] | CommandRe
             health=health,
             failure=payload.failure,
         )
-    try:
-        ports = live_server_ports(instance.data_dir)
-    except OSError as exc:
-        return CommandResult(
-            ok=False,
-            message=f"the servers running on the data directory could not be checked ({exc})",
-            instance=instance,
-            health=health,
-        )
-    if ports:
-        return CommandResult(
-            ok=False,
-            message=(
-                "a vBot server is running on the data directory (port "
-                + ", ".join(str(port) for port in ports)
-                + "); run the command against that server"
-            ),
-            instance=instance,
-            health=health,
-            refused=True,
-        )
-    return None
+    return _server_claim_refusal(instance, health)
 
 
 def _change_while_stopped(
@@ -1178,38 +748,6 @@ def _lifecycle(
     return stop, start
 
 
-def _describe_restore(restored: SnapshotRestore) -> str:
-    parts = list(restored.databases)
-    if restored.documents is not None:
-        documents = restored.documents
-        described = (
-            f"JSON documents: {len(documents.restored)} restored, {len(documents.removed)} removed"
-            if documents.changed
-            else "JSON documents: unchanged"
-        )
-        if documents.quarantine is not None:
-            described += f"; replaced documents kept at {documents.quarantine}"
-        parts.append(described)
-    if restored.registered:
-        parts.append("registered again: " + ", ".join(restored.registered))
-    if restored.retired:
-        parts.append("moved to quarantine: " + ", ".join(restored.retired))
-    return "; ".join(parts)
-
-
-def _verify_restored(restored: Iterable[str], specs: dict[str, DatabaseSpec]) -> None:
-    """Open each restored database this vBot declares and exercise its read/write path."""
-    for name in restored:
-        spec = specs.get(name)
-        if spec is None:
-            continue
-        database = open_database(spec)
-        try:
-            database.verify_read_write()
-        finally:
-            database.close()
-
-
 def local_data_store_status(data_dir: Path, *, verify_search: bool = False) -> dict[str, Any]:
     """The data-store status read from *data_dir* itself, for a stopped server."""
     projection = _local_status(data_dir, verify_search=verify_search)
@@ -1230,30 +768,8 @@ def _local_status(data_dir: Path, *, verify_search: bool = False) -> dict[str, A
     )
 
 
-def _specs_by_name(data_dir: Path, *, verify_search: bool = False) -> dict[str, DatabaseSpec]:
-    from core.runtime.databases import canonical_database_specs
-
-    return {
-        spec.name: spec for spec in canonical_database_specs(data_dir, verify_search=verify_search)
-    }
-
-
 def _registered_ids(data_dir: Path) -> dict[str, str] | None:
     marker = read_marker(data_dir)
     if marker is None:
         return None
     return {name: entry.database_id for name, entry in marker.databases.items()}
-
-
-def _snapshot_path(instance: ServerInstance, snapshot_id: str) -> Path:
-    if not snapshot_id or Path(snapshot_id).name != snapshot_id:
-        raise ValueError("snapshot id must be a single directory name")
-    return snapshot_root(instance.data_dir) / snapshot_id
-
-
-def _json_result(instance: ServerInstance, data: Any) -> CommandResult:
-    return CommandResult(ok=True, message=_dump(data), data=data, instance=instance)
-
-
-def _dump(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
