@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import threading
 from dataclasses import replace
@@ -649,8 +650,68 @@ async def test_cancellation_and_timeout_drop_pending_calls_without_replaying() -
     with pytest.raises(asyncio.CancelledError):
         await call
     assert not connection.pending
-    with pytest.raises(ComputerError) as refused:
-        await registry.call(connection.info.id, "terminal", "status", {}, timeout=0)
-    assert refused.value.code == "computer_timeout"
-    assert not connection.pending
-    registry.close()
+
+    # A blocked writer cannot drain stale frames to make room for the next call.
+    connection.outgoing = asyncio.Queue(maxsize=3)
+    calls = [
+        asyncio.create_task(registry.call(connection.info.id, "terminal", "write", {"index": i}))
+        for i in range(3)
+    ]
+    try:
+        await asyncio.sleep(0)
+        assert connection.outgoing.full()
+        calls[1].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await calls[1]
+        with pytest.raises(ComputerError) as refused:
+            await registry.call(connection.info.id, "terminal", "status", {}, timeout=0)
+        assert refused.value.code == "computer_timeout"
+        for index in (0, 2):
+            request = connection.outgoing.get_nowait()
+            assert request is not None
+            assert json.loads(request[1])["params"] == {"index": index}
+            registry.receive(
+                connection, {"type": "result", "id": request[0], "ok": True, "result": {}}
+            )
+            assert await calls[index] == {}
+        assert connection.outgoing.empty() and not connection.pending
+    finally:
+        registry.close()
+        await asyncio.gather(*calls, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        ("stopped", "computer_offline"),
+        ("closed_during_submit", "computer_offline"),
+        ("stalled", "computer_timeout"),
+    ],
+)
+def test_worker_calls_report_connection_failures_when_the_loop_cannot_respond(
+    failure: str, code: str
+) -> None:
+    registry = ComputerRegistry()
+    with (
+        patch.object(registry, "_loop") as loop,
+        patch.object(asyncio, "run_coroutine_threadsafe") as submit,
+    ):
+        loop.is_running.return_value = failure != "stopped"
+        loop.is_closed.return_value = failure == "closed_during_submit"
+        if failure == "closed_during_submit":
+            submit.side_effect = RuntimeError("Event loop is closed")
+        submit.return_value.result.side_effect = TimeoutError
+        try:
+            with pytest.raises(ComputerError) as refused:
+                registry.call_sync("pc_laptop", "terminal", "read", {})
+            assert refused.value.code == code
+            if failure == "stopped":
+                submit.assert_not_called()
+            elif failure == "closed_during_submit":
+                assert inspect.getcoroutinestate(submit.call_args.args[0]) == inspect.CORO_CLOSED
+            else:
+                submit.return_value.cancel.assert_called_once_with()
+        finally:
+            if submit.called:
+                submit.call_args.args[0].close()
+            registry.close()
