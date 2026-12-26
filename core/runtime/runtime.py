@@ -533,13 +533,13 @@ class Runtime(RuntimeServiceGraph):
         return self._log_manager
 
     def _close_log_manager(self) -> None:
-        self.logger = None
         manager, self._log_manager = self._log_manager, None
         if manager is not None:
             manager.close()
 
     def _log_shutdown(self) -> None:
-        if self.logger is not None:
+        # The logger remains available to callers after its manager closes.
+        if self._log_manager is not None and self.logger is not None:
             self.logger.debug("Runtime stopped")
 
     def _live_extension_config(self, name: str) -> dict[str, Any]:
