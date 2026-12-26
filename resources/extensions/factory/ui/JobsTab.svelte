@@ -378,7 +378,7 @@
               jobId={editingJob?.id || ''}
               jobEnabled={form.enabled}
               factoryId={model.factory.id}
-              saved={editingJob?.triggers?.find((row) => row.id === item.id) ??
+              saved={currentJob?.triggers?.find((row) => row.id === item.id) ??
                 null}
               {model}
               onRemove={() => removeTrigger(index)}
