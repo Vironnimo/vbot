@@ -1,0 +1,391 @@
+/* Calendar view — month grid, week/day columns, agenda list, layer chips. */
+
+.calendar-view {
+  display: flex;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.calendar-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.calendar-preview-notice {
+  margin-bottom: 12px;
+}
+
+.calendar-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The toolbar heading is the only place the day view names its date, so a
+   long date wraps beside the navigation on phones instead of being clipped. */
+.calendar-heading {
+  min-width: 0;
+  font-size: var(--fs-heading-sm);
+  font-weight: 600;
+  color: var(--text-hi);
+  margin-left: 8px;
+  text-wrap: balance;
+}
+
+.calendar-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.calendar-layers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Layer toggles double as the legend: a leading dot in the layer color keys
+   the entries below. An off layer stays readable (muted text, hollow dot)
+   instead of fading the whole chip. */
+.calendar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-2);
+  background: var(--surface-2);
+  color: var(--text-hi);
+  font-size: var(--fs-label-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.calendar-chip::before {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--calendar-layer-color);
+  content: '';
+}
+
+.calendar-chip:hover {
+  color: var(--text-hi);
+  background: var(--surface-3);
+}
+
+.calendar-chip.is-off {
+  color: var(--text-lo);
+  background: transparent;
+}
+
+.calendar-chip.is-off::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--calendar-layer-color);
+}
+
+.calendar-chip--cron {
+  --calendar-layer-color: var(--blue);
+}
+
+.calendar-chip-count {
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-med);
+}
+
+.calendar-chip.is-off .calendar-chip-count {
+  color: var(--text-lo);
+}
+
+.calendar-view-switcher {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.calendar-loading {
+  color: var(--text-med);
+  padding: 24px 4px;
+}
+
+/* Month grid */
+
+.calendar-grid {
+  flex: none;
+  display: grid;
+  grid-auto-rows: max-content;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.calendar-weekdays {
+  display: contents;
+}
+
+.calendar-weekday {
+  padding: 6px 8px;
+  font-size: var(--fs-label-sm);
+  font-weight: 500;
+  color: var(--text-lo);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.calendar-cell {
+  overflow: clip;
+  position: relative;
+  min-height: 96px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+/* `of .calendar-cell` counts only cells among the grid children. The weekday
+   header wrapper is a child too, so plain :nth-child(7n) counted it in and
+   stripped the right border from every Saturday instead of the last column. */
+.calendar-cell:nth-child(7n of .calendar-cell) {
+  border-right: none;
+}
+
+.calendar-cell.is-outside {
+  background: var(--secondary-surface);
+}
+
+/* Today: a quietly raised cell plus a light circle behind the day number.
+   Today is orientation, not a selection, so the marker stays neutral and the
+   accent remains free for selection, primary actions and focus. */
+.calendar-cell.is-today {
+  background: var(--surface-2);
+}
+
+.calendar-cell-surface {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 6px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.calendar-day-number {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text-hi);
+}
+
+/* Days of the neighbouring months: a darker cell and a dimmer (still AA)
+   number, so the current month reads as one block. */
+.calendar-cell.is-outside .calendar-day-number {
+  color: var(--text-lo);
+}
+
+/* Shared current-day marker of the month cell and the week column header,
+   matching the light on-state of the shared toggle and weekday picker. */
+.calendar-cell.is-today .calendar-day-number,
+.calendar-column.is-today .calendar-day-number {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--text-hi);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+/* Hover affordance: a "+" appears over the empty cell area to signal that
+   clicking here creates an event on this day. */
+.calendar-cell-add {
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  color: var(--text-hi);
+  font-size: var(--fs-label-sm);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+
+.calendar-cell-surface:hover .calendar-cell-add {
+  opacity: 1;
+}
+
+.calendar-cell-entries {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 26px 6px 6px;
+  /* Empty padding passes the click through to the surface button; the entry
+     buttons themselves stay interactive. */
+  pointer-events: none;
+}
+
+.calendar-cell-entries > * {
+  pointer-events: auto;
+}
+
+.calendar-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-med);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-hi);
+  font-size: var(--fs-body-sm);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.calendar-entry:hover {
+  background: var(--surface-3);
+}
+
+.calendar-entry--allday {
+  border-left-style: double;
+  border-left-width: 5px;
+}
+
+.calendar-entry--cron {
+  border-left-color: var(--blue);
+  background: var(--blue-dim);
+}
+
+.calendar-entry-time {
+  flex: none;
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-med);
+}
+
+.calendar-entry-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.calendar-entry-repeat {
+  flex: none;
+  color: var(--text-med);
+  font-size: var(--fs-label-sm);
+}
+
+/* An event's Agent job count, in the Schedules layer color. */
+.calendar-entry-jobs {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  color: var(--blue);
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar-entry-jobs svg {
+  fill: currentcolor;
+}
+
+.calendar-day-runs {
+  min-width: 0;
+  color: var(--text-med);
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar-day-runs summary {
+  padding: 3px 4px;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+
+.calendar-run-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.calendar-day-runs .calendar-run-list {
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.calendar-run-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 3px 4px;
+  width: 100%;
+  background: none;
+  color: var(--text-hi);
+  border: 0;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.calendar-day-runs summary:hover,
+.calendar-run-link:hover,
+.calendar-entry-more:hover {
+  background: var(--surface-3);
+}
+
+.calendar-runs-phone {
+  display: none;
+}
+
+.calendar-reminder-icon {
+  flex: none;
+}
+
+.calendar-entry-more {
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-lo);
+  padding-left: 4px;
+}
