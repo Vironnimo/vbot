@@ -50,12 +50,13 @@ AGENT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 PROJECT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 
-# Appearance chat-width preference (the WebUI chat reading-column width). The
-# constant lives here, not in normalizers.py, so the public update parser can
-# validate membership without a circular import (normalizers imports settings).
+# The public update parser and storage normalizers share these appearance
+# choices here to avoid an import cycle through the Provider settings parser.
+DEFAULT_APPEARANCE_LANGUAGE = "en"
+SUPPORTED_APPEARANCE_LANGUAGES = frozenset({DEFAULT_APPEARANCE_LANGUAGE})
+
+
 DEFAULT_APPEARANCE_CHAT_WIDTH = "comfortable"
-
-
 SUPPORTED_APPEARANCE_CHAT_WIDTHS = frozenset({"comfortable", "wide", "full"})
 
 
