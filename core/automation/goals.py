@@ -11,15 +11,37 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from weakref import WeakValueDictionary
 
+from core.automation import _goal_commands as _commands
+from core.automation._goal_commands import (
+    GOAL_RESUMED_TEXT as GOAL_RESUMED_TEXT,
+)
+from core.automation._goal_commands import (
+    GOAL_SET_TEXT as GOAL_SET_TEXT,
+)
+from core.automation._goal_commands import (
+    MAX_GOAL_TURN_LIMIT as MAX_GOAL_TURN_LIMIT,
+)
+from core.automation._goal_state import (
+    DEFAULT_GOAL_TURN_LIMIT,
+    GoalRestarts,
+    PauseReason,
+    _goal,
+    _now,
+    _pause_event,
+    _pause_goal_metadata,
+    _pause_note,
+    _stage_pause,
+)
+from core.automation._goal_state import (
+    GOAL_PAUSED_TEXT as GOAL_PAUSED_TEXT,
+)
 from core.chat import ReplySurface, reply_surface_from_note
-from core.chat.commands import CommandExecutionContext, CommandFeedback, CommandOutcome, CommandRun
+from core.chat.commands import CommandExecutionContext, CommandOutcome
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, ChatMessage, GoalEvent, MessageSender
 from core.chat.wire_shaping import quote_external_value
 from core.database import DatabaseUnavailableError
@@ -46,16 +68,11 @@ if TYPE_CHECKING:
 
 _LOGGER = get_logger("automation.goals")
 
-GoalStatus = Literal["active", "paused", "blocked", "complete"]
 # What a goal row in the conversation reports (``GoalEvent.event``).
 GoalEventKind = Literal[
     "set", "resumed", "reactivated", "turn", "blocked", "complete", "paused", "cleared"
 ]
 AgentGoalStatus = Literal["complete", "blocked", "paused"]
-PauseReason = Literal["user", "stop", "limit", "run_failed", "restart", "takeover", "agent"]
-
-DEFAULT_GOAL_TURN_LIMIT = 30
-MAX_GOAL_TURN_LIMIT = 200
 MIN_BLOCKED_GOAL_TURNS = 3
 # An automatic Run waits for running Sub-Agents and background commands whose
 # result wakes the Session. A command that never ends, such as a dev server,
@@ -64,11 +81,6 @@ GOAL_WAIT_FALLBACK_SECONDS = 10 * 60
 _GOAL_READ_RETRY_SECONDS = 30
 
 # Agent-facing reminders (reasons: ``.vorch/domain-maps/automation/goals.md``).
-GOAL_SET_TEXT = (
-    "Session goal: {objective}\n\n"
-    "When your turn ends while this goal is active, vBot starts your next turn "
-    "automatically. Use update_goal to mark the goal complete or blocked."
-)
 GOAL_CONTINUE_TEXT = (
     "Goal: {objective}\nAutomatic turn: {turn}/{max_turns}\n\n"
     "Continue work on this goal in the same Session. Ground your next step in the "
@@ -84,27 +96,6 @@ GOAL_LAST_TURN_TEXT = (
     "it. Take the next useful step, then tell the user what is done and what remains. "
     "Reaching the turn limit does not make the goal complete."
 )
-GOAL_RESUMED_TEXT = "The user resumed the goal. Continue with the next step toward it."
-GOAL_PAUSED_TEXT = "The goal was paused because {reason}. The user can resume it with /goal resume."
-_PAUSE_NOTE_REASONS: dict[str, str] = {
-    "stop": "the user stopped your turn",
-    "run_failed": "your turn failed",
-    "limit": "it reached its limit of {limit} automatic turns",
-    "restart": "vBot restarted",
-    "takeover": "the session moved to another Agent",
-}
-# What ``/goal`` shows the user for each pause reason.
-_PAUSE_STATUS_REASONS: dict[str, str] = {
-    "user": "paused with /goal pause",
-    "stop": "the turn was stopped",
-    "limit": "it reached its limit of automatic turns",
-    "run_failed": "a turn failed",
-    "restart": "vBot restarted",
-    "takeover": "the session moved to another agent",
-    "agent": "the agent paused it",
-}
-_MAX_ARGUMENT = re.compile(r"(?:^|\s)--max(?:\s+|=|$)(\S*)$")
-_USAGE = "Use /goal <objective> [--max N], or /goal pause, /goal resume, /goal clear."
 
 
 @dataclass(frozen=True)
@@ -137,32 +128,8 @@ def goal_continuation_text(goal: dict[str, Any]) -> str:
     return f"{text}\n\n{GOAL_LAST_TURN_TEXT}" if turns >= limit else text
 
 
-def _new_goal(objective: str, max_turns: int) -> dict[str, Any]:
-    now = _now()
-    return {
-        "objective": objective,
-        "status": "active",
-        "turns": 0,
-        "max_turns": max_turns,
-        "created_at": now,
-        "updated_at": now,
-    }
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
-
-
 def _address(run: Run) -> SessionAddress:
     return SessionAddress(run.project_id, run.agent_id, run.session_id)
-
-
-def _goal(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, dict) or not isinstance(value.get("objective"), str):
-        return None
-    if value.get("status") not in ("active", "paused", "blocked", "complete"):
-        return None
-    return value
 
 
 class GoalService:
@@ -190,9 +157,7 @@ class GoalService:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
-        self._restart_pauses: set[str] | None = set()
-        self._restart_skip: frozenset[str] = frozenset()
-        self._restart_scan_lock = asyncio.Lock()
+        self._restarts = GoalRestarts(self)
         # State transitions and automatic admission share one Session boundary.
         self._locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = WeakValueDictionary()
         self._automatic_runs: WeakValueDictionary[SessionAddress, Run] = WeakValueDictionary()
@@ -225,35 +190,7 @@ class GoalService:
 
     def pause_after_restart(self, *, skip_addresses: Collection[SessionAddress] = ()) -> int:
         """Pause every goal a previous Runtime left active, except *skip_addresses*. Blocking."""
-        try:
-            addresses = self._active_goal_addresses()
-        except DatabaseUnavailableError as error:
-            # Runtime initializes this live identity view before recovery. A
-            # moved Session must keep its exemption even if the scan runs late.
-            skipped = self._sessions.live_generations().lookup(tuple(skip_addresses))
-            self._restart_skip = frozenset(g for g in skipped if g is not None)
-            self._restart_pauses = None
-            _LOGGER.warning("Restart goal scan deferred until goal processing resumes: %s", error)
-            return 0
-        skip = frozenset(skip_addresses)
-        self._restart_pauses = set()
-        paused = 0
-        for address, generation_id in addresses.items():
-            if address in skip:
-                continue
-            try:
-                if self._pause_restart_goal(address, generation_id):
-                    self._restart_paused(address)
-                    paused += 1
-            except Exception:
-                self._restart_pauses.add(generation_id)
-                _LOGGER.warning(
-                    "Could not pause a goal after restart (agent=%s session=%s)",
-                    address.agent_id,
-                    address.session_id,
-                    exc_info=True,
-                )
-        return paused
+        return self._restarts.pause_all(skip_addresses=skip_addresses)
 
     async def continue_after_restart(self, address: SessionAddress, *, generation_id: str) -> None:
         """Start the next automatic turn for an active goal kept alive across restart."""
@@ -277,46 +214,6 @@ class GoalService:
         if self._closed:
             return
         await self._pause(address, "run_failed", generation_id=generation_id)
-
-    def _active_goal_addresses(self) -> dict[SessionAddress, str]:
-        return self._sessions.live_addresses_with_metadata_field(
-            SESSION_GOAL_META_KEY, "status", "active"
-        )
-
-    async def _finish_restart_pause(self, address: SessionAddress) -> None:
-        """Finish a deferred startup pause before this Session can change or continue a goal."""
-        if self._restart_pauses is None:
-            async with self._restart_scan_lock:
-                if self._restart_pauses is None:
-                    active = await self._sessions.run_async(self._active_goal_addresses)
-                    self._restart_pauses = set(active.values()).difference(self._restart_skip)
-                    self._restart_skip = frozenset()
-                    _LOGGER.info(
-                        "Restart goal scan recovered (goals=%d)", len(self._restart_pauses)
-                    )
-        if not self._restart_pauses:
-            return
-        try:
-            generation_id = (await self._sessions.get_async(address)).generation_id
-        except SessionNotFoundError:
-            return
-        if generation_id is None or generation_id not in self._restart_pauses:
-            return
-        # A Tool can already hold the Session lock while requesting a goal
-        # change. Always acquire that lock before the goal admission lock.
-        async with self._sessions.write_lock(address), self._lock(address):
-            if generation_id not in self._restart_pauses:
-                return
-            try:
-                paused = await self._sessions.run_async(
-                    self._pause_restart_goal, address, generation_id
-                )
-            except SessionNotFoundError:
-                # The target moved again. It can still retry at its new address.
-                return
-            self._restart_pauses.remove(generation_id)
-            if paused:
-                self._restart_paused(address)
 
     async def aclose(self) -> None:
         self._closed = True
@@ -348,7 +245,7 @@ class GoalService:
         blocked_reason: str | None = None,
     ) -> GoalUpdate:
         """Apply the Agent's ``update_goal`` call. Raises ``NoGoalError`` without a goal."""
-        await self._finish_restart_pause(address)
+        await self._restarts.finish(address)
         outcome: dict[str, bool] = {}
 
         def mutate(metadata: dict[str, Any]) -> None:
@@ -422,10 +319,6 @@ class GoalService:
                 active.request_cancel(reason="user", initiator="goal_stop")
         return await self._record_pause(address, "stop", previous)
 
-    async def pause_for_takeover(self, address: SessionAddress) -> bool:
-        """Pause the goal of a Session that just moved to another Agent."""
-        return await self._pause(address, "takeover")
-
     @staticmethod
     def stage_takeover_pause(metadata: dict[str, Any]) -> ChatMessage | None:
         """Stage a Goal pause and its history alongside the Session move."""
@@ -476,18 +369,6 @@ class GoalService:
         )
         self._paused(address, reason, recorded=recorded)
         return True
-
-    def _pause_restart_goal(self, address: SessionAddress, generation_id: str) -> bool:
-        """Commit the pause and its History row in the same generation. Blocking."""
-        return self._sessions.mutate_metadata_with_note(
-            address,
-            lambda metadata: _stage_pause(metadata, "restart"),
-            expected_generation_id=generation_id,
-        )
-
-    def _restart_paused(self, address: SessionAddress) -> None:
-        self._cancel_deferred(address)
-        self._paused(address, "restart", recorded=True)
 
     async def _record(
         self,
@@ -555,168 +436,18 @@ class GoalService:
     ) -> CommandOutcome:
         """Run one ``/goal`` command for the context's Session."""
         address = SessionAddress(context.project_id, context.agent_id, context.session_id)
-        await self._finish_restart_pause(address)
+        await self._restarts.finish(address)
         text = (argument or "").strip()
         word = text.casefold()
         if not text:
-            return _notice(_status_text(await self.goal(address)))
+            return _commands.notice(_commands.status_text(await self.goal(address)))
         if word == "pause":
-            return await self._command_pause(address)
+            return await _commands.pause_goal(self, address)
         if word == "resume":
-            return await settle_before_cancelling(self._command_resume(address, context))
+            return await settle_before_cancelling(_commands.resume_goal(self, address, context))
         if word == "clear":
-            return await self._command_clear(address)
-        return await settle_before_cancelling(self._command_set(address, context, text))
-
-    async def _command_set(
-        self, address: SessionAddress, context: CommandExecutionContext, text: str
-    ) -> CommandOutcome:
-        objective = text
-        max_turns = DEFAULT_GOAL_TURN_LIMIT
-        match = _MAX_ARGUMENT.search(text)
-        if match is not None:
-            try:
-                max_turns = int(match.group(1))
-            except ValueError:
-                max_turns = 0
-            if not 1 <= max_turns <= MAX_GOAL_TURN_LIMIT:
-                return _notice(f"Use --max with a number from 1 to {MAX_GOAL_TURN_LIMIT}.")
-            objective = text[: match.start()].strip()
-        if not objective:
-            return _notice(_USAGE)
-        async with self._lock(address):
-            if self._busy(address):
-                return _notice("Stop the current turn first, then set the goal.")
-            goal = _new_goal(objective, max_turns)
-            note = GOAL_SET_TEXT.format(objective=quote_external_value(objective))
-            event = GoalEvent("set", objective=objective, max_turns=max_turns)
-            run = await self._activate_command_goal(
-                address, context, goal, ChatMessage.note(note, goal_event=event)
-            )
-            self._cancel_deferred(address)
-            _LOGGER.info(
-                "Goal set (agent=%s session=%s max_turns=%d actor=command)",
-                address.agent_id,
-                address.session_id,
-                max_turns,
-            )
-        if run is None:
-            # The Run that won the Session continues the goal when it ends.
-            recorded = await self._record(address, event, note)
-            self._notify(address, history=recorded)
-            return _notice("Goal set. It starts after the current turn.")
-        self._notify(address)
-        return CommandOutcome(command="goal", runs=(CommandRun(role="primary", run=run),))
-
-    async def _command_pause(self, address: SessionAddress) -> CommandOutcome:
-        async with self._lock(address):
-            goal = await self.goal(address)
-            if goal is None:
-                return _notice(_status_text(None))
-            if goal["status"] not in ("active", "blocked"):
-                return _notice(f"The goal is already {goal['status']}.")
-
-            def mutate(metadata: dict[str, Any]) -> None:
-                current = _goal(metadata.get(SESSION_GOAL_META_KEY))
-                if current is None or current["status"] not in ("active", "blocked"):
-                    return
-                metadata[SESSION_GOAL_META_KEY] = {
-                    **current,
-                    "status": "paused",
-                    "pause_reason": "user",
-                    "updated_at": _now(),
-                }
-
-            await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
-        self._cancel_deferred(address)
-        recorded = await self._record(address, GoalEvent("paused", reason="user"))
-        self._notify(address, history=recorded)
-        return _notice("Goal paused. Resume it with /goal resume.")
-
-    async def _command_resume(
-        self, address: SessionAddress, context: CommandExecutionContext
-    ) -> CommandOutcome:
-        async with self._lock(address):
-            goal = await self.goal(address)
-            if goal is None:
-                return _notice(_status_text(None))
-            if goal["status"] == "active":
-                return _notice("The goal is already active.")
-
-            resumed = {**goal, "status": "active", "turns": 0, "updated_at": _now()}
-            resumed.pop("pause_reason", None)
-            resumed.pop("status_run_id", None)
-            resumed.pop("blocked_reason", None)
-            event = GoalEvent("resumed")
-            run = await self._activate_command_goal(
-                address, context, resumed, ChatMessage.note(GOAL_RESUMED_TEXT, goal_event=event)
-            )
-            self._cancel_deferred(address)
-        if run is None:
-            # The current Run continues the goal when it ends.
-            recorded = await self._record(address, event)
-            self._notify(address, history=recorded)
-            return _notice("Goal resumed. It continues after the current turn.")
-        self._notify(address)
-        return CommandOutcome(command="goal", runs=(CommandRun(role="primary", run=run),))
-
-    async def _activate_command_goal(
-        self,
-        address: SessionAddress,
-        context: CommandExecutionContext,
-        goal: dict[str, Any],
-        note: ChatMessage,
-    ) -> Run | None:
-        """Activate under the Goal lock, and restore the previous Goal if admission fails."""
-        previous: dict[str, Any] = {}
-
-        def activate(metadata: dict[str, Any]) -> None:
-            if SESSION_GOAL_META_KEY in metadata:
-                previous[SESSION_GOAL_META_KEY] = metadata[SESSION_GOAL_META_KEY]
-            metadata[SESSION_GOAL_META_KEY] = goal
-
-        def restore(metadata: dict[str, Any]) -> None:
-            if metadata.get(SESSION_GOAL_META_KEY) == goal:
-                metadata.pop(SESSION_GOAL_META_KEY)
-                metadata.update(previous)
-
-        await self._sessions.run_async(self._sessions.mutate_metadata, address, activate)
-        if self._busy(address):
-            return None
-        try:
-            return await self._start_user_run(address, context, note)
-        except Exception as error:
-            # Ordinary contention leaves an active or queued Run to continue the
-            # Goal; an admission guard or a failed preflight has no such successor.
-            if isinstance(error, ActiveRunError) and not isinstance(
-                error, RunAdmissionBlockedError
-            ):
-                return None
-            try:
-                await self._sessions.run_async(self._sessions.mutate_metadata, address, restore)
-            except Exception:
-                _LOGGER.error(
-                    "Could not restore Goal after rejected Run admission (agent=%s session=%s)",
-                    address.agent_id,
-                    address.session_id,
-                    exc_info=True,
-                )
-            raise
-
-    async def _command_clear(self, address: SessionAddress) -> CommandOutcome:
-        removed: dict[str, bool] = {}
-
-        def mutate(metadata: dict[str, Any]) -> None:
-            removed["goal"] = metadata.pop(SESSION_GOAL_META_KEY, None) is not None
-
-        async with self._lock(address):
-            await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
-        if not removed.get("goal"):
-            return _notice(_status_text(None))
-        self._cancel_deferred(address)
-        recorded = await self._record(address, GoalEvent("cleared"))
-        self._notify(address, history=recorded)
-        return _notice("Goal cleared.")
+            return await _commands.clear_goal(self, address)
+        return await settle_before_cancelling(_commands.set_goal(self, address, context, text))
 
     # -- Run observation -----------------------------------------------------------
 
@@ -747,7 +478,7 @@ class GoalService:
         generation_id = run.expected_session_generation_id
         expected_pending = run if pending_required else None
         try:
-            await self._finish_restart_pause(address)
+            await self._restarts.finish(address)
             async with self._lock(address):
                 if self._pending_decisions.get(address) is not expected_pending:
                     # Superseded decision or an earlier failure still owns the pause.
@@ -1079,24 +810,6 @@ class GoalService:
 
     # -- Run starts ----------------------------------------------------------------
 
-    async def _start_user_run(
-        self, address: SessionAddress, context: CommandExecutionContext, note: ChatMessage
-    ) -> Run:
-        """A Run the user started with /goal; it does not count as an automatic turn.
-
-        Its input is the command as the user wrote it, which the conversation
-        shows as theirs; *note* tells the Model what the command did.
-        """
-        return await self._start_run(
-            address,
-            context.command_text,
-            context.reply_surface,
-            run_kind=RunKind.USER,
-            internal=False,
-            context_note=note,
-            sender=context.sender,
-        )
-
     async def _start_run(
         self,
         address: SessionAddress,
@@ -1190,76 +903,6 @@ def _reactivates(run: Run, goal: dict[str, Any]) -> bool:
         and not run.internal
         and goal.get("status_run_id") != run.id
     )
-
-
-def _pause_goal_metadata(metadata: dict[str, Any], reason: PauseReason) -> dict[str, Any] | None:
-    # Blocked waits for the user anyway; only work in progress fails or runs out.
-    pausable = (
-        ("active",) if reason in ("run_failed", "limit", "restart") else ("active", "blocked")
-    )
-    goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
-    if goal is None or goal["status"] not in pausable:
-        return None
-    metadata[SESSION_GOAL_META_KEY] = {
-        **goal,
-        "status": "paused",
-        "pause_reason": reason,
-        "updated_at": _now(),
-    }
-    return goal
-
-
-def _stage_pause(metadata: dict[str, Any], reason: PauseReason) -> ChatMessage | None:
-    previous = _pause_goal_metadata(metadata, reason)
-    if previous is None:
-        return None
-    return ChatMessage.note(
-        _pause_note(reason, previous) or "", goal_event=_pause_event(reason, previous)
-    )
-
-
-def _pause_event(reason: PauseReason, goal: dict[str, Any]) -> GoalEvent:
-    """The conversation row of a pause; a limit names the number of turns."""
-    limit = goal.get("max_turns") if reason == "limit" else None
-    return GoalEvent(
-        "paused", reason=reason, max_turns=limit if isinstance(limit, int) and limit > 0 else None
-    )
-
-
-def _pause_note(reason: PauseReason, goal: dict[str, Any]) -> str | None:
-    """The reminder for a pause the Agent did not cause; the user's own pause has none."""
-    note = _PAUSE_NOTE_REASONS.get(reason)
-    if note is None:
-        return None
-    limit = goal.get("max_turns", DEFAULT_GOAL_TURN_LIMIT)
-    return GOAL_PAUSED_TEXT.format(reason=note.format(limit=limit))
-
-
-def _status_text(goal: dict[str, Any] | None) -> str:
-    if goal is None:
-        return "This session has no goal. Set one with /goal <objective>."
-    status = goal["status"]
-    blocker = ""
-    if status == "paused":
-        reason = _PAUSE_STATUS_REASONS.get(str(goal.get("pause_reason")), "")
-        label = f"paused ({reason})" if reason else "paused"
-    elif status == "blocked":
-        label = "blocked, waiting for your reply"
-        blocked_reason = goal.get("blocked_reason")
-        if isinstance(blocked_reason, str) and blocked_reason.strip():
-            blocker = f"Blocked by: {blocked_reason.strip()}\n"
-    else:
-        label = status
-    return (
-        f"Goal ({label}): {goal['objective']}\n"
-        f"{blocker}"
-        f"Automatic turns: {goal.get('turns', 0)} of "
-        f"{goal.get('max_turns', DEFAULT_GOAL_TURN_LIMIT)}."
-    )
-
-
-def _notice(text: str) -> CommandOutcome:
-    return CommandOutcome(command="goal", feedback=CommandFeedback(kind="notice", text=text))
 
 
 def _current_task() -> asyncio.Task[Any] | None:

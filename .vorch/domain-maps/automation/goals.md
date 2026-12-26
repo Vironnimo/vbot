@@ -165,7 +165,7 @@ status lines, inside a Run or between Runs (`webui/chat.md`).
 
 ## Agent-facing text
 
-The kernel notes are English constants in `goals.py`; the objective is the only
+The kernel notes are English constants in `goals.py`, `_goal_commands.py` and `_goal_state.py`; the objective is the only
 user text, quoted with `quote_external_value`. What each status means lives only
 in the `update_goal` definition; reasons for those sentences:
 `tools/update_goal.md`.
@@ -191,7 +191,7 @@ in the `update_goal` definition; reasons for those sentences:
 
 ## Source and tests
 
-- `core/automation/goals.py`; `tests/core/automation/test_goals.py` (continuation,
+- `core/automation/goals.py` controls automatic continuation. `_goal_commands.py` handles user commands, `_goal_state.py` metadata, staged pause rows and deferred restart pauses. `tests/core/automation/test_goals.py` (continuation,
   every pause reason, blocked reactivation, waiting and unavailable-work fallback, commands, restart, the
   rows each change writes).
 - Grant and Compaction retention: `core/chat/_run_state.py`,
