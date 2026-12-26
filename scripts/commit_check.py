@@ -23,9 +23,9 @@ checked once more against that version's standard library when it or
 in a file without uncommitted changes; errors in files with unstaged or untracked
 work in progress are reported without blocking.
 
-The WebUI checks refuse to run on packages that differ from
-``webui/package-lock.json`` and block the commit until ``npm ci`` installs the
-locked ones; the hook never installs packages itself. A staged package manifest
+With Node available, the WebUI checks skip an absent ``webui/node_modules``
+but block a stale or incomplete installation until ``npm ci`` restores the
+locked packages. The hook never installs packages itself. A staged package manifest
 that the lock does not record blocks until ``npm install`` updates the lock. A
 change to the packages or to the lint or format configuration lints and
 format-checks every source.
@@ -54,6 +54,7 @@ from typing import NamedTuple
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.utils.file_status import exists_strict  # noqa: E402
 from scripts import _webui_packages, domain_maps  # noqa: E402
 
 PYTHON_SUFFIXES = {".py", ".pyi"}
@@ -380,17 +381,18 @@ def _mypy_results(
     return results
 
 
-def _node_bin(webui: Path, package: str, command: str) -> list[str] | None:
-    """Return a ``node <package bin>`` command from webui/node_modules, or None."""
-    node = shutil.which("node")
-    manifest = webui / "node_modules" / package / "package.json"
-    if node is None or not manifest.is_file():
-        return None
-    bin_field = json.loads(manifest.read_text(encoding="utf-8")).get("bin")
-    relative = bin_field.get(command) if isinstance(bin_field, dict) else bin_field
-    if not isinstance(relative, str):
-        return None
-    return [node, str((manifest.parent / relative).resolve())]
+def _node_bin(node: str, node_modules: Path, package: str) -> list[str]:
+    """Resolve an installed package's command or raise for an incomplete installation."""
+    manifest = node_modules / package / "package.json"
+    metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    bin_field = metadata.get("bin") if isinstance(metadata, dict) else None
+    relative = bin_field.get(package) if isinstance(bin_field, dict) else bin_field
+    if not isinstance(relative, str) or not relative:
+        raise ValueError(f"{manifest} has no bin for {package}")
+    executable = manifest.parent / relative
+    if not executable.is_file():
+        raise ValueError(f"Missing {package} executable: {executable}")
+    return [node, str(executable.resolve())]
 
 
 def check_frontend(root: Path, staged: list[str], dirty: set[str]) -> list[StepResult]:
@@ -404,20 +406,37 @@ def check_frontend(root: Path, staged: list[str], dirty: set[str]) -> list[StepR
     unrecorded = _unrecorded_manifest(webui, staged)
     if unrecorded is not None:
         return [unrecorded]
-    prettier = _node_bin(webui, "prettier", "prettier")
-    eslint = _node_bin(webui, "eslint", "eslint")
-    npm = _npm()
-    if prettier is None or eslint is None or (scope.all_styles and npm is None):
+    node = shutil.which("node")
+    if node is None:
+        return [StepResult("frontend", "SKIPPED (node missing)", False)]
+    node_modules = webui / "node_modules"
+    try:
+        if not exists_strict(node_modules, follow_symlinks=False):
+            return [
+                StepResult(
+                    "frontend",
+                    "SKIPPED (webui/node_modules missing; run `npm ci` in webui/)",
+                    False,
+                )
+            ]
+        stale = _stale_packages(webui)
+        if stale is not None:
+            return [stale]
+        # npm's installation record can still match after a tool was removed.
+        prettier = _node_bin(node, node_modules, "prettier")
+        eslint = _node_bin(node, node_modules, "eslint")
+    except (OSError, ValueError) as error:
         return [
             StepResult(
-                "frontend",
-                "SKIPPED (node or webui/node_modules missing; run `npm ci` in webui/)",
-                False,
+                "webui deps",
+                "FAIL: incomplete webui/node_modules; run `npm ci` in webui/",
+                True,
+                str(error),
             )
         ]
-    stale = _stale_packages(webui)
-    if stale is not None:
-        return [stale]
+    npm = _npm()
+    if scope.all_styles and npm is None:
+        return [StepResult("frontend", "SKIPPED (npm missing)", False)]
     # Prettier resolves configuration per file; Extension pages live outside
     # webui/, so the WebUI policy and Svelte plugin are passed explicitly.
     prettier_options = [

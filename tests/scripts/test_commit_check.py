@@ -236,13 +236,14 @@ def _webui_project(
 ) -> list[str]:
     """Give *root* a WebUI with *installed* packages; return the commands the checks start.
 
-    ``installed`` None means npm never installed into node_modules. The checks run
-    nothing: each command is recorded and succeeds.
+    ``installed`` None means node_modules lacks npm's installation record.
+    Each command is recorded and succeeds without starting a process.
     """
     webui = root / "webui"
     for package in ("prettier", "eslint"):
         manifest = webui / "node_modules" / package / "package.json"
-        manifest.parent.mkdir(parents=True)
+        (manifest.parent / "bin").mkdir(parents=True)
+        (manifest.parent / "bin" / f"{package}.js").touch()
         manifest.write_text(json.dumps({"bin": {package: f"bin/{package}.js"}}), encoding="utf-8")
     root_entry = {"name": "vbot-webui", **DEPENDENCIES}
     lock = {"lockfileVersion": 3, "packages": {"": root_entry, **LOCKED_PACKAGES}}
@@ -292,7 +293,7 @@ def _webui_project(
         "other entry",
         "missing package",
         "extra package",
-        "never installed",
+        "missing installation record",
     ],
 )
 def test_webui_checks_refuse_packages_that_differ_from_the_lock(
@@ -312,6 +313,51 @@ def test_webui_checks_refuse_packages_that_differ_from_the_lock(
         # The WebUI checks refuse until `npm ci` installs the locked packages.
         assert [(result.label, result.blocking) for result in results] == [("webui deps", True)]
         assert commands == []
+
+
+@pytest.mark.parametrize(
+    ("installed", "missing", "reported_package"),
+    [
+        ({}, "prettier/package.json", "vite"),
+        (INSTALLED_PACKAGES, "eslint/package.json", "eslint"),
+        (INSTALLED_PACKAGES, "prettier/bin/prettier.js", "prettier"),
+    ],
+)
+def test_webui_checks_refuse_incomplete_installations_before_running_any_tool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    installed: Mapping[str, object],
+    missing: str,
+    reported_package: str,
+) -> None:
+    commands = _webui_project(tmp_path, monkeypatch, installed)
+    (tmp_path / "webui" / "node_modules" / missing).unlink()
+
+    (result,) = commit_check.check_frontend(tmp_path, ["webui/src/lib/i18n.js"], set())
+
+    assert result.blocking and result.label == "webui deps"
+    assert reported_package in result.details
+    assert commands == []
+
+
+@pytest.mark.parametrize("missing", ["node_modules", "node", "npm"])
+def test_webui_checks_skip_without_an_installation_or_required_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    commands = _webui_project(
+        tmp_path, monkeypatch, {} if missing == "node" else INSTALLED_PACKAGES
+    )
+    if missing == "node_modules":
+        (tmp_path / "webui" / "node_modules").rename(tmp_path / "unused")
+    else:
+        monkeypatch.setattr(
+            commit_check.shutil, "which", lambda name: None if Path(name).stem == missing else name
+        )
+
+    (result,) = commit_check.check_frontend(tmp_path, ["webui/eslint.config.js"], set())
+
+    assert not result.blocking and result.status.startswith("SKIPPED")
+    assert commands == []
 
 
 @pytest.mark.parametrize("path", ["webui/eslint.config.js", "webui/package-lock.json"])

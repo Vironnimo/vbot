@@ -10,7 +10,9 @@ Group each diagnostic note with the error it follows and omit standalone `annota
 
 Staging WebUI package files or the lint or formatting configuration selects `npm run lint` and `npm run format:check` over every source. This includes bundled Extension pages. Staged source edits alone select the affected files.
 
-`scripts/_webui_packages.py` checks the manifest against its lock and installed packages against that lock. A staged manifest or lock that leaves them inconsistent blocks until `npm install` in `webui/` updates the lock. For missing tools and the separate installed-package check see `.vorch/PROJECT.md` -> Commit hook.
+`scripts/_webui_packages.py` compares a staged manifest or lock with its counterpart even when formatting and linting are skipped. A mismatch blocks until `npm install` in `webui/` updates the lock.
+
+With Node.js and `webui/node_modules` present, `check_frontend` uses the same module to compare npm's installation record with the lock. A matching record can outlive a removed package, so the hook also checks both the manifest and the declared executable of Prettier and ESLint before running either. Missing npm skips the all-source commands after these checks. For recovery see `.vorch/PROJECT.md` -> Commit hook.
 
 ## Map checks
 
